@@ -48,7 +48,7 @@ AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins 
 LOG = 'agent-worker-provider.jsonl'
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
-                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b|~/?\.agents\b', re.I)
+                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
 
 
 def platform_need(args):
@@ -63,7 +63,7 @@ def override_reason(args, target):
     if needs in ('macos', 'linux') and needs == os_name:
         return '--needs ' + needs
     reason = (getattr(args, 'reason', None) or '').strip()
-    if re.search(r'\b(?:boundary|credentials?|login|keychain)\b', reason, re.I):
+    if re.search(r'\b(?:boundary|credentials?|login|keychain|capacity|throughput|idle|balance)\b', reason, re.I):
         return reason
     if (os_name == 'macos' and re.search(r'\b(?:macos|xcode|simulator)\b', reason, re.I)
             or os_name == 'linux' and re.search(r'\blinux\b', reason, re.I)):
@@ -101,7 +101,7 @@ def place_worker_once(args, boundary, remote_wait=False):
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
-                'setup': bool(getattr(args, 'setup', False))}
+                'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name}
         unavailable = []
         for provider in order(args.brief):
             task['agent'] = AGENT_KIND[provider]
@@ -111,8 +111,7 @@ def place_worker_once(args, boundary, remote_wait=False):
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
                 exception = None
                 if requested is not None:
-                    target = next((m for m in machines if (m.get('local') if requested == 'here'
-                                  else requested in (m.get('name'), m.get('ssh'), m.get('herdr')))), None)
+                    target = machine_allocator.machine_alias({'machines': machines}, requested)
                     if target is None:
                         return machine_allocator.REFUSED, None, 'explicit --on is not a registered eligible machine'
                     if target['name'] != pick['name']:
@@ -246,7 +245,7 @@ def registry_machine(on):
         return None
     if not on:
         return next((m for m in machines if m.get('local')), None)
-    return next((m for m in machines if on in (m.get('name'), m.get('herdr'), m.get('ssh'))), None)
+    return machine_allocator.machine_alias({'machines': machines}, on)
 
 
 def targets(on, run):
@@ -559,6 +558,23 @@ def update_admission(ssh_on, launcher):
             proc.stdout.close()
 
 
+def destination_cwd(cwd, on, run):
+    """Translate the caller's home-relative layout before reading a remote origin."""
+    if not on:
+        return str(Path(cwd).expanduser())
+    ssh_on, _ = targets(on, run)
+    home = remote_home(ssh_on, run)
+    if not home:
+        raise ValueError(f'cannot resolve home on {on}')
+    if cwd == '~' or cwd.startswith('~/'):
+        return str(Path(home) / cwd[2:]) if cwd != '~' else home
+    try:
+        relative = Path(cwd).relative_to(Path.home())
+    except ValueError:
+        return cwd
+    return str(Path(home) / relative)
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep):
     args = copy.copy(args)
     explicit = args.on is not None
@@ -571,7 +587,10 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
     try:
-        boundary = repo_boundary(args.cwd, args.on if explicit else None, ident, run, strict=True)
+        if explicit:
+            args.cwd = destination_cwd(args.cwd, args.on, run)
+        initial_ssh, _ = targets(args.on, run) if explicit else (None, None)
+        boundary = repo_boundary(args.cwd, initial_ssh, ident, run, strict=True)
     except ValueError as exc:
         return 2, {'name': args.name, 'error': str(exc)}
     if getattr(args, 'boundary', None) and args.boundary != boundary:
@@ -583,17 +602,10 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     if args.on and not explicit:
-        # Home-relative worktree layout is shared across machines; absolute homes differ.
-        ssh_on, _ = targets(args.on, run)
-        home = remote_home(ssh_on, run)
-        if not home:
-            return 2, {'name': args.name, 'error': f'cannot resolve home on {args.on}'}
         try:
-            relative = Path(args.cwd).relative_to(Path.home())
-        except ValueError:
-            pass  # A machine-independent absolute path is already the caller's target path.
-        else:
-            args.cwd = str(Path(home) / relative)
+            args.cwd = destination_cwd(args.cwd, args.on, run)
+        except ValueError as exc:
+            return 2, {'name': args.name, 'error': str(exc)}
     if not explicit:
         # Placement can change both --on and cwd; validate that context before provider auth.
         problem = connector_problem(args)
@@ -601,7 +613,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
             return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ssh_on, herdr_on = targets(args.on, run)
     try:
-        profile = repo_profile(args.cwd, ssh_on, ident, run, strict=not explicit)
+        profile = repo_profile(args.cwd, ssh_on, ident, run, strict=True)
     except ValueError as exc:
         return 2, {'name': args.name, 'error': str(exc)}
     target_boundary = boundaries.profiles(ident)[profile]['class']

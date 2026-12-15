@@ -565,6 +565,7 @@ def load(cpu_history=False):
     avg = os.getloadavg()
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     raw_idle = idle
+    raw_steal = steal
     average = linux_cpu_average() if linux else {}
     if linux:
         idle, steal = average['cpu_average_idle_percent'], average['cpu_average_steal_percent']
@@ -573,7 +574,7 @@ def load(cpu_history=False):
     result = {'load_per_core': round(avg[0] / cores, 2), 'load5_per_core': round(avg[1] / cores, 2),
             'load15_per_core': round(avg[2] / cores, 2),
             **memory,
-            'steal_percent': steal,
+            'steal_percent': steal, 'cpu_instant_steal_percent': raw_steal,
             'cpu_idle_percent': idle,
             'psi_cpu_some10': _psi_some10('cpu'),
             'swap_used_percent': _swap_used_percent(info),

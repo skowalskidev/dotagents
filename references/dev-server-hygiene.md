@@ -333,7 +333,7 @@ never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`.
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DO use `host_platform.memory_capacity` and
 `machine_allocator.thrash_reason` for the shared memory guard: macOS warning/critical pressure,
-measured swap at least 99% used, or available RAM below the machine's floor defers new work even
+available RAM below the machine's floor or swap at least 99% used together with low available RAM defers new work even
 with CPU headroom. Zero or unmeasured swap never counts as full. Use available RAM, not raw free RAM
 or compressor share. Keep the guard on pre-sampled and priority leases; root-scoped offline pressure
 fixtures never read the live host's memory. DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,

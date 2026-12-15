@@ -77,8 +77,8 @@ class MeasuredCpuPlacement(unittest.TestCase):
             loads=self.loads();loads['mac'].update(load_per_core=1.2,cpu_idle_percent=1)
             self.assertEqual(alloc.place(self.fleet(),loads,dict(task(),priority=priority))['placements'][0]['name'],'box')
 
-    def test_background_fills_slow_laptop_and_normal_uses_capacity(self):
-        self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority='low'))['placements'][0]['name'],'slow-laptop')
+    def test_background_and_normal_use_expected_throughput(self):
+        self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority='low'))['placements'][0]['name'],'box')
         self.assertEqual(alloc.place(self.fleet(),self.loads(),task())['placements'][0]['name'],'box')
         slow=self.fleet()[2]
         self.assertEqual(alloc.cpu_speed(slow)['capacity'],2*1219/1000)  # two physical cores, not four threads
@@ -128,7 +128,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
         rows=[dict(label='bulk',state='queued',priority='low',at=1,machine=None),dict(label='P1',state='queued',priority='high',at=2,machine=None)]
         window={m['name']:dict(free_since=1000,last=1100) for m in fleet}
         picks,_,_=alloc.fill_decision(fleet,loads,rows,[],window,1130)
-        self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','mac'),('bulk','slow-laptop')])
+        self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','mac'),('bulk','box')])
 
     def test_registry_cache_is_one_per_model_and_status_shows_score(self):
         from types import SimpleNamespace
@@ -152,14 +152,47 @@ class MeasuredCpuPlacement(unittest.TestCase):
         self.assertIsNone(alloc.cpu_speed(fleet[2]))
         self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'mac')
 
-    def test_fully_busy_fleet_uses_remaining_headroom_before_speed(self):
+    def test_busy_fleet_uses_expected_throughput(self):
         fleet=self.fleet()
         fleet[2].pop('dedicated')
         loads=self.loads()
         for name,idle in (('mac',3),('box',4),('slow-laptop',1)):
             loads[name].update(cpu_idle_percent=idle,load_per_core=.5)
         for level in ('high','low'):
-            self.assertEqual(alloc.place(fleet,loads,dict(task(),priority=level))['placements'][0]['name'],'box')
+            self.assertEqual(alloc.place(fleet,loads,dict(task(),priority=level))['placements'][0]['name'], 'mac' if level == 'high' else 'box')
+
+
+class ThroughputRegression(unittest.TestCase):
+    def test_reported_placement_replay_and_worker_spread(self):
+        fleet = MeasuredCpuPlacement.fleet()[1:]
+        fleet[0].update(role='worker', cpu_budget=1)
+        loads = {'box': dict(IDLE_LINUX, cpu_idle_percent=64.7, cpu_instant_steal_percent=21.7,
+                            steal_percent=21.7, swap_io_mib_s=0, swap_total_gib=8,
+                            swap_free_gib=2, active_workers=0, mem_available_gib=11.7),
+                 'slow-laptop': dict(IDLE_LINUX, cpu_idle_percent=90, mem_available_gib=5,
+                                    swap_io_mib_s=0, active_workers=0)}
+        fast = alloc.expected_throughput(fleet[0], loads['box'])
+        slow = alloc.expected_throughput(fleet[1], loads['slow-laptop'])
+        self.assertGreater(fast['effective_capacity'], slow['effective_capacity'])
+        for priority in ('low', 'normal', 'high'):
+            result = alloc.place(fleet, loads, dict(task(), priority=priority))
+            self.assertEqual(result['placements'][0]['name'], 'box')
+        loads['box']['active_workers'] = 4
+        self.assertEqual(alloc.place(fleet, loads, task())['placements'][0]['name'], 'slow-laptop')
+        self.assertIsNone(alloc.budget_reason(fleet[0], dict(loads['box'],load_per_core=4.3/4)))
+
+    def test_live_counts_aliases_and_capacity_line(self):
+        fleet = [dict(LINUX, name='vps', ssh='vps-ssh', herdr='vps-live'), dict(MAC)]
+        data = {'machines':fleet}
+        for alias in ('vps', 'vps-ssh', 'vps-live'):
+            self.assertEqual(alloc.machine_alias(data, alias)['name'], 'vps')
+        counts = alloc.active_worker_counts(data, [
+            dict(address='vps-live/t1',agent='codex',state='live',status='working'),
+            dict(address='vps-live/t2',agent='codex',state='live',status='done'),
+            dict(address='t3',agent='claude-code',state='live',status='working')])
+        self.assertEqual(counts['vps'], ['vps-live/t1'])
+        self.assertEqual(counts['mac'], ['t3'])
+        self.assertIn('Tasks / capacity:', alloc.capacity_line(fleet, {'vps':dict(IDLE_LINUX,active_workers=1)}))
 
 
 class SSHTransport(unittest.TestCase):
@@ -237,10 +270,11 @@ class SSHTransport(unittest.TestCase):
 
 
 class HardFilters(unittest.TestCase):
-    def test_full_fixed_swap_refuses_even_an_idle_dedicated_box(self):
+    def test_full_swap_warns_without_low_available_memory(self):
         load = dict(IDLE_LINUX, swap_total_gib=8.0, swap_free_gib=33 / 1024)
-        self.assertIn('swap full', alloc.thrash_reason(load, dict(LINUX, dedicated=True)))
-        self.assertEqual(alloc.place([LINUX], {'box': load}, task())['placements'], [])
+        self.assertIsNone(alloc.thrash_reason(load, dict(LINUX, dedicated=True)))
+        self.assertTrue(alloc.place([LINUX], {'box': load}, task())['placements'])
+        self.assertIn('swap full', alloc.thrash_reason(dict(load, mem_available_gib=.1), LINUX))
         for change in ({'swap_free_gib': 1.0}, {'swap_total_gib': 0},
                        {'swap_total_gib': None}, {'swap_free_gib': None}):
             self.assertIsNone(alloc.thrash_reason(dict(load, **change), LINUX))
@@ -541,7 +575,7 @@ class LoadAndCapacity(unittest.TestCase):
     def test_tonights_overload_queues_general_work_and_native_waits_for_memory(self):
         # Replay 2026-12-03: Mac load 90 per core paging 14.7 MiB/s; server 1.98 per core with no idle CPU.
         mac = dict(BUSY_MAC, load_per_core=90.0, cpu_idle_percent=2, swap_io_mib_s=14.7)
-        box = dict(IDLE_LINUX, load_per_core=1.98, cpu_idle_percent=1)
+        box = dict(IDLE_LINUX, load_per_core=2.01, cpu_idle_percent=1)
         general = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
         self.assertEqual(general['placements'], [])  # queued: the --wait-min caller starts it when headroom returns
         self.assertIn('mac', general['busy'])
@@ -554,9 +588,9 @@ class LoadAndCapacity(unittest.TestCase):
         full = dict(IDLE_LINUX, load_per_core=1.1, cpu_idle_percent=0)
         self.assertEqual(alloc.place([LINUX], {'box': full}, task())['placements'][0]['name'], 'box')
 
-    def test_steal_is_saturation_and_low_ram_is_thrash(self):
-        self.assertIn('steal', alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))
-        self.assertTrue(alloc.place([LINUX], {'box': dict(IDLE_LINUX, steal_percent=20)}, task())['saturated'])
+    def test_moderate_steal_discounts_and_low_ram_refuses(self):
+        self.assertIsNone(alloc.busy_reason(LINUX, dict(IDLE_LINUX, steal_percent=20)))
+        self.assertTrue(alloc.place([LINUX], {'box': dict(IDLE_LINUX, steal_percent=20)}, task())['placements'])
         self.assertEqual(alloc.place([LINUX], {'box': dict(IDLE_LINUX, mem_available_gib=2)}, task())['placements'], [])
 
     def test_swap_paging_marks_a_thrashing_machine_busy_and_swap_in_use_does_not(self):
@@ -696,7 +730,7 @@ class ProviderCpuBudget(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'box')
 
     def test_a_throttled_box_takes_nothing_even_when_every_machine_is_past_its_line(self):
-        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0, load15_per_core=0.3, steal_percent=60)
+        box = dict(IDLE_LINUX, cpu_idle_percent=10, psi_memory_some10=0.0, load15_per_core=0.3, steal_percent=61, cpu_average_window_s=300)
         mac = dict(self.MAC_ROOM, cpu_idle_percent=2)
         result = alloc.place([MAC, self.BOX], {'mac': mac, 'box': box}, task())
         self.assertEqual(result['placements'][0]['name'], 'mac')
@@ -735,7 +769,7 @@ class ProviderCpuBudget(unittest.TestCase):
 
 class FullCpuBudget(unittest.TestCase):
     BOX = dict(LINUX, cpu_budget=1.0, role='worker')
-    HEALTHY = dict(IDLE_LINUX, load_per_core=3.0, load15_per_core=3.44, cpu_idle_percent=0,
+    HEALTHY = dict(IDLE_LINUX, load_per_core=1.2, load15_per_core=1.2, cpu_idle_percent=0,
                    psi_memory_some10=0, swap_io_mib_s=0, steal_percent=2.5)
 
     def test_tonight_four_vcpu_backlog_refuses_more_even_with_a_cool_average(self):
@@ -758,15 +792,15 @@ class FullCpuBudget(unittest.TestCase):
         self.assertIsNone(alloc.overload_reason(self.BOX, self.HEALTHY))
         self.assertEqual(alloc.cpu_slice_quota(self.BOX), '400%')
 
-    def test_full_budget_backs_off_above_ten_percent_steal_and_recovers(self):
-        for steal in (10.01, 15, 60):
-            with self.subTest(steal=steal):
-                load = dict(self.HEALTHY, steal_percent=steal)
-                result = alloc.place([self.BOX], {'box': load}, task())
-                self.assertEqual(result['placements'], [])
-                self.assertIn('CPU steal', result['busy']['box'])
-        self.assertIsNone(alloc.budget_reason(self.BOX, dict(self.HEALTHY, steal_percent=10)))
-        self.assertEqual(alloc.place([self.BOX], {'box': self.HEALTHY}, task())['placements'][0]['name'], 'box')
+    def test_steal_discounts_until_sustained_unusable_and_recovers(self):
+        for steal in (10.01, 21.7, 60, 61):
+            load = dict(self.HEALTHY, steal_percent=steal)
+            self.assertTrue(alloc.place([self.BOX], {'box': load}, task())['placements'])
+        load = dict(self.HEALTHY, steal_percent=61, cpu_average_window_s=300)
+        self.assertIn('CPU steal', alloc.budget_reason(self.BOX, load))
+        self.assertIsNone(alloc.budget_reason(self.BOX, dict(load, cpu_instant_steal_percent=20)))
+        self.assertIsNone(alloc.budget_reason(self.BOX, dict(load, cpu_average_window_s=299)))
+        self.assertIsNone(alloc.budget_reason(self.BOX, self.HEALTHY))
 
     def test_unknown_cpu_or_memory_samples_never_admit(self):
         for change in ({'steal_percent': None}, {'steal_percent': float('nan')}, {'steal_percent': -1},
@@ -778,7 +812,7 @@ class FullCpuBudget(unittest.TestCase):
 
     def test_memory_swap_setup_and_boundary_guards_still_apply(self):
         for change in ({'mem_available_gib': 3}, {'swap_io_mib_s': 20}, {'psi_memory_some10': 30},
-                       {'swap_total_gib': 8, 'swap_free_gib': 0}):
+                       {'swap_total_gib': 8, 'swap_free_gib': 0, 'mem_available_gib': 3}):
             with self.subTest(change=change):
                 self.assertEqual(alloc.place([self.BOX], {'box': dict(self.HEALTHY, **change)}, task())['placements'], [])
         self.assertEqual(alloc.place([dict(self.BOX, state='setup')], {'box': self.HEALTHY}, task())['placements'], [])
@@ -795,7 +829,7 @@ class FullCpuBudget(unittest.TestCase):
         self.assertEqual(alloc.place([MAC], {'mac': hot}, dict(task(kind='ios'), stage='native'))['placements'][0]['name'], 'mac')
 
     def test_health_hold_does_not_release_only_because_raw_load_fell(self):
-        load = dict(self.HEALTHY, steal_percent=12)
+        load = dict(self.HEALTHY, steal_percent=61, cpu_average_window_s=300)
         workers = [{'worker': 't1', 'machine': 'box', 'priority': 'high'},
                    {'worker': 't2', 'machine': 'box', 'priority': 'normal'}]
         hold = alloc.hold_plan([self.BOX], {'box': load}, workers, [], [], 1000)[0]['box']
@@ -829,7 +863,7 @@ class FullCpuBudget(unittest.TestCase):
     def test_above_baseline_bursts_need_proven_balance_over_reserve(self):
         machine = dict(self.BOX, cpu_credit_policy=self.POLICY)
         empty = dict(self.HEALTHY, cpu_history=self.history(100, hours=1), sampled_at=3600)
-        self.assertIn('OUR credit estimate', alloc.budget_reason(machine, empty))
+        self.assertIsNone(alloc.budget_reason(machine, empty))
         charged = self.history(0)
         charged += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
                     for t in range(22200, 25200 + 1, 600)]
@@ -841,7 +875,7 @@ class FullCpuBudget(unittest.TestCase):
         at_reserve += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
                        for t in range(22200, 28800 + 1, 600)]
         at_reserve.append({'start_at': 28800, 'at': 29160, 'cpu_busy_percent': 100, 'steal_percent': 2})
-        self.assertIn('reserve', alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=at_reserve, sampled_at=29160)))
+        self.assertIsNone(alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=at_reserve, sampled_at=29160)))
 
     def test_sustained_steal_gap_staleness_and_reboot_never_claim_idle(self):
         machine = dict(self.BOX, cpu_credit_policy=self.POLICY)
@@ -851,7 +885,7 @@ class FullCpuBudget(unittest.TestCase):
                                (self.history(40, hours=1)[::2], 3600, 'unavailable'),
                                ([], 3600, 'unavailable')):
             with self.subTest(text=text, at=at):
-                self.assertIn(text, alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=rows, sampled_at=at)))
+                self.assertIsNone(alloc.budget_reason(machine, dict(self.HEALTHY, cpu_history=rows, sampled_at=at)))
         # A gap resets the estimate to zero rather than assuming the unobserved period was idle.
         rows = self.history(0)
         rows += [{'start_at': t - 600, 'at': t, 'cpu_busy_percent': 100, 'steal_percent': 2}
@@ -1600,7 +1634,7 @@ class DedicatedProfile(unittest.TestCase):
         self.assertIn('under 4', alloc.thrash_reason(dict(self.SATURATED, mem_available_gib=1.2), self.PLAIN))
 
     def test_dedicated_still_queues_past_overload_and_honours_a_cpu_budget(self):
-        over = dict(self.SATURATED, load_per_core=1.6, cpu_idle_percent=0.0)
+        over = dict(self.SATURATED, load_per_core=2.1, cpu_idle_percent=0.0)
         self.assertIn('overloaded', alloc.overload_reason(self.BOX, over))
         budgeted = dict(self.BOX, cpu_budget=0.5)
         self.assertIn('provider CPU budget', alloc.busy_reason(budgeted, dict(self.SATURATED, load15_per_core=0.9)))

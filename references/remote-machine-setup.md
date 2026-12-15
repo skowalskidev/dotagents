@@ -394,34 +394,23 @@ mentions 20% capacity when credits run out; the CPU-use-limit article describes 
 Neither establishes a fixed sustainable budget. CPU steal can reflect a provider limit or shared-host contention
 ([CPU steal](https://www.hostinger.com/support/9615642-understanding-cpu-steal-and-its-impact-on-vps-at-hostinger/)).
 
-- **DO register a burstable box with a conservative local `--cpu-budget`** (`0.5` by default).
-  It is our scheduling budget, not a provider guarantee. An explicit full-capacity request uses
-  `profile --name <name> --cpu-budget 1 --cpu-credit-policy '{"baseline":0.6,"burst_hours":3,"reserve":0.3}'`
-  in both registries, preserving readiness and memory limits. These are Simon-selected LOCAL assumptions,
-  not Hostinger's published credit balance: a 60% baseline, 72 normalized CPU-minutes capacity (three hours draining
-  at 100%), and a 30% reserve. Start the estimate at zero and earn credits only from measured history.
-  A one-hour actual CPU-busy average at/below 60% admits; above it, admit only with estimated credits
-  strictly above 30%. Actual busy excludes idle, I/O wait and steal. Missing intervals reset the credit
-  lower bound; missing one-hour coverage or a sample over 15 minutes old waits. Use the latest completed
-  sysstat intervals, not load average or an assumption that unknown time was idle.
+- **DO register the requested CPU share with `--cpu-budget`** (a full-capacity worker uses
+  `profile --name <name> --cpu-budget 1`). Keep its existing hosting plan and readiness/memory guards.
+  A private `cpu_credit_policy` is advisory local history, never a vendor entitlement or admission cap.
 - **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
   `~/.agents/bin/machine_allocator.py cpu-slice --apply` runs `sudo systemctl set-property user-<uid>.slice
   CPUQuota=<budget x vCPUs x 100>%` (`200%` on 4 vCPU), covering Herdr and ssh jobs. This is kernel CPU
   bandwidth control ([systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html));
   `nice` only orders work within the VM.
-- **The allocator stops placing on a partial-budget box** at 15-minute load per core at or over its
-  budget, or steal over its existing 15% line. A full-budget Linux worker with the local credit policy
-  uses measured actual CPU and backs off when its ten-minute interval-average steal exceeds 10%,
-  or the existing memory/swap guard trips. A brief steal spike alone does not veto healthy history.
-  Missing current steal or memory evidence waits. Placement and locally started heavy steps share this
-  rule; lower-priority queued steps wait, running workers are not killed and the quota stays at full capacity.
-  Fresh healthy evidence releases admission. The Mac and other machines keep their existing thresholds.
-- **DO re-check after a heavy day:** compare `LC_ALL=C sar -u` with the provider's account limit status.
-  Steal alone does not prove throttling. Preserve the cap while investigating; never remove it automatically.
-TEST: `systemctl show user-$(id -u).slice -p CPUQuotaPerSecUSec` prints `2s` on a four-vCPU box with budget
-0.5, `4s` at 1.0. `machine_allocator.test.py FullCpuBudget` proves baseline admission, credit reserve,
-72 CPU-minute capacity, short versus sustained steal, gaps/unknowns, recovery and unchanged other-machine guards.
-`local-capacity.test.py FullBudgetAdmission` proves the same health guard for local heavy steps.
+- **DO share the placement and heavy-build health policy** in `references/parallelization.md`
+  § Place tasks across machines: CPU steal discounts throughput, refusing only above 60% for at least
+  five minutes or Linux load above twice vCPUs; swap occupancy alone does not refuse. Explicit partial
+  CPU budgets retain their 15-minute share limit. Unknown current full-budget CPU/memory samples wait.
+  Running workers are not killed. Verify the requested slice quota, then exercise live placement and
+  an explicit `worker_launch.py --on <registry-or-Herdr-alias> --reason 'use idle capacity'` with either
+  the caller's home-relative path or the remote path. The launcher translates before reading origin.
+TEST: `machine_allocator.test.py ThroughputRegression FullCpuBudget` and
+`local-capacity.test.py FullBudgetAdmission` cover discount, severe contention, memory and recovery.
 
 ## 3 · GitHub and git identity
 

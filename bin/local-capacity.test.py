@@ -3804,14 +3804,14 @@ class FullBudgetAdmission(unittest.TestCase):
     def test_full_budget_local_steps_use_the_same_measured_health_guard(self):
         import machine_allocator
         machine = {'local': True, 'role': 'worker', 'cpu_budget': 1.0, 'audit': {'os': 'linux'}}
-        healthy = {'steal_percent': 2, 'mem_available_gib': 8, 'swap_io_mib_s': 0, 'load_per_core': 3,
-                   'load15_per_core': 4, 'cpu_idle_percent': 0}
+        healthy = {'steal_percent': 21.7, 'mem_available_gib': 8, 'swap_io_mib_s': 0, 'load_per_core': 1.2,
+                   'load15_per_core': 1.2, 'cpu_idle_percent': 0}
         with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
              mock.patch.object(gate, 'full_budget_profile', return_value=(machine, healthy)):
             line, reason = gate.host_reading(sample=(0, 16, 4, 0))
             self.assertIsNone(reason)
             self.assertIn('full CPU budget', line)
-        for change, expected in (({'steal_percent': 11}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),
+        for change, expected in (({'steal_percent': 61, 'cpu_average_window_s':300}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),
                                  ({'mem_available_gib': 2}, 'available RAM'), ({'swap_io_mib_s': 20}, 'swap paging')):
             with self.subTest(change=change), mock.patch.object(gate, 'PRESSURE_FIXTURE', None), \
                  mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \

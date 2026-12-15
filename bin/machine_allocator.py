@@ -101,8 +101,10 @@ SLOT_RAM_GIB = 4
 # macOS counts I/O-blocked threads in its load average (bin/local-capacity.py LOAD_PER_CORE = 1.5);
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
-BUSY_STEAL_PERCENT = 15  # unchanged conservative default for machines without a full CPU budget
-FULL_BUDGET_STEAL_PERCENT = 10  # explicitly requested backoff for a Linux worker allowed its full vCPUs
+BUSY_STEAL_PERCENT = 15  # clean timing samples only; admission uses sustained unusable contention
+UNUSABLE_STEAL_PERCENT = 60
+UNUSABLE_STEAL_WINDOW_S = 300  # sustained contention, not a transient sample
+FULL_BUDGET_STEAL_PERCENT = UNUSABLE_STEAL_PERCENT
 # A local sustained CPU budget: `cpu_budget` is the allowed share of the machine's vCPUs (0..1).
 # Hostinger's CPU-use-limit article documents adaptive limits, without a fixed sustainable entitlement:
 # https://www.hostinger.com/support/6899741-what-is-the-cpu-use-limit-for-vps-at-hostinger/ (2026-12-14).
@@ -256,12 +258,16 @@ def apply_reservations(data, loads, now_ts):
         except (SystemExit, KeyError, TypeError):
             continue
         if load:
+            worker = (row.get('task') or {}).get('worker_name')
+            if worker and worker in load.get('active_worker_names', []):
+                continue
             charge(load, hw)
 
 
 def charge(load, hw):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
     and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
+    load['reserved_workers'] = load.get('reserved_workers', 0) + 1
     load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
@@ -278,6 +284,11 @@ def reserve(placements, now_ts, task=None, label=None):
     rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
                                   'task': task, 'label': label}, **hold) for p in placements]
     _write_rows(path, rows)
+    log_rows([{'t': 'placement', 'at': now(), 'epoch': now_ts, 'machine': p['name'],
+               'os': p.get('os'), 'expected_throughput': p.get('expected_throughput'),
+               'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
+               'priority': (task or {}).get('priority'), 'boundary': (task or {}).get('boundary')}
+              for p in placements if p.get('os')])
 
 
 def _write_rows(path, rows):
@@ -341,6 +352,43 @@ def find(data, name):
 
 
 # ---------- probes: local import, remote over ssh, fixtures in tests ----------
+
+def machine_alias(data, target):
+    hits = [m for m in data.get('machines', []) if
+            (m.get('local') if target == 'here' else target in (m.get('name'), m.get('herdr'), m.get('ssh')))]
+    if len(hits) > 1:
+        raise ValueError('ambiguous registered machine alias')
+    return hits[0] if hits else None
+
+
+def active_worker_counts(data, terminals=None):
+    if terminals is None:
+        fixture = os.environ.get('AGENT_ALLOCATOR_WORKERS_FIXTURE')
+        if fixture:
+            terminals = json.loads(Path(fixture).read_text()).get('terminals', [])
+        elif os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'):
+            return None
+        else:
+            try:
+                r = subprocess.run(['hc', 'ls'], capture_output=True, text=True, timeout=5)
+                if r.returncode:
+                    return None
+                terminals = json.loads(r.stdout).get('terminals', [])
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return None
+    rows = {m['name']: [] for m in data.get('machines', [])}
+    local = next((m for m in data.get('machines', []) if m.get('local')), None)
+    for terminal in terminals:
+        status = terminal.get('status')
+        status = status.get('state') if isinstance(status, dict) else status
+        if terminal.get('state') != 'live' or status != 'working' or terminal.get('agent') not in {'claude', 'claude-code', 'codex'}:
+            continue
+        address = terminal.get('address') or ''
+        machine = machine_alias(data, address.split('/')[0]) if '/' in address else local
+        if machine:
+            rows[machine['name']].append(terminal.get('name') or address)
+    return rows
+
 
 def _fixture(machine, key):
     path = os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')
@@ -790,80 +838,71 @@ def cpu_credit_summary(rows, sampled_at, policy):
             'credit_capacity_cpu_minutes': round(capacity / 60, 8), 'history_at': end, 'reserve': reserve}
 
 
+def cpu_steal_fraction(load):
+    value = load.get('cpu_instant_steal_percent', load.get('steal_percent'))
+    return max(0.0, min(1.0, value / 100.0)) if isinstance(value, (int, float)) and math.isfinite(value) else 0.0
+
+
+def cpu_contention_reason(machine, load):
+    """CPU steal discounts throughput; only a sustained unusable Linux sample refuses work."""
+    if (machine.get('audit') or {}).get('os') != 'linux':
+        return None
+    average = load.get('steal_percent')
+    window = load.get('cpu_average_window_s', 0) or 0
+    age = ((load.get('sampled_at') or load.get('cpu_average_at') or 0) -
+           (load.get('cpu_average_at') or load.get('sampled_at') or 0))
+    if (cpu_steal_fraction(load) > UNUSABLE_STEAL_PERCENT / 100 and
+            isinstance(average, (int, float)) and average > UNUSABLE_STEAL_PERCENT and
+            window >= UNUSABLE_STEAL_WINDOW_S and 0 <= age <= window):
+        return 'CPU steal %.1f%% sustained for at least %d seconds (unusable)' % (average, UNUSABLE_STEAL_WINDOW_S)
+    return None
+
+
 def budget_reason(machine, load):
-    """A partial CPU budget keeps its load line; a full Linux-worker budget uses measured health only.
-    Missing steal or memory evidence fails closed in full-budget mode. Steal is contention, not proof of throttling."""
+    """Honor a declared partial CPU share; a full worker uses measured health, never an invented credit cap."""
+    contention = cpu_contention_reason(machine, load)
+    if contention:
+        return contention
     budget = machine.get('cpu_budget')
     if not budget:
         return None
     if full_cpu_budget(machine):
-        import math
         steal = load.get('steal_percent')
         if not isinstance(steal, (int, float)) or not math.isfinite(steal) or not 0 <= steal <= 100:
             return 'full CPU budget: CPU steal sample unavailable; wait for a measured sample'
-        policy = machine.get('cpu_credit_policy')
-        if policy:
-            try:
-                summary = cpu_credit_summary(load.get('cpu_history'), load.get('sampled_at', 0), policy)
-            except (KeyError, TypeError, ValueError, ZeroDivisionError):
-                return 'local CPU policy: invalid CPU history or estimator settings; wait for valid evidence'
-            if summary.get('unknown'):
-                return 'local CPU policy: ' + summary['unknown']
-            if summary['steal_ten_percent'] > FULL_BUDGET_STEAL_PERCENT:
-                return 'CPU steal %.1f%% over %d%% for ten minutes; local CPU policy backs off' % (
-                    summary['steal_ten_percent'], FULL_BUDGET_STEAL_PERCENT)
-            memory = thrash_reason(load, machine)
-            if load.get('mem_available_gib') is None or load.get('swap_io_mib_s') is None:
-                return 'full CPU budget: memory/swap sample unavailable; wait for a measured sample'
-            if memory:
-                return memory
-            if summary['busy_hour'] > policy['baseline'] and summary['credit_fraction'] <= policy['reserve'] + 1e-9:
-                return 'local CPU policy: one-hour busy %.1f%% over %.0f%%; OUR credit estimate %.1f%% at/below %.0f%% reserve' % (
-                    summary['busy_hour'] * 100, policy['baseline'] * 100, summary['credit_fraction'] * 100,
-                    policy['reserve'] * 100)
-            return None
-        if steal > FULL_BUDGET_STEAL_PERCENT:
-            return 'CPU steal %.1f%% over %d%%; full CPU budget backs off' % (steal, FULL_BUDGET_STEAL_PERCENT)
         if load.get('mem_available_gib') is None or load.get('swap_io_mib_s') is None:
             return 'full CPU budget: memory/swap sample unavailable; wait for a measured sample'
-        return thrash_reason(load, machine)
+        return thrash_reason(load, machine) or cpu_backlog_reason(machine, load)
     fifteen = load.get('load15_per_core')
     if fifteen is not None and fifteen >= budget:
         return 'provider CPU budget: 15-min load %.2f per core at or over %.2f' % (fifteen, budget)
-    if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
-        return 'CPU steal %.0f%% over %d%% (provider limit or shared-host contention)' % (
-            load['steal_percent'], BUSY_STEAL_PERCENT)
     return None
 
 
 def cpu_backlog_reason(machine, load):
     """A sustained Linux queue above capacity stops adding jobs even on a full-budget worker."""
     if ((machine.get('audit') or {}).get('os') == 'linux'
-            and load.get('load_per_core', 0) >= OVERLOAD_FACTOR
-            and load.get('load5_per_core', 0) >= 1.0):
+            and load.get('load_per_core', 0) > OVERLOAD_FACTOR
+            and load.get('load5_per_core', load.get('load_per_core', 0)) >= 1.0):
         return 'sustained load backlog %.2f/%.2f per vCPU (overloaded); queue new work' % (
-            load['load_per_core'], load['load5_per_core'])
+            load['load_per_core'], load.get('load5_per_core', load['load_per_core']))
     return None
 
 
 def busy_reason(machine, load):
     """Why a machine takes no new work now, or None. CPU idle now decides CPU when measured; the load average is
     only the fallback, because it lags on Linux and counts I/O-blocked threads on macOS."""
-    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
         return None  # budget_reason already checked measured steal, memory and swap
     if is_dedicated(machine):  # CPU at 100% is the point of a dedicated box; steal and memory still stop it
-        if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
-            return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
         return thrash_reason(load, machine)
     os_name = machine['audit'].get('os', 'linux')
     limit = BUSY_LOAD_PER_CORE.get(os_name, 1.0)
     if load.get('cpu_idle_percent') is None and load['load_per_core'] >= limit:
         return 'load %.2f per core over %.1f' % (load['load_per_core'], limit)
-    if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
-        return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     t = thresholds()
     idle = load.get('cpu_idle_percent')
     if idle is not None and idle < t['busy_idle_percent']:
@@ -879,10 +918,11 @@ def thrash_reason(load, machine=None):
     if (load.get('memory_pressure_level') or 0) >= 2:
         return 'macOS memory pressure warning/critical; queue heavy work'
     # At >=99% there is no useful headroom for a
-    # new heavy job, even if paging is momentarily quiet and available RAM rose.
-    # macOS may grow swap, but a new job waits for measured headroom first.
+    # new heavy job when available memory is also low; occupied swap alone is historical pressure.
     total, free = load.get('swap_total_gib'), load.get('swap_free_gib')
-    if total is not None and total > 0 and free is not None and free / total <= 0.01:
+    if (total is not None and total > 0 and free is not None and free / total <= 0.01
+            and load.get('mem_available_gib') is not None
+            and load['mem_available_gib'] < memory_floor_gib(machine, load)):
         return 'swap full (%.1f%% used); no new heavy work' % (100 * (1 - free / total))
     swap = load.get('swap_io_mib_s')
     if swap is not None and swap >= t['busy_swap_mib_s']:
@@ -911,7 +951,7 @@ def _cpu_used_share(machine, load):
     return load['load_per_core'] / limit
 
 
-OVERLOAD_FACTOR = 1.5   # a run queue this far past the busy line adds waiting, not throughput
+OVERLOAD_FACTOR = 2.0   # Linux workers reject a sustained queue beyond twice their vCPU count
 OVERLOAD_IDLE_PERCENT = 5
 
 
@@ -935,13 +975,11 @@ def worker_full_reason(machine, load):
     """Why a worker takes no more work before the orchestrator does, or None: thrash, steal, or CPU idle under
     worker_full_idle_percent (about 100% busy). A worker over the ordinary busy line but under this still fills."""
     t = thresholds()
-    budget = budget_reason(machine, load) or cpu_backlog_reason(machine, load)
+    budget = budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load)
     if budget:
         return budget
     if full_cpu_budget(machine):
         return None  # a short steal spike is not sustained contention; budget_reason owns this profile
-    if load.get('steal_percent') is not None and load['steal_percent'] > BUSY_STEAL_PERCENT:
-        return 'CPU steal %.0f%% over %d%%' % (load['steal_percent'], BUSY_STEAL_PERCENT)
     used = _cpu_used_share(machine, load)
     if not (is_dedicated(machine) or full_cpu_budget(machine)) and used >= 1.0 - t['worker_full_idle_percent'] / 100.0:
         return 'worker full: CPU %.0f%% used, at or over %d%%' % (100 * used, 100 - t['worker_full_idle_percent'])
@@ -970,6 +1008,30 @@ def headroom(load, hw, limit):
     if load.get('psi_memory_some10') is not None:
         ram.append(max(0.0, 1.0 - load['psi_memory_some10'] / 100.0))
     return min(min(cpu), min(ram) if ram else 1.0)
+
+
+def expected_throughput(machine, load, fallback_single=1.0):
+    hw = machine['audit']['hardware']
+    cores = max(1, hw.get('cores') or 1)
+    steal = cpu_steal_fraction(load)
+    busy = load.get('cpu_busy_percent')
+    if not isinstance(busy, (int, float)):
+        idle = load.get('cpu_idle_percent')
+        busy = max(0.0, 100 - idle - 100 * steal) if isinstance(idle, (int, float)) else None
+    used = (cores * min(1.0, busy / max(1, 100 * (1 - steal))) if busy is not None else
+            cores * max(0.0, load.get('load_per_core', 0)))
+    workers = load.get('active_workers')
+    reserved = load.get('reserved_workers', 0)
+    worker_load = (workers if workers is not None else 0) + reserved
+    free = max(0.0, cores - max(used, worker_load * SLOT_CORES))
+    if load.get('mem_available_gib') is not None:
+        free = min(free, max(0, load['mem_available_gib'] / SLOT_RAM_GIB))
+    speed = cpu_speed(machine)
+    single = speed['single'] if speed else fallback_single
+    return {'expected_throughput': single * free * (1 - steal),
+            'effective_capacity': single * cores * (1 - steal), 'free_cores': free,
+            'steal_discount': 1 - steal, 'active_workers': workers, 'reserved_workers': reserved,
+            'logical_cores': cores}
 
 
 def priority_busy_reason(machine, load):
@@ -1193,6 +1255,7 @@ def place(machines, loads, task, count=1, held=()):
         hw = machine['audit']['hardware']
         return speed['capacity'] if speed else (hw.get('physical_cores') or hw['cores']) * median_per_core
     max_capacity = max(capacity_of(m) for m, _ in eligible)
+    max_logical_capacity = max((cpu_speed(m) or {}).get('single', median_single) * m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
     # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
@@ -1229,7 +1292,7 @@ def place(machines, loads, task, count=1, held=()):
         for machine, load in eligible:
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_backlog_reason(machine, load):
+            if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
@@ -1268,24 +1331,12 @@ def place(machines, loads, task, count=1, held=()):
             if low and lead and any_worker:
                 tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
-            score = headroom(load, hw, limit)
-            if measured:
-                score *= capacity / max_capacity
+            score = (expected_throughput(machine, load, median_single)['expected_throughput'] / max_logical_capacity
+                     if measured else headroom(load, hw, limit))
             ranked.append((tier, score, strength, machine, load))
         if not ranked:
             break
         def order(e):
-            speed = cpu_speed(e[3])
-            if e[0] >= 4:
-                hw = e[3]['audit']['hardware']
-                limit = BUSY_LOAD_PER_CORE.get(e[3]['audit'].get('os'), 1.0)
-                return (e[0], -headroom(e[4], hw, limit), -e[2], e[3]['name'])
-            if high and measured:
-                # Headroom is an admission condition. Once admitted, priority work uses the fastest CPU.
-                return (e[0], -(speed['single'] if speed else median_single), speed is None,
-                        -capacity_of(e[3]), -e[1], e[3]['name'])
-            if low and measured:
-                return (e[0], speed is None, (speed or {}).get('single', 0), -e[1], e[3]['name'])
             return (e[0], -e[1], -e[2], e[3]['name'])
         under = [e for e in ranked if (priority_busy_reason(e[3], e[4]) if high else busy_reason(e[3], e[4])) is None]
         pick = ([e for e in under if e[3]['name'] == prefer] or under or ranked) if prefer else ranked
@@ -1305,6 +1356,8 @@ def place(machines, loads, task, count=1, held=()):
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
                                      'strength': round(strength, 3), 'cpu_speed': cpu_speed(machine),
                                      'cpu_capacity': capacity_of(machine),
+                                     **expected_throughput(machine, load, median_single),
+                                     'os': machine['audit'].get('os'),
                                      'speed_estimated': (cpu_speed(machine) or {}).get('estimated', True),
                                      'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'cpu_idle_percent': load.get('cpu_idle_percent'),
@@ -1440,12 +1493,8 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     for row in queue:
         def resume_rank(name):
             machine = by_name[name]
-            speed = cpu_speed(machine)
-            if urgent(row.get('priority')):
-                return (speed is None, -(speed or {}).get('single', 0), -(speed or {}).get('capacity', 0))
-            if row.get('priority') == 'low':
-                return (is_orchestrator(machine, machines), speed is None, (speed or {}).get('single', 0))
-            return (0,)
+            return (0 if urgent(row.get('priority')) else is_orchestrator(machine, machines),
+                    -expected_throughput(machine, loads[name])['expected_throughput'], name)
         for name in sorted(ready, key=resume_rank):
             if name in used:
                 continue
@@ -1906,9 +1955,13 @@ def read_samples():
 
 def live_loads(data):
     loads, changed = {}, []
+    active = active_worker_counts(data)
     for machine in data['machines']:
         load = probe_load(machine)
         loads[machine['name']] = load
+        if load is not None and active is not None:
+            names = active.get(machine['name'], [])
+            load.update(active_workers=len(names), active_worker_names=names)
         hw = (machine.get('audit') or {}).get('hardware')
         if load and (not hw or hw.get('cores') != load.get('cores')
                      or abs((hw.get('ram_gib') or 0) - (load.get('ram_gib') or 0)) > 1 or audit_stale(machine)):
@@ -2120,6 +2173,22 @@ def cmd_set_state(args):
     return 0
 
 
+def capacity_line(machines, loads):
+    parts = []
+    for machine in machines:
+        load = loads.get(machine['name'])
+        hw = (machine.get('audit') or {}).get('hardware') or {}
+        if not load or not hw:
+            parts.append(machine['name'] + ': unavailable')
+            continue
+        metrics = expected_throughput(machine, load)
+        workers = load.get('active_workers')
+        parts.append('%s: tasks %s / %s vCPU, heavy slots %s, free CPU %.1f, effective capacity %.0f' % (
+            machine['name'], workers if workers is not None else '?', hw['cores'], slots(hw, machine),
+            metrics['free_cores'], metrics['effective_capacity'] * CPU_SPEED_UNIT))
+    return 'Tasks / capacity: ' + '; '.join(parts)
+
+
 def cmd_status(args):
     data = read_registry()
     for line in sync_herdr_names(data):
@@ -2138,6 +2207,7 @@ def cmd_status(args):
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
+        print(capacity_line(data['machines'], loads))
         for row in rows:
             load = row['load'] or {}
             print('%-16s %-8s slots=%s speed=%s idle=%s%% swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (

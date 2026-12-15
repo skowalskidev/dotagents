@@ -245,6 +245,30 @@ for on, needs, brief, want in (
     lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
     check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
 
+# Registry/SSH/Herdr aliases accept either the caller's home path or a remote path.
+for remote in ('server', 'second-server'):
+    box = dict(placement_machine(remote, 'linux'), ssh=remote+'-ssh', herdr='box-vps')
+    registry.write_text(json.dumps({'machines':[fleet[0], box]}))
+    for alias in (remote, remote+'-ssh', 'box-vps'):
+        for path in (str(Path.home()/ 'dev/app'), '/home/w/dev/app', '~/dev/app'):
+            state, base_run = fake_hc(True)
+            def run(cmd, **kw):
+                if cmd[0] == 'ssh' and 'remote get-url origin' in cmd[-1] and str(Path.home()) in cmd[-1]:
+                    return subprocess.CompletedProcess(cmd, 1, '', 'wrong host path')
+                return base_run(cmd, **kw)
+            request = args(alias)
+            request.cwd, request.reason = path, 'use idle capacity'
+            request.brief = 'Codex only. Read ~/.agents/references/testing-strategy.md and implement the patch.'
+            remote_loads = {'mac':loads['mac'], remote:loads['server']}
+            with mock.patch.object(alloc,'live_loads',side_effect=lambda data:(json.loads(json.dumps(remote_loads)),[])), \
+                 mock.patch.object(alloc,'apply_reservations'), mock.patch.object(alloc,'_held',return_value=[]), \
+                 mock.patch.object(alloc,'reserve'):
+                rc, result = worker_launch.launch(request,run=run,sleep=lambda s:None)
+            launched = state['runs'][0] if state['runs'] else []
+            check(rc == 0 and launched[launched.index('--cwd')+1] == '/home/w/dev/app',
+                  f'alias/path {alias}/{path}: {result}')
+registry.write_text(json.dumps({'machines':fleet}))
+
 # A setup remote must not erase the overloaded orchestrator's budget in the real launch path.
 for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
     registry.write_text(json.dumps({'machines': [fleet[0], remote]}))

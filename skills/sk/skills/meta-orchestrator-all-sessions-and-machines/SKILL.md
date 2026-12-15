@@ -67,7 +67,8 @@ answering a test or review question holds no test steps and issues the hand-off 
    it under `Not started`, record the wait with `orchestrator_log.py wait` and `machine_allocator.py park
    --state queued`. Every `hc send <worker> "pause heavy"` gets its `park --state paused --machine <m>
    --worker <addr> --priority <p> --label <task>` in the same turn.
-3b. **Fill free capacity.** Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
+3b. **Fill free capacity.** Include the **Tasks / capacity** line from `machine_allocator.py status`
+   in each check-in, comparing live working tasks with each machine's CPU and heavy slots. Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
    after step 1, and act on each line it prints. A pressured Mac plus remote headroom starts one
    checkpoint/relaunch event through `subscription_switch.py rebalance`, using the existing migrate
    path and lock. Record its PID and read `state/quota/migrations.jsonl` on its event; a missing ack,

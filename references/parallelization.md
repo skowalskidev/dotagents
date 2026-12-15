@@ -290,10 +290,10 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** takes the fastest published per-core CPU with headroom, the orchestrator included, ahead of the worker-first
+  - **high** takes the highest expected throughput with headroom, the orchestrator included, ahead of the worker-first
     tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
     cap does not stop high work there) and `place` prints a `yield:` line for it.
-  - **low** fills slower workers first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
+  - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
   - **normal** fills whatever is free (the worker-first tiers).
@@ -503,11 +503,11 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
   ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
-  1.5 times its busy line with measured idle CPU under 5%) also takes nothing new, except Mac-only native work,
+  over twice its vCPU count on Linux, or twice its busy line with measured idle CPU under 5% on macOS) also takes nothing new, except Mac-only native work,
   which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
   `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
-  swap paging. Evidence (2026-12-03): the Mac at load 768 paging 14.7 MiB/s and the server at 1.98 per core
-  kept admitting work. TEST: the replay of those numbers queues general work and holds native work until
+  swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
+  that memory failure and uses a Linux load above twice vCPUs to verify general work queues and holds native work until
   paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
@@ -555,17 +555,25 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
 - **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
-  `/proc/stat` delta), swap paging at or over 4 MiB/s, Linux PSI memory some avg10 at or over 20, CPU steal
-  over 15%, or available RAM under 4 GiB. The load average decides only where idle is unmeasured: it lags on
+  `/proc/stat` delta), swap paging at or over 4 MiB/s, Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
   Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
   at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
-- **Score inside a tier:** scarcest live headroom times normalized CPU capacity. Capacity is
-  published Geekbench **6** single-core score x OS physical cores, not logical SMT threads. In a VM use
-  guest topology (allocated cores), never the full host CPU's advertised core count. Strength weighs
-  capacity and RAM equally; physical CPU/RAM reservations and all admission gates remain binding.
-  Big tasks keep strength >=0.5 before speed preference. High/live work uses the fastest per-core score
-  with headroom (including on dedicated workers); low work fills slower workers. `fill` uses the same
-  speed order for unpinned queued work.
+- **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
+  logical vCPUs x (1 - CPU steal fraction). Free capacity subtracts the greater of measured CPU use
+  and live working-agent plus pending reservation demand, capped by available memory job slots.
+  Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
+  charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,
+  native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
+  `place` and `fill` use this score at every priority; low work uses productive faster workers too.
+  A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
+  placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
+  or Linux load over twice the vCPU count. Swap occupancy alone warns; low available memory,
+  paging and memory pressure retain their admission guards. No hosting-plan change is involved.
+  Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
+  At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
+  live working tasks, logical vCPUs, heavy slots, free CPU and steal-discounted capacity per machine.
+  Sources: [Linux CPU accounting](https://docs.kernel.org/filesystems/proc.html),
+  [Kubernetes resource scoring](https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/).
 - **DO read model, physical/logical cores and maximum MHz at setup/audit** (`lscpu -J` / macOS `sysctl`).
   Look up the CPU model once in Geekbench Browser, verify **Geekbench 6**, and cache its single-core
   score and source URL with `machine_allocator.py cpu-score --model <model> --single-core-score <N>
@@ -589,7 +597,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
 - **Every placement is reserved for 10 minutes** (`reservations.json` beside the registry, under a
   file lock) until the new session shows in the 1-minute load average, so two `place` calls never
   claim the same last slot. `--dry-run` answers without reserving.
-- **One session slot is 2 cores and 4 GiB, an initial estimate.** Evidence 2026-12-01: a 4-core 16 GiB Linux server ran 3
+- **One placement reservation is 1 core and 4 GiB, an initial estimate.** Evidence 2026-12-01: a 4-core 16 GiB Linux server ran 3
   full web vitest suites at once with one 5 s test timeout, so 2 is its clean ceiling.
 
 Research behind the design (checked 2026-12-01):

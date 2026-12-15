@@ -879,7 +879,8 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
         machine, health = full_budget_profile()
         if machine is not None:
             import machine_allocator
-            reason = machine_allocator.budget_reason(machine, health or {})
+            reason = (machine_allocator.budget_reason(machine, health or {}) or
+                      machine_allocator.cpu_backlog_reason(machine, health or {}))
             return ("DEFER full CPU budget" if reason else "GO full CPU budget: measured steal and memory/swap healthy"), reason
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.
