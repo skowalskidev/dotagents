@@ -2957,7 +2957,7 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
         for g in groups:
             for h in g.get("hooks", []):
                 timeouts[h.get("command", "")] = h.get("timeout", 600)
-    for script in ("secret-echo-guard.py", "process-kill-guard.py", "git-commit-guard.py",
+    for script in ("secret-echo-guard.py", "process-kill-guard.py",
                    "work-resource-guard.sh"):
         got = [t for c, t in timeouts.items() if c.endswith(script)]
         check(got and min(got) >= 15, f"settings.json: the {script} hook timeout must be at least 15 s to fit the 8 s Haiku step.")

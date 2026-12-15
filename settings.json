@@ -27,11 +27,6 @@
           },
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/git-commit-guard.py",
-            "timeout": 90
-          },
-          {
-            "type": "command",
             "command": "$HOME/.agents/hooks/background-process-guard.py",
             "timeout": 10
           },
