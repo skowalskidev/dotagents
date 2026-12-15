@@ -1437,6 +1437,11 @@ def queue_fits(row, machine):
     machine whose audit is not macOS, or a boundary the machine does not run. fill and work_queue.py both use it."""
     if machine.get('state') != 'ready':
         return 'machine in setup; task stays queued until ready'
+    if row.get('constraints_pending'):
+        return row['constraints_pending']
+    platform = row.get('platform')
+    if platform and platform != 'any' and (machine.get('audit') or {}).get('os') != platform:
+        return f'requires {platform}'
     if row.get('machine') not in (None, machine.get('name')):
         return 'pinned to %s' % row['machine']
     if row.get('where') == 'mac' and (machine.get('audit') or {}).get('os') != 'macos':

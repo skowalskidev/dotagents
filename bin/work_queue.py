@@ -77,16 +77,10 @@ def action_line(row, machine, worker=None):
     if worker and row.get('owner') == worker:
         return 'send: %s (%s) to its owner: hc send %s %s' % (
             row['label'], row['priority'], shlex.quote(worker), brief)
-    on = shlex.quote('here' if machine.get('local') else machine['name'])
-    cwd = ' --cwd ' + shlex.quote(row.get('cwd') or os.getcwd())
-    platform = ' --needs macos' if row.get('where') == 'mac' else ''
-    agent = row.get('agent') or 'codex'
-    brief = shlex.quote(f'Provider: {agent}\n' + (row.get('brief') or row['label']))
-    return (f'launch: {row["label"]} ({row["priority"]}) on {machine["name"]}: '
-            f'python3 ~/.agents/bin/worker_launch.py --name {slug(row["label"])} --on {on}{cwd}{platform} '
-            f'--boundary {shlex.quote(row["boundary"])} --priority {shlex.quote(row["priority"])} '
-            f'--label {shlex.quote(row["label"])} {brief}; then work_queue.py '
-            f'started --label {shlex.quote(row["label"])} --worker <its address>')
+    claim = row.get('decision_id')
+    command = ('python3 ~/.agents/bin/work_queue.py launch --claim ' + shlex.quote(claim)
+               if claim else 'preview only; run next to claim this row')
+    return f'launch: {row["label"]} ({row["priority"]}) on {machine["name"]}: {command}'
 
 
 @contextmanager
@@ -138,7 +132,9 @@ def select(rows, machines, loads, ts, record=False):
             except ValueError as exc:
                 reason = str(exc)
         task['agent'] = agent
-        if not task.get('boundary'):
+        if task.get('constraints_pending'):
+            reason = task['constraints_pending']
+        elif not task.get('boundary'):
             reason = 'missing project boundary; set this row’s boundary'
         elif named and worker_launch.AGENT_KIND[named] != agent:
             reason = 'provider in brief conflicts with recorded queue agent'
@@ -447,6 +443,46 @@ def stalled_prs(terminal):
     return PR_IN_NAME.findall(terminal.get('name') or '')
 
 
+PLACEMENT_FIELDS = ('kind', 'size', 'stage', 'needs', 'platform', 'machine', 'where', 'priority',
+                    'boundary', 'cwd', 'agent', 'brief')
+
+
+def source_constraints(terminal, rows, boundary, cwd):
+    """Recover the actual source assignment. A terminal address alone grants no platform capability."""
+    import worker_launch
+    address = terminal['address']
+    prior = [r for r in rows if r.get('worker') == address and r.get('state') in ('running', 'waiting-human')]
+    if len(prior) == 1 and prior[0].get('boundary') and prior[0].get('where') in ('any', 'mac'):
+        return {k: prior[0][k] for k in PLACEMENT_FIELDS if k in prior[0]}
+    try:
+        saved = json.loads(worker_launch.receipt_path(address).read_text())
+    except (OSError, ValueError):
+        saved = {}
+    if saved and not terminal.get('created_ms'):
+        import worker_liveness
+        native = worker_liveness.hc_json(['get', address], timeout=3)
+        if isinstance(native, dict) and native.get('name') == terminal.get('name'):
+            terminal = dict(terminal, created_ms=native.get('created_ms'))
+    if not (saved.get('created_ms') and saved['created_ms'] == terminal.get('created_ms')
+            and saved.get('name') == terminal.get('name') and saved.get('address') == address
+            and saved.get('needs') in ('any', 'macos', 'linux') and saved.get('cwd')
+            and saved.get('provider') in worker_launch.AGENT_KIND):
+        return {'constraints_pending': 'source placement requirements unverified for ' + address}
+    base = {k: v for k, v in (saved.get('queue_constraints') or {}).items() if k in PLACEMENT_FIELDS}
+    base.setdefault('platform', saved['needs'])
+    base.setdefault('where', 'mac' if base['platform'] == 'macos' else 'any')
+    base.setdefault('cwd', saved.get('project_cwd') or saved['cwd'])
+    base.setdefault('agent', worker_launch.AGENT_KIND[saved['provider']])
+    base.setdefault('boundary', saved.get('boundary') or boundary)
+    base.setdefault('brief', saved.get('brief') or '')
+    # An explicit override can designate a credential-bound host. A receipt's incidental "on" is no pin.
+    if saved.get('placement_reason') and 'machine' not in base:
+        if not saved.get('on'):
+            return {'constraints_pending': 'explicit source placement requires a verified machine for ' + address}
+        base['machine'] = saved['on']
+    return base
+
+
 def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, boundary=None, cwd=None):
     """Find idle/done PR sources with open work, honoring their explicit role and event hold.
     With apply each gets one nudge per NUDGE_EVERY. Unbound workers keep name-based escalation.
@@ -483,14 +519,21 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                 if rows is None:
                     out.append(head + '; run python3 ~/.agents/bin/work_queue.py check --apply')
                     continue
-                label = f'#{number} {pr.get("title") or "PR follow-up"}'
+                label = ('#%s %s' % (number, (pr.get('title') or '')[:60])).strip()
                 if any(r['label'] == label for r in rows):
                     continue
                 brief = f'Continue PR {pr.get("url") or "#" + number} on its existing branch. {why}.'
+                constraints = source_constraints(t, rows, boundary, cwd)
+                if constraints.get('brief'):
+                    brief += '\nOriginal assignment: ' + constraints.pop('brief')
                 refill(rows, [(label, brief)], ts, boundary)
                 rows[-1].update(cwd=cwd, stalled_followup=True, owner=t['address'], agent='claude' if t.get('agent') == 'claude-code' else 'codex')
-                seen[key] = ts
-                head += '; queued for fleet placement'
+                rows[-1].update(constraints)
+                if rows[-1].get('constraints_pending'):
+                    head += '; held: ' + rows[-1]['constraints_pending']
+                else:
+                    seen[key] = ts
+                    head += '; queued for fleet placement'
             out.append(head)
     if apply and out and rows is not None:
         seen_path.write_text(json.dumps(seen))
@@ -554,6 +597,9 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
              if ts - w.get('idle_since', ts) >= IDLE_MIN * 60]
     slots += [(None, name) for name, count in sorted((active or {}).items()) if count == 0
               and name not in {machine for _, machine in slots}]
+    capacity_only = not slots and (apply or active is not None)
+    if capacity_only and machines:
+        slots.append((None, next(iter(machines))))
     for addr, name in slots:
         if hold or not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
             break
@@ -573,10 +619,15 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                 break
             target = result['placements'][0]['name']
             action = '; fix: work_queue.py next --machine ' + shlex.quote(name)
-        head = f'IDLE: {addr} on {name}' if addr else f'IDLE MACHINE: {name}'
+        head = (f'CAPACITY: {target}' if capacity_only else
+                f'IDLE: {addr} on {name}' if addr else f'IDLE MACHINE: {name}')
         out.append(f'{head}; "{row["label"]}" fits {target}' + action)
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
+            if r.get('decision_id'):
+                out.append(f'NOT LAUNCHED: {r["label"]}; run python3 ~/.agents/bin/work_queue.py '
+                           f'launch --claim {shlex.quote(r["decision_id"])}')
+                continue
             out.append('NOT LAUNCHED: %s was handed to %s %d min ago and no worker took it; launch it, then '
                        'work_queue.py started --label "%s" --worker <address>' % (
                            r['label'], r.get('to'), (ts - r['started_at']) / 60, r['label']))
@@ -724,6 +775,116 @@ def cmd_started(args):
     return 0 if hit else 1
 
 
+def cmd_launch(args):
+    """Revalidate a claimed row and run its single reserved launch through the normal worker entry point."""
+    import worker_launch
+    rows = alloc.read_parked()
+    row = next((r for r in rows if r.get('decision_id') == args.claim and r.get('state') == 'running'), None)
+    if not row or row.get('worker'):
+        print('claim is no longer awaiting launch')
+        return 1
+    name = slug(row['label']) + '-' + args.claim[:10]
+    if row.get('launch_attempted'):
+        print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
+              f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
+              f'After verifying it is absent, run work_queue.py reclaim --claim {args.claim} --confirmed-absent.')
+        return 1
+    machines = machines_by_name()
+    ts = now_ts()
+    path = alloc.reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
+        pending = dict(row, state='queued')
+        _, result, reason = select([pending], machines, loads, ts)
+        if result:
+            p = result['placements'][0]
+            row['to'] = p['name']
+            alloc.reserve([p], ts, dict(row, worker_name=name), row['label'])
+    if not result:
+        return release_claim(rows, row, reason)
+    with alloc.migration_log() as (_, append):
+        append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
+                    to=p['name'], load_before=alloc.load_snapshot(loads),
+                    predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name'])))
+    write(rows)
+    def before_start():
+        row['launch_attempted'] = True
+        write(rows)
+    agent = result['agent']
+    launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
+                                     cwd=row.get('cwd') or os.getcwd(), boundary=row['boundary'],
+                                     needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
+                                     priority=row['priority'], label=row['label'], reason=None, parent=None,
+                                     wait=60, setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
+                                     queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    try:
+        rc, started = worker_launch.launch(launch_args, placement=p, before_start=before_start)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        rc, started = 1, {'error': str(exc)}
+    if rc == 0 and started.get('address'):
+        return cmd_started(argparse.Namespace(label=row['label'], worker=started['address']))
+    if not row.get('launch_attempted'):
+        return release_claim(rows, row, started.get('error') or str(started))
+    print(f'Launch outcome needs verification for {name}: {started}. '
+          f'Run work_queue.py launch --claim {args.claim} for recovery instructions.')
+    return rc or 1
+
+
+def release_claim(rows, row, reason):
+    decision_id = row['decision_id']
+    path = alloc.reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        held = alloc._rows(now_ts())
+        worker_name = slug(row['label']) + '-' + decision_id[:10]
+        kept = [r for r in held if not (r.get('label') == row['label'] and
+                (r.get('task') or {}).get('decision_id') == decision_id and
+                (r.get('task') or {}).get('worker_name') == worker_name)]
+        if len(kept) != len(held):
+            alloc._write_rows(path, kept)
+    with alloc.migration_log() as (_, append):
+        append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
+    row.update(state='queued', worker=None)
+    for key in ('decision_id', 'started_at', 'to', 'launch_attempted'):
+        row.pop(key, None)
+    write(rows)
+    print(f'{row["label"]} returned to queue: {reason}')
+    return 1
+
+
+def cmd_reclaim(args):
+    rows = alloc.read_parked()
+    row = next((r for r in rows if r.get('decision_id') == args.claim and
+                r.get('state') == 'running' and not r.get('worker') and r.get('launch_attempted')), None)
+    if not row:
+        print('no unbound attempted launch for this claim')
+        return 1
+    target = machines_by_name().get(row.get('to'))
+    if not target or not (target.get('local') or target.get('herdr')):
+        print('cannot verify target Herdr inventory; claim retained')
+        return 1
+    cmd = ['hc', 'ls', '--json']
+    if not target.get('local'):
+        cmd = ['hc', 'exec', '--on', target['herdr'], *cmd]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True)
+        terms = json.loads(proc.stdout)['terminals']
+        if not isinstance(terms, list) or not all(isinstance(t, dict) and t.get('name') for t in terms):
+            raise ValueError('incomplete terminal inventory')
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        print('native inventory unavailable; claim retained')
+        return 1
+    name = slug(row['label']) + '-' + args.claim[:10]
+    if any(t['name'] == name and t.get('state') not in ('exited', 'ended', 'dead') for t in terms):
+        print(f'{name} is present; verify its address and bind it with work_queue.py started')
+        return 1
+    release_claim(rows, row, 'confirmed absent in native target inventory')
+    return 0
+
+
 def cmd_check(args):
     rows, workers = alloc.read_parked(), read_workers()
     work = None
@@ -767,6 +928,13 @@ def main(argv=None):
     p.add_argument('--on', help='the named step only Simon can do (required for ready and blocked)')
     p.add_argument('--machine')
     p.set_defaults(fn=cmd_report)
+    p = sub.add_parser('launch', help='revalidate and launch one claimed queue row, then bind its address')
+    p.add_argument('--claim', required=True)
+    p.set_defaults(fn=cmd_launch)
+    p = sub.add_parser('reclaim', help='requeue an uncertain launch after verifying terminal absence')
+    p.add_argument('--claim', required=True)
+    p.add_argument('--confirmed-absent', action='store_true', required=True)
+    p.set_defaults(fn=cmd_reclaim)
     p = sub.add_parser('started', help='bind the worker a launch: line started')
     p.add_argument('--label', required=True)
     p.add_argument('--worker', required=True)

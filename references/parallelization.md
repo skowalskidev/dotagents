@@ -802,13 +802,18 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
   lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
-  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker goes
-  through `worker_launch.py`, then `work_queue.py started --label <task> --worker <address>`. Act on each
+  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker uses
+  `work_queue.py launch --claim <decision-id>`; it rechecks the original constraints, reserves once,
+  launches through `worker_launch.py` and binds the actual address. A proven pre-launch failure
+  returns its row to queued; an uncertain native start retains its claim until native inventory
+  proves whether it launched. Act on each
   in the same turn. By hand: `work_queue.py report --worker <addr> --status done|ready|blocked [--on
   "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick priority, then oldest; owner
   metadata never overrides fleet load or pins a queued fix. Reuse the owner only when its machine wins.
   Paused work remains pinned. A Mac-only item never goes to Linux; unreadable or pressured machines
   receive no new work. No capacity window applies; the live allocator still checks capacity.
+  Preserve an existing owner's launch requirements when rebuilding PR work; missing source requirements
+  hold the row for recovery. Spare capacity can take fresh work even when every machine has a working agent.
   `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
   TEST: `work_queue.test.py` dispatches an owner's queued
   fix to the cooler capable machine and retains queued rows when no machine can take them.

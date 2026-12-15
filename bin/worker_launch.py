@@ -378,7 +378,9 @@ def remember_launch(args, provider, run):
     native = wl.hc_json(['get', address], run)
     receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
-                   on=args.on, provider=provider, brief=args.brief,
+                   on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
+                   project_cwd=getattr(args, 'project_cwd', args.cwd),
+                   queue_constraints=getattr(args, 'queue_constraints', None),
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
                    session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                    recovery_root=getattr(args, 'recovery_root', args.name))
@@ -575,8 +577,9 @@ def destination_cwd(cwd, on, run):
     return str(Path(home) / relative)
 
 
-def launch(args, run=subprocess.run, sleep=time.sleep):
+def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None):
     args = copy.copy(args)
+    args.project_cwd = args.cwd
     explicit = args.on is not None
     args.placement_on = args.on
     if args.on == 'here':
@@ -595,7 +598,12 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         return 2, {'name': args.name, 'error': str(exc)}
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
-    rc, pick, reason = place_worker(args, boundary)
+    if placement is None:
+        rc, pick, reason = place_worker(args, boundary)
+    else:
+        # Supplied only by work_queue's locked, freshly scored claim. The CLI cannot inject a pick.
+        rc, pick, reason = 0, placement, 'fresh queue placement and reservation'
+
     if rc:
         print(f'placement: none reason={reason}', file=sys.stderr)
         return rc, {'name': args.name, 'error': reason}
@@ -644,6 +652,8 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
         with update_admission(ssh_on, launcher) as admitted:
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
+            if before_start:
+                before_start()
             r = run(cmd, capture_output=True, text=True, timeout=60)
             if r.returncode != 0:
                 ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]

@@ -102,6 +102,21 @@ for on in ('here', 'server'):
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
 
+state, run = fake_hc(codex_starts=True)
+attempt = mock.Mock()
+request = args('here', boundary='personal')
+request.brief = 'Provider: codex\nRun pinned queue work'
+with mock.patch.object(worker_launch, 'place_worker', side_effect=AssertionError('duplicate placement')):
+    rc, result = worker_launch.launch(request, run=run, placement={'name': 'mac', 'local': True},
+                                      before_start=attempt, sleep=lambda _: None)
+check(rc == 0 and result.get('address') == 't7' and attempt.call_count == 1,
+      'verified queue claim did not start once on the selected target')
+state, run = fake_hc(codex_starts=True)
+request.boundary = 'work'
+rc, result = worker_launch.launch(request, run=run, placement={'name': 'mac', 'local': True},
+                                  before_start=attempt, sleep=lambda _: None)
+check(rc != 0 and not state['runs'] and attempt.call_count == 1, 'queue placement bypassed target origin boundary')
+
 worker_launch.update_admission = lambda *a: contextlib.nullcontext(False)
 state, run = fake_hc(codex_starts=True)
 rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)

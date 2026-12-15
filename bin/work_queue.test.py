@@ -86,7 +86,7 @@ class FinishPullsNext(unittest.TestCase):
                 dict(row('#2032 timing', state='running'), worker='box/t3', to='box')]
         lines, rows, workers = wq.apply_report(rows, {}, 'box/t3', 'done', ts=1000, machines=MACHINES)
         self.assertTrue(lines[0].startswith('launch: #2036 last test (high) on box'), lines)
-        self.assertIn('worker_launch.py --name 2036-last-test --on box', lines[0])
+        self.assertIn('work_queue.py launch --claim ', lines[0])
         states = {r['label']: r['state'] for r in rows}
         self.assertEqual(states, {'pip tests': 'queued', '#2036 last test': 'running'})  # the done row is gone
         self.assertEqual(workers, {})  # the slot is taken again
@@ -102,7 +102,7 @@ class FinishPullsNext(unittest.TestCase):
         rows = [row('#1923 phone walk', 'high', where='mac', at=1), row('#2050 unit tests', 'low', at=2)]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t2', ts=10, machines=MACHINES)
         self.assertIn('launch: #1923 phone walk (high) on mac', line)
-        self.assertIn('--needs macos', line)
+        self.assertEqual(rows[0]['where'], 'mac')
         _, line, rows, _ = wq.take_next(rows, {}, 'mac', 't7', ts=20, machines=MACHINES)
         self.assertIn('launch: #2050 unit tests (low) on box', line)
 
@@ -121,7 +121,7 @@ class FleetDispatch(unittest.TestCase):
             r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=MACHINES, loads=loads, hold=False)
             self.assertEqual(r['to'], 'mac')
             self.assertTrue(line.startswith('launch:'))
-            self.assertIn('Provider: codex', line)
+            self.assertEqual(r['agent'], 'codex')
             self.assertIn('box/t9', workers)
             self.assertEqual(loads['mac']['reserved_workers'], 1)
 
@@ -174,6 +174,93 @@ class FleetDispatch(unittest.TestCase):
         self.assertIn('fix tests', why)
         self.assertIn('native', why)
         self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
+
+
+class ClaimedLaunch(unittest.TestCase):
+    def setUp(self):
+        import argparse
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / 'machines.json').write_text(json.dumps({'machines': list(MACHINES.values())}))
+        self.env = patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(root / 'machines.json'),
+                              AGENT_ORCHESTRATOR_LOG=str(root / 'events.jsonl'))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.row = dict(row('run pinned suite', state='running'), decision_id='claim123',
+                        machine='mac', to='box', agent='codex', size='big', stage='code',
+                        cwd=str(root), started_at=12, needs=[], kind='general')
+        self.args = argparse.Namespace(claim='claim123')
+        wq.write([self.row])
+
+    def test_fresh_pinned_placement_reaches_launcher_and_binds_exactly_once(self):
+        def start(args, *, placement, before_start):
+            self.assertEqual(placement['name'], 'mac')  # box is cooler but outside this task's pin.
+            self.assertEqual(args.queue_constraints['size'], 'big')
+            self.assertEqual(args.queue_constraints['stage'], 'code')
+            self.assertEqual(args.queue_constraints['machine'], 'mac')
+            self.assertEqual(args.queue_constraints['kind'], 'general')
+            self.assertEqual(args.queue_constraints['needs'], [])
+            before_start()
+            return 0, {'address': 't7'}
+        with patch('worker_launch.launch', side_effect=start) as launch:
+            self.assertEqual(wq.cmd_launch(self.args), 0)
+            self.assertEqual(wq.cmd_launch(self.args), 1)
+            self.assertEqual(launch.call_count, 1)
+        self.assertEqual(len(wq.alloc._reserved(wq.now_ts())), 1)
+        self.assertEqual(wq.alloc.read_parked()[0]['worker'], 't7')
+
+    def test_before_start_refusal_releases_claim_and_reservation(self):
+        with patch('worker_launch.launch', return_value=(2, {'error': 'checkout unavailable'})):
+            self.assertEqual(wq.cmd_launch(self.args), 1)
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
+        self.assertEqual(wq.alloc._reserved(wq.now_ts()), [])
+
+    def test_uncertain_start_requires_reconciliation_and_never_launches_twice(self):
+        def unknown(args, *, placement, before_start):
+            before_start()
+            raise subprocess.TimeoutExpired('hc run', 60)
+        with patch('worker_launch.launch', side_effect=unknown) as launch:
+            self.assertEqual(wq.cmd_launch(self.args), 1)
+            self.assertEqual(wq.cmd_launch(self.args), 1)
+            self.assertEqual(launch.call_count, 1)
+        def listing(rows):
+            return subprocess.CompletedProcess([], 0, json.dumps({'terminals': rows}))
+        with patch.object(wq.subprocess, 'run', side_effect=OSError()):
+            self.assertEqual(wq.cmd_reclaim(self.args), 1)
+        name = wq.slug(self.row['label']) + '-' + self.args.claim[:10]
+        with patch.object(wq.subprocess, 'run', return_value=listing([{'name': name, 'state': 'live'}])):
+            self.assertEqual(wq.cmd_reclaim(self.args), 1)
+        with patch.object(wq.subprocess, 'run', return_value=listing([])):
+            self.assertEqual(wq.cmd_reclaim(self.args), 0)
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
+
+    def test_spare_capacity_dispatches_while_every_machine_has_active_workers(self):
+        tasks = [row('open work'), row('another task')]
+        found, _, _ = wq.findings(tasks, {}, ts=10, machines=MACHINES, apply=True,
+                                   loads={'box': dict(LOAD), 'mac': dict(LOAD)}, active={'box': 2, 'mac': 1})
+        self.assertTrue(any('CAPACITY:' in f and 'launch --claim' in f for f in found), found)
+        self.assertEqual(sum(r['state'] == 'running' for r in tasks), 1)
+
+    def test_stalled_followup_keeps_native_platform_and_portable_receipt_does_not_pin(self):
+        terminal = dict(address='box/t4', name='codex-2116', created_ms=99, agent='codex', status='done')
+        receipt = dict(terminal, on='box', cwd='/repo', provider='openai', needs='macos', brief='finish native tests')
+        path = Path(self.row['cwd']) / 'receipt.json'
+        pr = dict(number=2116, title='native suite', isDraft=True)
+        with patch('worker_launch.receipt_path', return_value=path):
+            path.write_text(json.dumps(receipt))
+            tasks = []
+            wq.stalled([terminal], [pr], ts=100, apply=True, rows=tasks, boundary='work')
+            picked, result, why = wq.select(tasks, MACHINES, {'box': dict(LOAD), 'mac': dict(LOAD)}, 100)
+            self.assertEqual(result['placements'][0]['name'], 'mac', why)
+            self.assertIn('finish native tests', picked['brief'])
+            path.write_text(json.dumps(dict(receipt, needs='any')))
+            info = wq.source_constraints(terminal, [], 'work', '/repo')
+            self.assertIsNone(info.get('machine'))
+            path.write_text(json.dumps(dict(receipt, needs='linux')))
+            info = wq.source_constraints(terminal, [], 'work', '/repo')
+            self.assertEqual(info['platform'], 'linux')
+            self.assertTrue(wq.alloc.queue_fits(info, MAC))
 
 
 class IdleFinding(unittest.TestCase):
@@ -260,7 +347,8 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
             first = wq.stalled(terms, prs, ts=100, apply=True, rows=[], boundary='work')
             again = wq.stalled(terms, prs, ts=200, apply=True, rows=[], boundary='work')
         calls = send.call_args_list
-        self.assertTrue(first and first[0].endswith('queued for fleet placement') and not again, (first, again))
+        self.assertIn('source placement requirements unverified', first[0])
+        self.assertIn('source placement requirements unverified', again[0])
         send.assert_not_called()
 
     def test_cli_check_fails_on_tonights_state(self):
@@ -346,7 +434,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertTrue(found[0].endswith('nudge deferred (hook budget)'), found)
         with patch('worker_liveness.dispatch', return_value={'delivered': True}):
             later = wq.stalled(terms, prs, ts=10 ** 9 + 1, apply=True, rows=[], boundary='work')
-        self.assertTrue(later and later[0].endswith('queued for fleet placement'), 'a deferred nudge was marked sent: %r' % later)
+        self.assertIn('source placement requirements unverified', later[0])
 
 
 class BaseMergesOnceAtMergePrep(unittest.TestCase):
