@@ -4292,7 +4292,17 @@ def check_dashboard_runtime_preserves_completion() -> None:
     check(bool(uv), 'SETUP: uv is required for dashboard browser coverage (README Agent setup).')
     if not uv:
         return
-    result = run([uv, 'run', '--no-project', '--offline', '--with', 'playwright',
+    # Pin the Python binding to the global Node Playwright's minor release, whose Chromium README setup installs:
+    # an unpinned offline resolve takes the newest cached wheel, whose browser may be missing (the fix for 1.66.0
+    # entering the uv cache beside installed 1.65 browsers). Same pairing as dotfiles/remote-box-userspace.sh.
+    spec = 'playwright'
+    npm = shutil.which('npm')
+    npm_root = run([npm, 'root', '-g']).stdout.strip() if npm else ''
+    node_pkg = Path(npm_root, 'playwright', 'package.json') if npm_root else None
+    if node_pkg and node_pkg.is_file():
+        major, minor = json.loads(node_pkg.read_text())['version'].split('.')[:2]
+        spec = f'playwright~={major}.{minor}.0'
+    result = run([uv, 'run', '--no-project', '--offline', '--with', spec,
                   'python3', str(package / 'workflow-dashboard.test.py')],
                  env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
     check(result.returncode == 0, "Dashboard runtime regression: " + result.stdout + result.stderr)
