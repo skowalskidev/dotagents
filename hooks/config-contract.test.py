@@ -995,7 +995,7 @@ def check_runtime_asks_met_only_in_production() -> None:
           "rules/process.md § Prove every point no longer rejects a merge as proof.")
     body = ref.split("## " + section, 1)[-1].split("\n## ", 1)[0] if ("## " + section) in ref else ""
     for need in ("started AFTER the change", "live acceptance list", "runtime: open", "gh run watch",
-                 "DON'T poll in a tight loop, install a cron", "2 consecutive production runs", "TEST:"):
+                 "DON'T poll in a tight loop, install a cron", "2 consecutive failed production observations", "keep fixing authorized work", "TEST:"):
         check(need in body, f"planning-and-tracking.md § {section} lost: {need}")
     check("runtime clause still `open`" in ref.split("## Close the session", 1)[-1].split("\n## ", 1)[0],
           "Close the session no longer lists an open runtime clause as a blocker of the archive line.")

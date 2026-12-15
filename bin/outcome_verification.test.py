@@ -52,6 +52,8 @@ class Outcomes(unittest.TestCase):
         row=self.register(within_h=1)
         rows=outcome.scan(3700)
         self.assertEqual(rows[0]['state'],'reopened')
+        self.assertIn('reopened',outcome.pending_context('session','')[0][1])
+        self.assertEqual(outcome.pending_context('other','nobody'),[])
         self.assertIn(row['id'],(self.root/'outcome-lessons.md').read_text())
         self.assertEqual(outcome.metadata('Outcome: metric\nObserve: next 3 events within 24 hours'),
                          dict(outcome='metric',observe='next 3 events within 24 hours'))
@@ -79,6 +81,9 @@ class Outcomes(unittest.TestCase):
              mock.patch.object(obligations,'ledger_asks',return_value=[]), \
              mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
             self.assertEqual(json.loads(obligations.hook(payload))['decision'],'block')
+            for claim in ('Landed. Tests green.','Shipped, all tests pass.','Done; observation pending.'):
+                self.assertIn('block',obligations.hook(dict(payload,last_assistant_message=claim)),claim)
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed.\nReal-use verification pending.')),'')
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed, unverified; observation pending.')),'')
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Tests completed; next I will deploy.')),'')
             row=self.register(required=1)

@@ -2149,6 +2149,7 @@ def prompt_context(payload):
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
     findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
+    findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
         for row in snapshot.rows:
             if row.get("source") == "symptom" and symptom_claim(row, said, snapshot, at):

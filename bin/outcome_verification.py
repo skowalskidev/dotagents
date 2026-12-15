@@ -241,8 +241,11 @@ def metrics(asks, records=None):
 
 def completion_problem(root, session, said):
     """A hand-back may report progress; an ask declared done needs its live verdict first."""
-    lines = [line for line in said.splitlines() if not re.search(r'\b(?:not|pending|unverified|remaining|awaiting|open)\b',line,re.I)]
-    if not re.search(r'^(?:[-*]\s*)?(?:done|completed|fixed|resolved|finished|accomplished)\b|\b(?:ask|repair|task|work|change|request)\b[^.\n]{0,50}\b(?:done|complete|fixed|resolved|finished)\b|\ball (?:done|complete)\b','\n'.join(lines),re.I|re.M):
+    plain=re.sub(r'\bnot(?:\s+yet)?\s+(?:done|complete|completed|fixed|resolved|finished)\b','pending',said,flags=re.I)
+    explicit=re.search(r'^(?:[-*]\s*)?(?:done|completed|fixed|resolved|finished|accomplished)\b|\b(?:asks?|repairs?|tasks?|work|changes?|requests?)\b[^.\n]{0,50}\b(?:done|complete|completed|fixed|resolved|finished)\b|\ball (?:done|complete)\b',plain,re.I|re.M)
+    implicit=re.search(r'\b(?:landed|merged|shipped|deployed|implemented)\b',plain,re.I)
+    pending=re.search(r'\bunverified\b|\b(?:outcomes?|observations?|acceptance|verification)\b[^.\n]{0,70}\b(?:pending|open|remaining|awaiting)\b|\b(?:pending|open|remaining|awaiting)\b[^.\n]{0,40}\b(?:outcomes?|observations?|acceptance|verification)\b',plain,re.I)
+    if not explicit and (not implicit or pending):
         return ''
     import obligations
     text = obligations._ledger_text(root)
@@ -261,6 +264,21 @@ def completion_problem(root, session, said):
     if not missing:
         return ''
     return 'Keep the ask open until its intended outcome is observed in real use: '+', '.join(a['id'] for a in missing)+'. Register outcome/observe and attach fresh live evidence with outcome_verification.py.'
+
+
+def pending_context(session, owner, records=None):
+    """Return the live owner's changed observation state for existing deduplicated next-input context."""
+    data=read() if records is None else records
+    findings=[]
+    for row in data.values():
+        if row.get('state')=='observed' or not (row.get('session')==session or owner and row.get('owner')==owner):
+            continue
+        events=len(row.get('window_rows',[])); policy=row.get('placement') or {}
+        count=(f"; real starts {events}/{policy['events']}" if policy else '')
+        next_step=row.get('next') or 'observe the next real opportunity; keep the ask open'
+        findings.append(('outcome:'+row['id'],f"Outcome {row['id']}: {row['state']}; clean observations "
+            f"{row.get('successes',0)}/{row['required']}{count}; {next_step}. Metric: {row['outcome']}"))
+    return findings
 
 
 def main():

@@ -836,7 +836,9 @@ opportunity, `observe <id> pass|fail --offset <record-start-byte> --quote '<obse
 that complete record itself. Old records, duplicate offsets, tests and replays do not count. A failure
 reopens the record and resets the clean count; after the follow-up deploy, `reset <id>` establishes a
 fresh baseline (`--live-log` can bind the log after deployment). Progress says **landed, unverified**.
-The existing Stop handler rejects a done claim without this observed-outcome verdict; questions,
+The existing Stop handler rejects a done claim, or an implicit "landed, tests green" hand-back,
+without this observed-outcome verdict. A progress report explicitly keeps real-use verification open.
+The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
 observation history feed `kpi.py units`; historical premature closes remain measurable after later proof.
 
