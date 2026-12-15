@@ -446,6 +446,27 @@ check(ob.action_surfaced("Action needed: say whether I should install the build"
 check(ob.action_surfaced("Action needed: tap Install on your phone") is True, "a real Action needed line surfaces")
 check(ob.action_surfaced("Action needed: approve the production migration") is True, "an exempt ask stays a surfaced action")
 
+# 15 Dec: a repeated ask named its options by letter only and Simon had to ask "what answer?".
+BARE_ASK = "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer."
+RESTATED_ASK = BARE_ASK + """
+- Which replay set should the harness run?
+  a) last 7 days of real chats: widest coverage (recommended)
+  b) the 40 saved regression threads: fastest, no new cases
+  c) both: slowest, most cases
+- Spend: run 20 paid model calls, about $1? Reply `a`, `b` or `c`, plus `spend yes` or `spend no`."""
+from unittest.mock import patch
+_stop = dict(hook_event_name="Stop", session_id="bare-ask", cwd=_T, stop_hook_active=False)
+with patch("outcome_verification.completion_problem", return_value=""):
+    blocked = ob.hook(dict(_stop, last_assistant_message=BARE_ASK))
+    check('"block"' in blocked and "a/b/c" in blocked, f"a letter-only repeated ask blocks Stop once: {blocked}")
+    check(ob.hook(dict(_stop, last_assistant_message=RESTATED_ASK)) == "", "a restated ask with every option passes")
+    check(ob.hook(dict(_stop, stop_hook_active=True, last_assistant_message=BARE_ASK)) == "",
+          "the follow-up turn after the block is never blocked again")
+    check(ob.hook(dict(_stop, last_assistant_message="Still waiting on the two decisions.")) != "",
+          "a bare 'the two decisions' with no question blocks")
+    check(ob.hook(dict(_stop, last_assistant_message="The A/B test finished; your decision is recorded.")) == "",
+          "A/B test wording and a recorded decision pass")
+
 # 12 Dec: every obligation has its own evidence, on every Stop, and facts reconcile without manual closes.
 from unittest.mock import patch
 import scheduled_tasks as sched

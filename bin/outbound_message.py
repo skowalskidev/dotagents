@@ -66,6 +66,46 @@ BACK_REFERENCE = re.compile(r"\b(?:from earlier|above|my earlier message|my last
 SHELL_START = re.compile(r"^(?:[!$]\s*|(?:sudo|ssh|scp|sftp|curl|wget|tailscale|python[0-9.]*|node|npm|pnpm|yarn|bun|brew|apt(?:-get)?|systemctl|launchctl|git|gh|hc|bash|zsh|sh|export|env|cd|chmod|chown|mkdir|rm|cp|mv|kill|printf)\b|(?:[A-Z_][A-Z0-9_]*=|[./~]\S*/))", re.I)
 
 
+# references/tldr-report-formats.md § Human-facing messages: a repeated or referenced decision ask restates
+# its options in the same message (the fix for "waiting on your 'a/b/c' and spend answer", 15 Dec 2026).
+_Q = "['\"‘’“”]?"
+_LETTERS = rf"{_Q}([a-h](?:\s*(?:/|,|\bor\b)\s*[a-h])+){_Q}"
+_ANSWER = r"(?:answers?|picks?|choices?|repl(?:y|ies)|decisions?)"
+LETTER_REF = re.compile(rf"\byour\s+{_LETTERS}(?!\s*(?:test|testing|split|arm)\b)|\b{_LETTERS}\s+{_ANSWER}\b", re.I)
+OPTION_REF = re.compile(r"\boption\s+([a-h]|\d{1,2})\b", re.I)
+GENERIC_REF = re.compile(rf"\byour\s+(?:\w+\s+)?{_ANSWER}\b|\bthe\s+(?:two|three|four|five|\d)\s+(?:open\s+)?"
+                         rf"(?:decisions|questions|answers|options|picks)\b|\b{_ANSWER}\b[^.\n]{{0,40}}\b(?:above|earlier)\b", re.I)
+WAITS = re.compile(r"\b(?:wait(?:s|ing)?|awaiting|needs?|pending|blocked|once you|when you|still)\b", re.I)
+CODE_SPAN = re.compile(r"`[^`\n]*`")
+
+
+def _defined(key: str, text: str) -> bool:
+    """An option spelled out: `a) ...`, `(a) ...`, `- a: ...`, `2. ...` or `option 2: ...`."""
+    k = re.escape(key)
+    return bool(re.search(rf"^\s*(?:[-*•]\s*)?(?:\*\*)?\(?{k}[).:]\*{{0,2}}\s+\S|(?<![\w/])\({k}\)\s+\w|(?<![\w/(]){k}\)\s+\w"
+                          rf"|\boption\s+{k}\s*[:)\-–—]", text, re.I | re.M))
+
+
+def bare_option_problems(text: str) -> list[str]:
+    """Lines that point at an ask's options or answer without the options spelled out in the same message."""
+    lines = [CODE_SPAN.sub(" ", ln) for ln in human_lines(text or "") if not ln.startswith(">")]
+    body = "\n".join(lines)
+    asked = "?" in body
+    found = []
+    for i, line in enumerate(lines, 1):
+        keys = [k for m in LETTER_REF.finditer(line) for k in re.findall(r"[a-h]", (m.group(1) or m.group(2)).lower())]
+        keys += [m.group(1).lower() for m in OPTION_REF.finditer(line)]
+        missing = sorted({k for k in keys if not _defined(k, body)})
+        generic = GENERIC_REF.search(line)
+        if missing:
+            found.append(f"line {i} names option(s) {'/'.join(missing)} without spelling them out; restate the question, "
+                         "each option with its meaning, the recommendation and the reply words in this message")
+        elif not keys and generic and WAITS.search(line) and not asked:
+            found.append(f"line {i} waits on an answer ({generic.group(0)}) without the question; restate "
+                         "the question, its options, the recommendation and the reply words in this message")
+    return found
+
+
 def action_needed_problems(text: str) -> list[str]:
     """A human action is complete here and asks for input, never a pasted shell command."""
     seen, active, found, fence, action_fence = False, False, [], "", False
@@ -263,7 +303,7 @@ def main(argv: list[str]) -> int:
         return 2
     text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text()
     found = (markdown_table_problems(text) if argv[0] == 'check-markdown' else
-             action_needed_problems(text) + markdown_table_problems(text) if argv[0] == 'check-action' else problems(text))
+             action_needed_problems(text) + markdown_table_problems(text) + bare_option_problems(text) if argv[0] == 'check-action' else problems(text))
     if not found:
         print("ok")
         return 0

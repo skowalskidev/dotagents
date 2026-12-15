@@ -271,7 +271,13 @@ def main() -> int:
                     ('Action needed: run `! ssh example.invalid`', 1),
                     ('Action needed: type your Asus password in Herdr terminal asus-tailscale.', 0),
                     ('Action needed: approve the login in the test browser tab [Sign in](https://example.invalid/login).', 0),
-                    ('No action needed\nThe example from earlier is quoted below.', 0)]
+                    ('No action needed\nThe example from earlier is quoted below.', 0),
+                    # 15 Dec: a repeated ask must restate its options, never "your 'a/b/c' answer".
+                    ("Action needed: #2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer.", 1),
+                    ("Action needed: #2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer.\n"
+                     "- Which replay set should the harness run?\n  a) last 7 days of real chats (recommended)\n"
+                     "  b) the 40 saved regression threads\n  c) both\n- Spend about $1 on 20 paid calls? "
+                     "Reply `a`, `b` or `c`, plus `spend yes` or `spend no`.", 0)]
         for text, want in examples:
             draft.write_text(text)
             r = subprocess.run([sys.executable, str(CHECK), 'check-action', str(draft)], text=True,

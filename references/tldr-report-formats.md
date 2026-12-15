@@ -30,6 +30,17 @@ reply. This checks the action block and its numbered steps without applying the 
 to Simon's reply. TEST: the Tailscale "command from earlier" example and shell commands in action blocks fail;
 a named terminal input request or full login link passes. Quoted examples stay literal.
 
+**DO restate a decision ask in full every time it is repeated or referenced** (a status list, a
+"waiting on you" line, a one-liner, a background-event turn): the question, each option with its
+one-line meaning, the recommendation and the reply words, all in that message. **DON'T** write a bare
+"your a/b/c answer", "option 2", "the two decisions" or "see above"; drop the mention instead when the
+turn adds nothing (§ Background-event turns). The `bin/obligations.py` Stop hook blocks once per turn on
+a final message that names options by letter or number, or waits on "your answer/decision", without
+spelling them out (`bin/outbound_message.py bare_option_problems`; `check-action` runs it on a draft).
+TEST: "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer." fails; the same
+line followed by the question, `a)`/`b)`/`c)` lines, the recommendation and the spend question passes
+(the fix for Simon's "what answer?" on 15 Dec 2026).
+
 DO start agent-doable work within existing authorization immediately. Keep `Action needed` for steps
 only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
 "say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.
