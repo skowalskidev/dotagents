@@ -3315,8 +3315,8 @@ class SessionOwnershipTests(unittest.TestCase):
                     mock.patch.object(gate, "host_reading", return_value=(None, "")), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 token = gate.acquire(self.root, "session", os.getpid(), None)
+                gate.release(self.root, token)
             self.assertIn("capacity warning: --owner session is registered to", err.getvalue())
-            gate.release(self.root, token)
         with mock.patch.object(gate, "read_priority", side_effect=gate.GateError("corrupt")):
             self.assertEqual(gate.copied_owner_warning(self.root, "session"), "")
 

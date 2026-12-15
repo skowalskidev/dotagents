@@ -121,7 +121,9 @@ check '12-core host still caps native jobs at four' 4 "$JOBS"
 # empty "${ROOT[@]}" as an unbound variable under set -u. Run under that bash with a throwaway HOME
 # so the default state root stays out of the real config.
 mkdir -p "$TMP/home"
-OUT="$(HOME="$TMP/home" env -u LOCAL_CAPACITY_ROOT /bin/bash "$NS" list 2>&1)"
+# Without --root the engine intentionally ignores its simulator fixture. Supply a host with no devices.
+printf '{"os":"macos","capabilities":{"ios-simulator":false}}\n' > "$TMP/platform.json"
+OUT="$(HOME="$TMP/home" AGENT_HOST_PLATFORM_FIXTURE="$TMP/platform.json" env -u LOCAL_CAPACITY_ROOT /bin/bash "$NS" list 2>&1)"
 check 'empty root array works under /bin/bash' 0 "$?"
 check 'empty root array reaches the engine' 'heavy slot 1 of' "$(printf '%s' "$OUT" | head -1 | cut -c1-15)"
 case "$OUT" in *unbound*) check 'no unbound variable error' none unbound ;; esac
