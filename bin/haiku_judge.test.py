@@ -134,8 +134,8 @@ def test_helper() -> None:
 
     # CLI exit codes: 0 ok, 1 not ok, 3 no verdict.
     stub({"learning-go": {"ok": True, "reason": "go"}, "status-only": {"ok": False, "reason": "work"},
-          "push-order": "error"})
-    for kind, want in (("learning-go", 0), ("status-only", 1), ("push-order", 3)):
+          "decision-extract": "error"})
+    for kind, want in (("learning-go", 0), ("status-only", 1), ("decision-extract", 3)):
         p = subprocess.run([sys.executable, str(ROOT / "bin" / "haiku_judge.py"), "ask", kind], input="{}",
                            text=True, capture_output=True, env=judged_env())
         check(p.returncode == want, f"`haiku_judge.py ask {kind}` exited {p.returncode}, want {want}")

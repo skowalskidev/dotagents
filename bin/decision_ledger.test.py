@@ -258,18 +258,18 @@ def order_survives_timeouts(env: dict, dl) -> None:
     said = "ok so do that ie automerge"
     os.environ["CLAUDE_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(PROJECT)  # an earlier case points it elsewhere
     prs(("2043", "Backfill missed upgrades to Meta", "poi-2043-backfill"), ("2044", "Other fix", "poi-2044"))
-    stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
+    stub({"decision-extract": "timeout", "decision-bind": "timeout"})
     prompt(env, said)
     check(not any(d.get("pr") == "2043" for d in dl.replay(PROJECT).values()),
           "fixture: a timed-out extraction logged a decision")
     check('"t": "unextracted"' in (PROJECT / ".context" / "decisions.jsonl").read_text(),
           "#2043: a timed-out extraction of a merge order was dropped, not kept for a retry")
     stub({"decision-extract:automerge": decision("merge", said, target="2043", condition="now"),
-          "decision-bind": "timeout", "merge-order": "timeout"})
+          "decision-bind": "timeout"})
     hook(env, {"hook_event_name": "SessionStart", "session_id": "s1"})
     check(any(d.get("pr") == "2043" and d["action"] == "merge" and d["quote"] == said
               for d in dl.replay(PROJECT).values()), "#2043: the retried extraction did not log the merge order")
-    stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
+    stub({"decision-extract": "timeout", "decision-bind": "timeout"})
     # Repeated extraction failure is bookkeeping. The original session gets one quiet next-prompt notice.
     dl.append(PROJECT,dict(t='unextracted',id='lost-fixture',session='s-lost',
                            data={'message':'merge the named release when ready'}))

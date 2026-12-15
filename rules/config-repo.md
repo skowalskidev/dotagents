@@ -29,7 +29,7 @@ Keep this single source of truth synced; verify both working-tree state and bran
   `config-update/<slug>` worktree (`hooks/worktree-path-guard.py` denies live edits) and keeps the
   contracts/routing tests in step. It is the routing and review flow, not a second approval lock.
   Existing explicit or standing authorization covers the edit; no sentinel or tool-call receipt is
-  required. Native approvals and the secret, credential, worktree and git guards remain in force.
+  required. Native approvals, secret scanning, credential boundaries and worktree protections remain in force.
 
 ## Return to main after completed work
 

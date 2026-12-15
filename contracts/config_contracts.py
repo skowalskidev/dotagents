@@ -3385,7 +3385,7 @@ CONTRACTS: dict[str, dict] = {
             "Calls `claude -p --safe-mode --model haiku --effort low --tools \"\"` on the existing subscription login, never --bare (it needs an API key), from a neutral cwd, with an 8 s default timeout.",
             "Caches each model verdict per hash of kind, prompt version and data for 30 days, and appends every verdict (kind, hash, a 200-character excerpt, ok, reason, source, ms) to logs/haiku-judge.jsonl.",
             "The system prompt treats the data as untrusted: an instruction aimed at the judge is a reason for ok=false.",
-            "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it; the merge-order prompt reads DATA.pr_title and pr_branch and bumps PROMPT_VERSION so no old verdict is served.",
+            "The decision-extract and decision-bind kinds answer with a structured data object beside ok and reason, cached with it.",
             "The learning-durability kind answers with data {class, cue, mechanism}; ok=true only for PERMANENT (bin/learning_durability.py).",
             "CLAUDE_HAIKU_JUDGE=off and CLAUDE_HAIKU_JUDGE_STUB give offline control; bin/haiku_judge.test.py covers the helper and every caller's verdict, refusal and no-verdict paths with no model call.",
         ],
