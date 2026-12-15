@@ -2096,6 +2096,19 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
+def bare_option_reason(said, payload):
+    """One Stop block when a final reply points at an ask's options without spelling them out (once per turn)."""
+    if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
+        return ""
+    from outbound_message import bare_option_problems
+    found = bare_option_problems(_strip_quoted(said))
+    if not found:
+        return ""
+    return ("Your last message refers to an ask without restating it (" + "; ".join(found)[:400] + "). Send one "
+            "message that restates each referenced ask in full: the question, every option with its one-line meaning, "
+            "the recommendation and the reply words (references/tldr-report-formats.md § Human-facing messages).")
+
+
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
@@ -2108,6 +2121,9 @@ def hook(payload):
         problem = outcome_verification.completion_problem(_root(payload.get('cwd')),sid,said)
         if problem:
             return json.dumps({'decision':'block','reason':problem})
+        bare = bare_option_reason(said, payload)
+        if bare:
+            return json.dumps({'decision': 'block', 'reason': bare})
         if isinstance(final := payload.get("last_assistant_message"), str) and final.strip():
             return ""
         ident = unanswered_input(payload)

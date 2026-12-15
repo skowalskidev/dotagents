@@ -50,7 +50,7 @@ with the PR status block.**
 **DO run commands yourself; never ask Simon to paste/type one.** Open a named Herdr terminal at its
 input prompt or login in the test browser; ask only for that input. tldr § Human-facing messages.
 
-**DO repeat every human step and fact in each ask**, with its terminal, link or reply words: tldr § Human-facing messages.
+**DO repeat every step, fact and option of an ask in full each time it appears, repeats too:** tldr § Human-facing messages.
 
 **DO rest each count, estimate, repo fact and sent "never" or "ready to merge" on a read this turn, else
 prefix `guess:`:** `references/code-best-practices.md` § Claims from complete reads.
