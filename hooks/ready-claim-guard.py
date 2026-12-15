@@ -5,7 +5,7 @@ A worker says a PR is ready to merge only when its ledger holds the gate PASS th
 PreToolUse (Bash). A `hc send <terminal> "<text>"` whose text is a merge hand-back, `ready: merge #N at <sha>`
 or `queue #N at <sha>`, passes only when this session's ledger (hooks/intent-ledger.sh gates) holds, at that
 exact head, a newest gate record that is a PASS at a named tier, at or above the highest tier any record names
-for that branch: the same bar hooks/git-commit-guard.py merges on. Otherwise it denies, naming what is missing:
+for that branch. Otherwise it denies, naming what is missing:
 the head, the record found (BLOCKED, N/A or a PASS below the branch's tier) and its reason. CI needs no second
 read: intent-ledger.sh records a PASS for a branch with an open PR only when bin/pr-ci-wait.py --once finds
 every check green on that sha, so a red CI shows here as no PASS.
@@ -44,9 +44,9 @@ REPORT = re.compile(r"^\W*REPORT TO ORCHESTRATOR:", re.I)
 HEAD = re.compile(r"\bat\s+([0-9a-f]{7,40})\b")
 
 
-def _guard():
-    """hooks/git-commit-guard.py: the one owner of the gate-record format and tier ranks."""
-    spec = importlib.util.spec_from_file_location("_git_commit_guard", HERE / "git-commit-guard.py")
+def _evidence():
+    """bin/ship_evidence.py: the owner of readiness record parsing and tier ranks."""
+    spec = importlib.util.spec_from_file_location("_ship_evidence", HERE.parent / "bin" / "ship_evidence.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -144,7 +144,7 @@ def claim_problems(payload: dict, found: list) -> list:
     if not any(sha for _, sha in found):
         return problems
     try:
-        guard = _guard()
+        guard = _evidence()
         ok, records = guard._session_gates(payload) if guard.session_id(payload) != "unknown" else (False, [])
         rank = guard.TIER_RANK
     except Exception as exc:
@@ -219,7 +219,7 @@ def verify(argv: list) -> int:
         return 2
     try:
         text = sys.stdin.read() if a.ledger == "-" else Path(a.ledger).read_text()
-        guard = _guard()
+        guard = _evidence()
     except Exception as exc:
         print(f"read failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

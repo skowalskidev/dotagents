@@ -24,8 +24,7 @@ The method, the mechanism order and the settings options live in
    merging: `references/testing-strategy.md` § Defects first.
 6. **Merge once,** after step 1's yes covers every PR in the batch and the batch run is green.
    When the batch PR is this session's own and at its bar, state "Merging #<n> (title) now" and merge
-   it (`references/git-pr-deploy.md` § Stated merges); otherwise `hooks/git-commit-guard.py` needs
-   Simon's own typed "merge #<n>" for it.
+   it (`references/git-pr-deploy.md` § Stated merges); otherwise ask Simon before merging another owner's PR.
 7. **Watch the one deploy** to completion and run each PR's post-deploy smoke from its Deploy TLDR.
 8. **Report**: the batch PR, the merge sha, the one deploy run and its duration, the migrations it
    applied, each original PR's state, each smoke result, and any PR dropped from the set.

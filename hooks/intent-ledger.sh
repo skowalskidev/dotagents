@@ -1091,7 +1091,7 @@ run_mode() {
 case "$MODE" in
 
 submit)
-  # A prompt that cannot be read (jq fails) or recorded is marked, so the merge guard declines rather
+  # A prompt that cannot be read (jq fails) or recorded is marked, so readers see an incomplete input rather
   # than miss it: mark_unrecorded leaves <session>.unrecorded in the session state.
   # A NUL in the prompt cannot survive a shell variable (bash drops it, gluing "Actually\0wait" into
   # one word), so the recorded text would differ from what was typed: mark it unrecorded instead. Only an
@@ -1119,8 +1119,8 @@ submit)
   [ -n "$stripped" ] || exit 0
   # A peer's message (a subagent's <agent-message> report or another session's <cross-session-message>)
   # is Claude-authored data, not Simon's words. Record it as a `peer` entry so reconciliation still sees
-  # it, but `latest-ask` (the merge guard's source of Simon's own words) and the turn's ask time
-  # never read it (the fix for a subagent report recorded as the newest "ask", which the merge guard
+  # it, but `latest-ask` (the native ask reader) and the turn's ask time
+  # never read it (the fix for a subagent report recorded as the newest "ask", which the ask reader
   # then judged instead of Simon's own message).
   # A peer relay without the envelope tags is the same data: a turn that opens with another session's
   # attribution ("From the tokyo session (PR #12), per Simon: ...", "From tokyo (session 2e47dc28), ...",
@@ -1143,7 +1143,7 @@ submit)
   fi
 
   # A real prompt that cannot be recorded (the ledger does not resolve) is marked like a failed append,
-  # so the merge guard declines rather than miss it.
+  # so readers see an incomplete input rather than miss it.
   resolve || { mark_unrecorded; exit 0; }
 
   redacted=0
@@ -1723,8 +1723,7 @@ latest-ask)
   for pointer in "$STATE/pending/$SID"/*.json; do
     [ -e "$pointer" ] && exit 4  # a current human input is still being committed
   done
-  since=""; stamped=0
-  if [ "${2:-}" = "--stamped" ]; then stamped=1; shift; fi
+  since=""
   if [ "${2:-}" = "--since" ]; then
     since="${3:-}"
     case "$since" in
@@ -1732,18 +1731,14 @@ latest-ask)
       *) exit 0 ;;
     esac
   fi
-  if ! resolve; then [ "$stamped" = 1 ] && exit 3; exit 0; fi
-  # The stamped read serves the merge guard's final check: a prompt in the lock-contention fallback
-  # file is a recorded message it cannot see, so it fails (exit 4), checked again after the read.
-  [ "$stamped" = 1 ] && unresolved_input && exit 4
+  resolve || exit 0
   [ -f "$LEDGER" ] || exit 0
   # Every prompt record of every session and kind (ask, peer) is parsed with its fence, and only then
   # filtered to this session's asks, so text inside ANY prompt (a pasted heading included) is never
   # read as a record boundary. Any unfinished record (no fence before the next heading or the end, or
-  # an unclosed fence) exits 5, so the merge guard treats the read as failed. --stamped prints each
-  # record as "<time>\037<ask|peer>\037<text>", split by \036, so one read serves every window.
-  awk -v sid="$SID" -v since="$since" -v stamped="$stamped" '
-    function flush() { if (mine) { rec = (stamped ? ts "\037" kind "\037" : "") buf; last = rec
+  # an unclosed fence) exits 5 without returning partial text.
+  awk -v sid="$SID" -v since="$since" '
+    function flush() { if (mine) { rec = buf; last = rec
       if (since != "" && (ts "") >= (since "")) { out = out (n++ ? "\036" : "") rec } } }
     inrec && fence != "" && $0 == fence { flush(); inrec = 0; fence = ""; next }
     # A prompt holding the reserved \036 or \037 delimiter could split into forged records: fail the read.
@@ -1752,24 +1747,13 @@ latest-ask)
     $0 ~ /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z · (ask|peer) · session [A-Za-z0-9._-]+$/ &&
       split($0, part, " · ") == 3 {
       if (inrec) broken = 1
-      # --stamped also returns the peer records of this session, so the time-order check of the merge guard
-      # sees every record; the guard then drops them: a peer envelope neither holds nor lifts.
       inrec = 1; fence = ""; buf = ""; ts = $2; kind = part[2]
-      mine = ((part[2] == "ask" || (stamped && part[2] == "peer")) && part[3] == "session " sid); next }
+      mine = (part[2] == "ask" && part[3] == "session " sid); next }
     inrec && fence == "" && $0 ~ /^`{3,}$/ { fence = $0; next }
     inrec && index($0, "## ") == 1 { broken = 1; inrec = 0 }
-    # --stamped also returns this session'"'"'s gate records, in append order with the asks, so the guard can
-    # tell a message written after a gate even when the clock stepped back between them.
-    # Compared as a string, never a regex: a "." in a session id must not match another id.
-    !inrec && index($0, "## ") == 1 { gsuf = " · session " sid " · gate"
-      ingate = (stamped && length($0) > length(gsuf) && substr($0, length($0) - length(gsuf) + 1) == gsuf)
-      gts = $2; next }
-    !inrec && ingate && /^gate: / && (index($0, "\036") || index($0, "\037")) { broken = 1; next }
-    !inrec && ingate && /^gate: / && since != "" && (gts "") >= (since "") { out = out (n++ ? "\036" : "") gts "\037gate\037" $0 }
     END { if (inrec || broken) exit 5; if (since == "") printf "%s", last; else printf "%s", out }
   ' "$LEDGER"
   rc=$?
-  [ "$stamped" = 1 ] && unresolved_input && exit 4
   exit $rc
   ;;
 
@@ -1783,14 +1767,14 @@ learning-count)
 
 gates)
   # Read-only: every recorded landing-gate line of this session's ledger, outside prompt fences, as
-  # `gate: <branch> <sha> <STATUS> <tier> <reason>`. hooks/git-commit-guard.py reads it for the
-  # monitoring-only merge path, which needs a PASS on the PR's exact head. Silent with no ledger.
+  # `gate: <branch> <sha> <STATUS> <tier> <reason>`. Readiness reports read it for the
+  # readiness claim on the PR's exact head. Silent with no ledger.
   # Only this session's records count: the writer stamps its session id into the heading. Exit 3 when
-  # the ledger cannot be resolved, so the guard tells a failed read from an empty one.
+  # the ledger cannot be resolved, so the reader distinguishes a failed read from an empty one.
   QUIET=1
   resolve || exit 3
   # A prompt written to the lock-contention fallback file is not in the ledger yet: exit 4, so the
-  # guard declines rather than miss a halt there.
+  # read fails rather than omit pending input.
   unresolved_input && exit 4
   [ -f "$LEDGER" ] || exit 0
   # A ledger that ends inside a fence exits 6: every record after the opening line is unreadable.

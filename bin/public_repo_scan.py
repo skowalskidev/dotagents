@@ -4,7 +4,7 @@
 SCANNED_REPOS is the one list of Simon's own personal tooling repos that merge at their bar with no per-PR
 word, the same standing authority his ~/.agents config repairs have. Simon, 2026-12-03, on his theme repo's sync
 PRs: "yes ofc you can automerge all of those"; 2026-12-07: "herdr theme is always allowed to automerge like the
-config". A PR on a repo listed here merges through hooks/git-commit-guard.py (own_repo_merge, or a stated merge)
+config". A PR on a repo listed here merges under the standing authority in references/git-pr-deploy.md § Stated merges
 only once this scan has passed on its exact head sha. It runs, in a clone of the repo:
   - the repo's own tests on that head, in a throwaway detached worktree: every tracked *.test.py with python3
     and every tracked *.test.mjs with node --test (a failing or timed-out file is a hold);
@@ -18,7 +18,7 @@ only once this scan has passed on its exact head sha. It runs, in a clone of the
   public_repo_scan.py --repo <owner/name> --pr <N> [--clone <path>]
       exit 0 and record {repo, pr, head, result: pass} when clean; exit 1 naming each hit (the PR is held).
   public_repo_scan.py passed --repo <owner/name> --head <sha>
-      exit 0 when that head has a recorded pass (the merge guard's check)
+      exit 0 when that head has a recorded pass (the recorded-head lookup)
 """
 import argparse
 import json

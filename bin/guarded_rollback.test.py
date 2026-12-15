@@ -23,10 +23,6 @@ TEST_STATE = tempfile.TemporaryDirectory(prefix="guarded-state-")
 os.environ["DECISION_LEDGER_HOME"] = TEST_STATE.name
 gr.ACTIONS = Path(TEST_STATE.name) / "actions.jsonl"
 
-spec = importlib.util.spec_from_file_location("rollback_guard", ROOT / "hooks/git-commit-guard.py")
-guard = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = guard
-spec.loader.exec_module(guard)
 
 A, B, C = "a" * 40, "b" * 40, "c" * 40
 HARD = dict(metric_kind="hard_errors", new_errors=40, new_requests=200, control_errors=0,
@@ -105,7 +101,7 @@ class Assessment(unittest.TestCase):
     def test_dispatch_never_uses_orchestrator_turn(self):
         with patch.object(gr, "verified", return_value=True), patch.object(gr, "github", return_value=Mock()), \
              patch.object(gr, "owned_merge", return_value=True), patch.object(gr, "repository_matches", return_value=True), \
-             patch.object(gr.dl, "_guard", return_value=Mock(guarded_rollback_hold=Mock(return_value=""))), \
+             patch.object(gr, "rollback_hold", return_value=""), \
              patch.object(gr, "queue_revert", return_value="revert queued") as queue:
             self.assertEqual(gr.dispatch_checked(receipt(), "/fixture"), "revert queued")
             queue.assert_called_once()
@@ -175,7 +171,7 @@ class Assessment(unittest.TestCase):
         data["scope"]["switch"] = dict(adapter="supabase-flag")
         with patch.object(gr,"verified",return_value=True), patch.object(gr,"repository_matches",return_value=True), \
              patch.object(gr,"github",return_value=Mock()), patch.object(gr,"owned_merge",return_value=True), \
-             patch.object(gr.dl,"_guard",return_value=Mock(guarded_rollback_hold=Mock(return_value=""))), \
+             patch.object(gr,"rollback_hold",return_value=""), \
              patch.object(gr,"zero_time",return_value=dt.datetime.now(dt.timezone.utc)), patch.object(gr,"zero_switch") as write:
             self.assertIn("await a fresh recovery window",gr.dispatch_checked(data,"/fixture"))
             write.assert_not_called()
@@ -528,129 +524,39 @@ class CompanionSources(unittest.TestCase):
         self.assertFalse(gr.manual_held(new_rollout))
 
 
-class ActualMergeGuard(unittest.TestCase):
-    def setUp(self):
-        self.data = receipt()
-        self.command = "gh pr merge 11 -R github.com/acme/app --squash --match-head-commit " + C
-        self.payload = dict(cwd="/fixture", session_id="watch-session", tool_input=dict(command=self.command))
-        self.pr = dict(headRefName="guarded-revert/10-" + A[:12], headRefOid=C, baseRefName="main",
-                       author=dict(login="session-account"), isCrossRepository=False, labels=[])
-        self.raw = dict(base=dict(sha=B), labels=[])
-        self.native = dict(session_id="owner-session", transcript="/native", pr="10", repo="acme/app")
-        self.patches = [patch.object(gr, "verified", return_value=True),
-            patch.object(gr,"native_path",return_value=True),
-            patch.object(human_record,"_is_codex",return_value=False),
-            patch.object(gr, "owned_merge", return_value=True), patch.object(gr, "exact_inverse", return_value=True),
-            patch.object(gr, "complete_landed_delta", return_value=True),
-            patch.object(gr, "signed_rows", return_value=[self.native]),
-            patch.object(guard, "monitoring_pr", return_value=self.pr),
-            patch.object(guard, "monitoring_not_ready", return_value=""),
-            patch.object(guard, "monitoring_default_branch", return_value="main"),
-            patch.object(guard, "monitoring_merge_method", return_value=""),
-            patch.object(guard, "policy_checkout", return_value=Path("/fixture")),
-            patch.object(guard, "policy_native_control", return_value=None),
-            patch.object(gr.dl, "policy_states", return_value={}),
-            patch.object(guard, "_own_login", return_value="session-account"),
-            patch.object(guard, "_run", return_value=subprocess.CompletedProcess([], 0, '[{"bucket":"pass"}]', "")),
-            patch.object(guard, "_monitoring_module", return_value=Mock(spec_for=Mock(return_value=({"gateOwners": []}, "")))),
-            patch.object(guard, "_gh_json", side_effect=lambda *args: self.raw),
-            patch.object(guard, "_session_gates", return_value=(True, [(self.pr["headRefName"], C, "PASS", "hotfix", "All stages ran", "2026-12-15T01:00:00Z")])),
-            patch.object(guard, "_head_committed_at", return_value="2026-12-15T00:00:00Z")]
-        for p in self.patches:
-            p.start()
-            self.addCleanup(p.stop)
 
-    def call(self):
-        return guard.guarded_rollback_merge(self.payload, self.command, self.command.split(),
-                                             "/fixture", "acme/app", "11", receipt=self.data)
 
-    def test_confirmed_break_allows_queue_without_merge_word(self):
-        self.assertEqual(self.call(), (True, ""))
+class ExistingVerifierHandoff(unittest.TestCase):
+    def test_existing_revert_uses_ship_verifier_without_a_command_hook(self):
+        data = receipt()
+        pr = dict(number=11, state="OPEN", headRefOid=C)
+        gh = Mock(side_effect=[{}, [pr]])
+        with patch.object(gr, "complete_landed_delta", return_value=True), \
+             patch.object(gr, "verified", return_value=True), \
+             patch.object(gr, "start_verifier", return_value="verification dispatched") as verifier:
+            self.assertEqual(gr.queue_revert(data, "/fixture", gh), "verification dispatched")
+        self.assertEqual(verifier.call_args.args[5], pr)
+        self.assertFalse(any(call.args[0][:2] == ["pr", "merge"] for call in gh.call_args_list))
 
-    def test_native_guard_ignores_later_detail_receipts_in_actual_batch(self):
-        detail=copy.deepcopy(self.data)
-        detail.update(template_id="switch-state",result=[dict(percent=0)])
-        gr.signed_rows.return_value=[self.native,self.data,detail]
-        self.assertEqual(guard.guarded_rollback_merge(self.payload,self.command,self.command.split(),
-                            "/fixture","acme/app","11"),(True,""))
+    def test_stale_observation_stays_out_of_verifier(self):
+        gh = Mock(side_effect=[{}, [dict(number=11, state="OPEN", headRefOid=C)]])
+        with patch.object(gr, "complete_landed_delta", return_value=True), \
+             patch.object(gr, "verified", return_value=False), patch.object(gr, "start_verifier") as verifier:
+            self.assertIn("superseded", gr.queue_revert(receipt(), "/fixture", gh))
+            verifier.assert_not_called()
 
-    def test_confirmed_break_reaches_pinned_queue_call(self):
-        calls = []
-        def github(args):
-            calls.append(args)
-            if args[:2] == ["pr", "list"]:
-                return [dict(number=11, state="OPEN", headRefOid=C)]
-            return "queued"
-        with patch.object(gr.dl, "_guard", return_value=guard), patch.object(gr, "start_verifier", return_value="recovery owned") as verifier:
-            output = gr.queue_revert(self.data, "/fixture", github)
-            verifier.assert_called_once()
-        self.assertIn("queued", output)
-        self.assertEqual(calls[-1], ["pr", "merge", "11", "-R", "github.com/acme/app", "--squash", "--match-head-commit", C])
-
-    def test_no_gate_never_queues(self):
-        guard._session_gates.return_value = (True, [])
-        self.assertFalse(self.call()[0])
-
-    def test_higher_tier_and_newer_remote_veto_remain_binding(self):
-        branch = self.pr["headRefName"]
-        guard._session_gates.return_value = (True, [(branch,B,"PASS","deep","older", "2026-12-14T23:00:00Z"),
-            (branch,C,"PASS","hotfix","new", "2026-12-15T01:00:00Z")])
-        self.assertFalse(self.call()[0])
-        guard._session_gates.return_value = (True, [(branch,C,"PASS","deep","new", "2026-12-15T01:00:00Z")])
-        guard._monitoring_module.return_value.spec_for.return_value = ({"gateOwners":[dict(machine="owner",ledgerPath="/ledger")]}, "")
-        with patch.object(guard,"_hc",return_value="hc"), patch.object(guard,"_owner_records",return_value=(
-                [(branch,C,"BLOCKED","deep","veto", "2026-12-15T01:00:01Z")],"")):
-            self.assertFalse(self.call()[0])
-
-    def test_pending_ci_is_typed_verifier_work(self):
-        guard.monitoring_not_ready.return_value = "Build is still in_progress"
-        outcome = {}
-        allowed, _ = guard.guarded_rollback_merge(self.payload,self.command,self.command.split(),
-                "/fixture","acme/app","11",receipt=self.data,outcome=outcome)
-        self.assertFalse(allowed)
-        self.assertTrue(outcome["verification"])
-
-    def test_codex_native_hold_blocks_standing_rollback(self):
-        import human_record
-        self.native["t"]="guarded-native-deploy"
-        self.native.pop("pr")
-        with patch.object(human_record,"_is_codex",return_value=True),patch.object(human_record,"_codex_typed",return_value=["hold #10, don't merge it"]):
-            self.assertIn("Codex hold",guard.guarded_rollback_hold(self.payload,"/fixture","acme/app","11",self.pr,self.data))
-
-    def test_required_ci_failure_cannot_queue(self):
-        guard._run.return_value=subprocess.CompletedProcess([],1,'[{"bucket":"fail"}]',"")
-        self.assertFalse(self.call()[0])
-
-    def test_soft_signal_does_not_queue(self):
-        self.data["result"] = [dict(metric_kind="soft", confirmed=True)]
-        self.assertFalse(self.call()[0])
-
-    def test_signed_manual_source_blocks_direct_merge_guard(self):
-        manual=copy.deepcopy(self.data)
-        manual["scope"]["mitigation_mode"]="manual"
-        manual["result_sha256"]=data_broker.digest(manual["result"])
-        manual["template_sha256"]=data_broker.digest(manual["template"])
-        manual["sig"]=gr.dl._sig(manual)
-        gr.signed_rows.return_value=[self.native,manual]
-        self.assertFalse(self.call()[0])
-
-    def test_equal_control_does_not_queue(self):
-        self.data["result"][0]["control_errors"] = 40
-        self.assertFalse(self.call()[0])
-
-    def test_tamper_holds_stale_heads_and_extra_changes_refuse(self):
-        for target, value in ((gr.verified, False), (gr.owned_merge, False), (gr.exact_inverse, False)):
-            target.return_value = value
-            self.assertFalse(self.call()[0])
-            target.return_value = True
-        guard.policy_native_control.return_value = (dt.datetime.now(), False, {})
-        self.assertFalse(self.call()[0])
-        guard.policy_native_control.return_value = None
-        self.raw["labels"] = [dict(name="do-not-merge")]
-        self.assertFalse(self.call()[0])
-        self.raw["labels"] = []
-        self.pr["headRefOid"] = B
-        self.assertFalse(self.call()[0])
+    def test_existing_rollback_hold_labels_and_native_hold_remain_effective(self):
+        data = receipt()
+        self.assertIn("hold label", gr.rollback_hold({}, "/fixture", "acme/app", "11",
+                                                     dict(labels=[dict(name="hold")]), data))
+        native = dict(session_id="owner-session", transcript="/native", pr="10", repo="acme/app")
+        with patch.object(gr.dl, "policy_checkout", return_value=Path("/fixture")), \
+             patch.object(gr.dl, "policy_states", return_value={}), \
+             patch.object(gr, "signed_rows", return_value=[native]), \
+             patch.object(gr, "native_path", return_value=True), \
+             patch.object(human_record, "_is_codex", return_value=True), \
+             patch.object(human_record, "_codex_typed", return_value=["hold #10, don't merge it"]):
+            self.assertIn("Codex hold", gr.rollback_hold({}, "/fixture", "acme/app", "11", dict(labels=[]), data))
 
 
 class InverseProof(unittest.TestCase):

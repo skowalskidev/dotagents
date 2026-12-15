@@ -229,7 +229,7 @@ DO fix ALL of them in one batch, then confirm ONCE: rerun the full suite, or rer
 (`pytest --lf`, `jest --onlyFailures`, or a config suite's own `--last-failed`) plus the touched files'
 tests, then one full run at the end.
 DO use a suite's `--only <substring>` and `--last-failed` while fixing, and its parallel workers for a
-full run (`hooks/config-contract.test.py` takes both; `hooks/git-commit-guard.test.py` takes `--only`).
+full run (`hooks/config-contract.test.py` takes both).
 DON'T walk a policy change one step per full run (the fix for an 863-case guard suite run six times in
 one session, 4-7 min each, while its policy moved one step at a time).
 DON'T rerun a suite that already passed on the same tree: `bin/config-land-check.py` reuses the
@@ -323,12 +323,9 @@ order is logged and the walk line or a no-surface Screenshots line is present.
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A merge order with no
 walk of his on a visible PR still needs the video.
-The merge guard reads the newest gate record on the head across this session and its gate-owner
-machines by timestamp: a waiver passes unless a gate owner recorded a BLOCKED on that head after it
-(`hooks/git-commit-guard.py` `_gate_pass`).
 TEST: no hand-back asks Simon to waive evidence for a PR he ordered merged and walked; every such waiver
 names `[order <id>]`; a missing safety receipt refuses it (`hooks/config-contract.test.py --only
-ship-gate-blocks-unproven-pushed-branches`, `bin/pr-landing-gate.test.py`, `hooks/git-commit-guard.test.py`).
+ship-gate-blocks-unproven-pushed-branches`, `bin/pr-landing-gate.test.py`).
 
 ## Deep-tier discovery rounds
 

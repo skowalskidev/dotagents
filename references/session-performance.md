@@ -390,9 +390,8 @@ session: a fold over the entries appended since its last byte offset (`fold`), o
 a hook. Orders come from `decisions.jsonl` first (`bin/decision_ledger.py`); the typed-message fold is the
 fallback and the record of Simon's words. A full read is only for an offline engine (`bin/kpi.py`, nightly
 learning) or the all-transcripts event log (`bin/config_events.py`, its own byte offsets; § Config event log).
-NUMBER: each hook reader at most 1 s on a 150 MB transcript once the index exists; the merge guard
-at most 5 s. TEST: `python3 ~/.agents/bin/transcript_index.test.py` and
-`python3 ~/.agents/hooks/git-commit-guard.test.py --only long-transcript`.
+NUMBER: each hook reader at most 1 s on a 150 MB transcript once the index exists.
+TEST: `python3 ~/.agents/bin/transcript_index.test.py`.
 WHY: on 9 Dec 2026 an orchestrator's transcript reached 136 MB; the merge guard re-parsed it per call (9.1 s of
 22 s, the whole guard 16.4 s), routing_check took 15.6 s at Stop, and `gh pr merge` was refused 4+ times.
 

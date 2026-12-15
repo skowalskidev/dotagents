@@ -23,7 +23,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
      learning note, every design note, the newest entry of each kind, the newest receipt per (skill, branch)
      and gate per branch, and the oldest reconcile listing each clause still open. Coverage verdicts are copied
      out first (bin/session_learning.py record-ledger); if that fails nothing is archived. Fallback ledgers
-     (intent-ledger.<sid>.md) are left alone: the merge guard reads them until they are folded back.
+     (intent-ledger.<sid>.md) are left alone: they retain pending input until folded back.
   2. decisions.jsonl, under the flock decision_ledger.append takes: keeps every decision still pending or
      queued, every finish-line decision, holds and cancels of the last 30 days, and everything from the last
      24 h; replay() of the kept file must equal the old one for every kept id or nothing is written.
@@ -35,7 +35,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   5. obligations.jsonl, under the flock obligations.store_add takes: rows older than 14 days whose item is closed
      or superseded move to the archive; store_state() of the kept file must equal the old one or nothing is written.
   An ask entry that holds no word Simon typed (a worker relay `<hc ...>`, a task notification, a pasted block:
-  git-commit-guard.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
+  bin/typed_messages.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
 (past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 30 days,
@@ -175,10 +175,10 @@ _OWN_TEXT: list = []
 
 def _relay_only(text: str) -> bool:
     """True when an ask entry holds no word Simon typed: its body (fences unwrapped) is all relay, notification or
-    pasted text by hooks/git-commit-guard.py own_text(), the one home of that rule. False when unsure."""
+    pasted text by bin/typed_messages.py own_text(), the one home of that rule. False when unsure."""
     try:
         if not _OWN_TEXT:
-            spec = importlib.util.spec_from_file_location("_guard_own", AGENTS_CODE / "hooks" / "git-commit-guard.py")
+            spec = importlib.util.spec_from_file_location("_guard_own", AGENTS_CODE / "bin" / "typed_messages.py")
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             _OWN_TEXT.append(mod.own_text)

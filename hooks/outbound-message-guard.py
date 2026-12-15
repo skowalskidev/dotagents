@@ -17,8 +17,8 @@ agent) is skipped, so the caps count the human-read part only. Reads, searches, 
 and deletes pass.
 
 SIMON'S TYPED ASK ALLOWS THE LENGTH, with nothing for the agent to write. The guard reads the
-prompts Simon typed from the session transcript through hooks/git-commit-guard.py typed_messages
-(the same reader the merge guard and bin/decision_ledger.py use: human-origin turns only, never
+prompts Simon typed from the session transcript through bin/typed_messages.py typed_messages
+(the shared bin/decision_ledger.py reader: human-origin turns only, never
 assistant text, tool results, task notifications, peer relays, pasted blocks or echoed replies).
 When one of his last ASK_WINDOW typed prompts asks for content the cap cannot hold
 (bin/outbound_message.py asks_for_length: a plan, a prompt, a script, all/full/detailed, a
@@ -51,7 +51,7 @@ ASK_WINDOW = 3  # his latest typed prompt and the two before it
 STATE = Path(os.environ.get("OUTBOUND_GUARD_STATE")
              or Path(__file__).resolve().parent.parent / "state" / "outbound-long-sends.json")
 STATE_KEEP = 200
-_GUARD = None
+_TYPED = None
 
 SERVICE = re.compile(r"slack|gmail", re.I)
 SENDS = re.compile(r"send|reply|post|schedule|draft|forward", re.I)
@@ -80,17 +80,17 @@ def is_send(tool_name: str) -> bool:
     return bool(SERVICE.search(tool_name) and SENDS.search(action) and not NOT_A_SEND.search(action))
 
 
-def _guard():
-    """hooks/git-commit-guard.py, loaded once: the one home of the typed-prompt reader."""
-    global _GUARD
-    if _GUARD is None:
+def _typed():
+    """bin/typed_messages.py, loaded once: the one home of the typed-prompt reader."""
+    global _TYPED
+    if _TYPED is None:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "_outbound_typed", Path(__file__).resolve().parent / "git-commit-guard.py")
+            "_outbound_typed", Path(__file__).resolve().parent.parent / "bin" / "typed_messages.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _GUARD = mod
-    return _GUARD
+        _TYPED = mod
+    return _TYPED
 
 
 def _norm(text: str) -> str:
@@ -104,7 +104,7 @@ def _digest(*parts: str) -> str:
 def _shown(text: str, transcript: str) -> bool:
     """Every counted line of the message appears in a reply the session showed Simon: matched flattened against
     the transcript index's assistant corpus (said_corpus; references/session-performance.md § Transcript index)."""
-    g = _guard()
+    g = _typed()
     lines = [g._flat(outbound_message.BULLET.sub("", ln)) for ln in outbound_message.counted_lines(text)]
     corpus = g.said_corpus(transcript)
     return bool(lines) and all(ln in corpus for ln in lines if ln)
@@ -113,7 +113,7 @@ def _shown(text: str, transcript: str) -> bool:
 def recent_typed(transcript: str) -> list:
     """[(text, when)] for Simon's last ASK_WINDOW typed prompts, oldest first, from typed_messages (which strips
     pasted replies once per assistant message, so a long transcript reads inside this hook's timeout)."""
-    msgs, _ = _guard().typed_messages(transcript)
+    msgs, _ = _typed().typed_messages(transcript)
     start = max(0, len(msgs) - ASK_WINDOW)
     return [(msgs[k][0], msgs.times[k]) for k in range(start, len(msgs))]
 

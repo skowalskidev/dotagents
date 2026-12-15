@@ -14,13 +14,13 @@ inside one path segment; `**` spans segments. A workflow file is never matched b
 listed as its literal path, and only when that workflow belongs to the bot alone. `offlineTests`
 are the bot's own suites, run as part of the monitoring-only bar (references/git-pr-deploy.md
 § Monitoring-only changes); `requiredChecks` names the bot's own CI checks ("<workflow> / <job>"), each
-of which must succeed for the merge path. The guard reads a listed workflow's path, never its content.
+of which must succeed for the merge path. The classifier reads listed workflow paths, never their contents.
 The optional `botPrs` names how the bot's own PRs are told apart: the GitHub author login gh reports
 (an app's is `app/<slug>`, which no person can hold) and the head branch prefix it opens them on. A bot PR
 that also touches product paths merges with no merge word only on the full ship gate at its tier
-(hooks/git-commit-guard.py bot_fix_merge; references/git-pr-deploy.md § Monitoring-only changes). Its optional
+(references/git-pr-deploy.md § Monitoring-only changes). Its optional
 `gateOwners` ([{"machine": "<hc machine>", "ledgerPath": "/abs/.context/intent-ledger.md"}]) names the machines
-whose ledger may hold that gate when a remote worker runs the stages; the guard reads them itself. The same list
+whose ledger may hold ship evidence when a remote worker runs the stages. The same list
 may sit at `monitoringOnly.gateOwners`; either place serves both the bot fix path and the monitoring-only path
 (spec["gateOwners"]), so a PR inside the paths merges on the gate owner's PASS whoever wrote it.
 The optional `workerPaths` opts authenticated session/worker authors into a narrower subset of the
@@ -34,7 +34,6 @@ It also owns the strict per-repository project-entry read (project_manifest) and
 `installedBuilds.pathsIgnore`: the paths no installed native build calls or loads.
 
 Readers:
-  hooks/git-commit-guard.py   the monitoring-only merge path (spec_for, classify, BAR_PHRASE)
   hooks/task-intake.sh        `pending`: the open monitoring-only PRs, once per session
   bin/pr-landing-gate.py      project_manifest, validate_globs, matches_any (installedBuilds.pathsIgnore)
 
@@ -62,7 +61,7 @@ GLOB_CHARS = set("*?[")
 # evidence either way. Both decline.
 KNOWN_CHANGES = {"ADDED", "MODIFIED", "DELETED"}  # CHANGED (a mode or type change, e.g. to a symlink) declines
 # The exact phrase a gate PASS reason carries once the bar ran (references/testing-strategy.md);
-# hooks/git-commit-guard.py requires it verbatim.
+# The ship workflow records it verbatim.
 BAR_PHRASE = "monitoring-only bar: OpenAI SHIP, Claude SHIP, offline suites pass, replay matches main"
 LIST_FIELDS = "number,isDraft,headRefOid,changedFiles,files"
 LIST_LIMIT = 100
@@ -191,7 +190,7 @@ def validate(raw):
 
 def _gate_owners(raw):
     """([{machine, ledgerPath}], error) for botPrs.gateOwners: the machines whose session ledger may hold the bot
-    PR's ship gate when another machine runs the stages (hooks/git-commit-guard.py reads each with
+    PR's ship evidence when another machine runs the stages (read each with
     `hc file read --on <machine> <ledgerPath>`). Absent means none: only the merging session's own ledger counts."""
     if raw is None:
         return [], ""

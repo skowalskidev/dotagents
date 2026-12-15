@@ -865,11 +865,11 @@ def dispatch_checked(receipt, cwd):
     with github_identity(gh):
         if not owned_merge(receipt, cwd, gh):
             return "guarded rollback: refused; original native merge/deploy ownership unproved"
-        guard = dl._guard()
         owner = scope.get("session_id") or receipt.get("session_id")
         original = str(scope["original_pr"])
-        held = guard.guarded_rollback_hold(dict(cwd=str(cwd), session_id=owner), cwd,
-                                          scope["repo"], original, guard.monitoring_pr(original, scope["repo"]), receipt)
+        pr = gh(["pr", "view", original, "--repo", scope["repo"], "--json", "labels"])
+        held = rollback_hold(dict(cwd=str(cwd), session_id=owner), cwd,
+                             scope["repo"], original, pr, receipt)
         if held:
             return "guarded rollback: held: " + held
         if not verified(receipt):
@@ -964,7 +964,7 @@ def canonical_scalar(value):
 
 
 def queue_revert(receipt, cwd, gh):
-    """Create an exact Git revert in isolation, then ask the merge guard before queueing."""
+    """Create an exact Git revert in isolation, then hand off to the existing ship verifier."""
     scope = scope_of(receipt)
     repo, original, sha = scope["repo"], str(scope["original_pr"]), scope["original_merge_sha"]
     branch = "guarded-revert/" + original + "-" + sha[:12]
@@ -1022,23 +1022,10 @@ def queue_revert(receipt, cwd, gh):
     if len(found) != 1:
         return "guarded rollback: blocked; revert PR is not unique"
     pr = found[0]
-    command = "gh pr merge " + str(pr["number"]) + " -R github.com/" + repo + " --squash --match-head-commit " + pr["headRefOid"]
-    guard = dl._guard()
-    payload = {"cwd": str(cwd), "session_id": scope.get("session_id") or receipt["session_id"],
-               "tool_input": {"command": command}}
-    outcome = {}
-    with github_identity(gh):
-        ok, reason = guard.guarded_rollback_merge(payload, command, command.split(), cwd, repo,
-                                                 str(pr["number"]), receipt=receipt, outcome=outcome)
-    if not ok:
-        if outcome.get("verification"):
-            return start_verifier(receipt, cwd, repo, original, branch, pr, reason)
-        return "guarded rollback: revert #" + str(pr["number"]) + " pending: " + reason
     if not verified(receipt):
-        return "guarded rollback: newer evidence superseded this checkpoint before enqueue"
-    gh(shlex.split(command)[1:])
-    owner = start_verifier(receipt, cwd, repo, original, branch, pr, "queued; verify deploy recovery and clean up")
-    return "guarded rollback: revert #" + str(pr["number"]) + " queued at " + pr["headRefOid"][:12] + "; " + owner
+        return "guarded rollback: newer evidence superseded this checkpoint before verification"
+    return start_verifier(receipt, cwd, repo, original, branch, pr,
+                          "run the existing ship workflow, queue the pinned head and verify recovery")
 
 
 def start_verifier(receipt, cwd, repo, original, branch, pr, reason):
@@ -1067,7 +1054,7 @@ def start_verifier(receipt, cwd, repo, original, branch, pr, reason):
         + "Do not edit supervisor plans or decision ledgers. Record native worker ship evidence on this exact head. "
         + "Run all required CI and exact-head landing-gate checks; never waive or bypass them. "
         + "Then run one plain pinned gh pr merge command with the normal queue (no --admin/--auto), "
-        + "whose guard validates original native ownership, signed HARD/SRM proof, holds and exact inverse tree. "
+        + "after checking original native ownership, signed HARD/SRM proof, holds and exact inverse tree. "
         + "If evidence expires, request a fresh broker checkpoint, not a merge word. Verify deploy recovery and "
         + "clean up the owned revert worktree/branch only after merged. Current pending cause: " + reason)
     args = argparse.Namespace(name=name, cwd=str(tree), on="here", reason="home rollback evidence boundary",
@@ -1079,6 +1066,56 @@ def start_verifier(receipt, cwd, repo, original, branch, pr, reason):
     atomic_file.write_text(marker, json.dumps(dict(address=result.get("address"), head=pr["headRefOid"])), mode=0o600)
     return "guarded rollback: revert #" + str(pr["number"]) + " verification dispatched to " + str(result.get("address") or name)
 
+
+def rollback_hold(payload, where, slug, number, pr, record):
+    """Read the owning session and current native vetoes for both sides of a rollback."""
+    scope = scope_of(record)
+    original = str(scope.get("original_pr"))
+    labels = pr.get("labels") if isinstance(pr, dict) else None
+    if not isinstance(labels, list) or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels):
+        return "the PR's hold labels could not be read"
+    if any(re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked|wip)\b", re.I).search(label["name"]) for label in labels):
+        return "the PR carries a hold label"
+    root = dl.policy_checkout(where, slug)
+    if root is None:
+        return "the repository's policy checkout is unknown"
+    state = dl.policy_states(root, slug)
+    original_sources = [r for r in signed_rows(MERGES)
+                        if r.get("session_id") == (scope.get("session_id") or record.get("session_id"))
+                        and (str(r.get("pr")) == original or r.get("head") == scope.get("original_merge_sha")
+                             or r.get("t") == "guarded-native-deploy")
+                        and str(r.get("repo", "")).lower() == slug.lower()]
+    sources = [payload] + [dict(transcript_path=r["transcript"], session_id=r["session_id"]) for r in original_sources]
+    if any(not native_path(str(source.get("transcript_path") or ""), str(source.get("session_id") or ""))
+           for source in sources[1:]):
+        return "the owning native hold history is unreadable"
+    for source in sources:
+        path, sid = str(source.get("transcript_path") or ""), str(source.get("session_id") or "")
+        if path and native_path(path, sid):
+            import human_record
+            try:
+                codex = human_record._is_codex(path)
+            except OSError:
+                return "the owning native hold history is unreadable"
+            if codex:
+                try:
+                    typed = human_record._codex_typed(path)
+                except (OSError, ValueError):
+                    return "the owning Codex hold history is unreadable"
+                if not typed:
+                    return "the owning Codex hold history is empty or incomplete"
+                for target in (number, original):
+                    for text in reversed(typed):
+                        if dl._typed().explicit_order(text, target):
+                            break
+                        if dl._typed().holds(text, target) and dl._typed()._hold_scope_covers(text, set(), target):
+                            return "a native Codex hold supersedes guarded rollback"
+                continue
+        for target in (number, original):
+            control = dl.policy_native_control(source, root, slug, target, state, pr=pr)
+            if control and not control[1]:
+                return "a native hold supersedes guarded rollback"
+    return ""
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

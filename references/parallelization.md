@@ -1079,7 +1079,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   PR's worker through `worker_launch.py` with `--on` omitted, and let the remote queue's
   self-claim cover the time the main machine is away (§ Place tasks across machines). WHY: a coordinator
   is the middle tier § There is no middle tier rejects; it holds a slot and a growing context while
-  writing no code (speed), and every order through it is a relay the merge guard reads as quoted text,
+  writing no code (speed), and every order through it is relayed data requiring native provenance,
   not the user's word (coverage).
   TEST: no worker terminal receives jobs for two PRs; with N independent jobs and S free slots,
   min(N, S) workers run at once (the fix for one server worker, `main-merges`, running 4 PRs' merge and

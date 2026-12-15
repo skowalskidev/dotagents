@@ -16,11 +16,10 @@ PASS` takes the local gate list recorded for that head in place of CI rather tha
 still pending: the CI-green leg of `hooks/intent-ledger.sh gate PASS`.
 
 Checks are judged by the newest entry per check identity (latest_checks in
-hooks/git-commit-guard.py, imported, not copied), so a cancelled run superseded by a rerun never
+bin/ci_checks.py, imported, not copied), so a cancelled run superseded by a rerun never
 fails the wait. Standard library only; needs gh.
 """
 import argparse
-import importlib.util
 import json
 import os
 import re
@@ -40,12 +39,7 @@ SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 # the Actions API stays readable: the checks are then read from each run's jobs.
 ROLLUP_DENIED_RE = re.compile(r"Resource not accessible by (personal access token|integration)")
 
-_spec = importlib.util.spec_from_file_location(
-    "git_commit_guard", Path(__file__).resolve().parent.parent / "hooks" / "git-commit-guard.py")
-_guard = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_guard)
-latest_checks = _guard.latest_checks
-PASSED_CONCLUSIONS = _guard.PASSED_CONCLUSIONS
+from ci_checks import latest_checks, PASSED_CONCLUSIONS
 
 
 class GhError(Exception):

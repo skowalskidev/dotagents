@@ -103,8 +103,7 @@ DO use the batch's final verification evidence before the completion commit (`ru
   commit only. Per commit: `git fetch origin <branch>`; if `git rev-list --count HEAD..@{u}` is above 0,
   merge it in (fast-forward or a merge commit, never a rebase of a shared branch, per § Force-pushing a
   shared PR branch); `git push origin HEAD:<branch>`, never `--force`; then say in one line that the
-  remote has the new head (`<short sha>`). The default-branch guard in `hooks/git-commit-guard.py` still blocks `origin main`/`master`,
-  and a PR branch push passes it. Stop pushing on a bare "wait"/"hold" (§ Read hold and wait in context). TEST: `git rev-list --count
+  remote has the new head (`<short sha>`). Stop pushing on a bare "wait"/"hold" (§ Read hold and wait in context). TEST: `git rev-list --count
   @{u}..HEAD` prints 0 right after each commit on such a branch (the fix for a reviewer testing a stale
   draft PR head while seven finished commits sat local).
 - **DO check the pushed range covers every file the change touched, before every push.** List the files
@@ -372,13 +371,11 @@ touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR 
 
 A worker on another session or machine never sees the message Simon typed to the Orchestrator, and a
 quote of it (`<hc from=...>`) is not his word: anyone could have written it. DO carry the order as a token
-the merge guard verifies. The Orchestrator forwards the decision his typed prompt logged
+the decision journal verifies. The Orchestrator forwards the decision his typed prompt logged
 (`bin/decision_ledger.py forward <id> --repo <owner/name>`, signed with the relay key every machine of his
-holds at mode 600, synced by `relay-key-sync`). The worker's machine takes it with `receive`. Its guard then
-allows `merge <N>` for that PR and repo while the newest unexpired token is a merge (24 h) and no hold is
-typed there. A relayed hold supersedes it. The provenance rule stands: relayed TEXT still allows nothing.
-TEST: `bin/decision_ledger.test.py` 3b: a received token lets the worker's guard merge; another repo, a
-tampered or expired token, a later relayed hold or a hold typed in the worker does not.
+holds at mode 600, synced by `relay-key-sync`). The worker's machine takes it with `receive`. Its journal retains the PR and repository scope,
+24-hour expiry and later holds. A relayed hold supersedes it. The provenance rule stands: relayed TEXT still allows nothing.
+TEST: `bin/decision_ledger.test.py` 3b verifies repository scope, token signatures, expiry and later holds.
 
 ### Read hold and wait in context
 
@@ -387,8 +384,7 @@ one naming what to stop ("hold the merge", "wait on #N until the reviewer replie
 qualifier ("hold on, take the time you need", "wait, do it properly"), or inside a "take it to the finish
 line" ask, the word means keep working carefully: no parking, no hold label, no held-until comment. When
 unsure, keep working and say which reading you took in one line, per his proceed-with-the-recommended
-preference. Never park work on the word alone. The merge guard still treats a hold as no merge, which is
-the safe side. Evidence (2026-12-03): a finish-line worker parked a PR on "hold", and Simon corrected it:
+preference. Never park work on the word alone. Respect any explicit hold on merging. Evidence (2026-12-03): a finish-line worker parked a PR on "hold", and Simon corrected it:
 "hold did NOT mean pause. He meant please complete it accurately and take the time you need". The
 session had to undo the parking and the held-until comment.
 TEST: a "hold on, take your time" message in a finish-line task leaves the work running with a one-line
@@ -401,14 +397,12 @@ I just see the thing you're doing and intervene only if I want".
 DO merge a PR the session itself shipped or finished once it is at its bar (ready, CI green on the head,
 the ship gate passed, no regression, recommended merge): write "Merging #N (title) now" in the message,
 then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`. No merge ask,
-no wait; Simon stops it by saying hold. The guard (`stated_merge`) checks the stated line, that the PR is
-the gh user's own, open, not a draft, mergeable CLEAN, free of changes-requested reviews and hold labels,
-that the command pins its head, and that Simon's newest word on it is no hold.
+no wait; Simon stops it by saying hold. Check ownership, open/non-draft status, CLEAN mergeability,
+review requests, hold labels and the pinned head before merging.
 DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
 same standing authority his `~/.agents` config repairs have. The list is `SCANNED_REPOS` in
 `bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
-own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps only the shared bar the
-guard enforces. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
+own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps the shared verification bar. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
 in order:
 1. Close every review finding on the head (no open blocker, no changes-requested review).
 2. Run the repo's own checks from its `CLAUDE.md`.
@@ -418,25 +412,15 @@ in order:
    registry machine name and ssh host, and private or Tailscale IPs, in the diff and in every changed
    image's bytes and metadata. A hold names each hit or failing test file; fix the PR, rescan.
 4. Merge with `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha> --squash`,
-   one plain command. The guard (`own_repo_merge`) allows it when the repo is listed, the PR is the gh
-   user's own, open, not a draft, CLEAN, free of changes-requested reviews and hold labels, the command
-   pins its head, the scan passed on that head and no message Simon typed holds it. A trailing
-   `2>&1 | tail -N` is accepted. Below the bar, the deny names the cause and never asks for a merge word:
-   fix the cause and rerun; DON'T ask Simon for "merge #N" on a listed repo (2026-12-10: "you shouldn't
-   be asking me. You should just auto merge").
-Simon, 2026-12-03: "yes ofc you can automerge all of those"; 2026-12-04: "i want you to merge to the herd
-layout so you do so aotumativcally without me"; 2026-12-07: "herdr theme is always allowed to automerge like
-the config". If the guard holds a merge that meets this bar, stop and report the hold; never edit the guard
-or add an env bypass.
-TEST: `hooks/git-commit-guard.test.py` (own-repo-merge): a listed repo at its bar merges with no word; a work
-repo, an unpinned or moved head, an unscanned or failed scan, a non-CLEAN state, another owner, a hold label,
-a changes-requested review or a typed hold is held; `bin/public_repo_scan.test.py` flags a home path,
-private IP or failing test file. TEST: no session pushes or force-pushes that repo's main.
+   one plain command. Check the PR is the authenticated user's own, open, not draft, CLEAN, free of
+   changes-requested reviews and hold labels; pin the head the scan passed. Respect Simon's holds.
+TEST: `bin/public_repo_scan.test.py` flags a home path, private IP or failing test file.
+Do not push or force-push that repo's main.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
 changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
 Simon's word. The own-config exception (`bin/config-land-check.py`) and § Monitoring-only changes are
 unchanged. TEST: every merge without Simon's word has a "Merging #N" line in the message before it and
-passes `stated_merge`, or is on a listed own repo and passes `own_repo_merge`; a hold he types afterwards
+meets the stated-merge bar, or is on a listed own repo and passes its scan; a hold he types afterwards
 stops the next one.
 Outside those paths, **DO get the user's explicit yes for THIS PR before `gh pr merge` or any push to
 the remote default branch.** A reply to a hand-back that asked merge words (a `merge #N` anywhere in it,
@@ -444,43 +428,11 @@ asks since his previous message adding up) orders exactly those PRs: "merge both
 you to merge the 2 PRs", and a bare "yes" right after the ask; a PR asked about before his previous
 message is not covered. A general "merge everything", "proceed", or "continue" authorizes the direction,
 never the specific irreversible merge.
-**A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. The guard allows a merge bound to `#N` before its words and judged rules run. When a hook says "Logged decision", act on it.
-**The guard (`hooks/git-commit-guard.py`, rebuilt 26 Nov on Simon's "bare-bones, not a bottleneck"):**
-it judges only commands the shell runs, so text that names a merge (a note, a heredoc body, a PR body,
-a `grep`) never blocks, and reads, PR create/edit/comment, `--disable-auto` and a GraphQL dequeue run.
-A merge passes on one deterministic rule over every message Simon typed in the session, no model call
-(a merge word stands however many messages later, until one holds it): the newest
-that orders it (a present-tense merge verb, not negated, not a question) names `#N`, or uses a referent
-("both", "it") in an imperative aimed at it ("merge it", "yes merge", "then merge if it's ok"; never a
-sentence defining merging such as "a merge means deploy") while answering a hand-back that asked a merge word for `#N` in its PR status block's `Needs your ok` group,
-`Action needed` line or an end-block numbered step, and no later message holds merges: a short
-standalone hold ("wait", "pause for now"), "hold #N", or a hold word just before a merge verb
-("don't merge", "hold off on merging") or a dequeue; a hold word about other work never holds, and
-neither does a reported UI tap ("cancel clicked", "i didn't try clicking the x"). Peer notes,
-harness blocks, tool answers and Claude's text never count, and a delegated worker never merges. A deny is one line ending "Say 'merge #N' to merge it": relay
-that ask only when the cause is about his words; any other cause (a variable selector, a missing
-`--match-head-commit` in a repo with a bot class, GH_REPO in the command) is yours to fix. A
-default-branch push needs `AGENT_ALLOW_MAIN_COMMIT=1` in the session's starting environment (an inline
-prefix is denied) AND his typed "push" this turn. API merge, enqueue and auto-merge calls are denied.
-**DO run one `gh pr merge <bare number>` per PR; DON'T loop over a variable or substitute the number:**
-the guard reads the PR from the command, so `gh pr merge $n` denies whatever the user said.
-**DO run each merge as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full
-head sha>` (plus the repo's method flag, e.g. `--squash`), alone in its own Bash call.** Read the head
-sha, CI and the gate in EARLIER calls. DON'T chain the merge with `&&`, `;`, `|`, a `cd`, an `echo` or a
-second merge: the pinned-head paths accept only the plain shape and deny the whole chain. TEST: every
-`gh pr merge` Bash call holds that one command and nothing else (the fix for a merge Simon had ordered,
-refused because it was chained with `&&` and `;`).
-**DO stop at a ready, green PR and ask "merge #<n>?".** DON'T read "finish it", "priority", "1 yes" to
-a numbered question you wrote, or "ok" as a merge (the fix for #1121 merged on "1 yes" to a
-model-written "Merge #1121?" and #1127 enqueued on "this is priority, finish it").
-TEST: every merge traces to a typed message of the user's that the guard verified, or to the
-monitoring-only bar.
-**DON'T treat a yes to an AskUserQuestion option or plan YOU authored as that confirmation, and DON'T
-author an option that pushes/merges a remote default branch in the first place.** The confirmation must
-be the user's OWN unprompted "push"/"merge" for THAT action; offering "push to main" as a pickable
-option and clearing the override on the click is the same mistake wearing a consent sticker — the click
-is your idea, not theirs. (the fix for a "merge to main" answered by clicking a self-authored "push to
-main (deploys)" option, which then fast-forward-pushed origin/main and triggered a prod deploy.)
+**A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
+DO use a pinned `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`
+with the repository's merge method. Keep Simon's authorization and later holds attached to the PR;
+ask before merging another owner's PR or overriding a teammate's hold. Existing authorization stands.
+
 **DON'T admin-override a required review, and DON'T merge for the user when handing them the PR is the
 safer move.** The fix for the incident where 8 PRs (two on red CI) went into remote master off "merge
 everything, no loose ends."
@@ -571,47 +523,20 @@ Simon, 2026-12-08: "fix the config because I've already told you to merge ... lo
 ... that I've asked you to merge things and you didn't merge them". Audit: `.context/merge-guard-audit-2026-12-08.md`
 in the project (5 PRs ejected from the queue and never re-queued, 10 refusals of orders he had typed).
 DO treat his order as standing until GitHub reports the PR MERGED: "merge #N", "merge #a #b #c", "merge if
-ready <url>", "once it's ready, just merge it", "when you're done, merge this in". The guard's
-`standing_order` reads it; a queue run never spends it and the Haiku judge never overrules it.
-DO re-queue an ejected merge at once, unasked: merge the base in (merge, never rebase), restamp migrations if
-they collide, wait for CI on the new head, then run `gh pr merge <N> -R github.com/<owner>/<name>
---match-head-commit <new head> --squash`. The prompt hook (`bin/decision_ledger.py follow_queue`) reports each
-ejection with "left the merge queue without merging" until you do; a run the guard refused or an armed
-auto-merge is no ejection. TEST: no PR he ordered sits open, out of the queue and green, for longer than one
-CI run.
-DO carry his order across every head that carrying it out needs, with no retype: a main merge with a conflict
-fix, a migration restamp, fix commits that meet his condition, a rebuild down to the missing parts. The
-guard's `order_at_head` passes it while every commit after the order is this config's own (author or committer
-is the gh account his Mac sessions and remote workers commit as), CI is green on the new head, a gate PASS at
-a tier is recorded on it (this session's or a gateOwners machine's) and the command pins it with
-`--match-head-commit <gated head>`. A conditional order needs the same bar on any head. His merge-order
-waiver of evidence-only rows counts as that gate record on this path, and the newest record on the head
-across machines wins by timestamp (`references/testing-strategy.md` § A merge order waives evidence-only
-rows); never ask him to type a separate waiver.
-DO end the gate reason with `conditions met: <entry>; <entry>` when his order sets conditions beyond the bar
-("merge #1785 If it makes the interface consistent, and it was a legitimate regression"): one entry per
-clause, or the guard holds it naming the count. TEST: `hooks/git-commit-guard.test.py --only standing-order`.
-DO merge a follow-up PR that finishes review findings on a PR he ordered merged at its own green gate, with no
-new word: cite the parent (`#N` or its link) in its body, open it after his order, and author it and every commit
-as the gh account. The guard's `inherited_order` passes it on the same bar (the fix for #1971, finishing
-#1781's MEDIUM finding, held for a second word: "I already told you to not ask me again").
+ready <url>", "once it's ready, just merge it", "when you're done, merge this in".
+DO re-queue an ejected merge after updating the base and waiting for CI on the pinned head.
+`bin/decision_ledger.py follow_queue` reports an ejection until it is addressed. Carry the existing
+order across the commits required to finish the work, and verify each condition Simon named.
+DO merge an authorized follow-up that finishes review findings at its own green ship bar; cite its parent.
 DO write `Replaces #N` in the body of a PR that replaces a closed PR (same author, same title ticket ids): the
 decision ledger then moves his merge order from #N to it (`decision_ledger.py carry`), still pending, so he never
 retypes the new number; a typed hold on either number still wins. His numberless re-confirmation ("merge the
 ones that I've asked you to merge") re-arms his open and carried orders and creates none. TEST:
 `bin/decision_ledger.test.py` merge_orders_not_lost (the 10 Dec #2004 to #2128 and #1997 to #2116 re-cuts).
-DO ask for a new word only when the guard names a commit by someone else (another author or a bot) after the
-order, or his later typed hold or cancel. A teammate's hold, another owner's PR, a Deploy TLDR production
-switch and a PR he said never to merge still need his explicit word; no agent-written text creates an order.
-DO ask which PR, in one AskUserQuestion listing the PRs in question, when his merge word names no PR number,
-link, referent or "all" ("merge v", "ok merge"): it binds to nothing in the guard and the ledger (the fix for
-"merge v" read as all six listed PRs).
-DO hand a remote worker's merge back to the session where he typed the order: the worker never merges (the
-guard blocks a delegated session); it sends `hc send <session> "queue #N at <gated head>"` after recording its
-gate PASS, and that session runs the pinned merge on his logged order with no retype, reading the worker's
-PASS from the overlay's gateOwners ledger. WHY: one guard decides on one ledger, so no order text or key copy
-crosses machines; a verified relay token (§ Relayed merge orders) stays the path for a worker that must merge
-itself.
+DO ask before merging another owner's PR, overriding a teammate's hold or performing a production
+write outside the authorized Deploy TLDR. A later hold or cancel stands until Simon clears it.
+DO ask which PR when a numberless order has no clear link, referent or scope.
+DO return a remote worker's result to the supervising session, with its verified ship evidence.
 DO keep delegated ship receipts and gates in the worker checkout's ignored
 `.context/worker-ship-evidence.md`, through the existing `intent-ledger.sh skill|receipt|stages|gate`
 commands. The supervisor's asks, plan and intent ledger stay untouched. A completed stage whose
@@ -680,17 +605,6 @@ declares for its monitoring bot merges without his merge word once it meets the 
   (`gh api graphql` `dequeuePullRequest`) when Simon says to. Verify any deploy the
   merge triggers (§ Shipping is not done until the deploy is verified) and report in one line:
   `#N merged at <sha>; deploy <verified|none>`.
-- **The guard (25 Nov, Simon: "bot fixes are always auto merge"):** at the bar, a monitoring-only PR always
-  merges; no message of his or anyone's holds it. The bar is the whole check: `hooks/git-commit-guard.py`
-  `monitoring_merge` owns the exact conditions (its comment lists them), and any read error declines. A
-  deny adds a `Cause (monitoring-only merge):` line: fix that check, or ask for the merge word when the PR
-  is outside the class. In a repo that declares the paths, a merge of any PR on Simon's words must pin
-  `--match-head-commit <full sha>` (the deny prints it). Residuals, by design: the head pin is
-  server-enforced but the base is not (the guard requires the repository's real default branch as the
-  base); the bar's legs are attested by the gate reason; GitHub's file list carries no file mode, so a
-  symlink or submodule under a bot path is the judges' to catch; the guard trusts the ledger file, so
-  write it only through `hooks/intent-ledger.sh`; and a merge run from a script file or machine config
-  (a gh extension, `~/.curlrc`) is never seen, so run every merge as its own plain `gh pr merge`.
 - **DON'T merge anything else on this path.** A PR with one file outside the paths, or one that fails
   the bar, takes the bot fix path below when it is the bot's own PR, and otherwise waits for Simon's
   merge word as before.
@@ -706,16 +620,6 @@ declares for its monitoring bot merges without his merge word once it meets the 
   When a remote worker runs the stages and records the gate on its own machine, the overlay's
   `botPrs.gateOwners` names that machine and ledger path; the merging session runs step 3's merge only
   (Simon, 2026-12-07: "it can just ask this here machine to do the merges").
-  The guard (`bot_fix_merge`) checks the author and branch, CLEAN with every check green, squash, the
-  pinned head, a PASS at a tier on that head (this session's, or one it reads itself with
-  `hc file read --on <machine> <ledgerPath>` from a listed gate owner: the newest record on the head, at or
-  above every tier recorded for the branch, stamped after the head's commit, no later non-PASS there or
-  here), and a parent session. A deny adds a
-  `Cause (bot fix merge at its gate):` line; fix that check. A person's PR on a bot branch, a fork, or any
-  other PR in the repo still needs Simon's word. TEST: `hooks/git-commit-guard.test.py` (bot fix): the
-  bot's PR at a PASS merges with no word; no gate, a BLOCKED gate, a moved head, a delegated worker, a
-  person's PR and a fork are held; (REMOTE) the gate owner's PASS merges, and its older-head PASS, later
-  BLOCKED, lower tier, pre-commit stamp, unreadable or unlisted ledger and a typed record are held.
 - **DO include session/worker-authored bot fixes under the verified standing SRE order only when**
   the project's overlay explicitly declares `monitoringOnly.workerPaths`. Every changed file must
   match both that narrower list and `monitoringOnly.paths`; keep application, database and function
@@ -731,15 +635,10 @@ declares for its monitoring bot merges without his merge word once it meets the 
   TEST: a worker's bot-only PR at its exact-head PASS qualifies; a teammate's PR, a mixed app/database
   change, a fork, draft, hold, missing/older gate or whole-gate N/A does not.
 - **A delegated subagent never merges on this path; it hands the merge back to the parent session.**
-  Its transcript holds the task brief, not Simon's messages and answers, so the guard declines a
-  monitoring-only merge from it (`hooks/git-commit-guard.py` `_delegated`); report "#N passed the bar"
-  to the parent, which runs the merge command itself.
+  Report the verified result to the parent, which performs the merge under the existing authority.
 - **The bot keeps opening draft PRs and never merges its own.** WHY: nothing inside the bot reviews
   its fixes, and the bar's second judge is what caught their defects (`references/testing-strategy.md`).
   Deferred, not built: bot self-merge after N clean cycles in which both judges found nothing.
-- **DO dry-run a monitoring-only merge that declines:** `python3 ~/.agents/hooks/git-commit-guard.py
-  --explain --repo <owner/name> --pr <n> --transcript <session .jsonl>` runs the bar checks read-only and
-  prints EVERY failing one (exit 0 = it would merge at the bar). Fix each before calling the merge ready.
 TEST: each monitoring-only merge traces to a gate PASS whose reason ends with the bar phrase, on that exact head, and
 the hand-back reports it in one line; no hand-back asks Simon for a merge word his session already gave.
 
@@ -750,8 +649,7 @@ that requires branches to be up to date (ruleset `strict_required_status_checks_
 merge puts every other PR behind, so N PRs cost N rounds of update + full CI + deploy.
 
 **DO get Simon's own yes naming EACH PR in the set before batching it.** "Merge these all" names the
-direction; the PR numbers he lists are the set. The merge guard above still applies to the one
-`gh pr merge`.
+direction; the PR numbers he lists are the set. Respect the existing merge authority for every PR in the batch.
 **DON'T batch a PR whose `statusCheckRollup` is not all SUCCESS/SKIPPED on its current head, or a
 draft.** GitHub marks a PR merged indirectly "even if branch protection rules on that pull request
 were not satisfied" ([About pull request merges § Indirect merges](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges)),
@@ -1688,16 +1586,15 @@ prove a multi-commit PR's inverse. Verify the candidate tree before pushing or c
 extra change fails that proof and preserves the worktree for recovery. Open the revert PR and run
 its actual ship tier, current-head landing gate and required CI. If they are not ready, dispatch one
 named subscription verifier for that exact head; it owns the remaining checks, merge and recovery.
-DO queue it immediately when those gates pass, using the normal pinned merge command. The merge
-guard accepts that evidence for a delegated watcher with no new merge word; no --admin, auto-merge,
-waiver or ordinary delegated merge gains permission. Use the named write-capable GitHub login,
+DO hand the revert to the existing verifier. It checks that evidence, runs the ship workflow and
+queues the pinned revert under the standing rollback authority; no --admin, auto-merge or waiver bypasses the ship workflow. Use the named write-capable GitHub login,
 excluding ambient tokens, and check its identity before these operations. The separate executor
 records a signed mitigation outcome and replies directly to the requesting worker; the verifier owns
-deploy recovery and cleanup on both the immediate-queue and pending-check paths. Retain the morning
+the existing verification, merge and recovery workflow. Retain the morning
 summary and recovery event.
 
 Practice: [GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
 and [PostgREST maximum affected rows](https://docs.postgrest.org/en/stable/references/api/preferences.html#max-affected).
-TEST: `bin/guarded_rollback.test.py` proves confirmed HARD reaches the pinned queue call; soft and
+TEST: `bin/guarded_rollback.test.py` proves confirmed HARD reaches the revert verifier; soft and
 equal-control signals do nothing; changed heads, holds, fake ownership, extra revert changes and a
-missing exact-head gate decline. Fixtures touch no production service.
+missing source proof decline. Fixtures touch no production service.

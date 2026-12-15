@@ -63,7 +63,7 @@ LEAVING = re.compile(r"\b(?:going to (?:bed|sleep)|off to (?:bed|sleep)|good ?ni
 WORKER = re.compile(r"^\s*mode:\s*draft\b", re.I | re.M)
 # A turn that opens with an upper-case report label ("MORNING SWEEP DELIVERED:", "MERGE STATUS:") is a pasted or
 # relayed agent report, never a mode word of Simon's, however many visual, exit or "overnight" words it carries
-# (2026-12-11: a pasted sweep report read as a leaving line). Draft mode only: the merge guard keeps its own rule.
+# (2026-12-11: a pasted sweep report read as a leaving line). Draft mode only: merge authority remains with the supervising session.
 REPORT_LABEL = re.compile(r"\A\W*[A-Z]{2,}(?:[ /-][A-Z]{2,}){1,5}:\s")
 
 RULE = ("make the visible edit and let his preview show it; run only the affected test file; queue every "

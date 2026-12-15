@@ -2,7 +2,7 @@
 # session-root.sh
 # One session, one root. Prints the directory a session's records (.context/<slug>-plan.md, the
 # dashboard, .context/intent-ledger.md) belong in, so every hook and CLI that reads or writes one agrees:
-# hooks/task-intake.sh, hooks/intent-ledger.sh (and through it the git-commit-guard ledger lookup) and
+# hooks/task-intake.sh, hooks/intent-ledger.sh and
 # bin/workflow-dashboard.py init/link.
 #
 # The problem it removes: a hook payload's cwd, and a shell's $PWD, follow every `cd`. Keyed on the cwd,

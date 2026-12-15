@@ -6,7 +6,7 @@ the deciding words and, when one exists, the durable mechanism to save instead.
 Why: a quota-driven, one-night instruction to start new tasks on the other subscription was saved as the
 memory "new tasks use Codex"; every later session would have read it as a standing preference.
 
-Provenance: the judge sees the memory text plus Simon's own typed messages (hooks/git-commit-guard.py
+Provenance: the judge sees the memory text plus Simon's own typed messages (bin/typed_messages.py
 typed_messages, the one reader), so his explicit "remember this as a rule" makes a fact PERMANENT; no
 agent-written marker or env var passes this gate (rules/self-healing-config.md § Safeguard changes item 3).
 MEMORY.md (the index) and non-memory paths pass. Fails open on a malformed payload or any error.
@@ -44,7 +44,7 @@ def fact(text: str) -> str:
 
 def asked(transcript: str) -> list:
     try:
-        g = _load("_guard", CODE / "hooks" / "git-commit-guard.py")
+        g = _load("_guard", CODE / "bin" / "typed_messages.py")
         return [t for t in (g.own_text(m[0]) for m in g.typed_messages(transcript)[0]) if t][-6:]
     except Exception:
         return []

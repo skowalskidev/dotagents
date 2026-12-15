@@ -252,7 +252,7 @@ TEST: no loop or `if` condition under pipefail pipes a status-coded command with
 field read.
 
 **DO judge a CI rollup by the newest entry per check identity (workflow + name), and count an entry
-with an empty status or conclusion as pending.** `latest_checks` in `hooks/git-commit-guard.py` is the
+with an empty status or conclusion as pending.** `latest_checks` in `bin/ci_checks.py` is the
 reference behaviour; `bin/pr-ci-wait.py` imports it, so a PR CI wait needs no watcher of its own. **DON'T fail a wait on a CANCELLED entry with a newer run of the same check:** a
 concurrency group cancels the old run when an edit to the PR starts a new one.
 **DO exit with its own code (e.g. 3, printing `CONFLICTING`) when `gh pr view <n> --json mergeable`

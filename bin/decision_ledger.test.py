@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pins bin/decision_ledger.py and the merge guard's use of it. The first case replays the 28 Nov 2026
+"""Pins bin/decision_ledger.py and its native decision journal. The first case replays the 28 Nov 2026
 incident with generic names: "when you're done, auto merge" typed while the PR did not exist, "not A, the
 one you're working on now", "ie the new rule after the split"; the PR B opened later. The order binds to B,
 the guard allows B and denies A, a later hold blocks, and the ledger survives a restart (each hook call is a
@@ -97,26 +97,6 @@ def decision(action, quote, target="", text="", exclude=(), condition="when_done
         "quote": quote, "supersedes": list(supersedes)}]}}
 
 
-def load_guard():
-    spec = importlib.util.spec_from_file_location("guard_for_decisions", ROOT / "hooks" / "git-commit-guard.py")
-    g = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(g)
-    g.HOOK_STARTED = time.monotonic()
-    return g
-
-
-FL_GH = r'''#!/usr/bin/env python3
-import json, os, sys
-a = sys.argv[1:]
-if a[:2] == ["pr", "view"]:
-    print(json.dumps({"state": os.environ.get("FL_ORIGINAL_STATE", "MERGED")}))
-elif a[:2] == ["pr", "list"]:
-    print(json.dumps([{"number": int(n)} for n in os.environ.get("FL_MERGED", "").split()]))
-else:
-    sys.exit(1)
-'''
-
-
 QUEUE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
@@ -166,8 +146,6 @@ def order_binding(env: dict, dl) -> None:
                         "open_before": ["1923", "1809"], "head": ""})
     dl.bind(PROJECT, [{"number": "1923", "title": "Fix A", "branch": "a"}])
     check(dl.replay(PROJECT)["bare0001"]["pr"] == "", "the logged 'merge v' was bound to #1923")
-    check(dl.decision_for(PROJECT, "1923", ["merge v"], {"title": "Fix A", "headRefName": "a"}) is None,
-          "the guard read 'merge v' as an order for #1923")
     # Today's exact sequence: the old engine bound a2195b01 to #1923 (line 309), then Simon typed the retraction.
     # It cancels that inferred order and leaves an explicit "merge #1809" he typed standing.
     dl.append(PROJECT, {"t": "bind", "id": "bare0001", "pr": "1923"})
@@ -188,14 +166,6 @@ def order_binding(env: dict, dl) -> None:
     dl.append(PROJECT, {"t": "decision", "id": "num00001", "session": "s1", "action": "merge", "kind": "explicit",
                         "target": "1350", "target_text": "", "exclude": [], "condition": "now", "quote": "merge #1350",
                         "supersedes": [], "open_before": ["1350"], "head": "a" * 40})
-    binds = (PROJECT / ".context" / "decisions.jsonl").read_text().count('"t": "bind"')
-    got = dl.decision_for(PROJECT, "1350", ["merge #1350", "merge the docs fix when green"],
-                          {"title": "Docs fix", "headRefName": "docs"}, bind_ok=False)
-    check(bool(got) and got["id"] == "num00001", "the numbered order for #1350 was not found")
-    dl.decision_for(PROJECT, "1350", ["merge #1350", "merge the docs fix when green"],
-                    {"title": "Docs fix", "headRefName": "docs"})
-    check((PROJECT / ".context" / "decisions.jsonl").read_text().count('"t": "bind"') == binds,
-          "finding a numbered order ran the decision-bind model step first")
     check(dl.explicit_orders("merge #1785 If it makes the interface consistent, and it, was a legitimate regression, "
                              "and it was not intentional.") == [("1785", "merge #1785 If it makes the interface "
                              "consistent, and it, was a legitimate regression, and it was not intentional.", True)],
@@ -246,38 +216,6 @@ def finish_line(env: dict, dl) -> None:
     check(r.returncode == 0, f"finish-line prompt hook failed: {r.stderr[-200:]}")
     logged = [d for d in dl.replay(project).values() if d.get("kind") == "finish-line"]
     check(sorted(d["pr"] for d in logged) == ["1533", "1546"], f"finish-line decisions logged: {logged}")
-
-    typed = ["merge #1533 #1546 (typed /sk:ship-finish-line-merge-or-close). <command-args>1533 1546</command-args>"]
-    fix = {"body": "Root cause ...\n\nFollow-up fix for #1533", "createdAt": "2026-03-01T04:00:00Z"}
-    os.environ["TZ"] = "Asia/Bangkok"
-    time.tzset()  # ledger ts 10:00 local (+07) = 03:00Z, so the fix PR at 04:00Z opened after the order
-    check(dl.followup_for(project, "1601", typed, fix) is not None, "a follow-up opened after the order was refused")
-    check(dl.followup_for(project, "1601", typed, {**fix, "createdAt": "2026-03-01T02:00:00Z"}) is None,
-          "a PR opened before the finish-line order was granted as its follow-up")
-    check(dl.followup_for(project, "1601", ["some other message"], fix) is None,
-          "a follow-up was granted with no typed finish-line message")
-    check(dl.followup_for(project, "1601", typed, {**fix, "body": "Follow-up fix for #999"}) is None,
-          "a follow-up of a PR with no finish-line order was granted")
-    check(dl.followup_for(project, "1533", typed, fix) is None, "the original PR counted as its own follow-up")
-
-    gh_dir = TMP / "fl-bin"
-    gh_dir.mkdir()
-    (gh_dir / "gh").write_text(FL_GH)
-    (gh_dir / "gh").chmod(0o755)
-    os.environ["PATH"] = f"{gh_dir}:{os.environ['PATH']}"
-    os.environ["CLAUDE_PROJECT_DIR"] = str(project)  # the guard resolves the ledger from it
-    g = load_guard()
-    window = [(typed[0], set(), 0)]
-    allow = lambda: g.followup_merge("1601", window, fix, str(project), "o/r")
-    os.environ.update(FL_ORIGINAL_STATE="MERGED", FL_MERGED="1590 1595")
-    check(allow() == (True, ""), f"a second-round follow-up was refused: {allow()}")
-    os.environ["FL_MERGED"] = "1590 1595 1598"
-    check(allow()[0] is False and "limit" in allow()[1], f"a fourth follow-up was allowed: {allow()}")
-    os.environ.update(FL_MERGED="", FL_ORIGINAL_STATE="OPEN")
-    check(allow()[0] is False, "a follow-up merged while its original was still open")
-    os.environ["FL_ORIGINAL_STATE"] = "MERGED"
-    window.append(("hold off merging for now", set(), 1))
-    check(allow()[0] is False, "a later typed hold did not stop a follow-up merge")
 
 
 def order_quote(env: dict, dl) -> None:
@@ -332,13 +270,6 @@ def order_survives_timeouts(env: dict, dl) -> None:
     check(any(d.get("pr") == "2043" and d["action"] == "merge" and d["quote"] == said
               for d in dl.replay(PROJECT).values()), "#2043: the retried extraction did not log the merge order")
     stub({"decision-extract": "timeout", "decision-bind": "timeout", "merge-order": "timeout"})
-    g = load_guard()
-    window = [("look at the backfill", set(), 0), (said, set(), 0)]
-    order = g.standing_order("2043", window, {}, str(PROJECT))
-    check(bool(order) and order.get("quote") == said and not order.get("hold"),
-          f"#2043: the guard did not read the logged order with every model step timing out: {order}")
-    check(g.logged_merge("2043", window, {"url": "https://github.com/o/r/pull/2043"}, str(PROJECT)) == (True, ""),
-          "#2043: a judge timeout voided the logged order")
     # Repeated extraction failure is bookkeeping. The original session gets one quiet next-prompt notice.
     dl.append(PROJECT,dict(t='unextracted',id='lost-fixture',session='s-lost',
                            data={'message':'merge the named release when ready'}))
@@ -350,16 +281,6 @@ def order_survives_timeouts(env: dict, dl) -> None:
     check('Extraction timed out' not in digest('s-other'),'lost notice crossed sessions')
     check('Extraction timed out' in digest('s-lost') and not digest('s-lost'),
           'lost notice was missing or repeated')
-    # Typed in the orchestrator's session, merged from the session that holds the PR.
-    dl.append(PROJECT, {"t": "decision", "id": "x-2044", "session": "orch", "action": "merge", "kind": "explicit",
-                        "target": "2044", "condition": "now", "quote": "merge #2044", "head": ""})
-    here = [("run the gate", set(), 0)]
-    check(bool(g.standing_order("2044", here, {}, str(PROJECT), "worker")),
-          "an order logged in another session did not count in the session holding the PR")
-    check(not g.standing_order("2044", here, {}, str(PROJECT), "orch"),
-          "an order whose quote is not in its own session's typed messages counted there")
-    check(g.standing_order("2044", here + [("wait", set(), 0)], {}, str(PROJECT), "worker").get("hold"),
-          "a hold typed in the session holding the PR did not beat an order from another session")
 
 CARRY_GH = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -391,7 +312,7 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     #2004 and #1997 were cancelled when a clean re-cut replaced each PR (#2128, #2116), so he had to type the new
     numbers; (3) his numberless re-confirmation logged a descriptive order that could bind to a PR he never named;
     (4) "i will tell david to merge his own prs" was bound to #2128."""
-    g = dl._guard()
+    g = dl._typed()
     project = TMP / "carry-project"
     project.mkdir()
     cenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "CARRY_GH_DATA": str(TMP / "carry.json")}
@@ -473,16 +394,6 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     carry_lines = decision_lines("carry", (project / ".context" / "decisions.jsonl").read_text())
     check(any('"from": "2004"' in x and '"to": "2128"' in x for x in carry_lines), "(2) the carry did not log both numbers")
     typed = ["merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow"]
-    check(bool(dl.decision_for(project, "2128", typed, bind_ok=False)), "(2) the guard did not read the carried order")
-    gd = load_guard()
-    order = gd.standing_order("2128", [(typed[0], set(), 0)], {}, str(project))
-    check(bool(order) and not order.get("hold") and order.get("head") == "d" * 40,
-          f"(2) the guard's standing order for #2128 is wrong: {order}")
-    check(gd.standing_order("2128", [(typed[0], set(), 0), ("hold #2004", set(), 1)], {}, str(project)).get("hold"),
-          "(2) a typed hold on the PR it was carried from did not hold the carried order")
-    check(gd.standing_order("2128", [(typed[0], set(), 0), ("don't merge #2128", set(), 1)], {}, str(project)).get("hold"),
-          "(2) a later typed hold on the replacement did not win")
-
     # (2) a legacy cancel (no reason, written before this change) carries in the sweep: #1997 -> #2116.
     dl.append(project, {"t": "decision", "id": "o1997", "session": "s9", "action": "merge", "kind": "explicit",
                         "target": "1997", "condition": "when_ready", "head": "", "quote": "merge " + REPO + "1997 when ready"})
@@ -555,9 +466,6 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     dl.bind(project, [{"number": "2128", "title": "x", "branch": "y"}])
     check(dl.replay(project)["david01"]["pr"] == "", "(4) the David statement was bound to #2128")
     dl.append(project, {"t": "bind", "id": "david01", "pr": "2128"})  # the line the old engine wrote (0b407351)
-    found = dl.decision_for(project, "2128", ["i will tell david to merge his own prs"], bind_ok=False)
-    check(not found or found["id"] != "david01",
-          "(4) the guard read the David statement as an order for #2128")
     check(all(d["id"] != "david01" for d in dl.ready(project, "s9")), "(4) the David statement was surfaced as an order")
     os.environ["PATH"] = old_path
 
@@ -619,9 +527,6 @@ def supersession(dl):
         check(all('--delete-branch' not in cmd and 'Superseded by #201' in cmd[-1] for cmd in closed)
               and git('branch', '--list', 'first', 'second').count('\n') == 1,
               'supersession comments link the replacement and keep original branches')
-        check(dl.decision_for(root, '101', ['merge #101'], bind_ok=False) is None and
-              dl.decision_for(root, '201', ['merge #101', 'merge #102'], bind_ok=False),
-              'the existing native order binds only to its replacement, not the closed original')
         dl.mark_prompted(root, dl.ready(root), now_s=100)
         check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
               'Standing merge orders drops closed PRs even from a stale ready snapshot')
@@ -880,7 +785,6 @@ def standing_cases(dl):
         check((match(teammate) or {}).get('action')=='hold','teammate PR bypassed SRE author boundary')
         check((match(dict(worker,files=worker['files']+[dict(path='site/web/app/page.tsx',changeType='MODIFIED')],
                           changedFiles=2)) or {}).get('action')!='merge','mixed app PR inherited worker SRE authority')
-        check(not dl.decision_for(root,'101',[],current,bind_ok=False),'class leaked to ordinary merge authorization')
         check(not match(pr('ops/tool/agent.py','app/customer.py')),'two-file mixed PR inherited class authority')
         check(not match(dict(current, changedFiles=2)),'truncated inventory qualified')
         check(not match(dict(current,url='https://github.com/o/other/pull/101')),'wrong repo qualified')
@@ -893,7 +797,7 @@ def standing_cases(dl):
                   'discovery repeated replay or project validation per PR')
         with patch.object(dl,'class_page',return_value=([],{'cursor':'next'},{})), \
              patch.object(dl,'ready',return_value=found), \
-             patch.object(dl._guard(),'class_owner_problems',return_value=({'200':'foreign'},'')) as ownership:
+             patch.object(dl,'class_owner_problems',return_value=({'200':'foreign'},'')) as ownership:
             actionable,checkpoint=dl.pickup_orders(root,{'session_id':'s1'})
             check(len(actionable)==29 and all(x['pr']!='200' for x in actionable)
                   and ownership.call_count==1 and checkpoint,'foreign owner was instructed or inventory repeated')
@@ -937,8 +841,7 @@ def standing_cases(dl):
         bounded = {'t':'decision','id':'legacy-class','session':'s1','target':'101','target_text':'',
                    'action':'merge','quote':quote,'condition':'now'}
         dl.append(root,bounded)
-        check(not dl.decision_for(root,'101',[quote],bind_ok=False) and not dl.order_quote(root,'legacy-class')
-              and not any(r['id']=='legacy-class' for r in dl.ready(root,'s1')),
+        check(not dl.order_quote(root,'legacy-class') and not any(r['id']=='legacy-class' for r in dl.ready(root,'s1')),
               'already-bound class quote became a finite order')
         sibling_event=source('Hold #101',8)
         events.append(sibling_event)
@@ -981,7 +884,7 @@ def deferred_intake_cases(dl):
             dl.capture_intake(root,dict(session_id="burst",transcript_path=str(trace),prompt=text))
         with patch.object(dl,"open_prs",side_effect=AssertionError("inventory on prompt")), \
                 patch.object(dl,"_extract",side_effect=AssertionError("model on prompt")), \
-                patch.object(dl._guard(),"said_corpus",side_effect=AssertionError("history on prompt")):
+                patch.object(dl._typed(),"said_corpus",side_effect=AssertionError("history on prompt")):
             submit("merge #71")
             submit("hold #71")
         pending=sorted((root/".context"/"decision-intake").glob("*.json"))
@@ -1139,18 +1042,6 @@ def main() -> int:
         dl.append(root,dict(t='decision',id='hold2336',target='2336',action='hold'))
         check(dl.replay(root)['o2336']['status']=='superseded','later hold did not supersede platform wait')
 
-    # 3. the guard: B allowed, A denied, restart-safe (fresh module and processes)
-    g = load_guard()
-    window = [(M1, set(), 0), (M2, set(), 1), (M3, set(), 2)]
-    infoB = {"title": "Alert rule for the split test", "headRefName": "poi-1-alert-rule"}
-    check(g.logged_merge(B, window, infoB, str(PROJECT)) == (True, ""), "the guard did not allow the described PR")
-    check(g.logged_merge(A, window, {"title": "Older unrelated work", "headRefName": "x"}, str(PROJECT))[0] is False,
-          "the guard allowed the PR the user excluded")
-    check(g.logged_merge(B, [("some other typed message", set(), 0)], infoB, str(PROJECT))[0] is False,
-          "the guard trusted a log entry whose quote is in no typed message")
-    check(g.logged_merge(B, window + [("hold off merging for now", set(), 3)], infoB, str(PROJECT))[0] is False,
-          "a later typed hold did not block a logged decision")
-
     # 3b. relay: the merge Simon typed in the Orchestrator reaches a worker (another session, another machine)
     # as a verified token, never as relayed text (2026-12-03: an order repeated 4 times across machines).
     pending = [d for d in dl.replay(PROJECT).values() if d["status"] == "pending" and d["pr"] == B]
@@ -1163,15 +1054,8 @@ def main() -> int:
         dl.receive(legacy)
         check(dl.relayed_for("2257","o/r") is None and not dl.order_quote(PROJECT,"scoped-relay"),
               "a signed class-only relay became a finite grant or evidence waiver")
-        check(not g.logged_merge("2257", [], {"url":"https://github.com/o/r/pull/2257"}, str(PROJECT))[0],
-              "a class-only relay reached the real logged-merge path")
-        infoR = dict(infoB, url=f"https://github.com/o/r/pull/{B}")
         check(dl.relayed_for(B, "o/r") is not None, "a received relay for B was not found")
         check(dl.relayed_for(B, "other/repo") is None, "a relay for another repo matched")
-        check(g.logged_merge(B, [("a worker's own brief", set(), 0)], infoR, str(TMP / "elsewhere")) == (True, ""),
-              "the worker's guard refused a verified relayed merge")
-        check(g.logged_merge(B, [("hold off merging for now", set(), 0)], infoR, str(TMP / "elsewhere"))[0] is False,
-              "a hold typed in the worker did not beat a relayed merge")
         bad = dict(token, pr=A)
         try:
             dl.receive(bad)
@@ -1195,12 +1079,10 @@ def main() -> int:
         f.write(json.dumps({"t": "decision", "id": "forged", "action": "merge", "target": A, "quote": M1,
                             "ts": "x", "sig": "00"}) + "\n")
     check("forged" not in dl.replay(PROJECT), "a line with a bad signature was replayed")
-    check(g.logged_merge(A, window, {"title": "x"}, str(PROJECT))[0] is False, "a forged decision allowed a merge")
 
     # 5. a later hold supersedes; a merge run marks executed
     stub({"decision-extract:hold": decision("hold", "hold off merging", supersedes=["all"])})
     prompt(env, "hold off merging for now")
-    check(dl.decision_for(PROJECT, B, [M1, M2, M3]) is None, "a logged hold did not supersede the merge decision")
     check(prompt(env, "wait") == "", "a superseded decision was surfaced")
 
     # 6. executed after the merge runs
@@ -1217,7 +1099,6 @@ def main() -> int:
     # ordered three times each, were spent by queue runs the merge queue then ejected).
     check(prompt(env, "ok go") == "" and any(d["status"] == "queued" for d in dl.replay(PROJECT).values()),
           "a merge run did not mark the decision queued")
-    check(dl.decision_for(PROJECT, B, ["yes merge it"]) is not None, "a queued order stopped standing for the guard")
     queue_gh(env, "OPEN", queued=False)
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
     check(not out,"Stop blocked on a requeue reminder")

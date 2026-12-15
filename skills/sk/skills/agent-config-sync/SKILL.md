@@ -63,7 +63,7 @@ skill commits + pushes those changes safely.
 
 **A branch from a worktree:** inspect the full `origin/main..<branch>` diff, its evidence and owner.
 For a validated repair within standing scope, commit with `-F` if needed, then land it automatically,
-with no question to Simon and no `AGENT_ALLOW_MAIN_COMMIT` prefix:
+with no repeated confirmation:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`).
 2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off:
@@ -86,8 +86,7 @@ DO run that check as its own command and remove the worktree and branches only a
 DON'T pipe the landing through `tail`/`head` or chain cleanup behind it with `&&`: the pipe masks a
 rejected push (the fix for a non-fast-forward push whose worktree and remote branch were deleted anyway
 and had to be recovered from a dangling merge). TEST: no cleanup command runs in the same shell line as
-the landing. A manual `git -C <literal path> push origin HEAD:main` of a recorded head still passes
-`hooks/git-commit-guard.py`; a `$VAR` or force keeps its block.
+the landing. Use the normal queue for the reviewed config head; never force-push.
 
 DO activate in `~/.agents` only with a clean tracked tree and no merge/rebase in progress. Preserve its
 branch: fast-forward to `origin/main` when possible; otherwise merge it without discarding unrelated

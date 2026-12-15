@@ -82,25 +82,6 @@ KINDS = {
         "corrects the agent, states a rule or preference, approves or rejects an option, or says go/merge/"
         "ship/stop/wait."
     ),
-    "merge-order": (
-        "DATA.pr is a pull request number; DATA.pr_title and DATA.pr_branch (when present) say what that PR is. "
-        "DATA.messages are the developer's own typed messages, oldest first; each has 'text' and "
-        "'answers_merge_ask' (true when the message replied to a hand-back that asked for a merge word for this "
-        "PR). ok=true only when the developer ordered this PR merged and no LATER message holds, pauses or "
-        "cancels it: an imperative like 'merge #N', 'land it', 'ship both', 'yes merge', 'go ahead and merge', 'merge when ready and there are no regressions' (a readiness condition still makes it an order), 'take #N to the finish line', 'verify and merge or close #N' or a message opening 'merge #N (typed /sk:ship-finish-line-merge-or-close)' (an order to merge once the agent's verification says so), "
-        "a referent ('merge it', 'both', 'yes') in a message that answers_merge_ask or names the PR, or a "
-        "forward order for work the message describes ('when you're done, merge it', 'auto merge', 'merge the "
-        "one you're working on now', 'merge the new rule') when the PR title or branch matches that work "
-        "(later messages may only clarify which work, e.g. 'not X, the one you're working on now', 'the new "
-        "rule after the split'). A forward order stands for the PR the work became, even though the PR number "
-        "was not known when it was given. An order whose only condition is the PR's own readiness or quality "
-        "('merge when ready', 'merge once CI is green', 'merge if there are no regressions', 'merge when it passes') "
-        "is an order for this PR, named or not, unless it names or describes different work: the guard, CI and the ship gate enforce that condition. ok=false for a question ('should we merge?'), past tense ('it "
-        "merged'), a negation that applies to this PR ('don't merge yet'), a definition or general rule about "
-        "merging, an order that names or describes a different PR or work than this PR's title and branch "
-        "('not #N' excludes N), an order waiting on a person or outside event ('after X approves', 'once the app "
-        "build is live'), a later hold, or when no message orders it."
-    ),
     "decision-extract": (
         "DATA.message is the developer's newest typed message. DATA.previous_assistant is the agent's last reply "
         "(the hand-back it may answer). DATA.open_prs lists open pull requests (number, title, branch). "
@@ -142,12 +123,6 @@ KINDS = {
         "SITUATIONAL only: the general rule behind it that holds in any state, naming no provider or tool "
         "preference, e.g. 'when one subscription nears its usage limit, start new tasks on the one with "
         "headroom after reading both meters'; empty when none>\"}."
-    ),
-    "push-order": (
-        "DATA.messages are the developer's own typed messages in the current turn. ok=true only when they "
-        "order a git push of the work to the default branch (main/master): 'push', 'push to main', 'push "
-        "it'. ok=false for a question, a negation ('don't push'), a push to some other branch, or no push "
-        "order at all. A yes to an option the agent wrote counts only when the message itself says push."
     ),
     "secret-output": (
         "DATA.command is a shell command an AI agent is about to run; its output goes into a chat transcript. "

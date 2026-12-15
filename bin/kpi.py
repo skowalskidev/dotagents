@@ -4,7 +4,7 @@
 Load-independent counts decide; wall minutes are reported beside them, never alone (KPIS.md).
 A request runs from one message Simon typed to the next. Delegated workers and automated pipeline
 sessions are excluded; subagent transcripts are not read, so delegated work shows as agents, not turns. What counts as typed is owned by
-hooks/git-commit-guard.py typed_messages (bin/session_learning.py reuses the same reader).
+bin/typed_messages.py typed_messages (bin/session_learning.py reuses the same reader).
 
 Commands:
   kpi.py session <sid | transcript path> [--record]   one session's metrics (JSON); --record appends
@@ -119,7 +119,7 @@ EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 def _typed_reader():
     import importlib.util
-    spec = importlib.util.spec_from_file_location("_guard", CODE / "hooks" / "git-commit-guard.py")
+    spec = importlib.util.spec_from_file_location("_guard", CODE / "bin" / "typed_messages.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.own_text
@@ -148,7 +148,7 @@ def _text(content):
 
 
 def _is_typed(entry, own_text):
-    if entry.get("type") == "attachment":  # a message queued mid-turn (git-commit-guard.py typed_messages)
+    if entry.get("type") == "attachment":  # a message queued mid-turn (bin/typed_messages.py typed_messages)
         att = entry.get("attachment") or {}
         origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
         if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"

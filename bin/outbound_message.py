@@ -27,7 +27,7 @@ asks_for_length(text) is the one rule for when Simon's OWN typed prompt asked fo
 cannot hold: a content word (plan, prompt, script, write-up, full, detailed, all, every, paste-ready,
 steps, checklist, spec, template, instructions, everything) plus a message word (send, DM, message,
 tell, ask, reply, email, Slack, draft, post, him, her, them, the team). The hook feeds it only text the
-harness recorded as typed by him (hooks/git-commit-guard.py typed_messages); agent text never reaches
+harness recorded as typed by him (bin/typed_messages.py typed_messages); agent text never reaches
 it. send_approval(text) is his short "send it" to a draft already shown.
 """
 

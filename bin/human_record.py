@@ -17,7 +17,7 @@ TRUST (an agent cannot forge an exit): this file has no write command; only the 
 that survives decision_ledger.typed_only (an <hc> relay or a worker report writes nothing). Each line is signed with
 the relay key (state/decision-relay.key, mode 600, the same on each registered machine), and a reader accepts a
 local line only when its quote is re-found in a message Simon typed in that line's own session transcript (a
-Claude transcript through hooks/git-commit-guard.py typed_messages, a Codex rollout's user message that is not a
+Claude transcript through bin/typed_messages.py typed_messages, a Codex rollout's user message that is not a
 relay). A line with a bad signature, or whose words are not typed in its transcript, is ignored. Lines from another
 machine arrive only through `receive`, which checks the signature. As with decision_ledger, an agent that reads the
 key and edits a transcript could still forge one: this blocks a mistake, a relay and a copied line, not an attacker.
@@ -145,7 +145,7 @@ def _typed_stamped(path: str) -> list:
     """[(text, ISO time)] for each message Simon typed in a native transcript, oldest first."""
     if _is_codex(path):
         return _codex_typed(path, stamped=True)
-    msgs, _ = dl._guard().typed_messages(path)
+    msgs, _ = dl._typed().typed_messages(path)
     return [(m[0], msgs.times[i] if i < len(msgs.times) else "") for i, m in enumerate(msgs)]
 
 
@@ -153,7 +153,7 @@ def _typed_texts(path: str) -> list:
     """Messages Simon typed in a transcript: a Codex rollout's own user messages, else Claude's typed_messages."""
     if _is_codex(path):
         return _codex_typed(path)
-    msgs, _ = dl._guard().typed_messages(path)
+    msgs, _ = dl._typed().typed_messages(path)
     return [m[0] for m in msgs]
 
 

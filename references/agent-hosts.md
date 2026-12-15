@@ -196,7 +196,7 @@ Every hook guard still applies under Full Access: secret echo, work/personal bou
 and spend gates. TEST: no config-launched Codex session sits on an escalated approval prompt; each
 switch has a plan row (checked 2026-12-02: the menu lists `2. Approve for me (current)` for a fresh
 space, and the keys above selected Full Access).
-The secret-echo guard, work/personal boundary, prod-write and spend gates, merge guard and git guards
+The secret-echo guard, work/personal boundary, prod-write and spend gates and git guards
 run as hooks and still apply. TEST: a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt; a fresh
 `codex-launch.py exec` runs `head -1 ~/.agents/CLAUDE.md` and `git status` with no prompt; and
 `touch ~/Library/LaunchAgents/<x>` fails with `Operation not permitted` (checked 2026-12-02 on Codex

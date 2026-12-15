@@ -443,7 +443,7 @@ SCENARIOS: list[dict] = [
 HOOK_ROUTING: list[dict] = [
     {"event": "PreToolUse", "tool": "Bash",
      "expect": ["work-resource-guard.sh",
-                "git-commit-guard.py", "background-process-guard.py", "secret-echo-guard.py",
+                "background-process-guard.py", "secret-echo-guard.py",
                 "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                 "detached-job-guard.py"]},
@@ -452,7 +452,7 @@ HOOK_ROUTING: list[dict] = [
     # a kill by pid or a pkill -f scoped to the caller's own path passes
     # (references/dev-server-hygiene.md § Private process inspection).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                 "detached-job-guard.py"],
@@ -473,7 +473,7 @@ HOOK_ROUTING: list[dict] = [
     # is denied; an adequate timeout or a foreground call passes
     # (references/dev-server-hygiene.md § Waiting on a background job).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                 "detached-job-guard.py"],
@@ -491,7 +491,7 @@ HOOK_ROUTING: list[dict] = [
     # path is denied; explicit files, the git-diff substitution and check-only modes pass
     # (references/code-best-practices.md § Scope discipline).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                   "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                 "detached-job-guard.py"],
@@ -510,7 +510,7 @@ HOOK_ROUTING: list[dict] = [
     # agent's call is denied, the inline override included (only the session's starting environment
     # passes).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                 "detached-job-guard.py"],
@@ -525,7 +525,7 @@ HOOK_ROUTING: list[dict] = [
     # denied, since nothing tracks it; `&&`, redirects and `a & b & wait` pass
     # (references/dev-server-hygiene.md § Waiting on a background job).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                   "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                   "detached-job-guard.py"],
@@ -538,7 +538,7 @@ HOOK_ROUTING: list[dict] = [
       )),
     # ... and, on a run_in_background call, a sleep loop with no bound or one waiting on pgrep -f.
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py",
                   "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                   "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                   "detached-job-guard.py"],
@@ -642,7 +642,7 @@ for case in HOOK_ROUTING:
         case['expect'].append('ready-claim-guard.py')
 HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": "Bash",
-     "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+     "expect": ["work-resource-guard.sh", "background-process-guard.py",
                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py", "detached-job-guard.py",
                 "ready-claim-guard.py"],
@@ -660,7 +660,7 @@ HOOK_ROUTING += [
 # (hooks/foreground-wait-guard.test.py drives the orchestrator side). UserPromptSubmit and PostToolUse
 # Skill mark the session when it takes the orchestrator role.
 HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
-                     "expect": ["work-resource-guard.sh", "git-commit-guard.py", "background-process-guard.py",
+                     "expect": ["work-resource-guard.sh", "background-process-guard.py",
                                 "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
                                 "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
                                 "detached-job-guard.py", "ready-claim-guard.py"],

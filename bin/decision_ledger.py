@@ -16,7 +16,7 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     appended to <project>/.context/decisions.jsonl. A later hold or cancel supersedes. Then it
                     surfaces every logged merge decision that is ready to carry out.
                     An explicit typed order naming a PR ("merge #1877 and #1735", "merge if ready <url>",
-                    hooks/git-commit-guard.py explicit_order) is logged with no model step, one decision per PR,
+                    bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR,
                     with the head the PR had then; the Haiku step adds only what that rule cannot read.
   Prompt / start    binds descriptive decisions to PRs that now exist (kind decision-bind), supplies changed
                     instructions as quiet context, and follows each queued
@@ -29,20 +29,16 @@ WHAT IT DOES (one engine, hook events, no daemon):
   PostToolUse Bash  `gh pr merge N` marks the decisions for N queued, never executed: only a PR GitHub
                     reports MERGED is executed (2026-12-07: orders for #1877 and #1778, given three times each,
                     were spent by queue runs the queue then ejected).
-  Guard             hooks/git-commit-guard.py calls decision_for(): an unsuperseded merge decision bound to #N
-                    whose quote is in a message Simon typed allows the merge (the guard also checks no later
-                    typed message holds it). The words rule and the judged rule stay as fallbacks.
 
 TRUST: only this engine, from a typed prompt, writes decisions. Every line carries an HMAC (a key under
-state/, mode 600) and a line that fails it is ignored; the guard also re-finds the quote in the typed
-messages. A determined agent can read the key, so this blocks a mistake or a copied line, not an attacker.
+state/, mode 600) and a line that fails it is ignored. A determined agent can read the key, so this blocks a mistake or a copied line, not an attacker.
 
 RELAY (a decision Simon typed in the Orchestrator reaching the worker it dispatched, on any machine): the
 Orchestrator runs `forward <id> --repo <owner/name>` on a decision in ITS ledger (so only one the hook logged
 from his typed prompt), which prints a token signed with the relay key (state/decision-relay.key, mode 600,
 the same file on each of his registered machines: `relay-key-sync`). On the worker's machine `receive` reads
-the token on stdin, verifies it and appends it to state/decision-relays.jsonl; the worker's merge guard then
-accepts relayed_for(#N, repo): the newest valid, unexpired relay for that PR and repo is a merge. A relayed
+the token on stdin, verifies it and appends it to state/decision-relays.jsonl; the receiving journal
+exposes relayed_for(#N, repo): the newest valid, unexpired relay for that PR and repo is a merge. A relayed
 hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order; only a verified token is
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
@@ -465,7 +461,7 @@ def _class_lookup(state, number, pr, slug, head, spec, login=""):
 
 
 def _session_worker_login(root):
-    """Read the same authenticated GitHub identity as the merge guard; never infer it from a PR."""
+    """Read the authenticated GitHub identity; never infer it from a PR."""
     try:
         result = _run(["gh", "api", "user", "--hostname", "github.com"], cwd=root,
                       capture_output=True, text=True, timeout=2)
@@ -484,7 +480,6 @@ def class_order_for(root, number, pr=None, repo=None, head=None, state=None):
     login = (_session_worker_login(root) if spec and not error and spec.get('workerPaths')
              and not monitoring_only.registered_bot_pr(pr or {}, spec) else '')
     return _class_lookup(policy_states(root,repo) if state is None else state,number,pr,repo,head,spec if not error else None,login)
-
 
 
 def standing_section(root):
@@ -728,7 +723,6 @@ def _fold_policies(out,policies,shown,keep_controls=False):
             out[e['id']]['shown'][str(e.get('pr'))]=e.get('head','')
 
 
-
 class PolicyStateUnavailable(RuntimeError):
     """A target repository's worktree journals could not be checked."""
 
@@ -967,7 +961,6 @@ def _policy_pr_page(root, slug):
         return [], None
 
 
-
 def class_page(root):
     import monitoring_only
     slug = monitoring_only.origin_slug(root)
@@ -1030,7 +1023,7 @@ def open_prs(root: Path, deadline=None) -> list:
 def last_assistant_text(path: str) -> str:
     """The newest assistant text, read from the transcript's end (bin/transcript_index.py), at most 1500 chars."""
     try:
-        return _guard()._transcript_index().last_assistant_text(path, "\n")[-1500:] if path else ""
+        return _typed()._transcript_index().last_assistant_text(path, "\n")[-1500:] if path else ""
     except Exception:
         return ""
 
@@ -1046,19 +1039,17 @@ FINISH_PR_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w#/.-])(\
 FINISH_PASTED_RE = re.compile(r"<pasted_content\b[^>]*>[\s\S]*?</pasted_content\b[^>]*>|^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$"
                               r"|^[ \t]*>.*$", re.I | re.M)
 FOLLOWUP_MAX = 3
-FOLLOWUP_RE = re.compile(r"\bfollow-up fix for #(\d+)\b", re.I)
 
 
 def finish_line_order(prompt: str) -> tuple:
-    """(PR numbers, quote) of a typed finish-line order, or ((), ""). The quote is what the merge guard re-finds
-    in the typed message: the arguments of a slash call, else the whole message."""
+    """(PR numbers, quote) of a typed finish-line order, or ((), ""). The quote retains the native typed message: the arguments of a slash call, else the whole message."""
     own = FINISH_PASTED_RE.sub("", prompt or "")  # pasted material may be someone else's words
     m = FINISH_RE.search(own)
     if not m or FINISH_NEGATED_RE.search(own):
         return (), ""
     if m.group("args") is not None:
         text = m.group("args")
-    else:  # the sentence that says it, so the guard re-finds it as one piece of the typed message
+    else:  # the sentence that says it, to retain one complete typed sentence
         text = next(s for s in re.split(r"(?<=[.!?])\s+|\n+", own) if re.search(r"\bfinish[- ]line\b", s, re.I))
     numbers = tuple(dict.fromkeys(a or b for a, b in FINISH_PR_RE.findall(text)))
     return numbers, " ".join(text.split())[:300]
@@ -1080,24 +1071,6 @@ def _instant(stamp: str):
     except ValueError:
         return None
     return t if t.tzinfo else t.astimezone()
-
-
-def followup_for(root: Path, number: str, typed: list, pr: dict) -> dict | None:
-    """The finish-line decision that authorises merging #number as a follow-up fix, or None. The PR body line
-    'Follow-up fix for #N' only BINDS it to #N; the grant is Simon's typed finish-line order for #N, logged from
-    his prompt (signed) and re-found in his typed messages, made before the follow-up PR was opened. The caller
-    checks that #N is merged, that fewer than FOLLOWUP_MAX follow-ups merged and that no later message holds."""
-    found = FOLLOWUP_RE.search(str((pr or {}).get("body") or ""))
-    if not found or found.group(1) == str(number):
-        return None
-    original, opened = found.group(1), _instant((pr or {}).get("createdAt", ""))
-    flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
-    for d in replay(root).values():
-        given = _instant(d.get("ts", ""))
-        if (d.get("kind") == "finish-line" and d["status"] in ("pending", "executed") and d["pr"] == original
-                and opened and given and given <= opened and any(d["quote"].lower() in t for t in flat)):
-            return {**d, "original": original}
-    return None
 
 
 # A merge or approve stands on its own words only with a merge-family verb; bare assent ("go ahead", "ok") counts
@@ -1146,30 +1119,30 @@ def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -
     return True
 
 
-_GUARD = []
+_TYPED = []
 
 
-def _guard():
-    """hooks/git-commit-guard.py, loaded once: the one home of the typed-text and explicit-order rules."""
-    if not _GUARD:
+def _typed():
+    """bin/typed_messages.py, loaded once: the one home of the typed-text and explicit-order rules."""
+    if not _TYPED:
         import importlib.util
-        spec = importlib.util.spec_from_file_location("_guard", BIN.parent / "hooks" / "git-commit-guard.py")
+        spec = importlib.util.spec_from_file_location("_typed_messages", BIN / "typed_messages.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _GUARD.append(mod)
-    return _GUARD[0]
+        _TYPED.append(mod)
+    return _TYPED[0]
 
 
 def typed_only(prompt: str) -> str:
-    """Only what Simon typed: hooks/git-commit-guard.py own_text, the one home of that rule (system blocks, Herdr
+    """Only what Simon typed: bin/typed_messages.py own_text, the one home of that rule (system blocks, Herdr
     relays, pasted content and quotes removed; a relayed peer note is "")."""
-    return _guard().own_text(prompt)
+    return _typed().own_text(prompt)
 
 
 def explicit_orders(prompt: str) -> list:
-    """[(number, sentence, conditional)] for each PR an explicit typed order names (git-commit-guard.py
+    """[(number, sentence, conditional)] for each PR an explicit typed order names (bin/typed_messages.py
     explicit_order): "merge #1848 #1649 #1857" gives three, "merge if ready <url>" one conditional order."""
-    g = _guard()
+    g = _typed()
     out = []
     for a, b in g.PR_NUMBERS_RE.findall(g.APOSTROPHES and prompt.translate(g.APOSTROPHES)):
         n = (a or b).lstrip("0")
@@ -1182,8 +1155,8 @@ def explicit_orders(prompt: str) -> list:
 
 def binds_nothing(quote: str) -> bool:
     """A merge word naming no PR, link, referent or "all" ("merge v"): never logged or bound, the agent asks which
-    (git-commit-guard.py bare_merge_word)."""
-    return _guard().bare_merge_word(str(quote or ""))
+    (bin/typed_messages.py bare_merge_word)."""
+    return _typed().bare_merge_word(str(quote or ""))
 
 
 def reap(root: Path, pr: str) -> None:
@@ -1309,7 +1282,7 @@ def find_replacement(root: Path, closed: dict) -> dict | None:
 
 def carry(root: Path, d: dict, closed: dict | None = None) -> bool:
     """Move merge order `d` from its closed PR to the PR that replaces it (find_replacement); True when it moved.
-    The carry line names both numbers and the replacement's head, which the merge guard reads as the order's head."""
+    The carry line retains both numbers and the replacement's head for the decision journal."""
     closed = closed if closed is not None else _gh_pr(root, d["pr"])
     new = find_replacement(root, closed)
     if not new:
@@ -1461,11 +1434,11 @@ REAFFIRM_RE = re.compile(r"\b(?:auto[- ]?)?merg\w*\b[^.?!\n]{0,40}?\b(?:ones?|wh
 def reaffirms(text: str) -> bool:
     """A typed sentence re-confirming earlier merge orders with no numbers: REAFFIRM_RE, as an order (not a question,
     not negated)."""
-    flat = str(text or "").translate(_guard().APOSTROPHES)
-    for s in _guard().SENTENCE_SPLIT_RE.split(flat):
+    flat = str(text or "").translate(_typed().APOSTROPHES)
+    for s in _typed().SENTENCE_SPLIT_RE.split(flat):
         m = REAFFIRM_RE.search(s)
         verb = re.compile(r"(?:auto[- ]?)?merg\w*", re.I).match(s, m.start()) if m else None
-        if verb and not s.rstrip().endswith("?") and not _guard().QUESTION_RE.match(s) and _guard()._verb_orders(s, verb):
+        if verb and not s.rstrip().endswith("?") and not _typed().QUESTION_RE.match(s) and _typed()._verb_orders(s, verb):
             return True
     return False
 
@@ -1500,14 +1473,14 @@ THIRD_PARTY_MERGE_RE = re.compile(
 
 
 def third_party_merge(text: str) -> bool:
-    flat = str(text or "").translate(_guard().APOSTROPHES)
+    flat = str(text or "").translate(_typed().APOSTROPHES)
     return bool(THIRD_PARTY_MERGE_RE.search(flat)) and not re.search(r"\b(?:you|claude)\s+(?:can\s+|should\s+)?merge\b", flat, re.I)
 
 
 def orders_nothing(quote: str) -> bool:
     """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
     orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
-    named = bool(_guard().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
+    named = bool(_typed().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
     return class_merge_quote(quote) or binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
 
 
@@ -1588,7 +1561,7 @@ def queue_state(root: Path, number: str, since: str = "", expected_head: str = "
 def follow_queue(root: Path, session: str = "", candidates=(), deadline=None) -> list:
     """Follow every queued merge (this session's, when given): MERGED marks it executed, CLOSED carries it
     to its replacement (carry) or cancels it, and a
-    PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions for quiet next-prompt delivery. Simon's order stands across the ejection (hooks/git-commit-guard.py standing_order)."""
+    PR the queue ejected (open with no queue entry) goes back to pending; returns the ejected decisions for quiet next-prompt delivery. Simon's order stands across the ejection."""
     ejected = []
     snapshots = {p["number"]:p.get("queue",{}) for p in candidates}
     for d in replay(root).values():
@@ -1626,7 +1599,7 @@ def retract(root: Path, prompt: str) -> list:
     if not RETRACT_RE.search(flat):
         return []
     live = [d for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"]
-    named = {(a or b).lstrip("0") for a, b in _guard().PR_NUMBERS_RE.findall(flat)}
+    named = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(flat)}
     if named:
         hit = [d for d in live if d["pr"] in named]
     else:
@@ -1638,11 +1611,11 @@ def retract(root: Path, prompt: str) -> list:
 
 
 def record(root: Path, payload: dict, prs: list | None = None, captured=False) -> None:
-    # A reply he pasted back to ask about it is not his order: only his own new words count (git-commit-guard.py
+    # A reply he pasted back to ask about it is not his order: only his own new words count (bin/typed_messages.py
     # strip_echoes, 2026-12-08: five merge orders logged from a pasted reply).
     # The corpus comes from the session's transcript index, so a multi-day transcript costs only its new bytes.
-    prompt = _guard().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
-                                   _guard().said_corpus(str(payload.get("transcript_path") or "")))
+    prompt = _typed().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
+                                   _typed().said_corpus(str(payload.get("transcript_path") or "")))
     if not captured:
         capture_standing(root,payload)
     state=replay(root)
@@ -1984,7 +1957,7 @@ def pickup_orders(root, payload):
         # Reserve time for one bounded native inventory plus its metadata window.
         if _budget(3.5)<3.5:
             raise subprocess.TimeoutExpired('class pickup ownership',3.5)
-        foreign,error = _guard().class_owner_problems(payload,classes[0]['repo'])
+        foreign,error = class_owner_problems(payload,classes[0]['repo'])
     except (OSError,ValueError,subprocess.TimeoutExpired):
         foreign,error = {},'ownership unavailable'
     if error:
@@ -2081,47 +2054,6 @@ def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> No
         atomic_file.write_text(root / PROMPTED, json.dumps(keep))
     except OSError:
         pass
-
-
-def parent_order(root: Path, number: str, typed: list) -> dict | None:
-    """The newest merge decision bound to parent #N, pending, queued or EXECUTED, whose quote is in a typed message,
-    with no model call: a follow-up PR that finishes #N's review findings inherits it (hooks/git-commit-guard.py
-    inherited_order). A cancelled or superseded order passes nothing on."""
-    flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
-
-    found = None
-    for d in replay(root).values():
-        if (d["status"] in ("pending", "queued", "executed") and d["action"] == "merge" and d["pr"] == str(number)
-                and not orders_nothing(d["quote"]) and any(" ".join(d["quote"].lower().split()) in t for t in flat)):
-            found = d
-    return found
-
-
-def decision_for(root: Path, number: str, typed: list, pr: dict | None = None, bind_ok: bool = True,
-                 session: str = "") -> dict | None:
-    """The unsuperseded merge decision bound to #N whose quote is in a message Simon typed, or None. A decision
-    already bound to #N is found with no model call; only when there is none is the PR being merged offered to the
-    bind step (one Haiku call per unbound descriptive decision), and never with bind_ok False (the merge guard's
-    first, fast read). With `session` (the session merging), a decision logged in ANOTHER session counts without its
-    quote in `typed`: the signed line, written only from his typed prompt there, is the proof (2026-12-09: an order
-    typed in the orchestrator was refused for hours in the session holding the PR)."""
-    flat = [" ".join(t.lower().replace("’", "'").split()) for t in typed]
-
-    def lookup():
-        found = None
-        for d in replay(root).values():  # the newest wins; queued counts: a queue run never spends an order
-            if (d["status"] in ("pending", "queued") and d["action"] == "merge" and d["pr"] == str(number)
-                    and number not in d.get("exclude", []) and not orders_nothing(d["quote"])
-                    and (any(" ".join(d["quote"].lower().split()) in t for t in flat)
-                         or (session and d.get("session") and d.get("session") != session))):
-                found = d
-        return found
-
-    found = lookup()
-    if found or not bind_ok or not (pr and (pr.get("title") or pr.get("headRefName"))):
-        return found
-    bind(root, [{"number": number, "title": str(pr.get("title", ""))[:200], "branch": str(pr.get("headRefName", ""))[:120]}])
-    return lookup()
 
 
 def order_quote(root: Path, decision_id: str) -> str:
@@ -2236,11 +2168,11 @@ def receipt_words(receipt):
                 if (attachment.get("origin") or {}).get("kind") not in (None,"human") or attachment.get("commandMode") not in (None,"prompt"):
                     continue
                 content = attachment.get("prompt")
-            elif e.get("type")!="user" or not _guard().typed_origin(e):
+            elif e.get("type")!="user" or not _typed().typed_origin(e):
                 continue
             if isinstance(content,list) and any(isinstance(block,dict) and block.get("type")=="tool_result" for block in content):
                 continue
-            words = typed_only(_guard()._content_text(content))
+            words = typed_only(_typed()._content_text(content))
             if hashlib.sha256(words.encode()).hexdigest()==receipt["prompt_digest"]:
                 return words
     except OSError:
@@ -2463,6 +2395,151 @@ def main(argv: list) -> int:
         return 0
     print(__doc__)
     return 2
+
+
+def class_owner_problems(payload, slug):
+    """Respect another live source session; this session's own children may hand it a gated PR."""
+    import worker_liveness
+    import obligations
+    import monitoring_only
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    result = worker_liveness.hc_json(['ls','--label','queue.role=source'], timeout=1)
+    if not isinstance(result, dict) or not isinstance(result.get('terminals'), list):
+        return {}, 'live source ownership could not be checked'
+    terms = result['terminals']
+    me = os.environ.get('HC_TERMINAL_ID', '')
+    deadline = time.monotonic() + 2
+    candidates = []
+    terms = [t for t in terms if t.get('agent') in ('codex','claude-code')
+             and t.get('state') not in ('finished','ended','dead','exited')]
+    def metadata(term):
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            return None
+        return worker_liveness.hc_json(['get', term['address']], timeout=remaining)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        details = list(pool.map(metadata, terms))
+    for term, meta in zip(terms, details):
+        if not isinstance(meta, dict):
+            return {}, 'live source ownership metadata could not be read'
+        term.update({k:meta[k] for k in ('parent','labels','name') if k in meta})
+        origin = monitoring_only.origin_slug(term.get('cwd') or '')
+        if origin and origin.lower() != slug.lower():
+            continue
+        labels = term.get('labels') or {}
+        number = str(labels.get('queue.pr') or '')
+        if number.isdigit() and labels.get('queue.role') == 'source' and labels.get('queue.state') != 'superseded':
+            target = str(labels.get('queue.repo') or origin).lower()
+            if not target or target == slug.lower():
+                candidates.append(term)
+    mine = {me, *[t.get('address') for t in obligations._descendants(terms, me)]} if me else set()
+    foreign = {}
+    for term in candidates:
+        if term['address'] not in mine:
+            number = str(term['labels']['queue.pr'])
+            foreign[number] = 'another live source session owns this PR: ' + term['address']
+    return foreign, ''
+
+
+def policy_native_control(payload, root, slug, number, state, pr=None, cache=None):
+    """Newest exact native finite instruction, independently of extractor success."""
+    import human_record
+    import decision_ledger
+    import monitoring_only
+    cache = {} if cache is None else cache
+    sources = {(str(d.get('transcript') or ''), str(d.get('session') or '')) for d in state.values()}
+    sources.add((str(payload.get('transcript_path') or ''), str(payload.get('session_id') or '')))
+    controls = []
+    for path, sid in sources:
+        if not path or not sid:
+            continue
+        if (path,sid) not in cache:
+            terminal = (os.environ.get('HC_TERMINAL_ID','') if path == str(payload.get('transcript_path') or '')
+                        and sid == str(payload.get('session_id') or '') else '')
+            cache[path,sid] = human_record.standing_events(path, sid, root, terminal)
+        for event in cache[path,sid]:
+            text = event['message']
+            stamp = _instant(event.get('ts'))
+            if not stamp:
+                continue
+            # Cursors and signed journal rows cannot hide a later native class veto.
+            for row in decision_ledger.policy_rows(event):
+                if row.get('action') != 'hold' and row.get('t') != 'standing-end':
+                    continue
+                if not human_record.verify_standing_event(event, root, allow_first=True):
+                    continue
+                scope = row.get('scope') or {}
+                cancel_all = row.get('t')=='standing-end' and row['id']=='all standing orders'
+                if row.get('t')=='standing-end' and not cancel_all:
+                    target = state.get(row['id']) or {}
+                    if target.get('action') not in ('merge','hold'):
+                        continue
+                    scope = target.get('scope') or {}
+                if pr is None:
+                    controls.append((stamp, False, event))
+                    continue
+                spec, error = monitoring_only.spec_for(slug)
+                if error or not spec:
+                    continue
+                files, count = pr.get('files'), pr.get('changedFiles')
+                if (not isinstance(files,list) or type(count) is not int or len(files)!=count or
+                        not all(isinstance(f,dict) and isinstance(f.get('path'),str) for f in files)):
+                    controls.append((stamp, False, event))
+                    continue
+                if cancel_all:
+                    applies = not monitoring_only.classify(files, count, spec)
+                else:
+                    applies = any((scope.get('class') != 'sre-bot-fixes' or monitoring_only.path_matches(f['path'],spec))
+                                  and (not scope.get('paths') or monitoring_only.matches_any(f['path'],scope['paths']))
+                                  and not monitoring_only.matches_any(f['path'],scope.get('exclude',[])) for f in files)
+                if applies:
+                    controls.append((stamp, False, event))
+            for clause in decision_ledger.directive_clauses(text):
+                if decision_ledger.standing_clause(clause):
+                    continue
+                matched = {**event,'matched_clause':clause}
+                vetoes = decision_ledger.numbered_vetoes({**event,'message':clause},root)
+                if vetoes:
+                    if (any(row['target']==number for row in vetoes)
+                            and human_record.verify_standing_event(event,root,allow_first=True)):
+                        controls.append((stamp,False,matched))
+                    continue
+                refs = re.findall(r'github\.com/([\w.-]+/[\w.-]+)/pull/\d+|([\w.-]+/[\w.-]+)#\d+|'
+                                  r'(?:--repo|-R|\brepository|\brepo|\bin)\s+([\w.-]+/[\w.-]+)(?![\w./*-])',
+                                  clause,re.I)
+                if any(ref.lower().removesuffix('.git')!=slug.lower() for group in refs for ref in group if ref):
+                    continue
+                if (not _typed().PR_REF_RE.search(clause) or _typed().names_pr(clause,number)) and _typed().holds(clause,number):
+                    if human_record.verify_standing_event(event,root,allow_first=True):
+                        controls.append((stamp,False,matched))
+                elif event.get('eligible_for_grant') and _typed().explicit_order(clause,number):
+                    if human_record.verify_standing_event(event,root):
+                        controls.append((stamp,True,matched))
+    if controls:
+        stamp,positive,event = max(controls,key=lambda row:(row[0],not row[1],str(row[2].get('event_id') or '')))
+        return stamp,positive,{**event,'supersedes_veto':positive and any(not row[1] for row in controls)}
+    return None
+
+
+
+
+def policy_checkout(where, slug):
+    """Find the target's local journal without borrowing a same-number PR from cwd."""
+    import decision_ledger
+    import monitoring_only as mo
+    root = decision_ledger.root_of(where or os.getcwd())
+    if mo.origin_slug(root).lower() == slug.lower():
+        return root
+    spec, error = mo.spec_for(slug)
+    if not spec and not error:
+        return None
+    import obligations
+    for ledger in obligations.registered():
+        candidate = Path(ledger).parent.parent
+        if mo.origin_slug(candidate).lower() == slug.lower():
+            return candidate
+    raise ValueError("target policy journal unavailable; run this merge from its repository checkout")
 
 
 if __name__ == "__main__":

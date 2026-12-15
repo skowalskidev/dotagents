@@ -692,7 +692,7 @@ name. TEST: the reply naming the term precedes the first artifact.
 DO link each PR, issue, ticket, Slack thread, CI run or doc at least once in a message to Simon,
 with its full URL, e.g. `[#123](https://github.com/org/repo/pull/123)`. Resolve the URL (`gh pr view
 --json url`, the ticket's own link) before sending; if none exists, say so. The PR status block
-uses links too (§ PR status block); `hooks/git-commit-guard.py` reads its `Needs your ok` link labels.
+uses links too (§ PR status block).
 One linked mention covers the same id elsewhere in that message. Ignore code spans (`merge #1745`),
 code blocks, quoted hook/tool text and markdown link labels when looking for bare references.
 

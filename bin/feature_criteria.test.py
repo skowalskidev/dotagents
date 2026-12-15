@@ -164,7 +164,7 @@ class FeatureCriteria(unittest.TestCase):
         head=self.git('rev-parse','HEAD')
         fake=SimpleNamespace(session_id=lambda p:'fixture',TIER_RANK={'light':1},
                              _session_gates=lambda p:(True,[('main',head,'PASS','light','fixture')]))
-        with patch.object(guard,'_guard',return_value=fake):
+        with patch.object(guard,'_evidence',return_value=fake):
             self.assertEqual(guard.claim_problems({'cwd':str(self.repo)},[('1965',head)]),[])
             nested=self.repo/'site'/'web'
             nested.mkdir(parents=True)

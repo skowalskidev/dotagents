@@ -143,7 +143,7 @@ DO relay Simon's merge or hold to the worker that owns the PR as a signed token,
 `python3 ~/.agents/bin/decision_ledger.py list` to find the decision his typed words logged, then
 `python3 ~/.agents/bin/decision_ledger.py forward <id> --repo <owner/name> | hc exec --on <machine> python3
 ~/.agents/bin/decision_ledger.py receive` (no `--on` for a local worker), and tell the worker it was relayed.
-Its merge guard accepts the verified token and still honours a hold typed there. Relay a later hold the same
+The receiving journal verifies the token and retains later holds. Relay a later hold the same
 way. Run `decision_ledger.py relay-key-sync` once per new machine. Evidence (2026-12-03): Simon repeated a
 merge order 4 times because a server worker's guard refused the relayed quote.
 DO record Simon's merge order as the waiver of evidence-only rows when he walked the PR himself or it has no
@@ -181,7 +181,7 @@ to see it first (`references/connectors-setup.md` § Official account connectors
 - Never take a live worker's lease or kill its process while it works; message it instead (`hc send`,
   `SendMessage`). Ending a finished worker on its `done, preserved:` report, after the learning check, is the
   one exception (`hc kill`, above).
-- Merges and closes follow the merge guard: Simon's own words, or `/sk:ship-finish-line-merge-or-close`
+- Merges and closes follow Simon's own words, or `/sk:ship-finish-line-merge-or-close`
   in the worker that owns the PR.
 
 ## Self-improving

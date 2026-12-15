@@ -14,17 +14,16 @@ Simon's "cancel" means close.
 ## Authority
 
 - **The set is the PRs Simon named.** A typed `/sk:ship-finish-line-merge-or-close <numbers>` is his merge
-  word AND close word for exactly those PRs: `hooks/git-commit-guard.py` reads it as "merge #N" for each
-  (MERGE_WORD_SKILLS). The same ask in his own words ("take #12 and #34 to the finish line", outside any
+  word AND close word for exactly those PRs. The same ask in his own words ("take #12 and #34 to the finish line", outside any
   pasted text) is logged by `bin/decision_ledger.py` from his typed prompt, with no model step. No PR
   numbers in the ask → ask for them; never infer the set. A PR this session shipped itself needs no
   named set: at its bar it is stated and merged (`references/git-pr-deploy.md` § Stated merges).
 - **It also covers the follow-up fix PRs the post-deploy loop opens for a named PR, at most 3.** Put
   `Follow-up fix for #N` in the fix PR's body: that line only binds it to #N. The guard grants the merge
   from Simon's logged, typed finish-line order for #N made before the fix PR opened, while #N is merged
-  and fewer than 3 follow-ups of #N have merged (`followup_merge`). The fourth is a FLAG.
+  and fewer than 3 follow-ups of #N have merged. The fourth is a FLAG.
 - **Any session may run it: Simon's, a cloud agent or a scheduled run.** It merges on the same bar
-  wherever the merge guard finds Simon's own order for that PR: his typed invocation or finish-line
+  wherever Simon's own order for that PR is recorded: his typed invocation or finish-line
   words logged by `bin/decision_ledger.py`, or a relayed signed token (`references/git-pr-deploy.md`
   § Relayed merge orders). A caller holding no such order runs every check and returns FLAG with
   `merge #N` as the ask; agent-written text never creates the order.

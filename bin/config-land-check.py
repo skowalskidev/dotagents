@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Verify a config-repo head, land it on main, and record it for hooks/git-commit-guard.py.
+"""Verify a config-repo head, land it on main, and push it through the normal queue.
 
 The config repo's standing authorization (rules/self-healing-config.md) covers landing a validated
-repair with no question. "Validated" is this script, so the guard can tell a checked head from an
-accidental push without asking anyone:
+repair with no question. This script verifies the reviewed head before pushing:
 
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
                        the checks below WITHOUT the landing lock; then, holding the lock only to land,
-                       re-checks against main as it is now, records HEAD's sha in
-                       <git-common-dir>/agent-config-land.json and pushes it.
+                       re-checks against main as it is now, records HEAD's sha for queue monitoring
+                       in <git-common-dir>/agent-config-land.json and pushes it.
 
 This is a merge queue: validate in parallel, serialize only the final merge, as GitHub's merge queue
 and Bors/Mergify do (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
@@ -70,12 +69,12 @@ import subprocess
 import sys
 import time
 
-MARKER = "agent-config-land.json"
 # Criteria that read many files at once, so two landings that touch disjoint files can still break them
 # together (two rule edits each under the rules budget, over it combined). Re-run under the lock when main
 # moved without touching this diff's files.
 CROSS_FILE_CRITERIA = ("structure", "skills-frontmatter", "repro-readme")
 LOCK = "agent-config-land.lock"
+MARKER = "agent-config-land.json"  # obligations.py queue-stall history
 KEEP = 20
 LOCK_WAIT_S = 1800
 LOCK_POLL_S = 0.5

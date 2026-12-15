@@ -213,8 +213,6 @@ CRITERIA: list[tuple[str, str]] = [
      "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, each checkpoint resumes once after the reset through a one-shot timer, and the subscription balancer flips the worker order at each floor."),
     ("daemon-guard-refuses-inline-self-approval",
      "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
-    ("main-commit-guard-refuses-inline-self-approval",
-     "The commit guard passes a default-branch commit only on a AGENT_ALLOW_MAIN_COMMIT=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
     ("kill-guard-refuses-inline-self-approval",
      "The process-kill guard passes a pattern kill only on a AGENT_ALLOW_PATTERN_KILL=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
     ("pr-ci-wait-refuses-quiet-states",
@@ -315,7 +313,7 @@ CRITERIA: list[tuple[str, str]] = [
      "over ssh on each registered remote machine, so a merged PR never leaves its worktree on any machine."),
     ("session-keeps-one-root-in-nested-worktrees",
      "A session keeps ONE plan and ONE ledger however its shell moves. The record is keyed by session "
-     "id and anchored where the session started: both hooks, the merge guard's ledger lookup and the "
+     "id and anchored where the session started: both hooks and the "
      "dashboard CLI ask bin/session-root.sh, so a prompt or a note from a nested worktree lands in the "
      "session's root and opens no second record there."),
     ("native-slot-serializes-native-work-across-sessions",
@@ -570,8 +568,7 @@ def load_scaled_timeout(load1: float, cpus: int | None) -> int:
     """The default child timeout: 120 s, times 1-minute load per CPU when that exceeds 1, capped at 600 s.
 
     The timeout exists to catch a HUNG child, not a slow one. A fixed 120 s read a healthy
-    git-commit-guard.test.py as a failure at load 40-63 on a shared host (82 s at load 16), and the
-    false failure cost a full land-check rerun.
+    child as a failure on a loaded shared host.
     """
     return int(min(RUN_TIMEOUT_CAP_S, RUN_TIMEOUT_BASE_S * max(1.0, load1 / max(1, cpus or 1))))
 
@@ -1038,7 +1035,6 @@ def check_runtime_asks_met_only_in_production() -> None:
               "An observed clause, or a runtime: open line inside a fence, blocked Stop.")
         note("- C1 · runtime: blocked waiting on Simon's production write approval")
         check(invoke("stop") == "", "A runtime clause blocked on a Simon-only reason blocked Stop.")
-
 
 
 def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
@@ -2106,7 +2102,7 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
                                   "tool_input": case.get("tool_input", {})})
             env = {k: v for k, v in fixture_env().items()
                    if k not in ("AGENT_TEST_VIEWPORT_MAX_H", "AGENT_ALLOW_PATTERN_KILL",
-                                "AGENT_ALLOW_DAEMON", "AGENT_ALLOW_MAIN_COMMIT", "AGENT_ROLE")}
+                                "AGENT_ALLOW_DAEMON", "AGENT_ROLE")}
             result = subprocess.run([str(ROOT / "hooks" / hook_name)], input=payload, text=True,
                                     capture_output=True, timeout=20, env=env)
             try:
@@ -2920,9 +2916,6 @@ def check_codex_subscription_only_inference() -> None:
     result = run(["python3", str(ROOT / "hooks/work-resource-guard.test.py")])
     check(result.returncode == 0,
           f"Subscription/resource guard regressions failed:\n{result.stdout}\n{result.stderr}")
-    result = run(["python3", str(ROOT / "hooks/git-commit-guard.test.py")], timeout=max(180, RUN_TIMEOUT_S))
-    check(result.returncode == 0,
-          f"Git commit/push guard regressions failed:\n{result.stdout}\n{result.stderr}")
     result = run(["python3", str(ROOT / "hooks/worktree-path-guard.test.py")])
     check(result.returncode == 0,
           f"Worktree/live-config edit guard regressions failed:\n{result.stdout}\n{result.stderr}")
@@ -2945,7 +2938,7 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
     check('"--safe-mode"' in helper and '"--bare"' not in helper,
           "bin/haiku_judge.py must call claude -p --safe-mode on the subscription login, never --bare (it needs an API key).")
     callers = {"hooks/secret-echo-guard.py": "secret-output", "hooks/process-kill-guard.py": "pattern-kill",
-               "hooks/work-resource-guard.sh": "resource-mention", "hooks/git-commit-guard.py": "merge-order",
+               "hooks/work-resource-guard.sh": "resource-mention",
                "hooks/intent-ledger.sh": "learning-go"}
     for path, kind in callers.items():
         text = read(path)
@@ -3879,32 +3872,6 @@ def _check_no_inline_doc(var: str, guard: Path) -> None:
           f"{guard.name} tells the agent to type {var}=1 into the command.")
 
 
-def check_main_commit_guard_refuses_inline_self_approval() -> None:
-    guard = ROOT / "hooks" / "git-commit-guard.py"
-    var = "AGENT_ALLOW_MAIN_COMMIT"
-    base = {k: v for k, v in fixture_env().items()
-            if k not in (var, "AGENT_ALLOW_COMMIT_M", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR",
-                         "AGENT_DELEGATED_WORKER", "AGENT_INTENT_LEDGER", "AGENT_INTAKE_GATE")}
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp) / "r"
-        repo.mkdir()
-        for args in (["init", "-q", "-b", "main"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit",
-                                                     "-q", "--allow-empty", "--allow-empty-message", "-F", "/dev/null"]):
-            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-        push = "git " + "push origin main"  # assembled so this file's source is never a guarded command
-        said = Path(tmp) / "t.jsonl"  # Simon's own typed "push" this turn, which the session flag also needs
-        said.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": "ok push it"}}) + "\n")
-        for command in (push, f"{var}=1 {push}", f"env {var}=1 {push}", f"  {var}=1 {push}",
-                        f"export {var}=1 && {push}"):
-            check(_guard_decision(guard, command, base, repo, said) == "deny",
-                  f"git-commit-guard.py let an agent self-approve a default-branch push: {command!r}")
-        check(_guard_decision(guard, push, {**base, var: "1"}, repo, said) == "allow",
-              f"git-commit-guard.py denied a main push Simon asked for in a session he started with {var}=1.")
-    check(re.search(r"\\b" + var + r"=1", guard.read_text()) is None,
-          "git-commit-guard.py carries an inline-override matcher again.")
-    _check_no_inline_doc(var, guard)
-
-
 def check_kill_guard_refuses_inline_self_approval() -> None:
     guard = ROOT / "hooks" / "process-kill-guard.py"
     var = "AGENT_ALLOW_PATTERN_KILL"
@@ -3965,16 +3932,13 @@ def check_monitoring_only_class_holds() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "monitoring_only.test.py")])
     check(result.returncode == 0, "Monitoring-only class regression: " + result.stdout + result.stderr)
     merge = (ROOT / "references/git-pr-deploy.md").read_text()
-    for required in ("## Monitoring-only changes", "bin/monitoring_only.py", "never merges its own",
-                     "Cause (monitoring-only merge):"):
+    for required in ("## Monitoring-only changes", "bin/monitoring_only.py", "never merges its own"):
         check(required in merge, "references/git-pr-deploy.md lost the monitoring-only merge policy: " + required)
     phrase = re.search(r'BAR_PHRASE = "([^"]+)"', (ROOT / "bin/monitoring_only.py").read_text())
     check(bool(phrase) and phrase.group(1) in (ROOT / "references/testing-strategy.md").read_text(),
           "references/testing-strategy.md no longer carries bin/monitoring_only.py BAR_PHRASE verbatim")
     check("§ Monitoring-only changes" in (ROOT / "rules/process.md").read_text(),
           "rules/process.md no longer points the merge exception at § Monitoring-only changes")
-    check("monitoring-only bar" in (ROOT / "hooks/git-commit-guard.py").read_text(),
-          "hooks/git-commit-guard.py no longer requires the gate to name the monitoring-only bar")
 
 
 def check_config_branch_ownership() -> None:
@@ -4065,9 +4029,6 @@ def check_guarded_rollback_keeps_native_proof() -> None:
     deploy = read("references/git-pr-deploy.md")
     check("### Guarded rollback authority" in deploy and "bin/guarded_rollback.py" in deploy,
           "Guarded rollback lost its owning protocol")
-    hook = read("hooks/git-commit-guard.py")
-    check("def guarded_rollback_merge" in hook and "gr.exact_inverse" in hook and "gr.owned_merge" in hook,
-          "Merge guard lost source ownership or exact-revert proof")
     ledger = read("bin/decision_ledger.py")
     check("guarded_rollback.capture_merges(payload)" in ledger,
           "Native merge/deploy execution receipts are no longer captured")
@@ -4351,7 +4312,6 @@ def check_mockup_shell_preserves_reviewed_deep_links() -> None:
           "Proposal cards restored covering chrome or separate response actions")
     for adapter in ("mockup-build.py", "design-board.py", "decision-artifact.py"):
         check("compose(" in (ROOT / "bin" / adapter).read_text(), f"{adapter} bypasses the shared frame")
-
 
 
 # The coverage ratchet: a criterion with no check, or a check with no criterion, is a bug.

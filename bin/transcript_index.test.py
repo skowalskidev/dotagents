@@ -29,7 +29,7 @@ def load(name, path):
 
 ti = load("_transcript_index", BIN / "transcript_index.py")
 sys.modules["_transcript_index"] = ti
-guard = load("_guard_t", CODE / "hooks" / "git-commit-guard.py")
+guard = load("_guard_t", CODE / "bin" / "typed_messages.py")
 
 
 def check(ok, msg):
@@ -138,7 +138,7 @@ def concurrent_case():
     path = TMP / "cc" / "s4.jsonl"
     path.parent.mkdir(parents=True)
     path.write_text("".join(script(60)))
-    code = (f"import importlib.util,sys,json;s=importlib.util.spec_from_file_location('g',{str(CODE / 'hooks' / 'git-commit-guard.py')!r});"
+    code = (f"import importlib.util,sys,json;s=importlib.util.spec_from_file_location('g',{str(CODE / 'bin' / 'typed_messages.py')!r});"
             f"g=importlib.util.module_from_spec(s);s.loader.exec_module(g);m,h=g.typed_messages({str(path)!r});print(len(m),h)")
     procs = [subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) for _ in range(4)]
     outs = {p.communicate(timeout=60)[0].strip() for p in procs}
@@ -235,9 +235,9 @@ def big_case():
     guard.typed_messages(str(path))  # the first read builds the index (once per session, then incremental)
     rc.missed(str(path))
     readers = {
-        "git-commit-guard typed_messages": lambda: (guard._TYPED_CACHE.clear(), guard.typed_messages(str(path))),
-        "git-commit-guard last_assistant_text": lambda: guard.last_assistant_text(str(path)),
-        "decision_ledger said corpus": lambda: (guard._TYPED_CACHE.clear(), dl._guard().said_corpus(str(path))),
+        "typed_messages typed_messages": lambda: (guard._TYPED_CACHE.clear(), guard.typed_messages(str(path))),
+        "transcript_index last_assistant_text": lambda: ti.last_assistant_text(str(path)),
+        "decision_ledger said corpus": lambda: (guard._TYPED_CACHE.clear(), dl._typed().said_corpus(str(path))),
         "decision_ledger last_assistant_text": lambda: dl.last_assistant_text(str(path)),
         "obligations turn_window": lambda: ob.turn_window(str(path)),
         "bare-reference-guard last_message": lambda: br.last_message({"transcript_path": str(path)}),

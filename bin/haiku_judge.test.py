@@ -90,14 +90,14 @@ def test_helper() -> None:
 
     os.environ["CLAUDE_HAIKU_JUDGE_STUB"] = str(STUB)
     stub({"learning-go": {"ok": True, "reason": "said go"}, "status-only:rename": {"ok": False, "reason": "work"},
-          "status-only": {"ok": True, "reason": "status"}, "push-order": "timeout", "merge-order": "error"})
+          "status-only": {"ok": True, "reason": "status"}, "decision-bind": "timeout", "decision-extract": "error"})
     check(hj.judge("learning-go", {"messages": ["go"]}) == {"ok": True, "reason": "said go", "source": "stub"},
           "a stub verdict was not returned as is")
     check(hj.judge("status-only", {"messages": ["rename the button"]})["ok"] is False,
           "a kind:<substring> stub entry did not take precedence")
     check(hj.judge("status-only", {"messages": ["status?"]})["ok"] is True, "the kind-wide stub entry was not used")
-    check(hj.judge("push-order", {"messages": ["push"]})["source"] == "timeout", "a stubbed timeout gave a verdict")
-    check(hj.judge("merge-order", {"pr": "1"})["ok"] is None, "a stubbed error gave a verdict")
+    check(hj.judge("decision-bind", {"messages": ["push"]})["source"] == "timeout", "a stubbed timeout gave a verdict")
+    check(hj.judge("decision-extract", {"pr": "1"})["ok"] is None, "a stubbed error gave a verdict")
     os.environ.pop("CLAUDE_HAIKU_JUDGE_STUB")
 
     # A fake `claude` on PATH: the argv is the subscription route and a verdict is cached.
@@ -216,95 +216,6 @@ def test_work_resource() -> None:
     check('"deny"' in out, "a fact rule (model-API shell call) was cleared by the Haiku step")
 
 
-# ------------------------------------------------------------------ git-commit-guard: merge and push words
-
-def test_merge_and_push_words() -> None:
-    os.environ.update({"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(STUB),
-                       "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "home")})
-    g = load(HOOKS / "git-commit-guard.py", "git_commit_guard_judged")
-    g.HOOK_STARTED = time.monotonic()
-    # The keyword rule refuses this numbered reply; the Haiku step reads it as the order.
-    window = [("yep, send it", {"1551"}, 1)]
-    check(g.words_allow("1551", window)[0] is False, "fixture drift: the keyword rule already allows this reply")
-    stub({"merge-order": {"ok": True, "reason": "send it answers the merge ask"}})
-    check(g.judged_merge("1551", window) == (True, ""), "a Haiku merge order was not honoured")
-    stub({"merge-order": {"ok": False, "reason": "a later hold"}})
-    allowed, cause = g.judged_merge("1551", [("merge #1551", set(), 0)])
-    check(allowed is False and "a later hold" in cause, "a Haiku refusal did not override the keyword allow")
-    stub({"merge-order": "timeout"})
-    check(g.judged_merge("1551", [("merge #1551", set(), 0)])[0] is True,
-          "with no verdict the keyword merge rule did not stand")
-    stub({"merge-order": {"ok": True, "reason": "stub says yes"}})
-    check(g.judged_merge("1551", [("thanks, all good", set(), 0)])[0] is False,
-          "a window with no merge mention was sent to the Haiku step (the prefilter must decide it)")
-
-    # A forward order describes the work, not the PR number: the judge must get the PR title, branch and the
-    # clarifying messages that follow the merge word, and a verdict for a described PR stands.
-    seen = []
-    real = g._haiku
-    g._haiku = lambda kind, data: (seen.append(data), real(kind, data))[1]
-    forward = [("ok when you are done auto merge", set(), 0), ("no not 1528, the one you are working on now", set(), 1),
-               ("ie the new rule after we changed to the split", set(), 2)]
-    info = {"title": "Alert rule for the split test", "headRefName": "poi-1-alert-rule"}
-    stub({"merge-order": {"ok": True, "reason": "forward order matches the PR title"}})
-    check(g.judged_merge("1556", forward, info) == (True, ""), "a forward order for the described PR was not honoured")
-    check(seen[-1].get("pr_title") == info["title"] and seen[-1].get("pr_branch") == info["headRefName"],
-          "the judge was not given the PR title and branch")
-    check([m["text"] for m in seen[-1]["messages"]] == [t for t, _, _ in forward],
-          "the clarifying messages after a forward order were not sent to the judge")
-    check(g.judged_merge("1556", forward)[0] is True and "pr_title" not in seen[-1],
-          "with no PR info the data must carry no title (today's behaviour)")
-    stub({"merge-order": {"ok": False, "reason": "the order describes a different PR"}})
-    check(g.judged_merge("1528", forward, {"title": "Other work", "headRefName": "x"})[0] is False,
-          "a forward order excluded by 'not 1528' authorized the excluded PR")
-    stub({"merge-order": {"ok": False, "reason": "a later hold"}})
-    check(g.judged_merge("1556", forward + [("hold off merging for now", set(), 3)], info)[0] is False,
-          "a hold after the forward order did not block")
-    stub({"merge-order": "timeout"})
-    check(g.judged_merge("1556", [("merge #1524", set(), 0)], info)[0] is False,
-          "an order for another PR authorized this one when the judge had no verdict")
-    g._haiku = real
-    hj = load(ROOT / "bin" / "haiku_judge.py", "haiku_judge_prompt")
-    check(hj.PROMPT_VERSION != "1" and "pr_title" in hj.KINDS["merge-order"],
-          "the merge-order prompt was not versioned or does not read the PR title")
-    check("readiness or quality" in hj.KINDS["merge-order"] and "after X approves" in hj.KINDS["merge-order"],
-          "the merge-order prompt does not honour a readiness-conditional order or still honours an outside-event one")
-
-    # The hook's own merge path (merge_denial) reads the judged rule, not the bare keyword one.
-    os.environ.pop("AGENT_DELEGATED_WORKER", None)
-
-    class _Mon:
-        origin_slug = staticmethod(lambda _w: "o/r")
-        spec_for = staticmethod(lambda _s: (None, ""))
-
-    class _Scan:
-        repo_env = False
-
-    # Exercise the real same-repository policy inventory before the judged per-PR answer.
-    subprocess.run(["git", "init", "-q", str(TMP)], check=True)
-    subprocess.run(["git", "-C", str(TMP), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
-    g.monitoring_merge = lambda *a, **k: (False, "", False)
-    g._monitoring_module = lambda: _Mon
-    g.typed_messages = lambda _p: ([("yep, send it", {"1551"}, 1)], 1)
-    payload = {"tool_input": {"command": "gh pr merge 1551"}, "transcript_path": str(TMP / "t.jsonl")}
-    stub({"merge-order": {"ok": True, "reason": "send it answers the merge ask"}})
-    check(g.merge_denial(payload, [g.Word("1551")], str(TMP), _Scan()) == "",
-          "the hook's merge path ignored a Haiku merge order")
-    stub({"merge-order": {"ok": False, "reason": "no order"}})
-    check("Blocked" in g.merge_denial(payload, [g.Word("1551")], str(TMP), _Scan()),
-          "the hook's merge path merged without an order")
-
-    g.typed_messages = lambda _p: ([("push it to main", set(), 0)], 0)
-    g._push_default = lambda _r, _a: "main"
-    stub({"push-order": {"ok": False, "reason": "a question"}})
-    check("Blocked" in g.push_denial("/tmp", [], {"transcript_path": "x"}, True),
-          "a Haiku refusal of the push word did not block the default-branch push")
-    stub({"push-order": "error"})
-    check(g.push_denial("/tmp", [], {"transcript_path": "x"}, True) == "",
-          "with no verdict the keyword push rule did not stand")
-    os.environ["CLAUDE_HAIKU_JUDGE"] = "off"
-
-
 # ------------------------------------------------------------------ intent-ledger: learning go and status-only stops
 
 def test_intent_ledger() -> None:
@@ -374,7 +285,7 @@ def test_intent_ledger() -> None:
 def main() -> int:
     os.environ["CLAUDE_HAIKU_JUDGE_HOME"] = str(TMP / "home")
     try:
-        for t in (test_helper, test_secret_echo, test_process_kill, test_work_resource, test_merge_and_push_words,
+        for t in (test_helper, test_secret_echo, test_process_kill, test_work_resource,
                   test_intent_ledger):
             try:
                 t()

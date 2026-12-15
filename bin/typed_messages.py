@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Shared native transcript reader and pure typed-instruction parsing.
+
+Used by learning, metrics, memory, outbound messages and the decision journal.
+This module parses text only. It does not intercept or authorize Git commands.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+def _content_text(content):
+    """bin/transcript_index.py content_text: text blocks only, never a screenshot's base64 (2026-12-12)."""
+    return _transcript_index().content_text(content)
+
+
+def part_text(parts) -> str:
+    return " ".join(str(x.get("text", "")) for x in parts or [] if isinstance(x, dict) and x.get("type", "text") == "text")
+
+
+SYSTEM_BLOCK_RE = re.compile(r"<(system-reminder|task-notification|agent-message|cross-session-message|system_instruction"
+                             r"|command-message|command-name|local-command-std(?:out|err)|bash-input|bash-std(?:out|err))"
+                             r"\b[^>]*>[\s\S]*?</\1>", re.I)
+
+
+PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*$", re.M)
+
+
+RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
+
+
+UNCLOSED_RELAY_RE = re.compile(r"(?:<|&lt;)(?:hc|pasted_content)\b[^>&]*(?:>|&gt;)[\s\S]*\Z", re.I)
+
+
+PEER_OPENER_RE = re.compile(r"\A\W*(?:from (?!this\b|that\b|my\b|our\b|the current\b)(?:the )?[\w .'/-]{1,60}? session\b"
+                            r"|another claude session sent a message"
+                            r"|this came from another claude session|\[?(?:peer|agent) message\b)", re.I)
+
+
+WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKED|DONE|EVIDENCE|STATUS|REPORT)(?=[ :#(\-])"
+                              r"|\[from [\w.:/-]+\])")
+
+
+STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your ok|in progress|deferred / blocked"
+                            r"|pr status|your call|questions)\b[*_ \t]*(?::|$)", re.I | re.M)
+
+
+ACTION_LINE_RE = re.compile(r"^[\s>*_`-]*action needed\b[^\n]*", re.I | re.M)
+
+
+END_BLOCK_RE = re.compile(r"^[\s>*_`#-]*(?:your call|questions)\b[^\n]*$", re.I | re.M)
+
+
+ASK_STEP_RE = re.compile(r"^[ \t>*_`-]*\d+[.)][ \t]+[^\n]*", re.M)
+
+
+def needs_your_ok(text: str) -> set:
+    """Every #N under the PR status block's `Needs your ok` group(s)."""
+    heads = list(STATUS_HEAD_RE.finditer(text))
+    found = set()
+    for k, head in enumerate(heads):
+        if head.group(1).lower() != "needs your ok":
+            continue
+        group = text[head.start():heads[k + 1].start() if k + 1 < len(heads) else len(text)]
+        found |= set(re.findall(r"#(\d+)\b", re.split(r"\n[ \t]*\n", group, maxsplit=1)[0]))
+    return found
+
+
+ASK_WORD_RE = re.compile(r"\bmerge\s+#(\d+)\b", re.I)
+
+
+class AskList(set):
+    """The PRs a hand-back asked a merge word for. `fresh` is False once a later hand-back asked nothing new:
+    the referent carries forward ("merge both" after a status line), a bare "yes" no longer does."""
+    fresh = True
+
+
+def handback_merge_list(text: str) -> set:
+    """The PRs a hand-back asks Simon to give a merge word for: its PR status block's `Needs your ok` group, else
+    every #N on an `Action needed` line or an end-block numbered step that carries a merge verb. It only names the
+    referent of his own reply ("merge both"); his typed words still have to give the order."""
+    found = needs_your_ok(text)
+    if found:
+        return found
+    ends = list(END_BLOCK_RE.finditer(text))
+    asks = ACTION_LINE_RE.findall(text) + (ASK_STEP_RE.findall(text, ends[-1].end()) if ends else [])
+    found = {n for line in asks if MERGE_VERB_RE.search(line) for n in re.findall(r"#(\d+)\b", line)}
+    return found | set(ASK_WORD_RE.findall(text or ""))
+
+
+MERGE_WORD_SKILLS = ("sk:ship-finish-line-merge-or-close",)
+
+
+TYPED_SKILL_RE = re.compile(r"\A\s*<command-message>[^<]*</command-message>\s*<command-name>/?([\w:.-]+)</command-name>"
+                            r"\s*(?:<command-args>([\s\S]*?)</command-args>)?", re.I)
+
+
+def skill_merge_order(text: str) -> str:
+    """'merge #N #M' for a typed merge-word skill invocation whose arguments name PRs, else ""."""
+    m = TYPED_SKILL_RE.match(text or "")
+    if not m or m.group(1).lower() not in MERGE_WORD_SKILLS:
+        return ""
+    args = m.group(2) or ""
+    if HOLD_MERGE_RE.search(args) or re.search(r"\bnot\b", args, re.I):
+        return ""  # a hold or exclusion inside the arguments: the plain words and the judge decide
+    bare = [t.lstrip("#") for t in re.split(r"[\s,]+", args) if re.fullmatch(r"#?\d+", t)]  # "1533 1546"
+    numbers = list(dict.fromkeys(PR_REF_RE.findall(args) + bare))
+    return f"merge {' '.join('#' + n for n in numbers)} (typed /{m.group(1)})" if numbers else ""
+
+
+COMMAND_ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>", re.I)
+
+
+def own_text(text: str) -> str:
+    """Simon's own words in a typed turn: system blocks and pasted material removed, a typed slash command's
+    arguments kept; "" for a relayed note."""
+    order = skill_merge_order(text or "")
+    text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
+    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text)))).strip()
+    if order:
+        return f"{order}. {text}".strip()
+    return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) else text
+
+
+ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
+
+
+def _flat(text: str) -> str:
+    return " ".join(str(text or "").translate(APOSTROPHES).replace("*", "").replace("`", "").lower().split())
+
+
+def strip_echoes(text: str, said: list, corpus: list = None) -> str:
+    """Simon's typed text with every line removed that repeats an earlier assistant message (a reply he pasted back
+    to ask about it): a line of at least ECHO_MIN_CHARS characters, quote and bullet marks aside, found inside any
+    assistant text of the session. `corpus` is `said` already flattened: typed_messages builds it once per
+    assistant message, since re-flattening the whole session per typed message took 20 s on a 947 MB transcript
+    and delayed readers (2026-12-10). Only his own new words can order a merge (2026-12-08: a pasted reply, "#1830,
+    #1834, #1833, #1728 and #1655 pass their final check with your waiver", logged five merge orders)."""
+    if corpus is None:
+        corpus = said if isinstance(said, str) else [_flat(s) for s in said or [] if s]
+    if not text or not corpus:
+        return text
+    # said: a list of assistant texts, or said_corpus()'s flattened lines. A core holds no newline, so a match in
+    # the joined corpus is a match inside one text.
+    corpus = corpus if isinstance(corpus, str) else "\n".join(corpus)
+    keep = []
+    alone = len([x for x in text.split("\n") if x.strip()]) == 1
+    for line in text.split("\n"):
+        core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
+        if len(core) >= ECHO_MIN_CHARS and core in corpus and not asked_order(line, core, corpus, alone):
+            continue
+        keep.append(line)
+    return "\n".join(keep).strip()
+
+
+ORDER_LINE_MAX_WORDS = 10
+
+
+ASKED_TO_TYPE_RE = r'(?:\b(?:say|type|reply|send|write|answer)\W{0,3}|")'
+
+
+def asked_order(line: str, core: str, corpus: str, alone: bool = True) -> bool:
+    """True when a typed line that repeats assistant text is still Simon's own order: it is an explicit merge order
+    (explicit_order) and either the whole message and short (at most ORDER_LINE_MAX_WORDS words) or quoted by the
+    assistant as words for him to type ('say "merge #2116 when ready"'). A short order line inside a pasted
+    multi-line reply stays an echo. 2026-12-10: the hand-back said `Action needed: say "merge #2116
+    when ready"`, he typed exactly that, and strip_echoes dropped it as a pasted reply, so the decision
+    journal missed the order. A pasted status sentence ("#1830, #1834 ... then merge once their checks
+    pass.") is longer and unquoted, so it stays an echo."""
+    flat = line.translate(APOSTROPHES)
+    if not any(explicit_order(flat, (a or b).lstrip("0")) for a, b in PR_NUMBERS_RE.findall(flat)):
+        return False
+    return ((alone and len(core.split()) <= ORDER_LINE_MAX_WORDS)
+            or bool(re.search(ASKED_TO_TYPE_RE + re.escape(core), corpus)))
+
+
+def typed_origin(entry: dict) -> bool:
+    """True when a user entry is a prompt Simon typed: no origin (older Claude Code) or origin kind "human"
+    (Claude Code 2.1.33x tags every typed prompt so). A task notification, a peer delivery or any other
+    origin is not his."""
+    origin = entry.get("origin")
+    return not origin or (isinstance(origin, dict) and origin.get("kind") == "human")
+
+
+class Typed(list):
+    """typed_messages' list of (text, merge list, hand-backs); `times[i]` is message i's transcript timestamp
+    (ISO, UTC) or ""."""
+
+    def __init__(self):
+        super().__init__()
+        self.times = []
+
+
+def _transcript_index():
+    """bin/transcript_index.py (the incremental transcript reader), loaded once."""
+    mod = sys.modules.get("_transcript_index")
+    if mod is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_transcript_index", Path(__file__).resolve().parent / "transcript_index.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["_transcript_index"] = mod
+    return mod
+
+
+def _typed_init() -> dict:
+    return {"merge": [], "fresh": True, "handbacks": 0, "replied": True}
+
+
+def _typed_step(state: dict, e: dict, streams) -> dict:
+    """One transcript entry folded into the typed-message state (typed_messages). Streams: "said" holds every
+    main-chain assistant text, flattened (_flat), one per line; "typed" one JSON row per message Simon typed."""
+    kind, message = e.get("type"), e.get("message") or {}
+    if kind == "assistant" and not e.get("isSidechain"):
+        flat = _flat(part_text(message.get("content")))
+        if flat:
+            streams.append("said", flat + "\n")
+    if kind == "assistant" and message.get("stop_reason") == "end_turn":
+        state["handbacks"] += 1
+        found = handback_merge_list(part_text(message.get("content")))
+        if found:
+            # Asks since Simon's last typed message add up ("merge #1539" then "merge #1339", then "merge both");
+            # an ask made before his last message is not carried into a new one (it was answered or dropped).
+            state["merge"] = sorted(found if state["replied"] else set(state["merge"]) | found)
+            state["fresh"], state["replied"] = True, False
+        elif state["merge"]:
+            # A hand-back with no merge ask (a status line) keeps the last ask as the referent of "merge both",
+            # the fix for "merge both" refused after a one-line status reply (2026-12-02).
+            state["fresh"] = False
+        return state
+    text = None
+    if kind == "attachment":
+        att = e.get("attachment") or {}
+        origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
+        if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
+                and origin.get("kind") not in ("task-notification", "peer")):
+            text = _content_text(att.get("prompt") or "")
+    elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
+          and typed_origin(e)):
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
+                                                   for x in content):
+            text = part_text(content)
+    text = strip_echoes(own_text(text), streams.read("said")) if text else ""
+    if text:
+        streams.append("typed", json.dumps([text, state["merge"], state["fresh"], state["handbacks"],
+                                            str(e.get("timestamp") or "")]) + "\n")
+        state["replied"] = True
+    return state
+
+
+def _typed_version() -> str:
+    """The typed fold's version: this file's hash, so any change to what counts as typed rebuilds the index."""
+    try:
+        return hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "unknown"
+
+
+_TYPED_CACHE: dict = {}
+
+
+def _typed_fold(path: str):
+    """(state, streams) of the typed fold: the incremental index (bin/transcript_index.py), parsing only what was
+    appended since the last read; the whole transcript in memory only when the index cannot be used."""
+    try:
+        st = os.stat(path)
+        memo = (path, st.st_ino, st.st_size, st.st_mtime_ns)  # the same file, unchanged since the last read
+    except OSError:
+        memo = None
+    if memo and memo in _TYPED_CACHE:
+        return _TYPED_CACHE[memo]
+    ti = _transcript_index()
+    try:
+        got = ti.fold(path, "typed", _typed_version(), _typed_init, _typed_step, streams=("said", "typed"))
+    except Exception:
+        got = ti.fold_memory(path, _typed_init, _typed_step)
+    if memo:
+        _TYPED_CACHE[memo] = got
+    return got
+
+
+def said_corpus(path: str) -> str:
+    """Every main-chain assistant text of the session, flattened, one per line: strip_echoes' corpus."""
+    if not path:
+        return ""
+    return _typed_fold(path)[1].read("said")
+
+
+def typed_messages(path: str) -> tuple:
+    """([(text, merge list it answers, hand-backs before it)], hand-backs in all) for every message Simon
+    typed, oldest first:
+    turn-opening prompts and prompts queued mid-turn. Tool results (an AskUserQuestion answer included),
+    isMeta entries, harness prompts (a task notification, a peer delivery) and sidechains are not his.
+    Read from the session's transcript index (_typed_fold), so a 136 MB transcript costs only its new bytes."""
+    msgs = Typed()
+    if not path:
+        return msgs, 0
+    state, streams = _typed_fold(path)
+    for line in streams.lines("typed"):
+        try:
+            text, merge, fresh, handbacks, stamp = json.loads(line)
+        except ValueError:
+            continue
+        asked = AskList(merge)
+        asked.fresh = fresh
+        msgs.append((text, asked, handbacks))
+        msgs.times.append(stamp)
+    return msgs, state["handbacks"]
+
+
+NEGATORS = {"don't", "dont", "do", "not", "never", "no", "without", "stop", "hold", "cancel", "won't", "shouldn't",
+            "cannot", "can't", "wait"}
+
+
+def _negated_before(text: str, at: int) -> bool:
+    """A negator among the last three words before `at`, inside the same clause (a comma, colon or a
+    then/and/so/ok/ie/but join ends a clause, so "no regressions then merge" is no negation)."""
+    clause = re.split(r"[.,;:!?\n()]|\b(?:then|and|so|ok|okay|ie|yes|but)\b", text[:at].casefold())[-1]
+    return any(w.strip("'\"*_") in NEGATORS for w in clause.split()[-3:])
+
+
+MERGE_VERB_RE = re.compile(r"\b(?:merg\w*|ship\w*|deploy\w*|land\w*|releas\w*|push\w*|enqueue\w*|go(?:es|ing)? live"
+                           r"|roll(?:ing)? (?:it |them )?out)\b", re.I)
+
+
+BARE_HOLD_RE = re.compile(r"^\W*(?:stop|hold|wait|pause|cancel|halt|freeze|not now|not yet)\b", re.I)
+
+
+BARE_HOLD_TAIL_RE = re.compile(
+    r"(?:\s+(?:off|on|up|now|please|pls|plz|it|that|this|them|all|everything|there|those|these|merging|merges?|"
+    r"for now|for a (?:sec|second|moment|minute|bit)|a (?:sec|second|moment|minute|bit)|the (?:merges?|prs?|queue)|"
+    r"(?:pr\s*)?#?\d+)\b)*\W*", re.I)
+
+
+def bare_hold(text: str) -> bool:
+    """A whole message of at most 4 words that is a bare hold: a hold word (BARE_HOLD_RE) followed only by
+    BARE_HOLD_TAIL_RE words. "wait", "hold on", "stop it", "pause for now" hold; "cancel clicked" does not."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    m = BARE_HOLD_RE.match(flat)
+    return bool(m and len(flat.split()) <= 4 and BARE_HOLD_TAIL_RE.fullmatch(flat[m.end():]))
+
+
+HOLD_MERGE_RE = re.compile(r"\b(?:don't|dont|do not|didn't|didnt|did not|never|stop|hold|wait|pause|cancel|halt|freeze|not yet|not now)"
+                           r"(?:\s+\S+){0,3}?\s+(?:merg|ship|deploy|land|releas|enqueue)\w*|\bhold off\b"
+                           r"|\b(?:un-?|de-?)queue\w*", re.I)
+
+
+PR_REF_RE = re.compile(r"(?:#|\bprs?\s*#?\s*|\bpull requests?\s*#?\s*|/pulls?/)(\d+)\b", re.I)
+
+
+QUESTION_RE = re.compile(r"^\W*(?:(?:so|ok|okay|and|but|then)\W+)?(?:should|shall|can|could|would|is|are|was|what|why|how|which|who|does|did"
+                         r"|do (?:we|you|i))\b", re.I)
+
+
+CLAUSE_START_RE = re.compile(r"(?:^|[,;:(]|\b(?:and|then|so|now|please|pls|just))\W*$", re.I)
+
+
+APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"'})
+
+
+def names_pr(text: str, number: str) -> bool:
+    n = number.lstrip("0") or "0"
+    return bool(re.search(rf"(?:#|\bprs?\s*#?\s*|\bpull requests?\s*#?\s*|/pulls?/|\bmerge\s+)0*{n}(?!\d)", text, re.I)
+                or (len(n) >= 3 and re.search(rf"(?<![\w.#/:-]){n}(?![\w:]|\.\d)", text)))
+
+
+def _verb_orders(sentence: str, m) -> bool:
+    """This merge-verb match is used as one: not past tense, not negated, not a noun after a determiner, not
+    inside a retraction ("i didn't tell you to merge them all")."""
+    return (not m.group(0).lower().endswith("ed") and not _negated_before(sentence, m.start())
+            and not re.search(r"(?:\b(?:the|a|an|this|that|my|our|your|its)\W+|[/:-])$", sentence[:m.start()], re.I)
+            and not RETRACTED_BEFORE_RE.search(sentence[:m.start()].translate(APOSTROPHES)))
+
+
+RETRACTED_BEFORE_RE = re.compile(r"\b(?:didn'?t|did not|never)\s+(?:tell|told|ask|asked|say|said|want|wanted)\b"
+                                 r"[^.!?\n]{0,24}$", re.I)
+
+
+def holds(text: str, number: str) -> bool:
+    """A typed message that holds merging #N, as narrow as the order rule: a short standalone hold ("wait",
+    "pause for now"), "hold #N", or a hold aimed at merging (HOLD_MERGE_RE) for #N or no PR in particular.
+    A hold word about other work ("doesn't stop till it works", "stop the bot posting alerts") never holds, and
+    neither does a question: "did i already approve all those merges before if so then fix config to stop asking
+    to merge" (2026-12-08) asks about his approval and holds nothing."""
+    text = text.translate(APOSTROPHES)
+    n = number.lstrip("0") or "0"
+    told = " ".join(s for s in SENTENCE_SPLIT_RE.split(text)
+                    if s.strip() and not s.rstrip().endswith("?") and not QUESTION_RE.match(s))
+    if bare_hold(told) or re.search(
+            rf"\b(?:hold|pause|freeze|stop)\s+(?:off\s+)?(?:on\s+)?(?:pr\s*)?#?0*{n}(?!\d)", told, re.I):
+        return True
+    return bool(_hold_on_merging(told) and (names_pr(told, number) or not PR_REF_RE.search(told)))
+
+
+MERGE_NOUN_RE = re.compile(r"\b(?:the|a|an|this|that|my|our|your|its|each|every)\s+(?:\w+\s+)?$", re.I)
+
+
+def _hold_on_merging(text: str) -> bool:
+    """A HOLD_MERGE_RE match whose merge word is a verb: "wait for the merge cycle" (a noun after a determiner, Simon
+    on 2026-12-07 going to sleep) holds nothing, "don't merge it" and "hold off" do."""
+    for m in HOLD_MERGE_RE.finditer(text):
+        verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
+        if verb and ASKING_RE.search(m.group(0)) and not re.match(r"(?:didn'?t|didnt|did not|never)\b", m.group(0), re.I):
+            continue  # "stop asking to merge": the hold aims at the asking, not the merge
+        if verb and MERGE_MODIFIER_RE.match(text, m.end()):
+            continue  # "those don't need merge word": a noun compound about the order, not a hold on merging
+        if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
+            return True
+    return False
+
+
+MERGE_MODIFIER_RE = re.compile(r"\s+(?:words?|orders?|approvals?|asks?|requests?|buttons?|commands?)\b", re.I)
+
+
+ASKING_RE = re.compile(r"\b(?:ask\w*|tell\w*|tellin\w*|prompt\w*|request\w*|making me|make me|bother\w*|repeat\w*)\b",
+                       re.I)
+
+
+def _hold_scope_covers(text: str, asked: set, number: str) -> bool:
+    """A hold covers #N when it names #N, or names no PR and is a short bare hold ("wait") or was given with no
+    merge list in view; a hold given against a merge list that lacks #N was scoped to those PRs."""
+    if PR_REF_RE.search(text):
+        return names_pr(text, number) or bare_hold(text)
+    return not asked or number in asked or bare_hold(text)
+
+
+EXPLICIT_VERB_RE = re.compile(r"\b(?:auto[- ]?)?merge\b", re.I)
+
+
+ORDER_LEAD_RE = re.compile(r"\A\W*(?:(?:ok(?:ay)?|also|yes|yeah|yep|so|then|now|please|pls|just|and|right|great|cool"
+                           r"|go ahead and|you can|i want you to|i told you to|let'?s)\W+)*\Z", re.I)
+
+
+NOT_AN_ORDER_AFTER_RE = re.compile(r"\A[\s-]*(?:ready|readiness|able|queue[ds]?|conflicts?|guard|state|status|commits?"
+                                   r"|order|button|requests?|words?|checks?|gate|prep|window|main|master|origin"
+                                   r"|upstream|base|the base)\b", re.I)
+
+
+REFERENT_AFTER_RE = re.compile(r"\A\W*(?:it|this|that|them|both|these|those)\b", re.I)
+
+
+PR_NUMBERS_RE = re.compile(r"(?:#|/pulls?/|\bprs?\s*#?\s*)(\d+)\b|(?<![\w.#/:%$-])(\d{3,6})(?![\w:%]|\.\d)", re.I)
+
+
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+|\n+")
+
+
+BARE_OBJECT_RE = re.compile(r"\b(?:all|both|it|this|that|them|these|those|everything|each)\b", re.I)
+
+
+def bare_merge_word(text: str) -> bool:
+    """A whole typed message of at most 3 words that orders a merge and names no PR number, link, referent or "all"
+    ("merge v", "ok merge", "yes merge"). It binds to nothing; the agent asks which PR. A longer order that
+    describes the work ("ok when you are done auto merge") is the decision ledger's to bind."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    if (not flat or len(re.findall(r"[A-Za-z]+", flat)) > 3 or PR_NUMBERS_RE.search(flat) or "/pull/" in flat
+            or BARE_OBJECT_RE.search(flat) or flat.endswith("?") or QUESTION_RE.match(flat)):
+        return False
+    return any(_verb_orders(flat, m) for m in EXPLICIT_VERB_RE.finditer(flat))
+
+
+LEADING_REFS_RE = re.compile(r"(?:https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?<![\w.])\d{3,6}(?![\w.])|,|&|\band\b)",
+                             re.I)
+
+
+def explicit_order(text: str, number: str) -> str:
+    """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
+    opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
+    ("merge ready", "merge queue", "merge main into"); the sentence names #N and does not exclude it ("merge #1877
+    and #1735", "merge if ready <url>", "merge #1848 #1649 #1857"), or the message names #N and no other number
+    and the verb takes a referent ("1656 ... when you're done, merge this in"). A referent never reaches a PR another message named. The sentence is returned from the original text (the ledger's
+    quote)."""
+    flat = text.translate(APOSTROPHES)
+    n = number.lstrip("0") or "0"
+    only_this = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(flat)} == {n}
+    for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(flat)):
+        if not s.strip() or s.rstrip().endswith("?") or QUESTION_RE.match(s):
+            continue
+        if re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I):
+            continue
+        named = names_pr(s, number)
+        for m in EXPLICIT_VERB_RE.finditer(s):
+            before, after = s[:m.start()], s[m.end():]
+            if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
+                continue
+            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before)
+                    or (named and ORDER_LEAD_RE.match(LEADING_REFS_RE.sub(" ", before)))):
+                continue  # "#2116 merge when ready", "<url> merge it": the PR named first, then the verb
+            if named or (only_this and REFERENT_AFTER_RE.match(after)):
+                return " ".join(raw.split())
+    return ""
+
+
+
+CONDITIONAL_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as)\b[^.!?\n]{0,48}?\b(?:ready|green|done"
+                            r"|finish\w*|pass\w*|safe|clean|complete\w*|good|works?)\b", re.I)
+
+CONDITION_OPEN_RE = re.compile(r"\b(?:if|when|whenever|once|after|before|as soon as|as long as|so long as|provided|assuming"
+                               r"|unless|ensure|make sure)\b", re.I)
+
+BAR_WORDS = frozenset("""if when whenever once after as soon it its s re ve is are they you we the all ci check checks
+checked test tests tested gate ready green done finish finished pass passes passed passing safe clean complete
+completed good works work verified reviewed just merge merged auto automerge in this then and ok okay please go ahead
+so now their his her""".split())
+
+CONDITION_SPLIT_RE = re.compile(r"\s*,?\s*\band\b\s*|\s*;\s*", re.I)
+
+def _bar_only(text: str) -> bool:
+    return set(re.findall(r"[a-z]+", text.lower())) <= BAR_WORDS
+
+def order_conditions(quote: str) -> list:
+    """The conditions an order sets beyond the bar, one per clause: [] for "merge #N", "merge if ready <url>" or
+    "when you're done, merge this in"; three for "merge #1785 If it makes the interface consistent, and it, was a
+    legitimate regression, and it was not intentional"."""
+    flat = str(quote or "").translate(APOSTROPHES)
+    m = CONDITION_OPEN_RE.search(flat)
+    if not m:
+        return []
+    text = flat[m.start():]
+    if _bar_only(re.sub(r"https?://\S+|#\d+|\b\d+\b", " ", text)):
+        return []
+    return [p.strip(" ,.") for p in CONDITION_SPLIT_RE.split(text) if p.strip(" ,.") and not _bar_only(p)]

@@ -137,8 +137,8 @@ def record_ledger(ledger: Path) -> dict:
 
 
 def _typed_messages():
-    """hooks/git-commit-guard.py owns what counts as a message Simon typed; reuse it, never a copy."""
-    spec = importlib.util.spec_from_file_location("_guard", CODE / "hooks" / "git-commit-guard.py")
+    """bin/typed_messages.py owns what counts as a message Simon typed; reuse it, never a copy."""
+    spec = importlib.util.spec_from_file_location("_guard", CODE / "bin" / "typed_messages.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.typed_messages

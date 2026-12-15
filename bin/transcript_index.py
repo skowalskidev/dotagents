@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read a Claude Code session transcript incrementally, so no hook re-parses a multi-day session on every call.
 
-WHY: on 9 Dec 2026 an orchestrator session's transcript reached 136 MB. git-commit-guard.py typed_messages()
+WHY: on 9 Dec 2026 an orchestrator session's transcript reached 136 MB. bin/typed_messages.py typed_messages()
 re-parsed all of it on every `gh pr merge` (9.1 s of the guard's 22 s budget) and `gh pr merge` was refused
 "the merge check ran out of time" 4+ times that day; routing_check.py took 15.6 s at Stop (its hook budget is 15).
 
