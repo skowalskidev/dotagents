@@ -59,16 +59,18 @@ class Outcomes(unittest.TestCase):
         self.assertNotIn('observe',outcome.metadata('Outcome: usable\nObserve: later'))
     def test_placement_windows_are_real_distinct_events_and_later_miss_reopens(self):
         row=self.register(required=2,placement=dict(events=10,machine='fast',min_share=.6))
+        self.append(json.dumps(dict(t='placement',os='linux',epoch=101,machine='fast')))
+        self.assertEqual(outcome.scan(102)[0].get('window_rows',[]),[]) # reservation alone is not a live start
         for window in range(2):
             for n in range(10):
-                self.append(json.dumps(dict(t='placement',os='linux',epoch=101+window*10+n,
+                self.append(json.dumps(dict(t='placement',phase='started',os='linux',epoch=101+window*10+n,
                                             machine='fast' if n<7 else 'slow')))
             rows=outcome.scan(120+window)
             self.assertEqual(rows[0]['successes'],window+1)
         self.assertEqual(rows[0]['state'],'observed')
         self.assertEqual(outcome.scan(122)[0]['successes'],2) # no new event proves nothing
         for n in range(10):
-            self.append(json.dumps(dict(t='placement',os='linux',epoch=130+n,machine='slow')))
+            self.append(json.dumps(dict(t='placement',phase='started',os='linux',epoch=130+n,machine='slow')))
         self.assertEqual(outcome.scan(140)[0]['state'],'reopened')
     def test_completion_hook_requires_proof_but_progress_and_questions_pass(self):
         ask=dict(id='ask',session='session',verdict='done',ask='fix worker allocation')

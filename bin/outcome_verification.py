@@ -10,6 +10,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -49,7 +50,7 @@ def record_id(session, ask):
 def register(session, ask, outcome, observe, live_log='', required=3, within_h=24,
              placement=None, now=None, sha='', root='', owner=''):
     now = time.time() if now is None else now
-    if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or within_h <= 0:
+    if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
     ident = record_id(session, ask)
     with transaction() as data:
@@ -92,7 +93,7 @@ def fresh_record(row, offset):
             stream.seek(offset-1)
             if stream.read(1) != b'\n':
                 raise ValueError('offset must start a complete record')
-        raw = stream.readline()
+        raw = stream.readline(1024*1024)
         if not raw.endswith(b'\n'):
             raise ValueError('expected a complete live record')
         return raw.decode('utf-8'), stream.tell(), stat
@@ -157,7 +158,8 @@ def scan(now=None):
                             event = json.loads(raw)
                         except ValueError:
                             continue
-                        if (event.get('t') != 'placement' or event.get('os') != 'linux' or
+                        if (not isinstance(event,dict) or event.get('t') != 'placement' or
+                                event.get('phase') != 'started' or event.get('os') != 'linux' or
                                 event.get('epoch', 0) < row['registered_at'] or TEST_EVIDENCE.search(raw)):
                             continue
                         window = row.setdefault('window_rows', [])
@@ -186,7 +188,8 @@ def scan(now=None):
     text = '# Outcome follow-ups\n\n'+'\n'.join(
         '- [%s] %s; outcome: %s; observe: %s; next: %s'%(r['id'],r['state'],r['outcome'],r['observe'],r['next'])
         for r in rows if r['state']=='reopened')+'\n'
-    atomic_file.write_text(lessons, text, mode=0o600)
+    if not lessons.exists() or lessons.read_text()!=text:
+        atomic_file.write_text(lessons, text, mode=0o600)
     return rows
 
 

@@ -185,6 +185,13 @@ with tempfile.TemporaryDirectory() as tmp:
         result=kpi.units(state=st,now=110)['outcomes']
         check(result['observedBeforeCloseRatio']==0 and not result['observedBeforeCloseSloMet'],
               'a done verdict without a live outcome misses the 100% SLO')
+        remote=st/'remote-evidence/worker/agents/state'
+        remote.mkdir(parents=True)
+        key=outcome_verification.record_id('s','a')
+        remote.joinpath('outcomes.json').write_text(json.dumps({key:dict(session='s',ask='a',state='observed',
+            registered_at=90,observed_at=99,history=[dict(result='observed',at=99)])}))
+        result=kpi.units(state=st,now=110)['outcomes']
+        check(result['observedBeforeCloseRatio']==1,'read-only remote proof reaches the same per-ask KPI join')
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

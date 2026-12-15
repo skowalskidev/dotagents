@@ -666,6 +666,15 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
                 result['priority'] = level
             if tried:
                 record(dict(result, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
+            machine_allocator.log_rows([dict(t='placement',phase='started',at=machine_allocator.now(),
+                epoch=time.time(),machine=pick['name'],os=pick.get('os'),
+                expected_throughput=pick.get('expected_throughput'),free_cores=pick.get('free_cores'),
+                boundary=boundary,provider=provider)])
+            try:
+                import outcome_verification
+                outcome_verification.scan()
+            except (OSError,ValueError,KeyError) as exc:
+                print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
             return 0, result
         run(['hc', 'close', args.name], capture_output=True, text=True, timeout=30)
         tried.append({'provider': provider, 'reason': reason})

@@ -847,8 +847,8 @@ nightly run check event windows/deadlines, writing reopened lessons to `state/ou
 learning to repair first. No new daemon is installed. A deadline miss names the next repair; it never
 becomes an observed verdict.
 
-The placement pilot observes the next 10 real Linux reservation events in the private orchestrator
-log, with a 24-hour bound. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:
+The placement pilot observes the next 10 real Linux worker starts in the private orchestrator
+log, with a 24-hour bound. A reservation without confirmed native liveness does not count. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:
 report each window's share and investigate misses against eligibility/capacity, then reset after the
 follow-up deployment. Require the declared consecutive clean windows (default three); never dispatch
 fake work to fill them. Continue watching after success so a later miss reopens the lesson.

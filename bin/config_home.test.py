@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (remote_agents / ".intent-ledger").mkdir()
     (remote_agents / ".intent-ledger" / "task.md").write_text("ask")
     (remote_agents / "state" / "secret-key").write_text("never pulled")
+    (remote_agents / "state" / "outcomes.json").write_text("{}")
     (remote_claude / "projects" / "p").mkdir(parents=True)
     (remote_claude / "projects" / "p" / "s1.jsonl").write_text("{}\n")
     remote_codex = tmp / "r-codex"
@@ -47,13 +48,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (day / "rollout-exec.jsonl").write_text(json.dumps({"type": "session_meta", "payload": {"originator": "codex_exec"}}) + "\n")
     dest = tmp / "evidence"
     got = ch.pull("local", 7, str(remote_agents), str(remote_claude), dest_root=dest, remote_codex=str(remote_codex))
-    check(got["files"] == {"agents": 2, "claude": 1, "codex": 1}, f"pull copied {got['files']}")
+    check(got["files"] == {"agents": 3, "claude": 1, "codex": 1}, f"pull copied {got['files']}")
     check((dest / "codex" / "sessions" / "2026" / "12" / "05" / "rollout-typed.jsonl").exists()
           and not (dest / "codex" / "sessions" / "2026" / "12" / "05" / "rollout-exec.jsonl").exists(),
           "interactive Codex session not pulled, or an exec worker session pulled")
     check((dest / "agents" / "state" / "session-learning" / "s1.json").exists()
           and (dest / "agents" / ".intent-ledger" / "task.md").exists()
           and (dest / "claude" / "projects" / "p" / "s1.jsonl").exists(), "evidence did not land")
+    check((dest / "agents" / "state" / "outcomes.json").exists(), "outcome proof history was not pulled")
     check(not (dest / "agents" / "state" / "secret-key").exists(), "a file outside the evidence list was pulled")
     check((remote_agents / ".intent-ledger" / "task.md").read_text() == "ask", "the pull changed the remote")
     check(ch.has_evidence("local", "s1", dest), "pulled evidence for s1 was not found")

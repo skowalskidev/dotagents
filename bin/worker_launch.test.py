@@ -83,6 +83,8 @@ IDENT = {'workerProviderOrder': ['openai', 'anthropic'], 'workOrgMatch': 'AcmeCo
          'workEmail': 'me@acme.test', 'workClaudeLogins': ['ops@acme.test'], 'personalEmail': 'me@home.test'}
 ident.write_text(json.dumps(IDENT))
 os.environ['AGENT_IDENTITY_FILE'] = str(ident)
+os.environ['AGENT_ORCHESTRATOR_LOG'] = str(Path(home)/'orchestrator.jsonl')
+os.environ['AGENT_OUTCOME_STATE'] = str(Path(home)/'outcomes.json')
 registry = Path(home) / 'machines.json'
 os.environ['AGENT_MACHINE_REGISTRY'] = str(registry)
 os.environ['HOME'] = home

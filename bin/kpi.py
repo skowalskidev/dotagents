@@ -504,10 +504,21 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                                            obligations.events())
     import outcome_verification
     asks=[]
-    for path in obligations.registered():
-        text=Path(path).read_text(encoding='utf-8')
+    ledgers={Path(p) for p in obligations.registered()}
+    ledgers.update(state.glob('remote-evidence/*/agents/.intent-ledger/*.md'))
+    for path in sorted(ledgers):
+        text=path.read_text(encoding='utf-8')
         asks.extend(obligations.ask_verdicts([a for a in obligations.ledger_asks(text) if a[0]>=now-days*DAY],text,now))
-    out['outcomes']=outcome_verification.metrics(asks)
+    records=outcome_verification.read()
+    for proof in state.glob('remote-evidence/*/agents/state/outcomes.json'):
+        try:
+            for key,row in json.loads(proof.read_text()).items():
+                old=records.get(key,{})
+                freshness=lambda r:max([r.get('registered_at',0)]+[h.get('at',0) for h in r.get('history',[])])
+                if freshness(row)>freshness(old):records[key]=row
+        except (OSError,ValueError):
+            continue
+    out['outcomes']=outcome_verification.metrics(asks,records)
     return out
 
 

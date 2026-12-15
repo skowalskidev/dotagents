@@ -30,7 +30,8 @@ AGENT_HOME = Path(os.environ.get("AGENT_HOME", str(Path.home() / ".agents")))
 REFUSAL = "config lands only on the home machine"
 # Evidence a remote session leaves for the learning, relative to the remote's ~/.agents and ~/.claude.
 AGENT_EVIDENCE = ("state/session-learning", ".intent-ledger", "state/finish-line-verdicts.jsonl",
-                  "state/orchestrator-log.jsonl", "state/kpi-history.jsonl")
+                  "state/orchestrator-log.jsonl", "state/kpi-history.jsonl", "state/outcomes.json",
+                  "state/outcome-lessons.md")
 
 
 def identity() -> dict:
