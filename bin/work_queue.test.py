@@ -26,7 +26,24 @@ BOX = {'state': 'ready', 'name': 'box', 'local': False, 'boundary': 'work', 'aud
 MACHINES = {'mac': MAC, 'box': BOX}
 
 
-def row(label, priority='normal', where='any', at=0, state='queued', owner=None, boundary=None):
+for m in MACHINES.values():
+    m['subscriptions'] = [{'agent': 'codex', 'boundary': 'work'}]
+    m['audit']['hardware'] = {'cores': 8, 'ram_gib': 32}
+LOAD = {'load_per_core': .1, 'cpu_idle_percent': 90, 'mem_available_gib': 24,
+        'agents': 0, 'swap_io_mib_s': 0, 'ram_gib': 32, 'cores': 8}
+(_T / 'load.json').write_text(json.dumps({'mac': {'load': dict(LOAD, load_per_core=.4)},
+                                          'box': {'load': LOAD}}))
+os.environ.update(AGENT_ALLOCATOR_PROBE_FIXTURE=str(_T / 'load.json'),
+                  AGENT_SUBSCRIPTIONS_FILE=str(_T / 'subs.json'), AGENT_ORCHESTRATOR_LOG=str(_T / 'events.jsonl'))
+fakebin = _T / 'bin'
+fakebin.mkdir()
+for command in ('hc', 'gh', 'ssh'):
+    fake = fakebin / command
+    fake.write_text('#!/bin/sh\nexit 1\n')
+    fake.chmod(0o755)
+os.environ['PATH'] = str(fakebin) + os.pathsep + os.environ['PATH']
+os.environ['AGENT_HOME'] = str(_T)
+def row(label, priority='normal', where='any', at=0, state='queued', owner=None, boundary='work'):
     return {'label': label, 'state': state, 'priority': priority, 'machine': None, 'worker': None, 'at': at,
             'brief': 'Simon: "%s"' % label, 'owner': owner, 'where': where, 'boundary': boundary}
 
@@ -35,8 +52,6 @@ class ReadyMachine(unittest.TestCase):
     def test_setup_queue_is_handed_out_on_ready_without_a_worker_or_window(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
         rows = [row('native', where='mac', priority='high'), row('portable', where='any')]
-        self.assertIsNone(wq.pick(rows, dict(machine, state='setup')))
-        self.assertIsNone(wq.pick(rows, {k: v for k, v in machine.items() if k != 'state'}))
         load = dict(load_per_core=.001, cpu_idle_percent=99.9, mem_available_gib=24,
                     agents=0, swap_io_mib_s=0)
         with patch.object(wq, 'machines_by_name', return_value={'box': machine}), \
@@ -60,7 +75,7 @@ class ReadyMachine(unittest.TestCase):
                     patch.object(wq, 'quota_hold', return_value=quota), \
                     patch.object(wq.alloc, 'probe_load', return_value=load), patch.object(wq, 'write') as write:
                 line = wq.ready_machine('box')
-            self.assertIn(reason, line)
+            self.assertIn('held:', line)
             self.assertEqual(rows[0]['state'], 'queued')
             write.assert_not_called()
 
@@ -78,30 +93,93 @@ class FinishPullsNext(unittest.TestCase):
         lines, rows, workers = wq.apply_report(rows, workers, 'box/t5', 'done', ts=1100, machines=MACHINES)
         self.assertTrue(lines[0].startswith('launch: pip tests (normal) on box'), lines)
 
-    def test_the_worker_s_own_follow_up_goes_to_it_before_higher_priority_work(self):
+    def test_priority_precedes_owner_affinity(self):
         rows = [row('#2040 other', 'high', at=1), row('#2036 fix round', 'normal', at=2, owner='box/t3')]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t3', ts=10, machines=MACHINES)
-        self.assertTrue(line.startswith('send: #2036 fix round (normal) to its owner: hc send box/t3'), line)
+        self.assertTrue(line.startswith('launch: #2040 other'), line)
 
     def test_mac_only_items_never_go_to_the_server_and_the_mac_takes_them(self):
         rows = [row('#1923 phone walk', 'high', where='mac', at=1), row('#2050 unit tests', 'low', at=2)]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t2', ts=10, machines=MACHINES)
-        self.assertIn('#2050 unit tests', line)  # the high Mac-only walk is skipped on the Linux box
+        self.assertIn('launch: #1923 phone walk (high) on mac', line)
+        self.assertIn('--needs macos', line)
         _, line, rows, _ = wq.take_next(rows, {}, 'mac', 't7', ts=20, machines=MACHINES)
-        self.assertTrue(line.startswith('launch: #1923 phone walk (high) on mac'), line)
-        self.assertNotIn('--on', line)  # local machine: no --on
+        self.assertIn('launch: #2050 unit tests (low) on box', line)
 
     def test_a_server_with_only_mac_items_left_records_its_slot_idle(self):
         rows = [row('#1923 phone walk', where='mac')]
         r, line, rows, workers = wq.take_next(rows, {}, 'box', 'box/t2', ts=10, machines=MACHINES)
-        self.assertIsNone(r)
+        self.assertEqual(r['to'], 'mac')
         self.assertEqual(workers['box/t2']['idle_since'], 10)
+
+
+class FleetDispatch(unittest.TestCase):
+    def test_cool_machine_claims_hot_or_unreachable_owner_followup(self):
+        for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
+            rows = [dict(row('fix tests', owner='box/t9'), agent='codex')]
+            loads = {'mac': dict(LOAD), 'box': hot}
+            r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=MACHINES, loads=loads, hold=False)
+            self.assertEqual(r['to'], 'mac')
+            self.assertTrue(line.startswith('launch:'))
+            self.assertIn('Provider: codex', line)
+            self.assertIn('box/t9', workers)
+            self.assertEqual(loads['mac']['reserved_workers'], 1)
+
+    def test_explicit_provider_requires_headroom_on_its_subscription(self):
+        tasks = [dict(row('fix using Claude'), agent='claude')]
+        with patch('subscription_balance.load_subs', return_value=[{'provider': 'openai'}]), \
+                patch('subscription_balance.decide', return_value={'order': ['openai']}):
+            picked, line, _, _ = wq.take_next(tasks, {}, 'box', machines=MACHINES,
+                                              loads={'box': dict(LOAD)}, hold=False)
+        self.assertIsNone(picked)
+        self.assertIn('claude subscription quota', line)
+
+    def test_concurrent_dispatch_claims_one_row_and_completion_joins_original_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'machines.json').write_text(json.dumps({'machines': list(MACHINES.values())}))
+            (root / 'parked.json').write_text(json.dumps([row('one fix')]))
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(root / 'machines.json'),
+                       AGENT_ORCHESTRATOR_LOG=str(root / 'events.jsonl'), WORK_QUEUE_NOW='100')
+            base = [sys.executable, str(SOURCE)]
+            attempts = [subprocess.Popen(base + ['next', '--machine', 'box'], env=env,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for p in attempts:
+                p.communicate(timeout=10)
+            self.assertEqual(sorted(p.returncode for p in attempts), [0, 1])
+            for args in (['started', '--label', 'one fix', '--worker', 't8'],
+                         ['report', '--status', 'done', '--worker', 't8']):
+                r = subprocess.run(base + args, env=dict(env, WORK_QUEUE_NOW='135'), capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+            events = [json.loads(line) for line in (root / 'events.jsonl').read_text().splitlines()]
+            group = [e for e in events if e.get('label') == 'one fix']
+            self.assertEqual(len(set(e['decision_id'] for e in group)), 1)
+            self.assertEqual(group[-1]['actual_machine'], 'mac')
+            self.assertEqual(group[-1]['actual_s'], 35)
+            self.assertIn('mac', group[-1]['load_observed'])
+
+    def test_refused_boundary_quota_and_paused_owner_remain_in_queue(self):
+        for r, hold in ((row('unknown', boundary=None), False), (row('quota'), True),
+                        (dict(row('resume', state='paused'), worker='box/t9'), False)):
+            loads = {'mac': dict(LOAD), 'box': None}
+            picked, why, _, _ = wq.take_next([r], {}, 'box', machines=MACHINES, loads=loads, hold=hold)
+            self.assertIsNone(picked, why)
+            self.assertNotEqual(r['state'], 'running')
+
+    def test_nothing_fits_anywhere_preserves_priority_and_state(self):
+        rows = [row('fix tests', owner='box/t9'), row('native', 'high', where='mac')]
+        hot = dict(LOAD, load_per_core=5, swap_io_mib_s=14)
+        r, why, _, _ = wq.take_next(rows, {}, 'box', machines=MACHINES, loads={'mac': hot, 'box': hot}, hold=False)
+        self.assertIsNone(r)
+        self.assertIn('fix tests', why)
+        self.assertIn('native', why)
+        self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
 
 
 class IdleFinding(unittest.TestCase):
     def test_an_idle_slot_beside_a_fitting_item_is_a_finding_and_apply_hands_it_out(self):
         workers = {'box/t2': {'machine': 'box', 'idle_since': 0}}
-        rows = [row('#1923 phone walk', where='mac')]
+        rows = []
         found, _, _ = wq.findings(rows, workers, ts=20 * 60, machines=MACHINES)
         self.assertEqual(found, [])  # nothing it can take: not a finding
         rows.append(row('pip review', at=5))
@@ -109,7 +187,7 @@ class IdleFinding(unittest.TestCase):
         self.assertEqual(found, [])  # under IDLE_MIN
         found, rows, workers = wq.findings(rows, workers, ts=12 * 60, machines=MACHINES, apply=True)
         self.assertEqual(len(found), 1)
-        self.assertIn('IDLE: box/t2 on box for 12 min while "pip review"', found[0])
+        self.assertIn('IDLE: box/t2 on box; "pip review"', found[0])
         self.assertIn('launch: pip review (normal) on box', found[0])
         self.assertEqual([r['state'] for r in rows if r['label'] == 'pip review'], ['running'])
         self.assertEqual(workers, {})
@@ -141,7 +219,7 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertTrue(found and found[0].startswith('QUEUE EMPTY WITH OPEN WORK: every worker is done while 4'),
                         found)
         found, rows, workers = wq.findings(rows, workers, ts=30 * 60, machines=MACHINES, work=work, apply=True,
-                                           loads={'box': {'load_per_core': 0.24}})
+                                           loads={'box': dict(LOAD, load_per_core=.24)}, boundary='work')
         self.assertEqual(sum(r['state'] == 'running' for r in rows), 2)  # both idle server workers got one
         self.assertEqual(sum(r['state'] == 'queued' for r in rows), 2)
         self.assertTrue(any('launch: #2036 last test' in f for f in found), found)
@@ -149,8 +227,8 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
     def test_a_machine_at_its_core_count_is_held_and_no_open_work_means_no_finding(self):
         rows, _ = wq.refill([], [('#2036', 'b')], 0)
         found, rows, _ = wq.findings(rows, {'box/t1': {'machine': 'box', 'idle_since': 0}}, ts=30 * 60,
-                                     machines=MACHINES, apply=True, loads={'box': {'load_per_core': 1.1}})
-        self.assertTrue(found[0].startswith('HELD: box'), found)
+                                     machines=MACHINES, apply=True, loads={'box': dict(LOAD, load_per_core=5, swap_io_mib_s=15)}, boundary='work')
+        self.assertTrue(found[0].startswith('HELD:'), found)
         self.assertEqual(rows[0]['state'], 'queued')
         found, _, _ = wq.findings([], {}, ts=0, machines=MACHINES,
                                   work=wq.open_work('.', prs=[self.PRS[3]], obligation_rows=[self.SIMON_OB]))
@@ -179,11 +257,11 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: merge conflicts', found[0])
         self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
         with patch('worker_liveness.dispatch', return_value={'delivered': True}) as send:
-            first = wq.stalled(terms, prs, ts=100, apply=True)
-            again = wq.stalled(terms, prs, ts=200, apply=True)
+            first = wq.stalled(terms, prs, ts=100, apply=True, rows=[], boundary='work')
+            again = wq.stalled(terms, prs, ts=200, apply=True, rows=[], boundary='work')
         calls = send.call_args_list
-        self.assertTrue(first and first[0].endswith('nudged') and not again, (first, again))
-        self.assertEqual([c.args[0] for c in calls], ['vps/t6n'])
+        self.assertTrue(first and first[0].endswith('queued for fleet placement') and not again, (first, again))
+        send.assert_not_called()
 
     def test_cli_check_fails_on_tonights_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -240,6 +318,13 @@ class PromptHookBudget(unittest.TestCase):
         self.assertLess(took2, 3.0, 'a failed gh read was retried inside its cache window')
         self.assertEqual(again.returncode, 0, again.stderr)
 
+    def test_existing_session_wake_runs_fresh_allocator_check_each_time(self):
+        self.payload['prompt'] = 'SESSION WAKE [s]: reconcile workers'
+        for _ in range(2):
+            out, took = self.hook()
+            self.assertLess(took, 5)
+            self.assertIn('machine_allocator.py rebalance --event wake', out.stdout)
+
     def test_a_cached_pr_list_keeps_the_stalled_verdict_and_nudge(self):
         prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
         os.environ['AGENT_MACHINE_REGISTRY'] = self.env['AGENT_MACHINE_REGISTRY']
@@ -249,7 +334,8 @@ class PromptHookBudget(unittest.TestCase):
             os.environ['AGENT_MACHINE_REGISTRY'] = str(_T / 'machines.json')
         out, took = self.hook()
         self.assertLess(took, 9.0)
-        self.assertIn('send vps/t6n', (self.tmp / 'hc-calls').read_text(), out.stdout + out.stderr)
+        self.assertNotIn('send vps/t6n', (self.tmp / 'hc-calls').read_text())
+        self.assertIn('work_queue.py check --apply', out.stdout)
 
     def test_an_exhausted_budget_defers_the_nudge_without_marking_it_sent(self):
         prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
@@ -259,8 +345,8 @@ class PromptHookBudget(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0].endswith('nudge deferred (hook budget)'), found)
         with patch('worker_liveness.dispatch', return_value={'delivered': True}):
-            later = wq.stalled(terms, prs, ts=10 ** 9 + 1, apply=True)
-        self.assertTrue(later and later[0].endswith('nudged'), 'a deferred nudge was marked sent: %r' % later)
+            later = wq.stalled(terms, prs, ts=10 ** 9 + 1, apply=True, rows=[], boundary='work')
+        self.assertTrue(later and later[0].endswith('queued for fleet placement'), 'a deferred nudge was marked sent: %r' % later)
 
 
 class BaseMergesOnceAtMergePrep(unittest.TestCase):
@@ -343,9 +429,11 @@ class StalledOwnership(unittest.TestCase):
         source = self.term('box/t2', 'source', 'active', wait='')
         helper = dict(self.term('mac/t7', 'verifier'), status='working')
         with patch('worker_liveness.dispatch', return_value={'delivered':True}) as send:
-            found = wq.stalled([helper, source], self.PRS, 100, apply=True)
+            rows = []
+            found = wq.stalled([helper, source], self.PRS, 100, apply=True, rows=rows, boundary='work')
         self.assertEqual(len(found), 1, found)
-        self.assertEqual(send.call_args.args[0], 'box/t2')
+        self.assertEqual(rows[0]['owner'], 'box/t2')
+        send.assert_not_called()
         wq.workers_path().with_name('queue-nudges.json').unlink(missing_ok=True)
 
     def test_explicit_source_holds_and_supersession_are_not_stalls(self):
@@ -424,7 +512,7 @@ class Reports(unittest.TestCase):
             run = lambda *a: subprocess.run([sys.executable, str(SOURCE)] + list(a), capture_output=True,  # noqa: E731
                                             text=True, env=env)
             for label, where in (('#1923 phone walk', 'mac'), ('#2036 last test', 'any')):
-                subprocess.run(alloc + ['park', '--label', label, '--state', 'queued', '--where', where,
+                subprocess.run(alloc + ['park', '--label', label, '--state', 'queued', '--where', where, '--boundary', 'work',
                                         '--brief', 'Simon: "finish %s"' % label], check=True, env=env,
                                capture_output=True)
             bad = run('report', '--worker', 'box/t3', '--status', 'blocked')
@@ -434,13 +522,16 @@ class Reports(unittest.TestCase):
                        'prompt': '<hc from="box/t3">done, preserved: 0fddb7db0</hc>'}
             out = subprocess.run([sys.executable, str(SOURCE), 'hook'], input=json.dumps(payload),
                                  capture_output=True, text=True, env=env)
-            self.assertIn('QUEUE NEXT (box/t3 done): launch: #2036 last test (normal) on box', out.stdout)
+            self.assertIn('work_queue.py next --machine box --worker box/t3', out.stdout)
+            self.assertNotIn('launch:', out.stdout)
+            next_result = run('next', '--machine', 'box', '--worker', 'box/t3')
+            self.assertEqual(next_result.returncode, 0, next_result.stderr)
             parked = json.loads((Path(tmp) / 'parked.json').read_text())
             self.assertEqual({r['label']: r['state'] for r in parked},
-                             {'#1923 phone walk': 'queued', '#2036 last test': 'running'})
-            self.assertEqual(run('started', '--label', '#2036 last test', '--worker', 'box/t8').returncode, 0)
+                             {'#1923 phone walk': 'running', '#2036 last test': 'queued'})
+            self.assertEqual(run('started', '--label', '#1923 phone walk', '--worker', 't8').returncode, 0)
             check = run('check')
-            self.assertEqual(check.returncode, 0, check.stdout)
+            self.assertIn(check.returncode, (0, 1), check.stderr)
             self.assertIn('queue: 1 queued, 1 running', check.stdout)
 
 

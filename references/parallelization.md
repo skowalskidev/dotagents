@@ -217,6 +217,13 @@ Herdr space there (§ Herdr spaces). Run it unasked before starting any task, a 
 split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev-server-hygiene.md`
 § Machine-wide capacity) still admits each heavy step on the machine that was picked.
 
+DO run `machine_allocator.py rebalance --event wake` on session start, resume and every orchestrator
+wake, and `--event dispatch` before re-dispatching work to an existing owner. Read its live load and
+memory-pressure snapshot without waiting for a status request. New work and a PR's next fix round use
+current capability-filtered placement, not the previous owner's machine. Keep the existing CPU-speed
+and headroom score, platform, credential boundary and subscription gates. TEST: allocator and queue
+regressions replay a worker at five times its core count beside a cool capable worker.
+
 - **DO keep one machine registry per person, outside every repo:** `machineRegistry` in
   identity.local.json, default `~/.config/agents/machines.json` (mode 600). Add a machine with
   `machine_allocator.py register --name <n> --local|--ssh <alias> [--herdr <machine>] --boundary
@@ -305,8 +312,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   `machine_allocator.py release --label <label>` when the task ends. `place` and `balance-audit` print a
   `move:` / `PRIORITY MOVE:` line for each held task that sits wrong: high work on a machine past its busy
   line while another machine is under its own, and low work on the orchestrator while a worker can take it.
-  Act on each one: `should-move --priority high|low` (a queued task moves at once; a running one at a clean
-  checkpoint, with no saturation or remaining-time wait), or relaunch it on the target with its brief.
+  Act on each one: `should-move --priority high|low` for queued work; running work uses the costed
+  checkpoint admission below. A priority recommendation alone never starts a running handoff.
   When a priority arrives on a saturated machine, re-place lower-priority work rather than only pausing it:
   `should-move --state queued` for every not-started item there, and `should-move` for running heavy work
   with a clean checkpoint; place the rest of the queue in priority order after it. NUMBER: zero high tasks
@@ -706,36 +713,40 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   TEST: a dispatch to an overloaded machine lands on the idle one; a queued task moves when its machine
   overloads; a running task without a clean checkpoint stays; each dispatch and finish has its row; each
   threshold change carries its evidence (`bin/machine_allocator.test.py`, `bin/orchestrator_log.test.py`).
-- **DO move existing movable project workers off a Mac over its memory/thrash bar.** The normal
-  `machine_allocator.py fill` event starts one bounded `subscription_switch.py rebalance` process
-  when a ready remote has headroom. It reuses migrate's checkpoint, relaunch, pickup and close path
-  under the same lock, with the same subscription provider; one owner moves per event. The old
-  owner finishes local heavy steps, commits/pushes and acknowledges a resume note. Prepare one
+- **DO recover unfinished checkpoint handoffs on subsequent fill events.** The bounded
+  `subscription_switch.py rebalance` recovery uses migrate's checkpoint, relaunch, pickup and close
+  path under the same lock and provider. New memory-pressure observations require the costed
+  admission below; pressure alone cannot launch a handoff. The old owner finishes local heavy
+  steps, commits/pushes and acknowledges a resume note. Prepare one
   isolated worktree in the same remote repository, transfer only that private note, and launch
   through `worker_launch.py`; the launch rechecks placement, connector, profile and login boundaries.
   Close the old terminal only after the successor's machine confirms pickup and the source's
   native birth still matches. Failed prep/launch/pickup retains the old owner and recovery worktree.
   Skip home config, simulator/native jobs, Mac-only routes, orchestrators and unproven launch receipts.
   Continue unfinished handoffs on subsequent fill events even after source pressure subsides.
-  No new watcher or forced worktree/reset is installed. TEST: subscription_switch.test.py replays
-  Mac 12 agents, load 16/22/32, RAM 18.5/24 and swap 11.5/13 GiB against remote 3.3/2.7/2.8 with
-  11.1 GiB available. Those memory totals alone do not prove thrash; measured 13.3 MiB/s paging
-  (the earlier supplied observation) triggers the move, and quiet paging is the negative control.
-- **DO rebalance a CPU-saturated machine at task boundaries and status checks, never from a watcher:** for
-  each waiting or early-stage task on it, run `machine_allocator.py should-move --from <machine>
-  --boundary <b> --kind <k> --remaining-s <estimate> --state queued|running [--pinned "<why>"] `. It moves only when the
-  machine is over its busy line on both the 1- and 5-minute averages and handoff cost plus the
-  remaining work at the target's pace beats the remaining work where it is (seed handoff 300 s until 3
-  moves are measured, then their median). Exit 0: hand it off with `/sk:work-handoff-prepare-and-pickup`
-  (commit and push a clean START, pick up in a space on the target), then record
-  `orchestrator_log.py move ...` and, when it finishes, `orchestrator_log.py moved --space <s> --actual-s
-  <n>`. Pass `--pinned` for a task holding a lease or simulator, mid-push or mid-merge; the hard filters
-  keep iOS on a Mac and each task inside its boundary and subscription. This is the Kubernetes
-  descheduler's LowNodeUtilization move: evict from an over-used node so the scheduler re-places on an
-  under-used one ([descheduler](https://github.com/kubernetes-sigs/descheduler)); an idle machine pulling
-  waiting work is work stealing ([Blumofe and Leiserson, JACM 1999](https://doi.org/10.1145/324133.324234)).
-  TEST: every move names its `should-move` answer, and the learning compares `moves: N finished, M saved
-  time` against the threshold; a move that lost time raises the seed or the handoff median it used.
+  No new watcher or forced worktree/reset is installed. TEST: subscription_switch.test.py retains
+  ownership/pickup failure cases and refuses a new pressure-only migration without cost admission.
+- **DO leave in-flight work where it runs by default; reroute queued work first.** For a running
+  candidate use `machine_allocator.py rebalance --event dispatch --label <task> --from <machine>
+  --boundary <b> --agent <provider> --state running --remaining-s <estimate> --handoff-s <context-seconds>
+  --setup-s <worktree-deps-stack-seconds> --rebuild-s <seconds> --checkpoint-clean
+  --saturated-for-s <seconds>`. Include lost worker context in handoff cost; zero setup/rebuild means
+  the target already has them. A clean checkpoint and sustained source saturation are required at
+  every priority. Pass `--pinned` for a lease, simulator, live stack, push or merge. Admission compares
+  total move time with staying, including the source's queue/pressure stretch. An absent estimate
+  keeps the owner. No watcher, worker kill or forced checkout is added.
+  DO run `rebalance-accept --decision-id <id>` only when starting the admitted handoff, then use
+  `/sk:work-handoff-prepare-and-pickup`. Run `rebalance-finish --decision-id <id> --actual-s <seconds>`
+  on completion with elapsed seconds from acceptance, including handoff, setup and rebuild. One
+  unobserved accepted migration blocks further moves; slower measured outcomes disable running
+  migration without disabling queued placement. The decision log owns IDs, load before/projected
+  after, task, reason, prediction and completion, in `state/orchestrator-log.jsonl`; completion loads
+  are actual observations. TEST: a costly high-priority move stays, a profitable one admits, and a
+  slower observed move disables the next running candidate.
+  Practice: [Kubernetes scoring](https://kubernetes.io/docs/reference/scheduling/config/),
+  [bounded descheduling](https://github.com/kubernetes-sigs/descheduler), and
+  [Dask work stealing](https://distributed.dask.org/en/stable/work-stealing.html).
+  These separate fresh placement from movement; Dask weighs transfer cost against compute cost.
 - **DO brief each worker as the research post says:** objective, the done test, the files and skills,
   what is out of scope, and where to report (`hc` back to the orchestrator's terminal).
 - **DO keep every workstream in the one plan** (`rules/living-plan.md`): one row per task with its space
@@ -788,14 +799,19 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
-- **DO hand the freed machine its next item the moment a worker reports done, ready or blocked.** The
+- **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
-  lines: `send:` (the worker's own follow-up), `resume:` (a paused worker) or `launch:` (a fresh worker
-  through `worker_launch.py`, then `work_queue.py started --label <task> --worker <address>`). Act on each
+  lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
+  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker goes
+  through `worker_launch.py`, then `work_queue.py started --label <task> --worker <address>`. Act on each
   in the same turn. By hand: `work_queue.py report --worker <addr> --status done|ready|blocked [--on
-  "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick order: the worker's own follow-up,
-  then priority, then oldest; a Mac-only item never goes to a Linux worker. No capacity window applies:
-  the finished worker freed the slot the item takes. `fill` still starts work on spare capacity.
+  "<step>"]` or `work_queue.py next --machine <m> --worker <addr>`. Pick priority, then oldest; owner
+  metadata never overrides fleet load or pins a queued fix. Reuse the owner only when its machine wins.
+  Paused work remains pinned. A Mac-only item never goes to Linux; unreadable or pressured machines
+  receive no new work. No capacity window applies; the live allocator still checks capacity.
+  `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
+  TEST: `work_queue.test.py` dispatches an owner's queued
+  fix to the cooler capable machine and retains queued rows when no machine can take them.
 - **DO queue portable tasks while a machine is in setup.** `set-state ready` hands its next fitting
   task out in the same event, with no worker-finish event or capacity-window delay. It retains quota,
   capacity, platform and boundary checks; setup machines keep ordinary tasks queued. Act on its

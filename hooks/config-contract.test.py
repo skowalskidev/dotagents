@@ -190,6 +190,9 @@ CRITERIA: list[tuple[str, str]] = [
      "the orchestrator after 120 s without an ack; timing comparisons run interleaved instead of waiting for a quiet "
      "box; an ended owner's kept stack frees its slot at the cap; and the log measures live waits, idle capacity "
      "while work was parked and overload minutes as KPIS.md SLOs each session."),
+    ("allocator-rebalance-measures-migration-cost",
+     "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
+     "cost admission with joined completion observations and a measured stop after slower moves."),
     ("test-browser-tabs-stay-labelled-and-swept",
      "Every test-browser tab keeps its task, persona and owner label through the page's own title changes and reloads, an unlabelled navigate_page is denied, and sweep closes only blank, unlabelled, ended, idle or own earlier-task tabs while live walks' tabs stay open."),
     ("agent-setups-preserve-provider-choice",
@@ -3132,6 +3135,18 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
+
+
+def check_allocator_rebalance_measures_migration_cost() -> None:
+    for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement"]),
+                       ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
+                       ("subscription_switch.test.py", [])):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
+        check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    skill = read("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    check("rebalance --event wake" in skill and "--event dispatch" in skill,
+          "orchestrator skill lost automatic wake or owner re-dispatch load checks")
+    check("last five completions" in read("KPIS.md"), "measured migration stop lost its KPI")
 
 
 def check_allocator_one_priority_model_routes_live_work() -> None:

@@ -380,10 +380,50 @@ class HardFilters(unittest.TestCase):
         self.assertIn('let it finish', running['reason'])
         # a long running task at a clean checkpoint on a long-saturated source moves
         ready = alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'running', remaining_s=3600,
-                                       checkpoint_clean=True, saturated_for_s=1200, handoff_s=300)
+                                       checkpoint_clean=True, saturated_for_s=1200, handoff_s=300, setup_s=0, rebuild_s=0)
         self.assertTrue(ready['move'])
         # a pinned or Mac-only queued task never leaves
         self.assertFalse(alloc.balance_decision([MAC, LINUX], loads, task(kind='ios'), 'mac', 'queued', 600)['move'])
+
+    def test_rebalance_observes_only_accepted_migrations_and_keeps_queue_open(self):
+        hot = dict(IDLE_MAC, load_per_core=6, load5_per_core=5)
+        data = {'machines': [MAC, LINUX]}
+        running = ['--from', 'mac', '--label', 'fix', '--boundary', 'work', '--agent', 'claude',
+                   '--state', 'running', '--remaining-s', '3600', '--checkpoint-clean',
+                   '--saturated-for-s', '1200', '--handoff-s', '20', '--setup-s', '20',
+                   '--rebuild-s', '10', '--priority', 'high']
+
+        def run(args):
+            stream = io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                status = alloc.main(args)
+            return status, json.loads(stream.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                'AGENT_ORCHESTRATOR_LOG': str(Path(tmp) / 'log.jsonl'),
+                'AGENT_MACHINE_REGISTRY': str(Path(tmp) / 'registry.json')}), mock.patch.object(
+                    alloc, 'read_registry', return_value=data), mock.patch.object(
+                    alloc, 'live_loads', side_effect=lambda _: ({'mac': dict(hot), 'box': dict(IDLE_LINUX)}, [])):
+            self.assertEqual(run(['rebalance', '--event', 'idle'])[1]['load_before']['mac']['load_per_core'], 6)
+            self.assertEqual(run(['rebalance', *running, '--setup-s', '20000'])[0], 1)
+            self.assertEqual(run(['rebalance', *running, '--kind', 'ios'])[0], 1)
+            self.assertEqual(run(['rebalance', *running, '--boundary', 'personal'])[0], 1)
+            status, decision = run(['rebalance', *running])
+            self.assertEqual(status, 0)
+            self.assertGreater(decision['predicted_load_after']['box']['load_per_core'],
+                               decision['load_before']['box']['load_per_core'])
+            self.assertEqual(run(['should-move', *running])[0], 0)
+            key = ['--decision-id', decision['decision_id']]
+            with self.assertRaisesRegex(SystemExit, 'accepted migration'):
+                run(['rebalance-finish', *key, '--actual-s', '10'])
+            self.assertEqual(run(['rebalance-accept', *key])[0], 0)
+            self.assertIn('waiting for completion', run(['should-move', *running])[1]['reason'])
+            self.assertEqual(run(['rebalance-finish', *key, '--actual-s', '20000'])[0], 0)
+            self.assertIn('observed total', run(['rebalance', *running])[1]['reason'])
+            self.assertEqual(run(['rebalance', '--label', 'next', '--boundary', 'work', '--agent', 'claude'])[0], 0)
+            for invalid in ('nan', 'inf', '-1'):
+                with self.assertRaises(ValueError):
+                    alloc.duration(invalid)
 
     def test_split_only_independent_long_slices(self):
         long_ = [{'name': 'a', 'files': ['x.py'], 'est_s': 1200}, {'name': 'b', 'files': ['y.py'], 'est_s': 1500}]
@@ -1077,7 +1117,7 @@ class PriorityPlacement(unittest.TestCase):
         low = dict(task(), priority='low')
         moved = alloc.balance_decision([MAC, LINUX], loads, low, 'mac', 'running', remaining_s=300,
                                        checkpoint_clean=True)
-        self.assertEqual((moved['move'], moved['to']), (True, 'box'))  # no saturation or long-remaining wait
+        self.assertFalse(moved['move'])  # priority alone cannot migrate running work
         stays = alloc.balance_decision([MAC, LINUX], loads, low, 'mac', 'running', remaining_s=300)
         self.assertFalse(stays['move'])  # running with no clean checkpoint: let it finish
         self.assertFalse(alloc.balance_decision([MAC, LINUX], loads, task(), 'mac', 'queued', 300)['move'])
@@ -1110,7 +1150,7 @@ class PriorityPlacement(unittest.TestCase):
 
 
 class FillFreeCapacity(unittest.TestCase):
-    def test_fill_starts_existing_migration_path_only_for_real_pressure(self):
+    def test_fill_recovers_pending_migration_without_starting_one_on_pressure(self):
         import subscription_switch
         from types import SimpleNamespace
         from contextlib import ExitStack
@@ -1126,14 +1166,19 @@ class FillFreeCapacity(unittest.TestCase):
                                ('log_rows',None),('_write_rows',None),('apply_reservations',None)]:
                 stack.enter_context(mock.patch.object(alloc,name,return_value=value))
             start=stack.enter_context(mock.patch.object(subscription_switch,'start_rebalance',return_value=123))
-            stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
+            pending=stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True)),0)
+                self.assertEqual(alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True)),1)
+            start.assert_not_called()
+            pending.return_value = True
+            with contextlib.redirect_stdout(io.StringIO()):
+                alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
             start.assert_called_once()
             start.reset_mock()
             with mock.patch.dict(os.environ,AGENT_ALLOCATOR_PROBE_FIXTURE='replay-only'),contextlib.redirect_stdout(io.StringIO()):
                 alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
             start.assert_not_called()
+            pending.return_value = False
             loads['mac']=dict(load,swap_io_mib_s=0)
             with contextlib.redirect_stdout(io.StringIO()):
                 alloc.cmd_fill(SimpleNamespace(dry_run=False,json=True))
@@ -1199,6 +1244,24 @@ class FillFreeCapacity(unittest.TestCase):
         picks, _, _ = self.decide(self.FREE_BOX, parked, window, 1200)
         self.assertEqual([p['label'] for p in picks], ['pip'])  # the queue's other states belong to work_queue.py
 
+    def test_fill_leaves_fresh_work_for_authoritative_queue_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queued = dict(label='queued fix', state='queued', priority='high', boundary='work', agent='codex')
+            (root / 'parked.json').write_text(json.dumps([queued]))
+            (root / 'fill-window.json').write_text(json.dumps(
+                {'box': {'free_since': time.time() - 300, 'last': time.time() - 150}}))
+            fixture = root / 'probe.json'
+            fixture.write_text(json.dumps({'mac': {'load': dict(self.MAC_FULL, cores=8, ram_gib=24)},
+                                           'box': {'load': dict(self.FREE_BOX, cores=4, ram_gib=16)}}))
+            registry = root / 'machines.json'
+            registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
+            with mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry),
+                                 AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture)), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(alloc.main(['fill']), 1)
+                self.assertIn('queue: python3 ~/.agents/bin/work_queue.py next --machine mac', out.getvalue())
+                self.assertEqual(json.loads((root / 'parked.json').read_text()), [queued])
+
     def test_cli_park_then_fill_twice_prints_the_resume_line_and_charges_the_box(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / 'machines.json'
@@ -1211,7 +1274,10 @@ class FillFreeCapacity(unittest.TestCase):
                                             text=True, env=env)
             self.assertNotEqual(run('park', '--label', 't62', '--state', 'paused').returncode, 0)  # needs --machine
             self.assertEqual(run('park', '--label', 't62', '--state', 'paused', '--machine', 'box',
-                                 '--worker', 'box/t62').returncode, 0)
+                                 '--worker', 'box/t62', '--boundary', 'work', '--cwd', tmp,
+                                 '--agent', 'claude').returncode, 0)
+            parked = json.loads((Path(tmp) / 'parked.json').read_text())[0]
+            self.assertEqual((parked['boundary'], parked['agent'], parked['cwd']), ('work', 'claude', str(Path(tmp).resolve())))
             first = run('fill')
             self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
             window = Path(tmp) / 'fill-window.json'

@@ -22,10 +22,13 @@ Window: every session Simon typed in that started in the last 14 days, compared 
 (`bin/kpi.py trend`); delegated workers and automated pipelines are excluded. A row whose SLO is
 `= 0` is an invariant a gate enforces, not a rate with an error budget.
 
-Wall-clock time swings with machine load (other sessions' builds and simulators share the CPU) and is
-mostly model latency, so it is reported and never decides. Counts decide: turns, tool calls, output
+Session wall-clock time swings with machine load (other sessions' builds and simulators share the CPU) and is
+mostly model latency, so it is reported and never decides the session effort score. Counts decide: turns, tool calls, output
 tokens, repeated checks. Shared machines make timings noisy ([CodSpeed: noisy neighbours in CI](https://codspeed.io/blog/benchmarks-in-ci-without-noise)),
 which is why benchmarking tools prefer counted work to timers.
+
+Migration admission uses per-task elapsed completion including handover against its recorded stay
+estimate. That unit's measured stop protects completion time; it does not rank whole sessions.
 
 | KPI | SLI | SLO | Enforced by |
 |---|---|---|---|
@@ -72,7 +75,8 @@ never trades one unit's SLI for another's.
 | Finish line | Verdicts later wrong (reverted, reopened, merged after a FLAG) | ≤ 0.05 | `state/finish-line-verdicts.jsonl` |
 | Post-deploy loop | Follow-up fix rounds per merged outcome; a fourth is a FLAG | ≤ 3 | follow-up verdicts, reason `follow-up of #N, round R` |
 | Placement | Machines mostly idle while another machine's task waited | = 0 | `state/orchestrator-log.jsonl` |
-| Rebalancing | Moves that lost time (handoff + actual over the stay estimate) | ≤ 0.2 | `state/orchestrator-log.jsonl` |
+| Rebalancing | Accepted moves whose end-to-end completion exceeds the stay estimate | ≤ 0.2 | `state/orchestrator-log.jsonl`, joined by decision ID; `machine_allocator.py rebalance-finish` |
+| Rebalancing | Further running moves while an accepted move lacks its outcome, or last five completions took more total seconds than staying | = 0 | `machine_allocator.py` migration admission; queued placement remains available |
 | Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
 | State retention | Active intent ledger bytes per repo once only protected entries remain | ≤ 1 MiB | `bin/state_retention.py`, run by every reaper sweep; `logs/state-retention.jsonl` |

@@ -32,7 +32,9 @@ answering a test or review question holds no test steps and issues the hand-off 
 
 ## Every turn
 
-1. **Read the fleet.** `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
+1. **Read the fleet.** Run `python3 ~/.agents/bin/machine_allocator.py rebalance --event wake` at session
+   start, resume and every wake, unasked; run it with `--event dispatch` before re-dispatching an owner's fix.
+   Then `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
    Read every high-priority worker first, at every turn boundary, side-task turns included: a ready report
    goes out in this turn's reply (`references/parallelization.md` § Orchestrate from the top, the priority
@@ -69,10 +71,9 @@ answering a test or review question holds no test steps and issues the hand-off 
    --worker <addr> --priority <p> --label <task>` in the same turn.
 3b. **Fill free capacity.** Include the **Tasks / capacity** line from `machine_allocator.py status`
    in each check-in, comparing live working tasks with each machine's CPU and heavy slots. Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
-   after step 1, and act on each line it prints. A pressured Mac plus remote headroom starts one
-   checkpoint/relaunch event through `subscription_switch.py rebalance`, using the existing migrate
-   path and lock. Record its PID and read `state/quota/migrations.jsonl` on its event; a missing ack,
-   pickup or native owner match retains the old terminal. Never relay a migration through another worker.
+   after step 1, and act on each line it prints. Leave running owners by default. Use the costed
+   migration admission and completion join in the balancing order before a checkpoint/relaunch;
+   pressure alone never starts a new migration. Existing partial handoffs retain pickup and native-owner checks.
    Other lines: `resume:` is the exact `hc send ... "resume heavy"`, `place:`
    the exact `place` call, `reroute:` a live item you make yourself now, `pull <machine>:` the next queued item
    to park (`references/parallelization.md` § Place tasks across machines, the fill bullet). **Route every live

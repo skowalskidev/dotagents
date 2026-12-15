@@ -95,6 +95,10 @@ Heavy local builds and simulator work use machine-wide capacity leases, three at
 session. Every worker launch passes live placement, including explicit machine pins; platform or
 credential exceptions are logged and still obey capacity limits. A verified newly ready machine
 gets its next fitting queued task in that same event. Editing and lightweight checks continue while all leases are held.
+Orchestrator wakes check fleet load automatically. A new fix round uses current placement even when
+its previous owner sits on a busy machine. Running work stays by default; a checkpoint handoff needs
+a faster total estimate including setup and rebuild. Decision IDs join predictions to completion.
+An unobserved move or slower recent total disables further running migrations while queued work continues.
 The runner attempts
 bounded shutdown of only its owned simulator before release; failed cleanup and orphaned owners retain the lease for
 inspection. This coordinates participating sessions, not arbitrary applications or an OS CPU ceiling.

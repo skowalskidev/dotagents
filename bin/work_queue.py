@@ -1,46 +1,16 @@
 #!/usr/bin/env python3
-"""Keep every machine fed: when a worker finishes, the next queued item that fits its machine goes out at once.
+"""Dispatch queued work from parked.json according to priority and fresh fleet capacity.
 
-The queue is machine_allocator.py's parked.json (one store, no second queue): `park --state queued --label L
---priority P --where mac|any --brief "<brief>" [--owner <hc address>]` adds an item. This engine moves rows through
-the states the allocator's `fill` leaves alone:
+next and report claim one row. A paused worker remains on its source. A queued follow-up can reuse
+its reporting owner when placement selects that machine. Fresh launches use worker_launch.py,
+then started binds the actual worker address. READY and BLOCKED reports name the human step.
 
-  queued | paused  -> running        `next` hands it to the freed machine (a fresh worker, or its owner)
-  running          -> waiting-human  a worker reported it READY for Simon or BLOCKED on a step only he can do
-  running          -> (removed)      a worker reported it done
-
-  work_queue.py next --machine M [--worker ADDR] [--json] [--dry-run]
-        the highest-priority, then oldest, queued or paused row that fits M (bin/machine_allocator.py queue_fits:
-        Mac-only rows only on a macOS machine, pins, boundary). No capacity window: the finishing worker freed the
-        slot the item takes. Prints one line to act on: `send:` (its owner's follow-up), `resume:` (a paused worker)
-        or `launch:` (a fresh worker through worker_launch.py). Exit 1 when nothing fits.
-  work_queue.py report --worker ADDR --status done|ready|blocked [--label L] [--on "<human-only step>"] [--machine M]
-        record a worker's report and run `next` for its machine. ready and blocked need --on (the named step only
-        Simon can do); anything else is not a block: requeue it with `park --state queued`.
-  work_queue.py started --label L --worker ADDR      bind the worker a `launch:` line started
-  work_queue.py check [--json] [--apply] [--root DIR]
-        findings at a turn boundary: a worker idle IDLE_MIN+ minutes while an item fits its machine (with the
-        `next` line that fixes it; --apply hands the item out), a machine running no agent at all while an item fits
-        it (IDLE MACHINE; held only by the quota rules, quota_hold), a worker at done or idle whose PR still has
-        open work (STALLED; --apply nudges it once per 30 min), a running row with no worker after IDLE_MIN, a
-        waiting row with no named step. A queue that ran empty is not the end: with nothing queued or running,
-        open work is rebuilt (open_work: this account's open PRs that are DIRTY (ready only), failing a check or still
-        draft, and open obligations not owned by Simon) and "every worker done" beside it is a finding
-        (QUEUE EMPTY WITH OPEN WORK); --apply queues it and hands it to idle workers whose machine is under its
-        core count. Exit 1 on any finding.
-  work_queue.py hook
-        UserPromptSubmit: every worker report in an <hc>/<task-notification> block (bin/obligations.py handoffs)
-        runs `report` + `next` and injects the QUEUE NEXT line, so nothing waits for the orchestrator to remember.
-        Stop: in a session that uses the queue, runs `check --apply` and blocks once per finding set with the
-        handed-out action lines.
-
-Practice: a work queue whose idle consumers pull the next job when they finish (Celery prefetch / worker pull,
-https://docs.celeryq.dev/en/stable/userguide/optimizing.html#prefetch-limits; Kubernetes Job work queue,
-https://kubernetes.io/docs/tasks/job/fine-parallel-processing-work-queue/). Event-driven plus a turn-boundary
-check: no daemon, no polling loop. The fix for workers that sat at 'done' for hours with items left (2026-12-10).
-
-Standard library only; Python 3.9+.
+check --apply refills eligible open work, queues follow-ups for stalled PRs and dispatches to
+available capacity. Prompt hooks record reports and supply the command for a fresh fleet check.
 """
+import fcntl
+import shlex
+from contextlib import contextmanager
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -95,78 +65,170 @@ def machine_of(worker, machines):
     return next((n for n, m in machines.items() if m.get('local')), 'local')
 
 
-def pick(rows, machine, worker=None):
-    """The row `next` hands out: the worker's own follow-up first (owner == worker), then highest priority, oldest."""
-    open_rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not alloc.queue_fits(r, machine)]
-    if not open_rows:
-        return None
-    return sorted(open_rows, key=lambda r: (not (worker and r.get('owner') == worker),
-                                            alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))[0]
-
-
 def slug(label):
     return re.sub(r'[^a-z0-9]+', '-', (label or 'task').lower()).strip('-')[:40] or 'task'
 
 
 def action_line(row, machine, worker=None):
-    brief = (row.get('brief') or row['label']).replace('"', '\\"')
+    brief = shlex.quote(row.get('brief') or row['label'])
     if row.get('state') == 'paused' and row.get('worker'):
-        return 'resume: %s on %s (%s): hc send %s "resume heavy"' % (row['label'], machine['name'], row['priority'],
-                                                                      row['worker'])
+        return 'resume: %s on %s (%s): hc send %s "resume heavy"' % (
+            row['label'], machine['name'], row['priority'], shlex.quote(row['worker']))
     if worker and row.get('owner') == worker:
-        return 'send: %s (%s) to its owner: hc send %s "%s"' % (row['label'], row['priority'], worker, brief)
-    on = '' if machine.get('local') else ' --on %s' % machine['name']
-    boundary = ' --boundary %s' % row['boundary'] if row.get('boundary') else ''
-    return ('launch: %s (%s) on %s: python3 ~/.agents/bin/worker_launch.py --name %s%s%s "%s"; then work_queue.py '
-            'started --label "%s" --worker <its address>' % (row['label'], row['priority'], machine['name'],
-                                                            slug(row['label']), on, boundary, brief, row['label']))
+        return 'send: %s (%s) to its owner: hc send %s %s' % (
+            row['label'], row['priority'], shlex.quote(worker), brief)
+    on = shlex.quote('here' if machine.get('local') else machine['name'])
+    cwd = ' --cwd ' + shlex.quote(row.get('cwd') or os.getcwd())
+    platform = ' --needs macos' if row.get('where') == 'mac' else ''
+    agent = row.get('agent') or 'codex'
+    brief = shlex.quote(f'Provider: {agent}\n' + (row.get('brief') or row['label']))
+    return (f'launch: {row["label"]} ({row["priority"]}) on {machine["name"]}: '
+            f'python3 ~/.agents/bin/worker_launch.py --name {slug(row["label"])} --on {on}{cwd}{platform} '
+            f'--boundary {shlex.quote(row["boundary"])} --priority {shlex.quote(row["priority"])} '
+            f'--label {shlex.quote(row["label"])} {brief}; then work_queue.py '
+            f'started --label {shlex.quote(row["label"])} --worker <its address>')
 
 
-def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None):
-    """(row or None, line, rows, workers): mark the picked row running on the machine; a worker with nothing to take
-    is recorded idle so `check` can find it."""
+@contextmanager
+def queue_lock(wait=True):
+    path = workers_path().with_suffix('.lock')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+
+
+def fleet_loads(machines, rows, ts):
+    data = {'machines': list(machines.values())}
+    loads, _ = alloc.live_loads(dict(alloc.read_registry(), **data))
+    alloc.apply_reservations(data, loads, ts)
+    # Awaiting launch is a queue claim. The launcher owns the durable reservation once started.
+    launched = {(r.get('name'), r.get('label')) for r in alloc._reserved(ts)}
+    for r in rows:
+        if (r.get('state') == 'running' and not r.get('worker') and (r.get('to'), r.get('label')) not in launched and
+                ts - r.get('started_at', 0) < alloc.RESERVE_MINUTES * 60):
+            name = r.get('to')
+            if loads.get(name):
+                alloc.charge(loads[name], machines[name]['audit']['hardware'])
+    return loads
+
+
+def provider_hold(agent):
+    import quota_resume
+    import subscription_balance
+    if subscription_balance.load_subs():
+        allowed = subscription_balance.decide()['order']
+        return agent not in {subscription_balance.RUNTIME[p] for p in allowed}
+    return bool(quota_resume.soft_stop(agent))
+
+
+def select(rows, machines, loads, ts, record=False):
+    import worker_launch
+    reasons = []
+    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
+                     key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
+    for r in pending:
+        task = dict(r)
+        named = worker_launch.named_provider(r.get('brief'))
+        reason = None
+        agent = task.get('agent') or worker_launch.AGENT_KIND.get(named)
+        if not agent:
+            try:
+                agent = worker_launch.AGENT_KIND.get(worker_launch.agent_setup.current_provider(), 'codex')
+            except ValueError as exc:
+                reason = str(exc)
+        task['agent'] = agent
+        if not task.get('boundary'):
+            reason = 'missing project boundary; set this row’s boundary'
+        elif named and worker_launch.AGENT_KIND[named] != agent:
+            reason = 'provider in brief conflicts with recorded queue agent'
+        elif not reason and provider_hold(agent):
+            reason = f'{agent} subscription quota holds this row'
+        if reason:
+            reasons.append(f'{r["label"]}: {reason}')
+            if record:
+                alloc.log_queued_placement(task, {'placements': [], 'busy': {}, 'refused': {'queue': reason}},
+                                           list(machines.values()), loads)
+            continue
+        if r.get('state') == 'paused':
+            name = r.get('to') or r.get('machine') or (machine_of(r['worker'], machines) if r.get('worker') else None)
+            if name:
+                resolved = alloc.machine_alias({'machines': list(machines.values())}, name)
+                name = resolved['name'] if resolved else None
+            if not name:
+                reasons.append(f'{r["label"]}: paused worker location unknown')
+                continue
+            task['machine'] = name
+        result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts))
+        if result['placements']:
+            return r, dict(result, agent=agent), ''
+        if record:
+            alloc.log_queued_placement(task, result, list(machines.values()), loads)
+        why = dict(result['refused'], **result['busy'])
+        reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
+    return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
+
+
+def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True):
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
-    machine = machines.get(machine_name) or {'name': machine_name, 'audit': {}}
-    row = pick(rows, machine, worker)
-    if row is None:
-        if worker:
-            workers[worker] = {'machine': machine_name, 'idle_since': workers.get(worker, {}).get('idle_since', ts)}
-        return None, 'idle: %s has nothing queued that fits it' % machine_name, rows, workers
-    line = action_line(row, machine, worker)
-    bound = row.get('worker') if row.get('state') == 'paused' else (worker if row.get('owner') == worker else None)
-    row.update(state='running', to=machine_name, started_at=ts, worker=bound)
     if worker:
-        workers.pop(worker, None)  # its slot is taken again: by its own follow-up, or by the fresh worker launched
+        workers.setdefault(worker, {'machine': machine_name, 'idle_since': ts})
+    if not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
+        return None, 'idle: queue is empty', rows, workers
+    if (quota_hold() if hold is None else hold):
+        return None, 'held: subscription quota holds queued work', rows, workers
+    if loads is None and reserve:
+        path = alloc.reservations_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(path) + '.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return take_next(rows, workers, machine_name, worker, ts, machines,
+                             fleet_loads(machines, rows, ts), False, reserve)
+    if loads is None:
+        loads = fleet_loads(machines, rows, ts)
+    row, placement, reason = select(rows, machines, loads, ts, record=reserve)
+    if row is None:
+        return None, reason, rows, workers
+    row['agent'] = placement['agent']
+    if reserve:
+        decision = alloc.log_queued_placement(row, placement, list(machines.values()), loads)
+        row['decision_id'] = decision['decision_id']
+    placement = placement['placements'][0]
+    target = placement['name']
+    machine = machines[target]
+    bound = row.get('worker') if row.get('state') == 'paused' else None
+    worker_machine = machine_of(worker, machines) if worker else None
+    worker_host = alloc.machine_alias({'machines': list(machines.values())}, worker_machine) if worker else None
+    if not bound and worker == row.get('owner') and worker_host == machine:
+        bound = worker
+    line = action_line(row, machine, bound)
+    if reserve and bound:
+        alloc.reserve([placement], ts, row, row['label'])
+    alloc.charge(loads[target], machine['audit']['hardware'])
+    row.update(state='running', to=target, started_at=ts, worker=bound)
+    if worker and (target == machine_name or worker_host == machine):
+        workers.pop(worker, None)
     return row, line, rows, workers
 
 
 def ready_machine(name):
-    """Hand a newly ready machine fitting queued work in the same event, without a fill-window delay."""
-    machines = machines_by_name()
-    machine = machines.get(name)
-    rows = alloc.read_parked()
-    row = pick(rows, machine) if machine else None
-    if row is None:
-        return f'idle: {name} has nothing queued that fits it'
-    if quota_hold():
-        return f'held: {name} is ready; subscription quota holds queued work'
-    load = alloc.probe_load(machine)
-    why = alloc.fill_reason(machine, load, list(machines.values()))
-    if why:
-        return f'held: {name} is ready; {why}; task stays queued'
-    workers = read_workers()
-    _, line, rows, workers = take_next(rows, workers, name, machines=machines)
-    write(rows, workers)
-    return 'QUEUE NEXT: ' + line
+    with queue_lock():
+        rows, workers = alloc.read_parked(), read_workers()
+        row, line, rows, workers = take_next(rows, workers, name)
+        if row:
+            write(rows, workers)
+        return 'QUEUE NEXT: ' + line
 
 
-def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None, worker_alive=True):
+def apply_report(rows, workers, worker, status, label=None, on=None, machine=None, ts=None, machines=None,
+                 worker_alive=True, defer=False):
     """Record a done/ready/blocked report, then hand the freed machine its next item. Returns (lines, rows, workers)."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
-    hit = [r for r in rows if (label and r.get('label') == label) or (not label and worker and r.get('worker') == worker
-                                                                      and r.get('state') == 'running')]
+    hit = [r for r in rows if r.get('state') == 'running'
+           and ((label and r.get('label') == label and r.get('worker') in (None, worker))
+                or (not label and worker and r.get('worker') == worker))]
     if status == 'done' and not hit and (worker in workers or not worker_alive):
         if not worker_alive:
             workers.pop(worker, None)
@@ -174,6 +236,14 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
     lines = []
     for r in hit:
         machine = machine or r.get('to') or r.get('machine')
+        if r.get('decision_id'):
+            loads = None
+            if not defer and machine in machines:
+                loads = alloc.load_snapshot({machine: alloc.probe_load(machines[machine])})
+            with alloc.migration_log() as (_, append):
+                append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'],
+                            status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
+                            actual_s=max(0, ts - r.get('started_at', ts))))
         if status == 'done':
             rows = [x for x in rows if x is not r]
         else:
@@ -181,11 +251,18 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             lines.append('waiting: %s on Simon: %s' % (r['label'], on))
     machine = machine or machine_of(worker, machines)
     if not worker_alive:
-        workers.pop(worker,None)
+        workers.pop(worker, None)
+    if defer:
+        if worker_alive:
+            workers.setdefault(worker, {'machine': machine, 'idle_since': ts})
+        command = 'python3 ~/.agents/bin/work_queue.py next --machine ' + shlex.quote(machine)
+        if worker_alive:
+            command += ' --worker ' + shlex.quote(worker)
+        return lines + [command], rows, workers
     row, line, rows, workers = take_next(rows, workers, machine, worker if worker_alive else None, ts, machines)
     if row is not None or worker_alive:
         lines.append(line)
-    if row is None and status == 'done' and worker and worker_alive:
+    if row is None and line.startswith('idle:') and status == 'done' and worker and worker_alive:
         lines.append('end: %s is done with nothing queued for %s; end it after its learning check' % (worker, machine))
     return lines, rows, workers
 
@@ -297,7 +374,7 @@ def all_done(rows):
     return not any(r.get('state', 'queued') in alloc.FILLABLE + ('running',) for r in rows)
 
 
-def refill(rows, work, ts):
+def refill(rows, work, ts, boundary=None):
     """Queue each open-work item not already in the queue; returns (rows, added labels)."""
     have = {r.get('label') for r in rows}
     added = []
@@ -305,7 +382,7 @@ def refill(rows, work, ts):
         if label in have:
             continue
         rows.append({'label': label, 'state': 'queued', 'priority': 'normal', 'machine': None, 'worker': None,
-                     'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': None, 'refilled': True})
+                     'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': boundary, 'refilled': True})
         added.append(label)
     return rows, added
 
@@ -370,7 +447,7 @@ def stalled_prs(terminal):
     return PR_IN_NAME.findall(terminal.get('name') or '')
 
 
-def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
+def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, boundary=None, cwd=None):
     """Find idle/done PR sources with open work, honoring their explicit role and event hold.
     With apply each gets one nudge per NUDGE_EVERY. Unbound workers keep name-based escalation.
     """
@@ -403,20 +480,19 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None):
                     log_line('stalled: nudge to %s for PR #%s deferred, hook budget spent' % (t['address'], number))
                     out.append(head + '; nudge deferred (hook budget)')
                     continue
-                from worker_liveness import dispatch
-                result = dispatch(t['address'],
-                                'Your PR #%s still has open work (%s). Continue it to merge-ready now. If you are '
-                                'waiting on CI or a review, arm a background wait on it (gh pr checks %s --watch, run '
-                                'in the background) and reply with what you wait on. Stop only for a step only Simon '
-                                'can do, and name it.' % (number, why, number),
-                                  budget_seconds=6 if left is None else min(6, left))
-                if not result['delivered']:
-                    out.append(head + '; delivery unconfirmed; next: ' + result['next'])
+                if rows is None:
+                    out.append(head + '; run python3 ~/.agents/bin/work_queue.py check --apply')
                     continue
+                label = f'#{number} {pr.get("title") or "PR follow-up"}'
+                if any(r['label'] == label for r in rows):
+                    continue
+                brief = f'Continue PR {pr.get("url") or "#" + number} on its existing branch. {why}.'
+                refill(rows, [(label, brief)], ts, boundary)
+                rows[-1].update(cwd=cwd, stalled_followup=True, owner=t['address'], agent='claude' if t.get('agent') == 'claude-code' else 'codex')
                 seen[key] = ts
-                head += '; nudged'
+                head += '; queued for fleet placement'
             out.append(head)
-    if apply and out:
+    if apply and out and rows is not None:
         seen_path.write_text(json.dumps(seen))
     return out
 
@@ -455,50 +531,50 @@ def quota_hold():
         return False
 
 
-def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False):
+def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
+             boundary=None, cwd=None):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     out = []
-    if work and all_done(rows):
+    if work and all_done([r for r in rows if not r.get('stalled_followup')]):
         fresh = [w for w in work if w[0] not in {r.get('label') for r in rows}]
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
                        'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),
                                          'is refilled with them' if apply else 'needs them: work_queue.py check --apply'))
             if apply:
-                rows, _ = refill(rows, fresh, ts)
-    for addr, w in sorted(workers.items()):
-        idle_min = (ts - w.get('idle_since', ts)) / 60
-        machine = machines.get(w.get('machine')) or {'name': w.get('machine'), 'audit': {}}
-        row = pick(rows, machine, addr)
-        load = (loads or {}).get(machine['name']) or {}
-        if row is not None and load.get('load_per_core') is not None and load['load_per_core'] >= 1.0:
-            out.append('HELD: %s has "%s" for it but its load is at its core count (%.2f per core)' % (
-                machine['name'], row['label'], load['load_per_core']))
-            continue
-        if idle_min >= IDLE_MIN and row is not None:
-            head = 'IDLE: %s on %s for %d min while "%s" (%s) fits it' % (addr, machine['name'], idle_min,
-                                                                           row['label'], row.get('priority', 'normal'))
-            if apply:
-                _, line, rows, workers = take_next(rows, workers, machine['name'], addr, ts, machines)
-                out.append(head + '; handed out, act on it now: ' + line)
-            else:
-                out.append(head + '; fix: work_queue.py next --machine %s --worker %s' % (machine['name'], addr))
-    for name, count in sorted((active or {}).items()):   # a whole machine running no agent beside fitting work
-        machine = machines.get(name)
-        row = pick(rows, machine, None) if machine and count == 0 else None
-        if row is None or hold:
-            continue
-        head = 'IDLE MACHINE: %s runs no agent while "%s" (%s) fits it' % (name, row['label'],
-                                                                         row.get('priority', 'normal'))
+                rows, added = refill(rows, fresh, ts, boundary)
+                for r in rows:
+                    if r['label'] in added:
+                        r['cwd'] = cwd
+    slots = [(addr, w['machine']) for addr, w in sorted(workers.items())
+             if ts - w.get('idle_since', ts) >= IDLE_MIN * 60]
+    slots += [(None, name) for name, count in sorted((active or {}).items()) if count == 0
+              and name not in {machine for _, machine in slots}]
+    for addr, name in slots:
+        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
+            break
         if apply:
-            _, line, rows, workers = take_next(rows, workers, name, None, ts, machines)
-            out.append(head + '; handed out, act on it now: ' + line)
+            row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
+            if row is None:
+                out.append('HELD: ' + line.removeprefix('held: '))
+                break
+            target = row['to']
+            action = '; handed out, act on it now: ' + line
         else:
-            out.append(head + '; fix: work_queue.py next --machine %s' % name)
+            if loads is None:
+                loads = fleet_loads(machines, rows, ts)
+            row, result, why = select(rows, machines, loads, ts)
+            if row is None:
+                out.append('HELD: ' + why.removeprefix('held: '))
+                break
+            target = result['placements'][0]['name']
+            action = '; fix: work_queue.py next --machine ' + shlex.quote(name)
+        head = f'IDLE: {addr} on {name}' if addr else f'IDLE MACHINE: {name}'
+        out.append(f'{head}; "{row["label"]}" fits {target}' + action)
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
             out.append('NOT LAUNCHED: %s was handed to %s %d min ago and no worker took it; launch it, then '
@@ -534,7 +610,7 @@ def parse_report(sender, text):
 
 def label_in(text, rows, worker):
     for r in rows:
-        if r.get('label') and r['label'].lower() in (text or '').lower():
+        if r.get('state') == 'running' and r.get('worker') in (None, worker) and r.get('label') and r['label'].lower() in (text or '').lower():
             return r['label']
     return None
 
@@ -572,9 +648,16 @@ def hook(payload):
                 result = worker_liveness.hc_json(['ls'], timeout=min(1, max(.1, deadline-time.monotonic())))
                 inventory=result.get('terminals') if isinstance(result,dict) else None
                 checked_inventory=True
+            source = next((t for t in inventory or [] if t.get('address') == sender), {})
+            agent = {'codex': 'codex', 'claude-code': 'claude'}.get(source.get('agent'))
+            if agent:
+                for row in rows:
+                    if row.get('owner') == sender and not row.get('agent'):
+                        row['agent'] = agent
             alive = obligations.owner_alive(sender, inventory) is not False
             consumed = True
-            lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,worker_alive=alive)
+            lines, rows, workers = apply_report(rows, workers, sender, status, label_in(text, rows, sender), on,
+                                                worker_alive=alive, defer=True)
             out += ['QUEUE NEXT (%s %s): %s' % (sender, status, ln) for ln in lines]
         prompt = str(payload.get('prompt') or '')
         if '<hc' in prompt and uses_queue(payload):     # Herdr's child-finished note is the event, not a clock
@@ -593,17 +676,19 @@ def hook(payload):
                        'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
         # Local queue reminders are guidance. Live refill remains an explicit check --apply action.
         if uses_queue(payload):
-            local, _, _ = findings(rows, workers, apply=False, hold=quota_hold())
-            out += local
+            if any(r.get('state', 'queued') in alloc.FILLABLE for r in rows) and not consumed:
+                out.append('Check fleet capacity: python3 ~/.agents/bin/work_queue.py check --apply')
         text = obligations.quiet_context(obligations._root(payload.get('cwd')),
             str(payload.get('session_id') or ''), 'work-queue', out)
+        if prompt.startswith('SESSION WAKE ['):
+            text = ('Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake now.\n' + text).strip()
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
     return ''
 
 
 def cmd_next(args):
     rows, workers = alloc.read_parked(), read_workers()
-    row, line, rows, workers = take_next(rows, workers, args.machine, args.worker)
+    row, line, rows, workers = take_next(rows, workers, args.machine, args.worker, reserve=not args.dry_run)
     if not args.dry_run:
         write(rows, workers)
     print(json.dumps({'row': row, 'line': line}, indent=2) if args.json else line)
@@ -623,9 +708,16 @@ def cmd_report(args):
 
 def cmd_started(args):
     rows, workers = alloc.read_parked(), read_workers()
-    hit = [r for r in rows if r.get('label') == args.label]
+    hit = [r for r in rows if r.get('label') == args.label and r.get('state') == 'running']
     for r in hit:
-        r.update(worker=args.worker, state='running')
+        machines = machines_by_name()
+        name = machine_of(args.worker, machines)
+        actual = alloc.machine_alias({'machines': list(machines.values())}, name)
+        r.update(worker=args.worker, state='running', to=(actual or {}).get('name', name))
+        if r.get('decision_id'):
+            with alloc.migration_log() as (_, append):
+                append(dict(t='queue-started', decision_id=r['decision_id'], at=alloc.now(),
+                            label=r['label'], actual_machine=r['to'], worker=args.worker))
     workers.pop(args.worker, None)
     write(rows, workers)
     print('started %s on %s' % (args.label, args.worker) if hit else 'no queue row labelled %s' % args.label)
@@ -635,14 +727,21 @@ def cmd_started(args):
 def cmd_check(args):
     rows, workers = alloc.read_parked(), read_workers()
     work = None
-    if all_done(rows):
-        import obligations
-        work = open_work(obligations._root(args.root), '')
-    hold = quota_hold()
-    found, rows, workers = findings(rows, workers, apply=args.apply, work=work,
-                                    active=machine_activity(machines_by_name()), hold=hold)
     import obligations
-    found += stalled(agent_terminals(), open_prs(obligations._root(args.root)), now_ts(), apply=args.apply, hold=hold)
+    import worker_launch
+    root = Path(args.root).resolve() if args.root else obligations._root(None)
+    if all_done(rows):
+        work = open_work(root, '')
+    hold = quota_hold()
+    try:
+        boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
+    except ValueError:
+        boundary = None
+    found = stalled(agent_terminals(), open_prs(root), now_ts(), apply=args.apply, hold=hold,
+                    rows=rows, boundary=boundary, cwd=str(root))
+    queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
+                                            active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root))
+    found += queue_findings
     if args.apply:
         write(rows, workers)
     if args.json:
@@ -655,7 +754,7 @@ def cmd_check(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('next', help='hand the freed machine its next fitting item; exit 1 when none fits')
+    p = sub.add_parser('next', help='place the next eligible item across the fleet; exit 1 when none fits')
     p.add_argument('--machine', required=True)
     p.add_argument('--worker', help='the hc address of the worker that just finished')
     p.add_argument('--json', action='store_true')
@@ -674,7 +773,7 @@ def main(argv=None):
     p.set_defaults(fn=cmd_started)
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')
     p.add_argument('--json', action='store_true')
-    p.add_argument('--apply', action='store_true', help='hand each idle slot its fitting item now (the Stop hook does)')
+    p.add_argument('--apply', action='store_true', help='place queued work across the fleet using current capacity')
     p.add_argument('--root', help='the repo whose open PRs and obligations refill an empty queue (default: cwd)')
     p.set_defaults(fn=cmd_check)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
@@ -684,11 +783,27 @@ def main(argv=None):
             payload = json.load(sys.stdin)
         except ValueError:
             return 0
-        out = hook(payload)
+        try:
+            with queue_lock(wait=False):
+                out = hook(payload)
+        except BlockingIOError:
+            prompt = str(payload.get('prompt') or '')
+            import obligations
+            commands = (['python3 ~/.agents/bin/machine_allocator.py rebalance --event wake']
+                        if prompt.startswith('SESSION WAKE [') else [])
+            for sender, message in obligations.handoffs(prompt):
+                report = parse_report(sender, message)
+                if report:
+                    status, on = report
+                    commands.append('python3 ~/.agents/bin/work_queue.py report --worker ' + shlex.quote(sender)
+                                    + ' --status ' + status + (' --on ' + shlex.quote(on) if on else ''))
+            out = json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+                              'additionalContext': '\n'.join(commands)}}) if commands else ''
         if out:
             print(out)
         return 0
-    return args.fn(args)
+    with queue_lock():
+        return args.fn(args)
 
 
 if __name__ == '__main__':

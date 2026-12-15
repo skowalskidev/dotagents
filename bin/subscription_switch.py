@@ -438,6 +438,10 @@ def cmd_rebalance(args):
         return cmd_migrate(SimpleNamespace(to=pending['to'],destination=pending['destination'],
             address=pending['address'],include_orchestrator=False,dry_run=args.dry_run,
             ack_wait=args.ack_wait,pickup_wait=args.pickup_wait,migration_lock=lock))
+    if not args.dry_run:
+        print('rebalance: leave running owners; admit a costed decision with machine_allocator.py rebalance '
+              'before checkpoint/handoff. Fresh queued work uses current fleet placement.')
+        return 0
     other_moves = {a for a,r in progress().items() if r.get('step') != 'closed'}
     candidate = rebalance_candidate(data['machines'],loads,
                                     [t for t in terms if t['address'] not in other_moves],details,receipts)

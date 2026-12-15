@@ -147,5 +147,13 @@ out = hook(r, {"hook_event_name": "SessionStart", "session_id": "s1", "source": 
            env={"TZ": "Europe/London"})
 check("OVERDUE eeee4444" in out, f"07:00 Singapore is overdue at 01:30 London (09:30 Singapore): {out!r}")
 
+import importlib.util
+wake_spec = importlib.util.spec_from_file_location('scheduled_wake_test', ENGINE)
+wake_engine = importlib.util.module_from_spec(wake_spec)
+wake_spec.loader.exec_module(wake_engine)
+wake = wake_engine.wake_prompt('fleet')
+check('machine_allocator.py rebalance --event wake' in wake, 'wake omitted automatic fleet load check')
+check(wake_engine.is_wake_prompt(wake, 'fleet'), 'load check changed the infrastructure wake marker')
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)

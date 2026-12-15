@@ -187,6 +187,17 @@ def test_memory_rebalance_uses_shared_migration_and_remote_pickup():
             check(len([c for c in d['calls'] if c[0] == 'send']) == 1,'rebalance checkpointed more than one owner')
 
 
+def test_pressure_rebalance_without_cost_admission_stays():
+    import machine_allocator as a
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_HOME': tmp}), \
+            patch.object(m, 'terminals', return_value=[]), patch.object(m, 'progress', return_value={}), \
+            patch.object(a, 'read_registry', return_value={'machines': []}), \
+            patch.object(a, 'live_loads', return_value=({}, [])), patch.object(m, 'cmd_migrate') as move:
+        m.quota_resume.state().mkdir(parents=True, exist_ok=True)
+        m.cmd_rebalance(SimpleNamespace(dry_run=False, ack_wait=1, pickup_wait=1))
+        check(not move.called, 'pressure-only rebalance started a migration without total-cost admission')
+
+
 def test_tonight_rebalance_pressure_and_pins():
     import machine_allocator as a
     import worker_launch
@@ -263,6 +274,7 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
 if __name__ == '__main__':
     for fn in (test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
+               test_pressure_rebalance_without_cost_admission_stays,
                test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):
         fn()
     print('subscription_switch.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

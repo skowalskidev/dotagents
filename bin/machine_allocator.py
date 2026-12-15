@@ -79,6 +79,10 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
 import argparse
 import datetime
 import json
+import fcntl
+import time
+import uuid
+from contextlib import contextmanager
 import math
 import os
 from pathlib import Path
@@ -1117,24 +1121,31 @@ def thresholds():
 
 
 def balance_decision(machines, loads, task, source, state, remaining_s=0, checkpoint_clean=False,
-                     saturated_for_s=0, pinned=None, handoff_s=HANDOFF_SEED_S):
+                     saturated_for_s=0, pinned=None, handoff_s=HANDOFF_SEED_S, setup_s=None, rebuild_s=None, history=()):
     """Move a task off `source`? state 'queued': steal it whenever the source is saturated and another eligible
     machine has headroom (work stealing). state 'running': let it finish unless ALL hold: at least
     running_min_remaining_s left, a clean checkpoint (committed and pushed, no live stack, simulator or port),
     the source saturated for at least running_min_saturated_s, and moving beats staying (move_decision)."""
     t = thresholds()
+    for seconds in (remaining_s, saturated_for_s, handoff_s, setup_s, rebuild_s):
+        if seconds is not None:
+            duration(seconds)
     moved = priority_decision(machines, loads, task, source, state, checkpoint_clean, pinned)
     if moved:
         return moved
     if state == 'running':
         blockers = [why for bad, why in (
             (remaining_s < t['running_min_remaining_s'], 'under %d s left' % t['running_min_remaining_s']),
+            (setup_s is None or rebuild_s is None, 'setup and rebuild time estimates required'),
             (not checkpoint_clean, 'no clean checkpoint (commit, push, no live stack)'),
             (saturated_for_s < t['running_min_saturated_s'], 'source saturated under %d s' % t['running_min_saturated_s']))
             if bad]
+        gate = migration_gate(history)
+        if gate:
+            blockers.append(gate)
         if blockers:
             return {'move': False, 'from': source, 'to': None, 'reason': 'let it finish: ' + '; '.join(blockers)}
-        return move_decision(machines, loads, task, source, remaining_s, pinned, handoff_s)
+        return move_decision(machines, loads, task, source, remaining_s, pinned, handoff_s, setup_s, rebuild_s)
     decision = move_decision(machines, loads, task, source, max(remaining_s, 1), pinned, 0)
     if decision.get('to') and not pinned and 'not saturated' not in decision.get('reason', ''):
         decision.update(move=True, reason='steal queued work: %s is saturated, %s has headroom' % (source, decision['to']))
@@ -1144,13 +1155,13 @@ def balance_decision(machines, loads, task, source, state, remaining_s=0, checkp
 def priority_decision(machines, loads, task, source, state, checkpoint_clean=False, pinned=None):
     """The priority half of should-move, or None to fall through to the load rules. A low task on the orchestrator
     moves to a worker that can take it; a high task on a machine past its busy line moves to one under its own line.
-    Neither waits for saturation or a long remaining time; a running one still needs a clean checkpoint."""
+    Only queued work is eligible for this shortcut."""
     level = task.get('priority')
     by_name = {m['name']: m for m in machines}
     here, load = by_name.get(source), loads.get(source)
     if level not in ('live', 'high', 'low') or pinned or not here or not load or not here.get('audit'):
         return None
-    if state == 'running' and not checkpoint_clean:
+    if state != 'queued':
         return None
     if level == 'low':
         if not is_orchestrator(here, machines):
@@ -1190,7 +1201,7 @@ def split_decision(slices):
     return {'split': True, 'reason': '%d independent slices of %d s or more' % (len(slices), t['split_min_slice_s'])}
 
 
-def move_decision(machines, loads, task, source, remaining_s, pinned=None, handoff_s=HANDOFF_SEED_S):
+def move_decision(machines, loads, task, source, remaining_s, pinned=None, handoff_s=HANDOFF_SEED_S, setup_s=0, rebuild_s=0):
     """Should a task on `source` move? Move only when handoff + remaining at the target's pace beats remaining at
     the source's pace, the source is saturated, and nothing pins the task (Kubernetes descheduler
     LowNodeUtilization: evict from over-used nodes so the scheduler re-places on under-used ones)."""
@@ -1210,14 +1221,21 @@ def move_decision(machines, loads, task, source, remaining_s, pinned=None, hando
         return dict(out, reason='no other eligible machine has headroom')
     target = by_name[picked[0]['name']]
     stay_s = remaining_s * stretch(here, load)
-    move_s = handoff_s + remaining_s * stretch(target, dict(loads[target['name']], load_per_core=picked[0]['load_per_core']))
-    out.update(to=target['name'], stay_s=round(stay_s), move_s=round(move_s), move=move_s < stay_s)
+    if busy_reason(target, loads[target['name']]):
+        return dict(out, reason='no other eligible machine has headroom')
+    source_speed, target_speed = cpu_speed(here), cpu_speed(target)
+    relative_time = source_speed['single'] / target_speed['single'] if source_speed and target_speed else 1.0
+    target_s = remaining_s * relative_time * stretch(target, loads[target['name']])
+    move_s = setup_s + rebuild_s + handoff_s + target_s
+    if not math.isfinite(stay_s) or not math.isfinite(move_s):
+        return dict(out, reason='finish-time estimate exceeds finite range')
+    out.update(to=target['name'], stay_s=stay_s, move_s=move_s, setup_s=setup_s, rebuild_s=rebuild_s, move=move_s < stay_s)
     out['reason'] = '%s %s: stay %d s vs move %d s' % ('move to' if out['move'] else 'stay; would move to',
                                                        target['name'], stay_s, move_s)
     return out
 
 
-def place(machines, loads, task, count=1, held=()):
+def place(machines, loads, task, count=1, held=(), queue_row=None):
     """machines: registry entries; loads: name -> load dict or None (unreachable); held: the _held() rows (where
     high and low work runs now).
 
@@ -1230,7 +1248,8 @@ def place(machines, loads, task, count=1, held=()):
         if load is None:
             refused[machine['name']] = 'unreachable'
             continue
-        reason = hard_filter(machine, task)
+        reason = queue_fits(queue_row, machine) if queue_row is not None else None
+        reason = reason or hard_filter(machine, task)
         if not reason:
             reason, brokered = needs_filter(machine, task, machines, loads)
         if reason:
@@ -1425,6 +1444,17 @@ def queue_fits(row, machine):
     if row.get('boundary') and machine.get('boundary') and row['boundary'] not in allowed_boundaries(machine):
         return '%s machine does not run %s tasks' % (machine['boundary'], row['boundary'])
     return None
+
+
+def queued_placement(row, machines, loads, held=()):
+    """Place new work across the fleet, respecting explicit pins and the original login boundary."""
+    task = dict(boundary=row.get('boundary'), kind=row.get('kind') or 'general',
+                size=row.get('size') or 'small', agent=row.get('agent') or 'codex',
+                priority=row.get('priority') or 'normal', stage=row.get('stage') or 'all',
+                needs=row.get('needs') or [])
+    if isinstance(task['needs'], str):
+        task['needs'] = parse_needs(task['needs'])
+    return place(machines, loads, task, held=held, queue_row=row)
 
 
 def parked_path():
@@ -2291,7 +2321,7 @@ def cmd_place(args):
             print('yield: low work %s on %s pauses its heavy steps or moves (should-move --priority low)' % (
                 y['label'] or '(unlabelled)', y['from']))
         for mv in result.get('moves', []):
-            print('move: %s work %s from %s to %s (should-move --priority %s, or relaunch there with its brief)' % (
+            print('move: %s work %s from %s to %s (should-move --priority %s, before any running handoff)' % (
                 mv['priority'], mv['label'] or '(unlabelled)', mv['from'], mv['to'], mv['priority']))
         if result.get('spill'):
             print('spill: every worker is full or thrashing, so this runs on the orchestrator')
@@ -2431,24 +2461,38 @@ def cmd_release(args):
 
 def cmd_park(args):
     """Record a paused or queued heavy task so `fill` resumes it when capacity frees, never prose memory."""
-    import time
+    import agent_setup
+    import worker_launch
+    import work_queue
     if args.state == 'paused' and not args.machine:
         raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
-    rows = [r for r in read_parked() if r.get('label') != args.label]
-    rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
-                 'worker': args.worker, 'boundary': args.boundary, 'kind': args.kind, 'at': time.time(),
-                 'brief': args.brief, 'owner': args.owner, 'where': args.where})
-    path = parked_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _write_rows(path, rows)
+    cwd = str(Path(args.cwd or os.getcwd()).expanduser().resolve())
+    boundary = args.boundary
+    if not boundary:
+        try:
+            boundary = worker_launch.repo_boundary(cwd, None, worker_launch.identity(), subprocess.run, strict=True)
+        except ValueError:
+            pass  # Retain the job; queue dispatch holds it until its project boundary is known.
+    named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(args.brief))
+    if args.agent and named and args.agent != named:
+        raise SystemExit('--agent conflicts with provider in brief')
+    agent = args.agent or named or worker_launch.AGENT_KIND.get(agent_setup.current_provider(), 'codex')
+    with work_queue.queue_lock():
+        rows = [r for r in read_parked() if r.get('label') != args.label]
+        rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
+                     'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
+                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where})
+        _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
     return 0
 
 
 def cmd_unpark(args):
-    rows = read_parked()
-    kept = [r for r in rows if r.get('label') != args.label]
-    _write_rows(parked_path(), kept)
+    import work_queue
+    with work_queue.queue_lock():
+        rows = read_parked()
+        kept = [r for r in rows if r.get('label') != args.label]
+        _write_rows(parked_path(), kept)
     print('unparked %d row(s) labelled %s' % (len(rows) - len(kept), args.label))
     return 0 if len(kept) != len(rows) else 1
 
@@ -2456,12 +2500,11 @@ def cmd_unpark(args):
 def cmd_fill(args):
     """Which parked task to resume or place now. Run at every orchestrator turn boundary and status check; it
     reads live load once and decides, it never waits or polls (no daemon)."""
-    import fcntl
-    import time
+    import work_queue
     data = read_registry()
     path = reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path) + '.lock', 'w') as lock:
+    with work_queue.queue_lock(), open(str(path) + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         loads, _ = live_loads(data)
         now_ts = time.time()
@@ -2471,14 +2514,20 @@ def cmd_fill(args):
         except (OSError, ValueError):
             window = {}
         parked = read_parked()
-        picks, notes, window = fill_decision(data['machines'], loads, parked, _held(now_ts), window, now_ts)
+        paused = [r for r in parked if r.get('state') == 'paused']
+        picks, notes, window = fill_decision(data['machines'], loads, paused, _held(now_ts), window, now_ts)
+        queue_command = None
+        if data['machines'] and any(r.get('state', 'queued') == 'queued' for r in parked):
+            import shlex
+            local = next((m for m in data['machines'] if m.get('local')), data['machines'][0])
+            queue_command = 'python3 ~/.agents/bin/work_queue.py next --machine ' + shlex.quote(local['name'])
         reroutes = [] if args.dry_run else live_reroute(now_ts)
         hold_lines = run_hold_sync(data, loads, now_ts, dry_run=args.dry_run)
         if not args.dry_run:
             log_rows(capacity_rows(data['machines'], loads, parked))
             _write_rows(fill_window_path(), window)
             done = {p['label'] for p in picks}
-            _write_rows(parked_path(), [r for r in parked if r.get('label') not in done])
+            _write_rows(parked_path(), [r for r in parked if r.get('state') != 'paused' or r.get('label') not in done])
             for p in picks:
                 if p['state'] == 'paused':  # a queued pick is charged by its own `place`
                     reserve([{'name': p['to']}], now_ts, {'priority': p['priority']}, p['label'])
@@ -2486,16 +2535,17 @@ def cmd_fill(args):
     import subscription_switch
     if (not args.dry_run and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')
             and not os.environ.get('AGENT_HOST_LOAD_FIXTURE')
-            and (subscription_switch.pending_rebalance() or
-                 (any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
-                    and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines'])
-                  and any(not m.get('local') and m.get('state') == 'ready' and loads.get(m['name'])
-                    and not busy_reason(m, loads[m['name']]) for m in data['machines'])))):
+            and subscription_switch.pending_rebalance()):
         rebalance = subscription_switch.start_rebalance()
+    elif any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
+             and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines']):
+        hold_lines.append('rebalance: local memory pressure; check running work with should-move at a clean checkpoint')
     if args.json:
         print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines,
-                          'rebalance_pid': rebalance}, indent=2))
+                          'rebalance_pid': rebalance, 'queue_command': queue_command}, indent=2))
     else:
+        if queue_command:
+            print('queue: ' + queue_command)
         if rebalance:
             print('rebalance: checkpoint/relaunch event pid %s; state/quota/migrations.jsonl owns its outcome' % rebalance)
         for line in hold_lines:
@@ -2513,7 +2563,7 @@ def cmd_fill(args):
                          ' --kind %s' % p['kind'] if p.get('kind') else ''))
         for name, why in sorted(notes.items()):
             print('hold %s: %s' % (name, why))
-            if why == 'free, nothing parked for it':
+            if why == 'free, nothing parked for it' and not queue_command:
                 print('pull %s: idle capacity; park the next queued item of the plan, a teammate queue or the '
                       'backlog (park --state queued) so the next fill places it' % name)
     return 0 if picks or reroutes or rebalance else 1
@@ -2683,20 +2733,152 @@ def cmd_recommend(args):
     return 0
 
 
+def duration(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError('seconds must be finite and nonnegative')
+    return seconds
+
+
+def migration_gate(rows):
+    """One accepted move at a time. Compare summed elapsed vs stay over the last five joined completions."""
+    accepted = {}
+    completed = []
+    for row in rows:
+        key = row.get('decision_id')
+        if row.get('t') == 'rebalance-accept':
+            accepted[key] = row
+        elif row.get('t') == 'rebalance-finish' and key in accepted:
+            completed.append((accepted.pop(key)['stay_s'], row['actual_s']))
+    if accepted:
+        return 'waiting for completion observation of ' + next(iter(accepted))
+    recent = completed[-5:]
+    if recent and sum(actual for _, actual in recent) > sum(stay for stay, _ in recent):
+        return 'running migrations disabled: recent observed total exceeds estimated stay time'
+    return None
+
+
+@contextmanager
+def migration_log():
+    import orchestrator_log
+    path = Path(orchestrator_log.log_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.rebalance.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield orchestrator_log._rows(path), lambda row: orchestrator_log._append([row], path)
+
+
+def load_snapshot(loads):
+    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'reserved_workers',
+              'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
+              'swap_used_percent')
+    return {name: {k: reading[k] for k in fields if k in reading} if reading else None
+            for name, reading in loads.items()}
+
+
+def predicted_loads(machines, loads, target):
+    snapshot = load_snapshot(loads)
+    if target:
+        reading = dict(loads[target])
+        charge(reading, next(m for m in machines if m['name'] == target)['audit']['hardware'])
+        snapshot[target] = load_snapshot({target: reading})[target]
+    return snapshot
+
+
+def log_queued_placement(row, result, machines, loads, event='queue-pick'):
+    target = next((p['name'] for p in result['placements']), None)
+    decision = dict(t='rebalance-decision', at=now(), decision_id=uuid.uuid4().hex, state='queued',
+                    event=event, label=row['label'], to=target, task={k: row.get(k) for k in
+                    ('boundary', 'kind', 'stage', 'agent', 'size', 'priority', 'needs', 'where', 'machine')},
+                    reason='highest ranked eligible machine' if target else 'no eligible placement',
+                    refused=result['refused'], busy=result['busy'], load_before=load_snapshot(loads),
+                    predicted_load_after=predicted_loads(machines, loads, target))
+    with migration_log() as (_, append):
+        append(decision)
+    return decision
+
+
+def migration_decision(data, loads, task, inputs, rows):
+    return balance_decision(data['machines'], loads, task, history=rows, **inputs)
+
+
 def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
+    before = load_snapshot(loads)
+    apply_reservations(data, loads, time.time())
+    if args.cmd == 'rebalance' and not args.label:
+        if args.source or args.state or args.boundary:
+            raise SystemExit('task-specific rebalance needs --label and --boundary')
+        row = dict(t='rebalance-snapshot', decision_id=uuid.uuid4().hex, at=now(), event=args.event,
+                   load_before=before, load_with_reservations=load_snapshot(loads))
+        with migration_log() as (rows, append):
+            row['migration_admission'] = migration_gate(rows) or 'available only after costed checkpoint admission'
+            append(row)
+        print(json.dumps(row, indent=2))
+        return 0
+    if not args.boundary or (args.pinned and not args.source):
+        raise SystemExit('task placement needs --boundary and a pin needs --from')
     task = {'boundary': args.boundary, 'kind': args.kind, 'size': args.size, 'agent': args.agent,
-            'stage': getattr(args, 'stage', 'all'), 'needs': parse_needs(getattr(args, 'needs', None)),
-            'priority': getattr(args, 'priority', 'normal')}
-    handoff = args.handoff_s
-    if handoff is None:
+            'stage': args.stage, 'needs': parse_needs(args.needs), 'priority': args.priority}
+    state = args.state or ('running' if args.cmd == 'should-move' or args.source else 'queued')
+    if state == 'running' and not args.source:
+        raise SystemExit('running work needs --from')
+    with migration_log() as (rows, append):
         import orchestrator_log
-        handoff = orchestrator_log.handoff_median() or HANDOFF_SEED_S
-    result = balance_decision(data['machines'], loads, task, args.source, args.state, args.remaining_s,
-                              args.checkpoint_clean, args.saturated_for_s, args.pinned, handoff)
-    print(json.dumps(result, indent=2))
-    return 0 if result['move'] else 1
+        handoff = args.handoff_s
+        if handoff is None:
+            median = orchestrator_log.handoff_median(orchestrator_log.log_path())
+            handoff = HANDOFF_SEED_S if median is None else median
+        inputs = dict(source=args.source, state=state, remaining_s=args.remaining_s or 0,
+                      checkpoint_clean=args.checkpoint_clean, saturated_for_s=args.saturated_for_s,
+                      pinned=args.pinned, handoff_s=handoff, setup_s=args.setup_s, rebuild_s=args.rebuild_s)
+        if state == 'queued' and args.cmd == 'rebalance':
+            placed = queued_placement(dict(task, machine=args.source if args.pinned else None),
+                                      data['machines'], loads, _held(time.time()))
+            target = next((p['name'] for p in placed['placements']), None)
+            result = dict(placed, move=bool(target and target != args.source), to=target,
+                          reason='fresh queue placement' if target else 'no eligible placement')
+        else:
+            result = migration_decision(data, loads, task, inputs, rows)
+        target = result['to'] if result['move'] or state == 'queued' and args.cmd == 'rebalance' else None
+        row = dict(result, t='rebalance-decision', decision_id=uuid.uuid4().hex, at=now(),
+                   event=args.event, label=args.label, state=state, task=task, inputs=inputs,
+                   load_before=before, predicted_load_after=predicted_loads(data['machines'], loads, target))
+        append(row)
+    print(json.dumps(row, indent=2))
+    return 0 if result['move'] or (args.cmd == 'rebalance' and state == 'queued' and result['to']) else 1
+
+
+def cmd_migration_event(args):
+    data = read_registry()
+    loads, _ = live_loads(data)
+    with migration_log() as (rows, append):
+        events = [r for r in rows if r.get('decision_id') == args.decision_id]
+        decision = next((r for r in events if r['t'] == 'rebalance-decision'), None)
+        if not decision or decision['state'] != 'running' or not decision['move']:
+            raise SystemExit('a recommended running migration decision ID is required')
+        if any(r['t'] == args.cmd for r in events):
+            raise SystemExit('event already recorded for this decision')
+        row = dict(t=args.cmd, decision_id=args.decision_id, at=now(), label=decision['label'],
+                   source=decision['from'], to=decision['to'], load_observed=load_snapshot(loads))
+        if args.cmd == 'rebalance-accept':
+            age = datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(
+                decision['at'].replace('Z', '+00:00'))
+            if age.total_seconds() > 120:
+                raise SystemExit('recommendation expired; obtain a fresh checkpoint decision')
+            apply_reservations(data, loads, time.time())
+            current = migration_decision(data, loads, decision['task'], decision['inputs'], rows)
+            if not current['move'] or current['to'] != decision['to']:
+                raise SystemExit('migration refused: ' + current['reason'])
+            row.update(stay_s=current['stay_s'], move_s=current['move_s'])
+        else:
+            if not any(r['t'] == 'rebalance-accept' for r in events):
+                raise SystemExit('completion needs an accepted migration')
+            row['actual_s'] = args.actual_s
+        append(row)
+    print(json.dumps(row, indent=2))
+    return 0
 
 
 def main(argv=None):
@@ -2784,26 +2966,37 @@ def main(argv=None):
                    help='when every eligible machine is busy, re-read live load every %ds for up to this many '
                         'minutes and place as soon as one has headroom (exit 75 if none did)' % PLACE_RETRY_S)
     p.set_defaults(fn=cmd_place)
-    p = sub.add_parser('should-move', help='exit 0 and name the target when moving a task off a saturated machine '
-                       'beats staying; exit 1 to stay')
-    p.add_argument('--from', dest='source', required=True)
-    p.add_argument('--boundary', required=True, choices=('work', 'personal'))
-    p.add_argument('--kind', default='general', choices=sorted(KINDS))
-    p.add_argument('--size', default='small', choices=('small', 'big'))
-    p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
-    p.add_argument('--remaining-s', type=float, required=True, help='estimated seconds of work left')
-    p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
-    p.add_argument('--handoff-s', type=float, help='default: the measured median, else %d' % HANDOFF_SEED_S)
-    p.add_argument('--state', default='running', choices=('queued', 'running'),
-                   help='queued: steal it off a saturated machine; running: let it finish unless long, checkpointed '
-                        'and the source saturated a while')
-    p.add_argument('--needs')
-    p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
-    p.add_argument('--saturated-for-s', type=float, default=0, help='how long the source has been over its busy line')
-    p.add_argument('--priority', default='normal', choices=PRIORITIES,
-                   help='low: leave the orchestrator for a worker that can take it; high: leave a machine past its '
-                        'busy line for one under its line (a running task needs --checkpoint-clean)')
-    p.set_defaults(fn=cmd_should_move)
+    for name in ('should-move', 'rebalance'):
+        p = sub.add_parser(name, help='check fresh placement or estimate a checkpoint handoff at this event')
+        p.add_argument('--from', dest='source', required=name == 'should-move')
+        p.add_argument('--boundary', required=name == 'should-move', choices=('work', 'personal'))
+        p.add_argument('--kind', default='general', choices=sorted(KINDS))
+        p.add_argument('--size', default='small', choices=('small', 'big'))
+        p.add_argument('--agent', default='claude' if name == 'should-move' else 'codex', choices=('claude', 'codex'))
+        p.add_argument('--remaining-s', type=duration, required=name == 'should-move', help='estimated seconds of work left')
+        p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
+        p.add_argument('--handoff-s', type=duration, help='default: the measured median, else %d' % HANDOFF_SEED_S)
+        p.add_argument('--state', choices=('queued', 'running'),
+                       help='queued: steal it off a saturated machine; running: let it finish unless long, checkpointed '
+                            'and the source saturated a while')
+        p.add_argument('--needs')
+        p.add_argument('--checkpoint-clean', action='store_true', help='committed and pushed, no live stack, simulator or port')
+        p.add_argument('--saturated-for-s', type=duration, default=0, help='how long the source has been over its busy line')
+        p.add_argument('--priority', default='normal', choices=PRIORITIES,
+                       help='low: leave the orchestrator for a worker that can take it; high: leave a machine past its '
+                            'busy line for one under its line (a running task needs --checkpoint-clean)')
+        p.add_argument('--stage', choices=('all', 'code', 'native'), default='all')
+        p.add_argument('--event', default='inspection')
+        p.add_argument('--label', default='unlabelled should-move' if name == 'should-move' else None)
+        p.add_argument('--setup-s', type=duration, help='stack, environment and dependency setup time')
+        p.add_argument('--rebuild-s', type=duration, help='lost work and rebuild time')
+        p.set_defaults(fn=cmd_should_move)
+    for name in ('rebalance-accept', 'rebalance-finish'):
+        p = sub.add_parser(name)
+        p.add_argument('--decision-id', required=True)
+        if name == 'rebalance-finish':
+            p.add_argument('--actual-s', type=duration, required=True, help='total elapsed including handoff to finish')
+        p.set_defaults(fn=cmd_migration_event)
     p = sub.add_parser('release', help='end the priority hold of a finished task placed with --label; exit 1 if none')
     p.add_argument('--label', required=True)
     p.set_defaults(fn=cmd_release)
@@ -2819,6 +3012,8 @@ def main(argv=None):
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
+    p.add_argument('--agent', choices=('claude', 'codex'), help='provider runtime for this queued job')
+    p.add_argument('--cwd', help='project checkout for boundary lookup and eventual launch')
     p.set_defaults(fn=cmd_park)
     p = sub.add_parser('unpark', help='drop a parked task (finished, cancelled or resumed by hand)')
     p.add_argument('--label', required=True)
@@ -2865,7 +3060,7 @@ def main(argv=None):
     p.add_argument('--b', required=True, help='file of B (new) seconds, one per run, in run order')
     p.add_argument('--tolerance', type=float, default=0.02)
     p.set_defaults(fn=cmd_ab_verdict)
-    p = sub.add_parser('fill', help='name at most one parked task per machine to resume or place now: the machine '
+    p = sub.add_parser('fill', help='resume at most one paused task per machine; fresh queued tasks use work_queue.py next: the machine '
                        'free with a reserve slot on two reads a window apart; exit 0 with picks, 1 with none')
     p.add_argument('--json', action='store_true')
     p.add_argument('--dry-run', action='store_true', help='decide without recording the window or the picks')
