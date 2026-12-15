@@ -250,6 +250,11 @@ def completion_problem(root, session, said):
     import obligations
     text = obligations._ledger_text(root)
     asks = obligations.ask_verdicts(obligations.ledger_asks(text,session),text)
+    if asks:
+        latest=asks[-1]
+        if (latest['verdict'] in ('answered','none') and obligations.question_only(latest['ask'])
+                and all((a.get('closed_at') or 0) <= latest.get('ts',0) for a in asks if a['verdict']=='done')):
+            return ''
     current_close=max((a.get('closed_at') or 0 for a in asks),default=0)
     missing = [a for a in asks if a['verdict']=='done' and (a.get('closed_at') or 0)==current_close
                and not verdict(session,a['id'])]

@@ -92,6 +92,10 @@ class Outcomes(unittest.TestCase):
             self.assertEqual(obligations.hook(payload),'')
         with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
              mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[dict(ask,id='old',closed_at=100),dict(ask,id='q',verdict='answered',ts=200,ask='why was it merged?')]):
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='It merged because the queue accepted it.')),'')
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
              mock.patch.object(obligations,'ask_verdicts',return_value=[dict(ask,verdict='answered',ask='why is this slow?')]):
             self.assertEqual(obligations.hook(payload),'')
     def test_missing_observation_is_measured_as_a_miss(self):
