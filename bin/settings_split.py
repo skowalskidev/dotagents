@@ -156,13 +156,16 @@ def remotes(run=subprocess.run):
         machines = [m for m in machine_allocator.read_registry().get("machines", []) if not m.get("local") and m.get("ssh")]
     except Exception as error:
         return [("registry", f"unreadable: {error}")]
+    import connector_registry
+    catalogs = json.dumps(connector_registry.export_catalogs())
     script = ("cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
-              "bash bin/agents-link.sh repair >/dev/null 2>&1; echo \"$b -> $(git rev-parse --short HEAD)\"")
+              "bash bin/agents-link.sh repair >/dev/null 2>&1 && "
+              "python3 bin/connector_registry.py catalog-import >/dev/null && echo \"$b -> $(git rev-parse --short HEAD)\"")
     out = []
     for m in machines:
         try:
             r = run(machine_allocator.ssh_argv(m, timeout=10) + [script],
-                    capture_output=True, text=True, timeout=90)
+                    capture_output=True, text=True, timeout=90, input=catalogs)
             line = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else \
                 f"not updated: {(r.stderr or r.stdout).strip()[:160]}"
         except Exception as error:

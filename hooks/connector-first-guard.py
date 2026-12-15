@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse advisory-deny for connector bypasses in dispatch and known dashboard navigation."""
+"""Shared connector catalog, failure-ladder guidance and narrow blocked-claim checks."""
 import json
 from pathlib import Path
 import re
@@ -12,6 +12,26 @@ import connector_fallback
 def main():
     try:
         payload = json.load(sys.stdin)
+        event = payload.get('hook_event_name', 'PreToolUse')
+        cwd = payload.get('cwd') or str(Path.cwd())
+        if event in {'SessionStart', 'SubagentStart'}:
+            advice = connector_fallback.registry.catalog_context(cwd)
+            if advice:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': advice}}))
+            return 0
+        if event == 'Stop':
+            problems = connector_fallback.blocked_problems(payload)
+            if problems:
+                print(json.dumps({'decision': 'block', 'reason': '\n'.join(problems)}))
+            return 0
+        if event in {'PostToolUse', 'PostToolUseFailure', 'PermissionDenied'}:
+            connector_fallback.registry.refresh_changed_catalogs(cwd)
+            if payload.get('tool_name') in {'Edit', 'Write', 'apply_patch'}:
+                return 0
+            advice = connector_fallback.observe_outcome(payload)
+            if advice:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': advice}}))
+            return 0
         tool = payload.get('tool_name', '')
         data = payload.get('tool_input', {})
         cwd = payload.get('cwd') or str(Path.cwd())

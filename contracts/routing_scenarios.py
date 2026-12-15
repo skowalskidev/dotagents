@@ -625,7 +625,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "UserPromptSubmit", "tool": None,
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
-    # Only the current-turn human-answer check may interrupt Stop.
+    # Only current-turn human-answer and unexhausted connector-ladder checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.
@@ -765,3 +765,17 @@ for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
         if 'ready-claim-guard.py' not in case['expect']:
             case['expect'].append('ready-claim-guard.py')
+
+# Connector results and failed/denied calls share the same ladder; Stop checks only premature blocked claims.
+for case in HOOK_ROUTING:
+    if (case['event'] in ('Stop', 'SessionStart', 'SubagentStart') or
+            case['event'] == 'PostToolUse' and case['tool'] and
+            __import__('re').search(r'mcp__.*|Bash|exec_command|Edit|Write|apply_patch', case['tool'])):
+        if 'connector-first-guard.py' not in case['expect']:
+            case['expect'].append('connector-first-guard.py')
+HOOK_ROUTING += [
+    {'event': event, 'tool': 'mcp__fixture__slack_send_message', 'expect': ['connector-first-guard.py'],
+     'tool_input': {}}
+    for event in ('PostToolUseFailure', 'PermissionDenied')
+]
+HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-first-guard.py']}]

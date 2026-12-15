@@ -72,6 +72,7 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -768,13 +769,209 @@ def repo_files(patterns, cwd):
     return out
 
 
+# The catalog is private metadata, never an executable manifest or credential replica.
+CATALOG_VERSION = 1
+
+
+def catalog_path(boundary):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', boundary):
+        raise RegistryError('invalid catalog boundary')
+    return identity_file().parent / 'state' / 'connector-catalog' / (boundary + '.json')
+
+
+def catalog_auth(route):
+    # Derive a note from known mechanisms; arbitrary auth text may contain account names or values.
+    if route.get('secret'):
+        return 'credential stays on source host; use the approved home read broker remotely'
+    if route.get('enabledOnDemand'):
+        return 'disabled until its existing human-only enablement and per-write approval'
+    if route.get('requires'):
+        return 'requires the declared account; verify active host identity'
+    if route.get('kind') in {'codex-app', 'claude-connector', 'mcp-http'}:
+        return 'existing hosted login; verify tools, identity and action on this host'
+    return 'verify local installation and existing authentication before use'
+
+
+def catalog_document(boundary, cwd, identity=None, roots=None, remote=None):
+    identity = read_identity() if identity is None else identity
+    roots = load_all(identity) if roots is None else roots
+    selected = [root for root in roots if in_session(root, boundary)]
+    routes = {}
+    capabilities = set()
+    for root in selected:
+        if not root['index']:
+            continue
+        for route in flat_routes(root):
+            key = route['provider'] + '/' + route['route']
+            routes[key] = {'provider': route['provider'], 'route': route['route'],
+                           'name': route['name'], 'kind': route.get('kind', ''),
+                           'scope': route['scope'], 'environment': route.get('env', 'unspecified'),
+                           'capabilities': route['capabilities'],
+                           'alsoServes': route['alsoServes'], 'readOnly': route.get('readOnly'),
+                           'gated': route.get('gated'), 'disabled': bool(route.get('enabledOnDemand')),
+                           'authNote': catalog_auth(route)}
+            capabilities.update(route['capabilities'] + route['alsoServes'])
+    chains = {}
+    account = current_claude_account()
+    for capability in sorted(capabilities):
+        ordered, _, _ = resolve(capability, cwd, identity=identity, roots=roots, remote=remote,
+                                claude_account=account, _with_catalog=False, _with_repo_files=False)
+        chains[capability] = [item['provider'] + '/' + item['route'] for item in ordered
+                              if item['provider'] + '/' + item['route'] in routes]
+    return {'version': CATALOG_VERSION, 'boundary': boundary,
+            'sourceHost': socket.gethostname().split('.')[0],
+            'routes': routes, 'capabilities': chains}
+
+
+def read_catalog(boundary):
+    try:
+        doc = json.loads(catalog_path(boundary).read_text())
+        if (doc.get('version') == CATALOG_VERSION and doc.get('boundary') == boundary
+                and isinstance(doc.get('routes'), dict) and isinstance(doc.get('capabilities'), dict)):
+            return doc
+    except (OSError, ValueError, TypeError):
+        pass
+    return {}
+
+
+def connector_catalog(cwd, boundary=None, identity=None, roots=None, remote=None, persist=True):
+    """Refresh on every consumption; a remote home snapshot never becomes a local credential route."""
+    identity = read_identity() if identity is None else identity
+    roots = load_all(identity) if roots is None else roots
+    remote = origin(cwd) if remote is None else remote
+    actual = session_boundary(remote, identity, cwd, roots)
+    boundary = boundary or actual
+    # Explicit boundary is internal to the verified worker dispatcher and home export operation.
+    own = next((root for root in roots if root['boundary'] == boundary and root['index']), None)
+    prior = read_catalog(boundary)
+    if own:
+        if boundary != actual:
+            remote = next(iter(own['index'].get('match') or []), '')
+        doc = catalog_document(boundary, cwd, identity, roots, remote)
+        if prior and prior.get('sourceHost') != doc['sourceHost']:
+            # Home owns the complete snapshot. Local route definitions remain visible as an overlay.
+            merged = dict(prior, routes={**prior['routes'], **doc['routes']})
+            merged['capabilities'] = dict(prior['capabilities'])
+            for cap, chain in doc['capabilities'].items():
+                merged['capabilities'][cap] = list(dict.fromkeys(chain + merged['capabilities'].get(cap, [])))
+            return merged
+        if persist:
+            path = catalog_path(boundary)
+            if doc != prior:
+                write_json(path, doc)
+        return doc
+    return prior
+
+
+def refresh_changed_catalogs(cwd):
+    """Event-driven refresh for registry edits from any checkout, with no watcher or network."""
+    identity = read_identity()
+    roots = load_all(identity)
+    host = socket.gethostname().split('.')[0]
+    for root in roots:
+        if root['boundary'] == COMMON or not root['index']:
+            continue
+        prior = read_catalog(root['boundary'])
+        if prior and prior['sourceHost'] != host:
+            continue  # the home sync owns an imported snapshot; local definitions stay an overlay
+        path = catalog_path(root['boundary'])
+        stamp = path.stat().st_mtime_ns if path.exists() else 0
+        sources = [file for layer in roots if in_session(layer, root['boundary'])
+                   for file in layer['path'].rglob('*.json') if file.is_file()]
+        ids = {route['provider'] + '/' + route['route'] for layer in roots if in_session(layer, root['boundary'])
+               for route in flat_routes(layer)}
+        if ids != set(prior.get('routes', {})) or any(file.stat().st_mtime_ns > stamp for file in sources):
+            connector_catalog(cwd, boundary=root['boundary'], identity=identity, roots=roots)
+
+
+def catalog_execution(item, capability, local_ids):
+    if item.get('disabled'):
+        return 'human-enabled only'
+    if item['provider'] + '/' + item['route'] in local_ids:
+        return 'local-declared (verify live action)'
+    return 'home-broker (approved read template)' if is_read(capability) else 'home host (existing action approval required)'
+
+
+def catalog_context(cwd, boundary=None, remote_target=False, identity=None, remote=None):
+    identity = read_identity() if identity is None else identity
+    doc = connector_catalog(cwd, boundary=boundary, identity=identity, remote=remote)
+    if not doc.get('routes'):
+        return ''
+    local_ids = set() if remote_target else {
+        route['provider'] + '/' + route['route'] for root in load_all(identity)
+        if in_session(root, doc['boundary']) and root['index'] for route in flat_routes(root)}
+    lines = ['CONNECTOR CATALOG (' + doc['boundary'] + ', source ' + doc['sourceHost'] + ')',
+             'Private index: ' + str(catalog_path(doc['boundary'])) +
+             '. Resolve the exact capability before use; this metadata grants no new access.',
+             'Ordered capabilities:']
+    for cap, chain in doc['capabilities'].items():
+        lines.append(cap + ': ' + ' -> '.join(chain))
+    lines.append('Routes (installation is not authenticated action capability):')
+    for key, item in doc['routes'].items():
+        cap = next((cap for cap in item['capabilities'] if is_read(cap)), item['capabilities'][0])
+        lines.append(key + ' | ' + item['kind'] + ' | env=' + item['environment'] +
+                     ' | readOnly=' + str(item['readOnly']) + ' | gated=' + str(item['gated']) +
+                     ' | ' + catalog_execution(item, cap, local_ids)
+                     + ' | ' + item['authNote'])
+    lines.append('Remote: resolve locally first. Home-only reads use the existing task-approved data_broker.py '
+                 'template pathway; sends require their existing exact action approval on the home host. '
+                 'Never copy keys or treat a home route as locally authenticated. Record every route outcome.')
+    return '\n'.join(lines)
+
+
+def export_catalogs(cwd=None):
+    """Only work metadata goes to keyless worker hosts; no personal catalog or credential field."""
+    identity = read_identity()
+    roots = load_all(identity)
+    if not any(root['boundary'] == 'work' and root['index'] for root in roots):
+        return []
+    return [connector_catalog(cwd or str(AGENT_HOME), boundary='work', identity=identity, roots=roots)]
+
+
+def import_catalogs(documents):
+    # The home sync sends an allowlisted projection. Reject arbitrary manifest/credential fields.
+    for doc in documents:
+        if doc.get('version') != CATALOG_VERSION or doc.get('boundary') != 'work':
+            raise RegistryError('only the work metadata catalog can be imported onto a worker host')
+        allowed = {'provider', 'route', 'name', 'kind', 'scope', 'environment', 'capabilities', 'alsoServes',
+                   'readOnly', 'gated', 'disabled', 'authNote'}
+        if set(doc) != {'version', 'boundary', 'sourceHost', 'routes', 'capabilities'} or any(
+                set(item) - allowed for item in doc['routes'].values()):
+            raise RegistryError('catalog contains fields outside the metadata projection')
+        write_json(catalog_path(doc['boundary']), doc)
+
+
+def catalog_resolved(capability, cwd, boundary, local):
+    doc = read_catalog(boundary)
+    existing = {r['provider'] + '/' + r['route'] for r in local}
+    out = []
+    chain = doc.get('capabilities', {}).get(capability, [])
+    if not chain:
+        chain = list(dict.fromkeys(key for cap, ids in doc.get('capabilities', {}).items()
+                                   if cap == capability or cap.startswith(capability + '.') for key in ids))
+    for key in chain:
+        if key in existing or key not in doc.get('routes', {}):
+            continue
+        item = doc['routes'][key]
+        execution = catalog_execution(item, capability, set())
+        out.append({'provider': item['provider'], 'route': item['route'], 'name': item['name'],
+                    'kind': item['kind'], 'scope': item['scope'], 'servesHere': False,
+                    'state': 'catalog-only', 'blocker': 'human enablement required' if item['disabled'] else '',
+                    'readOnly': item['readOnly'], 'gated': item['gated'], 'related': False,
+                    'registeredUnder': [], 'lastSuccess': None, 'lastFailure': None, 'recipe': None,
+                    'secret': None, 'quietWindow': None, 'root': str(catalog_path(boundary)),
+                    'layer': boundary, 'repoFiles': [], 'execution': execution,
+                    'rank': len(local) + len(out) + 1})
+    return out
+
+
 def is_read(capability):
     """Whether a capability query asks for a read (`slack.read`, `db.read.rows`)."""
     parts = capability.lower().split('.')
     return 'read' in parts[1:]
 
 
-def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_account=None, at=None):
+def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_account=None, at=None, _with_catalog=True, _with_repo_files=True):
     """Routes for a capability inside the session boundary, in the order to try them.
 
     Order: available before needs-a-human-step, closed circuit before open, routes that serve this
@@ -802,7 +999,7 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
             if related and not related_match(capability, route):
                 continue
             if route['provider'] not in found:
-                found[route['provider']] = repo_files(route['_repoFiles'], cwd)
+                found[route['provider']] = repo_files(route['_repoFiles'], cwd) if _with_repo_files else []
             entry = root['health'].get(route['provider'] + '/' + route['route'], {})
             state = health_state(entry, at)
             success = entry.get('lastSuccess') or {}
@@ -841,6 +1038,8 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
     for rank, item in enumerate(out, 1):
         item['rank'] = rank
         del item['_key']
+    if _with_catalog:
+        out.extend(catalog_resolved(capability, cwd, boundary, out))
     return out, boundary, project
 
 
@@ -1608,6 +1807,12 @@ def main(argv=None):
     cmd.add_argument('--cwd', default=os.getcwd())
     cmd.add_argument('--claude-account')
     cmd.add_argument('--json', action='store_true')
+    cmd = sub.add_parser('catalog')
+    cmd.add_argument('--cwd', default=os.getcwd())
+    cmd.add_argument('--json', action='store_true')
+    sub.add_parser('catalog-import')
+    cmd = sub.add_parser('catalog-export')
+    cmd.add_argument('--cwd', default=os.getcwd())
     cmd = sub.add_parser('record')
     cmd.add_argument('provider')
     cmd.add_argument('route')
@@ -1679,7 +1884,18 @@ def run(args):
     if args.command == 'cli-profile':
         print(cli_profile(args.cli, args.cwd))
         return 0
+    if args.command == 'catalog-import':
+        import_catalogs(json.load(sys.stdin))
+        print('work connector catalog imported (metadata only)')
+        return 0
+    if args.command == 'catalog-export':
+        print_json(export_catalogs(args.cwd))
+        return 0
+    if args.command == 'catalog':
+        print_json(connector_catalog(args.cwd)) if args.json else print(catalog_context(args.cwd))
+        return 0
     if args.command == 'resolve':
+        connector_catalog(args.cwd)
         routes, boundary, project = resolve(args.capability, args.cwd, claude_account=args.claude_account)
         profile = session_profile(origin(args.cwd), read_identity(), args.cwd)[0]
         if args.json:
@@ -1698,6 +1914,8 @@ def run(args):
             last = item['lastSuccess'] or {}
             fail = item['lastFailure'] or {}
             notes = [item['state']]
+            if item.get('execution'):
+                notes.append(item['execution'])
             notes.append(success_line(last, now_utc()))
             if item['related']:
                 notes.append('related route: registered under ' + ', '.join(item['registeredUnder']) +

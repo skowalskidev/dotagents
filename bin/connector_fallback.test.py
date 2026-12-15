@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline dispatch/navigation regression tests; temporary registry, no keys or live services."""
 import contextlib
+import argparse
 import io
 import json
 import os
@@ -16,6 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import connector_fallback as fallback
 import connector_registry as registry
 import worker_launch
+
+LIFECYCLE_HOOK = Path(os.environ.get('CONNECTOR_LADDER_TEST_HOOK',
+                      str(Path(__file__).resolve().parents[1] / 'hooks/connector-first-guard.py')))
 
 
 class ConnectorFirstTests(unittest.TestCase):
@@ -368,6 +372,178 @@ class ConnectorFirstTests(unittest.TestCase):
             self.record['dashboardHosts'] = hosts
             self.save()
             self.assertTrue(registry.load_all()[0]['errors'])
+
+
+
+class LadderOutcomeTests(unittest.TestCase):
+    save = ConnectorFirstTests.save
+
+    def setUp(self):
+        ConnectorFirstTests.setUp(self)
+        (self.root / 'slack.json').write_text(json.dumps({
+            'provider': 'slack', 'scope': 'shared-account', 'capabilities': ['slack.read', 'slack.send'],
+            'routes': [{'id': 'codex-app', 'name': 'slack-codex', 'kind': 'codex-app', 'gated': True},
+                       {'id': 'claude-ai', 'name': 'slack', 'kind': 'claude-connector'}]}))
+
+    def payload(self, **changes):
+        return {'cwd': str(self.cwd), 'session_id': 'fixture-ladder',
+                'hook_event_name': 'PostToolUse', 'tool_name': 'mcp__slack__send_message',
+                'tool_input': {}, 'tool_use_id': 'failure-1',
+                'tool_response': {'isError': True, 'content': [{'type': 'text', 'text': 'Error: 404 not connected'}]},
+                **changes}
+
+    def lifecycle(self, payload):
+        proc = subprocess.run([sys.executable, str(LIFECYCLE_HOOK)],
+                              input=json.dumps(payload), capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+    def test_404_prints_codex_app_and_records_only_error_class(self):
+        out = self.lifecycle(self.payload())
+        advice = out['hookSpecificOutput']['additionalContext']
+        self.assertIn('slack/codex-app [codex-app]', advice)
+        health = json.loads((self.root / 'health.json').read_text())
+        self.assertIn('lastFailure', health['slack/claude-ai'])
+        self.assertNotIn('404 not connected', json.dumps(health))
+        self.assertIn('confirmed policy denials', advice)
+        self.assertIn('verify delivery', advice)
+
+    def test_stop_refuses_blocked_until_exact_capability_routes_exhausted(self):
+        self.lifecycle(self.payload())
+        stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
+        self.assertEqual(stopped['decision'], 'block')
+        self.assertIn('slack/codex-app', stopped['reason'])
+        self.lifecycle(self.payload(tool_use_id='failure-2', tool_name='mcp__codex_apps__slack_send_message'))
+        self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.')), {})
+
+    def test_read_success_never_clears_send_and_other_boundary_is_not_a_route(self):
+        self.lifecycle(self.payload(tool_use_id='ok-read', tool_name='mcp__codex_apps__slack_read_thread', tool_response={'ok': True}))
+        self.lifecycle(self.payload())
+        stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
+        self.assertEqual(stopped.get('decision'), 'block')
+        self.assertNotIn('work', stopped['reason'])
+
+    def test_denied_quiet_and_auth_events_keep_existing_gates(self):
+        for event, error in [('PostToolUseFailure', 'HTTP 401 unauthorized'),
+                             ('PermissionDenied', 'auto mode classifier denied'),
+                             ('PostToolUseFailure', 'route quiet window refusal')]:
+            out = self.lifecycle(self.payload(hook_event_name=event, error=error, tool_use_id=event + error))
+            self.assertIn('REQUIRED NEXT STEP', out['hookSpecificOutput']['additionalContext'])
+            self.assertNotIn('retry', out['hookSpecificOutput'])
+            self.assertNotIn('permissionDecision', out['hookSpecificOutput'])
+
+    def test_no_duplicate_record_for_same_tool_result_and_success_unblocks(self):
+        self.lifecycle(self.payload())
+        path = self.root / 'health.json'
+        before = path.read_text()
+        self.lifecycle(self.payload())
+        self.assertEqual(before, path.read_text())
+        self.lifecycle(self.payload(tool_use_id='send-success', tool_name='mcp__codex_apps__slack_send_message', tool_response={'ok': True}))
+        self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.')), {})
+
+    def test_unrelated_tools_and_nonblocked_handoffs_are_quiet(self):
+        self.assertEqual(self.lifecycle(self.payload(tool_name='mcp__unknown__get', tool_response={'isError': True})), {})
+        self.lifecycle(self.payload())
+        for text in ('Slack send is not blocked.', 'Slack fallback is running; nothing needed from you.', 'Build failed.'):
+            self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message=text)), {})
+
+    def test_pretool_refusal_is_recovered_from_actual_transcript_result(self):
+        path = self.base / 'refusal.jsonl'
+        use = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'pre-denied',
+               'name': 'mcp__slack__send_message', 'input': {'text': 'private-message-not-for-cache'}}]}}
+        result = {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'pre-denied',
+                  'is_error': True, 'content': 'PreToolUse denied: route quiet window'}]}}
+        path.write_text(json.dumps(use) + '\n' + json.dumps(result) + '\n')
+        out = self.lifecycle(self.payload(hook_event_name='Stop', transcript_path=str(path),
+                                         last_assistant_message='Slack send blocked.'))
+        self.assertEqual(out['decision'], 'block')
+        self.assertIn('slack/codex-app', out['reason'])
+        state = fallback.ladder_state(self.payload())
+        self.assertEqual(state['attempts']['slack.send']['slack/claude-ai'], 'fail')
+        self.assertNotIn('private-message-not-for-cache', json.dumps(fallback.session_receipts(str(path))))
+
+    def test_registry_run_401_records_outcome_and_advises_next_cli_route(self):
+        (self.root / 'cloud.json').write_text(json.dumps({'provider': 'cloud', 'scope': 'shared-account',
+            'capabilities': ['cloud.read'], 'routes': [
+                {'id': 'local', 'name': 'cloud-cli', 'kind': 'cli', 'cli': {'name': 'cloud-cli'}},
+                {'id': 'app', 'name': 'cloud-app', 'kind': 'codex-app'}]}))
+        out = self.lifecycle(self.payload(tool_name='Bash', tool_use_id='cli-fail',
+            tool_input={'command': 'python3 connector_registry.py run cloud local -- cloud-cli read'},
+            tool_response={'exit_code': 1, 'output': 'HTTP 401 unauthorized'}))
+        self.assertIn('cloud/app', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('cloud/local', json.loads((self.root / 'health.json').read_text()))
+
+    def test_success_content_is_not_an_auth_failure_and_cancel_is_not_a_route_failure(self):
+        self.assertEqual(fallback.failure_code({'isError': False, 'content': [
+            {'type': 'text', 'text': 'Error: 401 example from documentation'}]}), '')
+        self.assertEqual(self.lifecycle(self.payload(hook_event_name='PostToolUseFailure', is_interrupt=True)), {})
+        self.assertFalse((self.root / 'health.json').exists())
+
+    def test_receipt_cache_drops_run_arguments_and_keeps_only_routing_ids(self):
+        state = fallback._receipt_init()
+        entry = {'message': {'content': [{'type': 'tool_use', 'id': 'secret-free', 'name': 'Bash',
+                 'input': {'command': 'python3 connector_registry.py run slack claude-ai -- query PRIVATE-QUERY'}}]}}
+        fallback._receipt_step(state, entry, None)
+        self.assertNotIn('PRIVATE-QUERY', json.dumps(state))
+
+
+    def test_prior_send_success_does_not_clear_a_new_action_failure(self):
+        self.lifecycle(self.payload(tool_use_id='earlier-send', tool_name='mcp__codex_apps__slack_send_message', tool_response={'ok': True}))
+        advice = self.lifecycle(self.payload())
+        self.assertIn('slack/codex-app', advice['hookSpecificOutput']['additionalContext'])
+        stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
+        self.assertEqual(stopped.get('decision'), 'block')
+
+    def test_ambiguous_alias_records_event_without_inventing_route_success(self):
+        file = self.root / 'slack.json'
+        doc = json.loads(file.read_text())
+        doc['routes'].append({'id': 'other-login', 'name': 'slack', 'kind': 'claude-connector'})
+        file.write_text(json.dumps(doc))
+        out = self.lifecycle(self.payload())
+        self.assertIn('ambiguous', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('slack/codex-app', out['hookSpecificOutput']['additionalContext'])
+        state = fallback.ladder_state(self.payload())
+        self.assertEqual(state['events']['failure-1']['outcome'], 'fail')
+        self.assertEqual(state['events']['failure-1']['route'], '')
+        self.assertEqual(state['attempts'], {})
+
+    def test_quiet_window_refusal_skips_another_route_with_the_same_active_window(self):
+        window = {'minutes': [10, 20], 'reason': 'shared capacity'}
+        file = self.root / 'cloud.json'
+        file.write_text(json.dumps({'provider': 'cloud', 'scope': 'shared-account', 'capabilities': ['cloud.read'],
+          'routes': [{'id': 'busy', 'name': 'cloud-busy', 'kind': 'cli', 'quietWindow': window},
+                     {'id': 'also-busy', 'name': 'cloud-other', 'kind': 'api', 'quietWindow': window},
+                     {'id': 'free', 'name': 'cloud-app', 'kind': 'codex-app'}]}))
+        with patch.dict(os.environ, {'AGENT_QUIET_NOW': '2026-12-15T10:15:00Z'}):
+            out = self.lifecycle(self.payload(tool_name='Bash', tool_use_id='quiet-fail',
+                tool_input={'command': 'python3 connector_registry.py run cloud busy -- cloud-read'},
+                tool_response={'exit_code': 75, 'output': 'route is inside its quiet window'}))
+        self.assertIn('cloud/free', out['hookSpecificOutput']['additionalContext'])
+        self.assertNotIn('then use cloud/also-busy', out['hookSpecificOutput']['additionalContext'])
+
+
+    def test_work_catalog_sync_uses_metadata_stdin_not_secret_or_personal_overlay(self):
+        captured = []
+        document = {'version': 1, 'boundary': 'work', 'sourceHost': 'home', 'routes': {}, 'capabilities': {}}
+        def run(command, **kw):
+            captured.append((command, kw))
+            return subprocess.CompletedProcess(command, 0, '', '')
+        with patch.object(registry, 'export_catalogs', return_value=[document]):
+            self.assertTrue(worker_launch.sync_worker_catalog('fixture-host', 'work', run))
+            self.assertEqual(json.loads(captured[0][1]['input']), [document])
+            self.assertIn('catalog-import', captured[0][0][-1])
+            captured.clear()
+            self.assertTrue(worker_launch.sync_worker_catalog('fixture-host', 'personal', run))
+            self.assertEqual(captured, [])
+
+
+    def test_catalog_injection_in_actual_worker_brief(self):
+        request = argparse.Namespace(brief='Read Slack with the existing approval.', on='worker')
+        text = worker_launch.connector_brief(request, 'personal', 'personal')
+        self.assertIn('CONNECTOR CATALOG', text)
+        self.assertIn('slack.send: slack/codex-app -> slack/claude-ai', text)
+        self.assertIn('home-broker', text)
+        self.assertNotIn('secret', json.dumps(registry.connector_catalog(self.cwd).get('routes')))
 
 
 if __name__ == '__main__':

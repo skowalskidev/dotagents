@@ -207,6 +207,9 @@ project's own hooks can require another native review.
 The dispatcher reads the shared event wiring, preserves block/ask decisions, maps native shell and
 agent tools, and extracts every apply_patch source/destination for the shared edit guards.
 Its own native context replaces Claude's connector precheck, whose auth cache describes Claude only.
+The same private boundary catalog is included in native context and worker briefs. Native
+PostToolUse error envelopes and transcript results feed the connector ladder; Claude-only
+PostToolUseFailure and PermissionDenied wiring is excluded from the native hook projection.
 SessionEnd transcript metrics remain Claude-only until their parsers accept Codex's transcript format;
 do not claim parity for those metrics. The adapter does not copy Claude permission/sandbox settings.
 

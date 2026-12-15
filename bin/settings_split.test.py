@@ -88,11 +88,30 @@ real = ma.read_registry
 ma.read_registry = lambda: {"machines": [{"name": "mac", "local": True}, {"name": "box", "ssh": "box"},
                                          {"name": "gone", "ssh": "gone"}]}
 try:
-    rows = dict(ss.remotes(run=fake_run))
+    from unittest.mock import patch
+    import connector_registry
+    with patch.object(connector_registry, 'export_catalogs', return_value=[]):
+        rows = dict(ss.remotes(run=fake_run))
 finally:
     ma.read_registry = real
 check(rows.get("box") == "abc1234 -> def5678" and rows.get("gone", "").startswith("not updated")
       and "mac" not in rows and all("--ff-only" in c[-1] for c in calls), f"remotes {rows} {calls}")
+
+# Remote activation carries only a generated work metadata projection on stdin.
+from unittest.mock import patch
+import connector_registry
+import machine_allocator
+calls = []
+def catalog_run(cmd, **kw):
+    calls.append((cmd, kw))
+    return subprocess.CompletedProcess(cmd, 0, 'old -> new\n', '')
+with patch.object(machine_allocator, 'read_registry', return_value={'machines': [{'name': 'box', 'ssh': 'box'}]}), \
+     patch.object(connector_registry, 'export_catalogs', return_value=[{'boundary': 'work'}]):
+    rows = ss.remotes(run=catalog_run)
+    assert rows == [('box', 'old -> new')], rows
+    assert json.loads(calls[0][1]['input']) == [{'boundary': 'work'}]
+    assert 'catalog-import' in calls[0][0][-1]
+print('settings_split catalog sync: PASS')
 
 for f in fails:
     print("FAIL", f)

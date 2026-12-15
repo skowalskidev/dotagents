@@ -184,6 +184,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The live config checkout never stalls behind origin because a tool wrote machine-only settings into a tracked file.",
         "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
         "criteria": [
+            "After remote fast-forward, import the work connector metadata projection over existing SSH stdin; failed pull or import reports an update failure and exports no personal or credential data.",
             "session-start fetches at most once per FETCH_EVERY_S (600 s) per machine, capped at FETCH_TIMEOUT_S (6 s), then fast-forwards a clean main and prints one version line (config <sha>, N behind origin/main); remotes fast-forwards ~/.agents on every registered remote machine over ssh, repairs its links and names any machine not updated; bin/config-land-check.py runs it after each landing.",
             "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
@@ -278,6 +279,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "Native context includes the same private boundary catalog; shared connector Stop decisions are preserved, with no fabricated Claude-only failure event support.",
             "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
@@ -289,7 +291,7 @@ CONTRACTS: dict[str, dict] = {
             "Block cached API authentication and CLI billing overrides; strip inherited API environment and pin the native subscription endpoint without modifying credentials.",
             "Disable on-demand connectors and retired registry-owned names; never copy authentication files.",
             "Preserve native hook trust and shared block decisions; map every patch source and destination to the edit guards.",
-            "Leave Claude-only hook events (StopFailure) out of the Codex dispatcher; refuse any other event Codex does not support.",
+            "Leave Claude-only StopFailure, PostToolUseFailure and PermissionDenied events out of the Codex dispatcher; native PostToolUse envelopes and transcript results feed the same connector ladder.",
             "Map a shell read of skills/sk/skills/<name>/SKILL.md to an extra Skill event for sk:<name> through bin/skill_event.py, so a Codex run of a ship stage records the same stage receipt as Claude's Skill tool; a command naming the path without a reader (echo, printf, git add, sed -i) maps to none (bin/agent_runtime.test.py).",
             "Refuse a `review` (or `exec review`) launch with no explicit -C/--cd, a non-git launch directory, or an inline brief naming shas none of which is that checkout's HEAD or its --commit, before Codex starts.",
             "Keep SessionEnd transcript metrics Claude-only until their parser supports Codex.",
@@ -348,6 +350,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Inject the complete destination-boundary catalog into worker briefs and sync work metadata before remote dispatch; never send personal catalogs, keys or executable recipes.",
             "Preserve provider-qualified placement failures across the whole fallback order; return BUSY when any eligible provider is capacity-blocked, REFUSED only when all refuse. A later missing login never erases a retryable capacity result (bin/worker_launch.test.py).",
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
             "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Infer macOS for native/home-config briefs; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
@@ -2062,7 +2065,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and excludes pre-recurrence records. Reassignment preserves the count and diagnosis. Recorded human cancellation retires verification separately from recovery. Test-only close receipts cannot hide it. A premature fixed claim produces quiet, deduplicated intake context and never blocks Stop (bin/obligations.test.py).",
             "An active merge order remains open in platform wait on a fresh matching-head queue entry or auto-merge request; ejection, head drift or missing evidence restores its actionable next step. The wait does not grant merge permission (bin/obligations.test.py).",
-            "Stop blocks only when a human input in the current turn lacks a nonempty final reply. Background events, workers and completed human turns finish quietly.",
+            "Its Stop handler blocks only when a human input in the current turn lacks a nonempty final reply. Background events, workers and completed human turns finish quietly.",
             "The next input receives deduplicated operational context. A pending PR, handoff, ledger note, skill or worker cannot block Stop.",
             "Stop never demands an open-command pointer from Simon. Named reply words deliver human steps, including older items; status renders merge reply words instead of shell loops (bin/observed_progress.test.py).",
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
@@ -2071,7 +2074,7 @@ CONTRACTS: dict[str, dict] = {
             "stats reports delegatedUnowned, firedUnactioned, openDelegated, openAgeHoursP90 and delegatedDoneLast24h for KPIS.md; kpi.py units reads it; no second ask store (the ledger is the record).",
             "open lists every open obligation from the ledger (latest line per #PR thread across all reconciles), decision_ledger merge orders, scheduled_tasks runs and worker hand-offs, each with owner, next action and minutes since progress; a Simon-owned item is under needs Simon, never overdue.",
             "hook, on UserPromptSubmit: actionable reports, data requests and walk links remain tracked; plain status adds no work; quoted chat cannot mint a handoff and duplicate sender/body reports retain their original closure; this session's item with no progress past OVERDUE_MIN (30) is injected as OVERDUE with its next action; next-input context reports an unregistered follow-up.",
-            "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), addressed by its session’s nonempty final reply or a done, dropped or superseded verdict; the single Stop handler checks the current turn, and unfinished actions keep their own work rows (bin/obligations.test.py); a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
+            "asks gives each typed ask one row (a bundled prompt one per list item, a queued mid-turn message its own; relays, notifications, pastes and acks excluded), addressed by its session’s nonempty final reply or a done, dropped or superseded verdict; the obligations Stop handler checks the current turn, and unfinished actions keep their own work rows (bin/obligations.test.py); a blocked verdict pauses its 4 h SLA; stats reports askClosedRatio and asksOpenPastSla; index rolls up every registered ledger and each --remote machine's index.",
             "an open item or ask whose worker owner has no live agent in hc ls --json (terminal gone, or only a shell left) is OVERDUE at once with a re-dispatch next action; an ask naming no owner is OVERDUE after OVERDUE_MIN; hc unavailable judges no owner dead.",
             "Owner liveness matches a listed terminal address, short address, name or name@machine through the machine registry; ambiguous names and cached absences stay unknown. Only fresh native inventory proves absence. A listed agent whose state is not finished remains alive even when status is None (bin/observed_progress.test.py).",
             "status prints one markdown table row per pending task (plan sections not done plus every open obligation, one row per #PR) sorted live > high > normal > low then oldest first, with Priority, linked Task, an 8-cell bar from stages done out of total, State or next step, Owner and Needs Simon? columns and rows past --max as +N more; the fixture of mixed priorities in bin/obligations.test.py checks the order and the bar.",
@@ -3322,18 +3325,20 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/connector-first-guard.py": {
-        "mission": "Agents use available connector routes before sending a dashboard fallback to a worker or opening a vendor dashboard.",
-        "purpose": "PreToolUse advisory-deny adapter over bin/connector_fallback.py.",
+        "mission": "Agents exhaust authorized connector routes before handing a blocked task back to Simon.",
+        "purpose": "Connector lifecycle adapter over bin/connector_fallback.py and the private registry catalog.",
         "criteria": [
+            "SessionStart and SubagentStart inject the catalog; PostToolUse and Claude failure events record outcomes; Stop blocks only premature operational connector claims and preserves all native approval and production gates.",
             "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; the first Chrome, Playwright or CUA tool injects connector-first context when registry routes exist; malformed payloads and unrelated tools pass.",
             "Deny with resolver and record commands; grant no login, spend or production-write permission.",
             "HOOK_ROUTING pins browser-tool names and preview navigation; bin/connector_fallback.test.py tests actual decisions with an isolated registry.",
         ],
     },
     "bin/connector_fallback.py": {
-        "mission": "A browser fallback occurs only after registered API routes have failed, without disrupting app previews or ordinary browsing.",
+        "mission": "Agents continue through available connector routes after failures and keep blocked claims honest without disrupting previews.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
+            "Record connector outcomes by session and capability, including hosted 404, auth, quiet-window and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
             "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
             "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
@@ -3849,6 +3854,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
+            "Generate a complete mode-600 boundary capability catalog; refresh from registry metadata, omit secret/auth values and recipes, export only work metadata, and expose imported home-only routes without granting local execution.",
             "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",
             "A session's boundary is its profile's own root when connectorRoots names one (session_profile through bin/boundaries.py), else the profile's class root; a profile root's routes reach no other session and its sessions never see the class root; two profiles matching one repo raise; with no `profiles` key the boundary is work exactly when the origin contains workOrgMatch (bin/connector_registry.test.py).",
             "resolve names the session profile in its first line (`<boundary> routes for <capability> (profile <name>, project <p>)`) and in --json; guard-facts adds the session boundary and profile, both empty when two profiles match the repo (bin/connector_registry.test.py).",

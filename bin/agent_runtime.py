@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native Codex adapter. Read shared sources at use time; never store credentials or projections."""
+"""Native Codex adapter. Read shared sources at use time; never store credentials."""
 import argparse
 import fcntl
 import json
@@ -29,7 +29,7 @@ EVENTS = {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostT
 # Claude Code events Codex has no counterpart for. Their handlers serve Claude sessions only (a
 # StopFailure handler), so the
 # Codex dispatcher leaves them out instead of refusing to launch.
-CLAUDE_ONLY_EVENTS = {'StopFailure'}
+CLAUDE_ONLY_EVENTS = {'StopFailure', 'PostToolUseFailure', 'PermissionDenied'}
 
 
 def read_json(path, default=None):
@@ -769,6 +769,9 @@ def context(cwd):
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1). The supervisor owns the session '
                      'plan, dashboard and intent ledger; do not create, edit or reconcile them. Return results.')
+    catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
+    if catalog:
+        lines.append(catalog)
     if manifest.get('sharedFrom'):
         lines.append('Shared connector routes from: ' + ', '.join(manifest['sharedFrom']))
     for connector in manifest.get('connectors', []):

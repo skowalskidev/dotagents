@@ -15,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker_launch  # noqa: E402
 
 # Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
+worker_launch.sync_worker_catalog = lambda *a: True
+NATIVE_CONNECTOR_BRIEF = worker_launch.connector_brief
+worker_launch.connector_brief = lambda request, *a: request.brief
 NATIVE_UPDATE_ADMISSION = worker_launch.update_admission
 worker_launch.update_admission = lambda *a: contextlib.nullcontext(True)
 

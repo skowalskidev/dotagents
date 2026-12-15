@@ -501,6 +501,31 @@ def connector_problem(args):
     return connector_fallback.brief_problem(args.brief, connector_cwd)
 
 
+def sync_worker_catalog(on, boundary, run):
+    if not on or boundary != 'work':
+        return True
+    docs = connector_fallback.registry.export_catalogs()
+    if not docs:
+        return True
+    command = 'python3 ~/.agents/bin/connector_registry.py catalog-import'
+    try:
+        result = run(machine_allocator.ssh_argv(on, timeout=8) + [command], input=json.dumps(docs),
+                     capture_output=True, text=True, timeout=30)
+        return result.returncode == 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def connector_brief(args, boundary, profile):
+    """The final destination's verified profile selects one metadata-only catalog."""
+    roots = connector_fallback.registry.configured_roots(identity())
+    effective = profile if any(name == profile for name, _ in roots) else boundary
+    text = connector_fallback.registry.catalog_context(str(Path.cwd()), boundary=effective,
+                                                       remote_target=bool(args.on))
+    base = args.brief.split('\n\n<!-- connector-catalog -->', 1)[0]
+    return base + ('\n\n<!-- connector-catalog -->\n' + text if text else '')
+
+
 @contextlib.contextmanager
 def update_admission(ssh_on, launcher):
     """Hold a bounded shared lease on the target until native worker liveness is established."""
@@ -585,6 +610,9 @@ def launch(args, run=subprocess.run, sleep=time.sleep):
     boundary = target_boundary
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
+    if not sync_worker_catalog(ssh_on, boundary, run):
+        return 2, {'name': args.name, 'error': 'work connector metadata sync failed; no worker started'}
+    args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in order(args.brief):
         problem = login_problem(provider, boundary, ssh_on, ident, run, profile)

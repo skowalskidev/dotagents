@@ -3070,8 +3070,8 @@ def check_outbound_message_guard_caps_messages_to_others() -> None:
 def check_bare_reference_guard_links_every_id() -> None:
     groups = settings().get("hooks", {}).get("Stop", [])
     commands = [h["command"] for group in groups for h in group["hooks"]]
-    check(len(commands) == 1 and "obligations.py hook" in commands[0],
-          "Stop must run only the native human-answer check.")
+    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", "$HOME/.agents/hooks/connector-first-guard.py"},
+          "Stop permits only current-turn human-answer and unexhausted connector-ladder checks.")
     links = (ROOT / "references" / "tldr-report-formats.md").read_text()
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])

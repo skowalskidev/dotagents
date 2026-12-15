@@ -3,6 +3,13 @@
 This private configuration provides Simon's cross-project skills, rules, hooks and reference guides.
 `README.md` covers installation and the inventory; `AGENTS.md` covers maintenance instructions.
 
+Every session and worker receives its boundary's complete private connector catalog. Remote hosts
+receive work metadata through config sync and worker dispatch, with home reads marked for the existing
+broker. Credentials stay on their source host.
+
+Failed connector calls record an outcome and name the next usable route. A blocked read or send
+cannot be handed back while an authorized fallback remains untried.
+
 Worker briefs, relays and known vendor dashboards share a connector-first check. Dashboard fallback
 requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
 human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.

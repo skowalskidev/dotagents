@@ -291,6 +291,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*|Bash|exec_command|Edit|Write|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -299,6 +309,15 @@
           {
             "type": "command",
             "command": "$HOME/.agents/bin/obligations.py hook",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
             "timeout": 10
           }
         ]
@@ -408,6 +427,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -438,6 +466,41 @@
             "type": "command",
             "command": "$HOME/.agents/bin/quota_resume.py hook",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__.*|Bash|exec_command|Edit|Write|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "mcp__.*|Bash|exec_command|Edit|Write|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "timeout": 10
           }
         ]
       }

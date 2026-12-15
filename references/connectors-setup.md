@@ -156,6 +156,38 @@ A route registered under another capability but declaring `alsoServes: ["<capabi
 the direct routes as `related route: registered under <x>`; match is exact or prefix, never fuzzy. Try it
 like any other route (the fix for a deploy-pipeline route the cloud-read ladder never listed).
 
+### Shared connector catalog and mechanical fallback
+
+DO use `connector_registry.py catalog --cwd <workspace>` (or `--json`) for the complete boundary
+catalog, including routes serving other projects and common tools. The private generated file is
+`state/connector-catalog/<boundary>.json` under the identity overlay's home, mode 600. It is refreshed
+from the registry on every catalog read, resolver invocation, registry edit and automatic outcome.
+SessionStart, SubagentStart, Codex context and `worker_launch.py` compose the same owner. Work metadata
+also travels over the existing SSH sync after a config landing and before a remote worker starts.
+No personal catalog, key value, secret path, arbitrary auth text or executable recipe is exported.
+DO distinguish locally declared routes from source-host routes: declaration still needs a live tool,
+identity and action check; a home-only read uses the existing approved broker template. A send stays
+on an already authorized host and retains its exact-action approval. Catalog-only routes cannot run
+through `connector_registry.py run` or acquire credentials. Keep the remote keyless.
+NUMBER: every route id in the boundary's roots appears once in the route index, with ordered chains
+for every declared capability; no project provisioning filter hides a fallback.
+TEST: `bin/connector_registry.test.py` checks complete coverage, refresh, export fields and boundaries;
+`bin/connector_fallback.test.py` checks the injected worker brief and remote metadata transport.
+
+DO let `hooks/connector-first-guard.py` record actual connector outcomes and supply the next untried
+usable route after PostToolUse or PostToolUseFailure. PermissionDenied records classifier failures
+without retry permission; actual transcript results cover pre-tool refusals at Stop. Logs contain only
+route identifiers and error classes, never arguments, queries or returned data. An ambiguous connector
+alias requires an explicit record of the exact route, never a guessed success for every candidate.
+DO continue the same requested capability on the next authorized route; keep a quiet-window or policy
+restriction on every route it covers. Before retrying a send, verify delivery to prevent duplicates.
+The hook performs no service call and grants no login, spend or production-write approval.
+DO finish with a blocked read/send only after the usable route ladder is exhausted; Stop rejects an
+operational blocked claim with an untried route and names the exact next step. A read success does
+not clear a send. Ordinary progress, unrelated tools and exhausted ladders finish quietly.
+TEST: a simulated hosted Slack 404 names `slack/codex-app`; a blocked send fails Stop until its routes
+have actual outcomes. These are isolated fixtures, never live sends or synthetic live health records.
+
 ### Auth ask: say how it worked, lead with a device code, record the lifetime
 
 DO make an auth ask (the human-only step in `rules/connectors.md` § The auth-gate protocol) carry:

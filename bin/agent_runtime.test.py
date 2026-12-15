@@ -47,6 +47,7 @@ class RuntimeTests(unittest.TestCase):
         self.remote = 'https://github.com/PersonalOrg/project.git'
         self.addCleanup(patch.stopall)
         patch.object(runtime, 'ROOT', self.root).start()
+        patch.object(registry, 'AGENT_HOME', self.root).start()
         patch.object(Path, 'home', return_value=self.home).start()
         patch.object(runtime, 'origin', side_effect=lambda cwd: self.remote).start()
         patch.dict(os.environ, {'HOME': str(self.home),
@@ -92,6 +93,15 @@ class RuntimeTests(unittest.TestCase):
 
     def configure_hook(self, event, handler, matcher='*'):
         self.write('settings.json', {'hooks': {event: [{'matcher': matcher, 'hooks': [handler]}]}})
+
+    def test_native_context_includes_complete_boundary_catalog_without_auth_values(self):
+        self.remote = 'https://github.com/WorkOrg/project.git'
+        self.manifest('work', match=['WorkOrg/'], boundary='work', connectors=[self.connector('work-route')])
+        text = runtime.context(self.cwd)
+        self.assertIn('CONNECTOR CATALOG (work', text)
+        self.assertIn('work-route', text)
+        self.assertIn('verify live action', text)
+        self.assertNotIn('mcp.url', text)
 
     def test_remote_takes_precedence_over_directory_match(self):
         self.manifest('remote')

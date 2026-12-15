@@ -1015,5 +1015,70 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(reg.configured_roots(self.identity)), 2)
 
 
+
+class CatalogTests(unittest.TestCase):
+    setUp = RegistryTests.setUp
+    root = RegistryTests.root
+    provider = RegistryTests.provider
+    health = RegistryTests.health
+    def test_complete_ordered_catalog_projection_and_change_refresh(self):
+        self.provider('work', 'slack', [{'id': 'codex-app', 'name': 'slack-app', 'kind': 'codex-app'},
+                                       {'id': 'claude-ai', 'name': 'slack', 'kind': 'claude-connector',
+                                        'auth': {'how': 'user@work.test credential=NEVER-EXPORT'},
+                                        'secret': {'path': '/never/read/credential', 'var': 'TOKEN'}}],
+                      capabilities=['slack.send', 'slack.read'])
+        self.provider('work', 'other', [{'id': 'only', 'name': 'other', 'kind': 'cli'}])
+        self.provider('personal', 'private', [{'id': 'private', 'name': 'private'}])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(set(doc['routes']), {'slack/codex-app', 'slack/claude-ai', 'other/only'})
+        self.assertEqual(doc['capabilities']['slack.send'], ['slack/codex-app', 'slack/claude-ai'])
+        self.assertNotIn('NEVER-EXPORT', json.dumps(doc))
+        self.assertNotIn('user@work.test', json.dumps(doc))
+        self.assertNotIn('/never/read', json.dumps(doc))
+        self.assertEqual(reg.catalog_path('work').stat().st_mode & 0o777, 0o600)
+        self.provider('work', 'other', [{'id': 'new', 'name': 'other', 'kind': 'cli'}])
+        refreshed = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertIn('other/new', refreshed['routes'])
+        self.assertNotIn('other/only', refreshed['routes'])
+
+    def test_remote_snapshot_is_discoverable_but_not_local_auth_or_run_access(self):
+        self.provider('work', 'slack', [{'id': 'app', 'name': 'slack', 'kind': 'codex-app'}], capabilities=['slack.read'])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        doc['sourceHost'] = 'home-fixture'
+        reg.import_catalogs([doc])
+        (self.roots['work'] / 'slack.json').unlink()
+        (self.roots['work'] / 'index.json').unlink()
+        routes, boundary, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(boundary, 'work')
+        self.assertEqual(routes[0]['execution'], 'home-broker (approved read template)')
+        self.assertIsNone(routes[0]['secret'])
+        self.assertIsNone(routes[0]['recipe'])
+        self.assertEqual(reg.resolve('slack.read', self.cwd, identity=self.identity, remote='PersonalOrg/x')[0], [])
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+
+    def test_event_refresh_detects_edits_and_removals_from_another_checkout(self):
+        self.provider('work', 'slack', [{'id': 'old', 'name': 'slack', 'kind': 'codex-app'}])
+        with patch.object(reg, 'read_identity', return_value=self.identity), patch.object(reg, 'origin', return_value='PersonalOrg/x'):
+            reg.refresh_changed_catalogs(self.cwd)
+            self.assertIn('slack/old', reg.read_catalog('work')['routes'])
+            self.provider('work', 'slack', [{'id': 'new', 'name': 'slack', 'kind': 'codex-app'}])
+            reg.refresh_changed_catalogs(self.cwd)
+            self.assertIn('slack/new', reg.read_catalog('work')['routes'])
+            (self.roots['work'] / 'slack.json').unlink()
+            reg.refresh_changed_catalogs(self.cwd)
+            self.assertNotIn('slack/new', reg.read_catalog('work')['routes'])
+
+
+    def test_import_refuses_personal_or_credential_fields(self):
+        with self.assertRaises(reg.RegistryError):
+            reg.import_catalogs([{'version': 1, 'boundary': 'personal'}])
+        self.provider('work', 'slack', [{'id': 'app', 'name': 'slack', 'kind': 'codex-app'}])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        doc['routes']['slack/app']['secret'] = {'path': 'never'}
+        with self.assertRaises(reg.RegistryError):
+            reg.import_catalogs([doc])
+
+
 if __name__ == '__main__':
     unittest.main()
