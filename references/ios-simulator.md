@@ -492,3 +492,31 @@ wait for `Recording started`, replay the reset journey, then send SIGINT to the 
 await its exit before shutdown or lease release. Inspect the finalized video from first to last state.
 TEST: the receipt identifies the owned recorder, completed file and playback check; no recording
 process survives hand-back.
+
+### Light capture for before/after takes
+
+The one home for keeping a recorded base/head take light; `references/screenshot-review.md` and
+`/sk:ship-screenshot-changes` point here. WHY: 2026-12-15, two web stacks, Docker, builds and a booted
+simulator on one 24 GiB Mac drove load to 240-350 with swap 17.7/18 GiB.
+
+DO run ONE web stack at a time beside the simulator: record every base take, stop that stack, then
+start head and record its takes. DON'T run the base and head stacks together while a simulator is booted.
+DO start local Supabase for a UI-only take without its heavy services:
+`supabase start -x edge-runtime,studio,logflare,vector,imgproxy,mailpit` when the flow calls no Edge
+Function; keep `edge-runtime` and exclude the rest when it does
+([supabase start](https://supabase.com/docs/reference/cli/supabase-start), `-x` names containers not to start).
+DO dry-run the scripted walk once with screenshots only, fix it, then record each take ONCE.
+DON'T re-record every take to fix one; re-record only the take that failed its playback check.
+DO build the XCUITest driver once (`build-for-testing`) and reuse it for every take with
+`test-without-building` (§ Drive and capture).
+DO boot the reused `agent` device headless with `xcrun simctl boot "$UDID"`; reset app state with
+`uninstall` and `keychain reset` and erase only a device whose state stays dirty after that.
+DO record with `xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$OUT"` (the same call
+[Maestro's iOS driver](https://github.com/mobile-dev-inc/maestro/blob/main/maestro-ios-driver/src/main/resources/screenrecord.sh) makes).
+DO set a wallpaper once on that device (warming step 3) when `MercuryPosterExtension` or `PosterBoard`
+crash-loops and burns CPU during a take (seen 2026-12-15 at 170% CPU on the iOS 27.0 runtime). This is
+a WORKAROUND for a known simulator-runtime bug
+([thread 806908](https://developer.apple.com/forums/thread/806908), [thread 805625](https://developer.apple.com/forums/thread/805625)), not a fix; drop it once a runtime update ends the loop.
+TEST: the run receipt shows at most one web stack up while a simulator is booted, the Supabase
+`-x` list used, one dry run, one recording per take plus named retakes, one driver build, and no
+`MercuryPosterExtension` process over 50% CPU during a take.
