@@ -3487,8 +3487,9 @@ def check_config_repair_timing_has_one_owner() -> None:
     check(ledger.count(wording) == 1 and wording in submit_branch,
           "Ledger intake must direct repair timing to its canonical owner exactly once.")
     stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
-    check(stop_commands == ["$HOME/.agents/bin/obligations.py hook"],
-          "Repair bookkeeping must not be registered on Stop.")
+    check(set(stop_commands) == {"$HOME/.agents/bin/obligations.py hook",
+                                 "$HOME/.agents/hooks/connector-first-guard.py"},
+          "Stop permits human-answer and connector-ladder checks; repair bookkeeping stays outside Stop.")
 
 
 def check_automatic_config_repair_lifecycle() -> None:
