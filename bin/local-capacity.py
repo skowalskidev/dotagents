@@ -5,9 +5,9 @@ At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and 
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
-heavy-slot cap. CPU idle and swap PAGING decide admission. Free memory and swap in use are never read:
-macOS keeps little memory free and swap files persist, and a memory-warning gate refused builds with
-ample headroom; active paging is thrash.
+heavy-slot cap. CPU idle, swap PAGING and the allocator's memory guard decide admission:
+machine_allocator.thrash_reason refuses new heavy work at a macOS pressure warning, swap nearly full
+(80% and a quarter of RAM, unless a third of RAM is still available) or available RAM under its floor.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -813,6 +813,27 @@ def background_cpu_percent(cores):
         return max(0.0, total / cores)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return 0.0
+
+
+def memory_status_line(memory=None):
+    """One status line naming swap, macOS pressure and available RAM, and whether new heavy work is admitted, from
+    the allocator's thrash_reason (the same guard admission reads). None under a test fixture or an unreadable probe."""
+    if memory is None:
+        if PRESSURE_FIXTURE is not None or os.environ.get("LOCAL_CAPACITY_OFFLINE"):
+            return None
+        try:
+            memory = host_platform.memory_capacity()
+        except Exception:
+            return None
+    import machine_allocator
+    total, free = memory.get("swap_total_gib"), memory.get("swap_free_gib")
+    swap = ("swap %.1f/%.1f GiB" % (total - free, total) if total and free is not None else "swap none")
+    level = {1: "normal", 2: "warn", 4: "critical"}.get(memory.get("memory_pressure_level"))
+    available = memory.get("mem_available_gib")
+    parts = [swap] + (["pressure " + level] if level else []) + (
+        ["available %.1f GiB" % available] if available is not None else [])
+    reason = machine_allocator.thrash_reason(memory)
+    return "memory: %s: %s" % (", ".join(parts), "DEFER heavy work (%s)" % reason if reason else "GO")
 
 
 def dedicated_profile():
@@ -3121,6 +3142,9 @@ def main(argv=None):
                 print("compute admission: " + ("slot 1 reserved for native capacity" if legacy_lanes == 1 else
                                               "deferred until multiple legacy lanes are reconciled"))
             print("booted simulators: " + (", ".join(booted) if booted else "none"))
+            memory_line = memory_status_line()
+            if memory_line:
+                print(memory_line)
             for udid, record in sorted(snapshot["claims"].items()):
                 owner = record["owner"] if isinstance(record, dict) else record
                 print("simulator claim: %s owner=%s" % (udid, owner))

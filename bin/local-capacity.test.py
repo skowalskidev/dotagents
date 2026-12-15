@@ -409,6 +409,19 @@ class GateTests(unittest.TestCase):
             gate.release(self.root, token)
             memory.assert_not_called()
 
+    def test_status_reports_memory_and_the_allocator_verdict(self):
+        full = {"ram_gib": 24, "mem_available_gib": 1.5, "swap_total_gib": 18.0, "swap_free_gib": 0.3,
+                "memory_pressure_level": 1}
+        line = gate.memory_status_line(full)
+        self.assertTrue(line.startswith("memory: swap 17.7/18.0 GiB, pressure normal, available 1.5 GiB: DEFER"), line)
+        self.assertIn("at or over 80%", line)
+        self.assertTrue(gate.memory_status_line(dict(full, swap_free_gib=12.0, mem_available_gib=8)).endswith(": GO"))
+        self.assertIn("pressure critical", gate.memory_status_line(dict(full, memory_pressure_level=4)))
+        with mock.patch.object(gate.host_platform, "memory_capacity", return_value=full), \
+                mock.patch.object(gate, "sample_host", return_value=(90, 1, 4, 0)), \
+                mock.patch.object(gate, "dedicated_profile", return_value=(False, None)):
+            self.assertIn("at or over 80%", gate.host_reading()[1])
+
     def test_full_swap_and_low_available_ram_share_the_allocator_guard(self):
         memory = {"ram_gib": 16, "mem_available_gib": 8, "swap_total_gib": 8, "swap_free_gib": 33 / 1024}
         self.assertIsNone(gate.host_reading(sample=(90, 1, 4, 0), profile=(True, memory))[1])
@@ -418,7 +431,7 @@ class GateTests(unittest.TestCase):
                 mock.patch.object(gate.Path, "exists", return_value=True):
             self.assertIsNone(gate.host_reading()[1])
             memory.update(mem_available_gib=0.1)
-            self.assertIn("swap full", gate.host_reading()[1])
+            self.assertIn("no new heavy work", gate.host_reading()[1])
             memory.update(swap_free_gib=4)
             self.assertIn("available RAM", gate.host_reading()[1])
 

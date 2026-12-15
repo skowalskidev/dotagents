@@ -915,7 +915,8 @@ def busy_reason(machine, load):
 
 
 def thrash_reason(load, machine=None):
-    """Past the throughput peak: memory thrash (swap paging, Linux PSI memory, available RAM under a slot).
+    """Past the throughput peak: memory thrash (macOS pressure warning, swap nearly full, swap paging, Linux PSI
+    memory, available RAM under a slot).
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
     t = thresholds()
@@ -924,6 +925,9 @@ def thrash_reason(load, machine=None):
     # At >=99% there is no useful headroom for a
     # new heavy job when available memory is also low; occupied swap alone is historical pressure.
     total, free = load.get('swap_total_gib'), load.get('swap_free_gib')
+    near_full = swap_near_full_reason(load, machine)
+    if near_full:
+        return near_full
     if (total is not None and total > 0 and free is not None and free / total <= 0.01
             and load.get('mem_available_gib') is not None
             and load['mem_available_gib'] < memory_floor_gib(machine, load)):
@@ -938,6 +942,39 @@ def thrash_reason(load, machine=None):
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < floor:
         return 'available RAM %.1f GiB under %g' % (load['mem_available_gib'], floor)
     return None
+
+
+# Swap nearly full is a hard no for new heavy work, before paging starts. 2026-12-15: a 24 GiB Mac at
+# 17.7/18 GiB swap (98%) and load 240-350 still admitted a simulator, a Docker stack and builds, because the line
+# was 99% and paging read under SWAP_THRASH_MIB_S at the sampled instant. The two guards keep the line honest:
+# used swap must also reach SWAP_NEAR_FULL_RAM_SHARE of RAM (macOS grows swap 1 GiB at a time, so 1.6/2 GiB is
+# 80% and harmless), and available RAM at or over SWAP_STALE_AVAILABLE_SHARE of RAM marks the swap as stale pages
+# from an earlier squeeze (both OSes keep them until touched): the same Mac read 13.3/15 GiB swap with 8.3 GiB
+# available and load 4.6 once it recovered, and a new job then fits in RAM without paging. Kubernetes evicts on node memory signals the same way:
+# https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/
+SWAP_NEAR_FULL_PERCENT = 80
+SWAP_NEAR_FULL_RAM_SHARE = 0.25
+SWAP_STALE_AVAILABLE_SHARE = 1 / 3
+
+
+def swap_near_full_reason(load, machine=None):
+    """Swap used at or over SWAP_NEAR_FULL_PERCENT of its total and SWAP_NEAR_FULL_RAM_SHARE of RAM, while
+    available RAM sits under SWAP_STALE_AVAILABLE_SHARE of RAM; None when unmeasured or below the line."""
+    total, free = load.get('swap_total_gib'), load.get('swap_free_gib')
+    if total is None or free is None or total <= 0:
+        return None
+    used = max(0.0, total - free)
+    percent = 100.0 * used / total
+    if percent < SWAP_NEAR_FULL_PERCENT:
+        return None
+    ram = load.get('ram_gib') or (((machine or {}).get('audit') or {}).get('hardware') or {}).get('ram_gib')
+    if ram and used < SWAP_NEAR_FULL_RAM_SHARE * ram:
+        return None
+    available = load.get('mem_available_gib')
+    if ram and available is not None and available >= SWAP_STALE_AVAILABLE_SHARE * ram:
+        return None
+    return 'swap %.1f/%.1f GiB used (%.0f%%), at or over %d%%; no new heavy work' % (
+        used, total, percent, SWAP_NEAR_FULL_PERCENT)
 
 
 def is_orchestrator(machine, machines=()):
