@@ -34,17 +34,31 @@ unchanged-point reuse proof, and no AFTER capture started before the last fix co
 capture dispatched beside review and matrix agents, retaken in full after their fixes moved a card
 and changed its copy).
 
-DO compare the base with the current head in the PR body, on every refresh: the comparison targets are the base
-and current PR head. Capture BEFORE from a local production build at the merge-base or a later base
-commit. Reuse older raw takes only with § Reuse captures after revision drift; preserve actual capture
-labels and keep the current comparison targets separate. For fresh BEFORE use a worktree at
-`git merge-base origin/<base> HEAD`;
-pass that commit as `pr-evidence.py --before-sha`, which refuses a PR commit.
+DO compare the PR's original base with the current head in the PR body, on every refresh: BEFORE follows
+§ BEFORE is the PR's original base, AFTER is the current head. Reuse older raw AFTER takes only with
+§ Reuse captures after revision drift; preserve actual capture labels.
 DON'T reuse a previous AFTER as the new BEFORE, and DON'T let a follow-up's own delta (old head vs new
 head) replace the body's base-vs-head pair: show that delta to Simon in chat, never as a PR comment.
-TEST: every BEFORE in the PR body has a `<out>.json` provenance whose `before_sha` is the merge-base or
-a later base commit (the fix for a PR whose screenshots showed the previous follow-up as BEFORE instead
-of main).
+
+### BEFORE is the PR's original base
+
+DEFAULT: BEFORE means the code before this PR came about: the base the PR was opened on, never a previous
+iteration of the PR. Record it ONCE with `python3 ~/.agents/bin/pr-evidence.py evidence-base --repo
+<owner/name> --pr <n> --apply` (the first parent of the PR's oldest commit, written as `<!-- evidence-base:
+<sha> -->` in the body). Shoot BEFORE screenshots and the BEFORE side of the video from a local production
+build at that commit ONCE, keep the raw takes, and reuse them on every later iteration, rebase or merge of
+main into the branch; only AFTER is retaken at each new head. Pass `--before-sha <evidence-base>
+--evidence-base <evidence-base>` to `pr-evidence.py shots|video|compare`, which refuse any other BEFORE and
+any PR commit.
+DO re-pin (`evidence-base --repin <new base sha> --apply`) and re-shoot BEFORE only when a main change
+merged into the branch alters a captured surface itself (`git diff <evidence-base> <new base> --stat`
+against the surfaces in `## Screenshots`, e.g. a new banner from main); state that reason on the
+Screenshots opening line. A main merge that leaves the captured surfaces unchanged keeps the BEFORE.
+TEST: `bin/pr-landing-gate.py` fails (`Evidence base:` row) a body naming a BEFORE sha that is a commit of
+the PR, a BEFORE sha with no evidence-base marker, or one differing from the marker; every `<out>.json`
+records `before_sha` equal to `evidence_base` (Simon, 15 Dec 2026: "BEFORE must mean before this PR came
+about, not the previous iteration ... the before video and screenshots are made once before the PR and
+reused; only the afters change").
 
 ### One current evidence set
 
@@ -52,28 +66,32 @@ DEFAULT: a PR holds exactly ONE evidence set, in its body, for the current head:
 runs` section with the ONE comparison video, then one `## Screenshots` section with one BEFORE/AFTER
 set per changed surface. A later push REPLACES that set in place; it never appends a second
 `## Screenshots` or `## Verification runs` section, and never posts the set, a follow-up delta or an
-upload as a PR comment. The older set drops out of the body entirely; its attachments stay reachable
-through the body's edit history, so nothing is lost.
+upload as a PR comment, not even as a fallback: when the body cannot embed media, fix the upload route
+(`gh pr edit --attach`, § PR evidence template) and record `blocked: <reason>` in the body. The older
+set drops out of the body entirely; its attachments stay reachable through the body's edit history.
 DO write the refresh with `python3 ~/.agents/bin/pr-evidence.py one-set BODY.md --new SET.md` (replace
-in place, every other byte kept) and clean a PR that already stacked with
-`pr-evidence.py one-set --repo <owner/name> --pr <n> --apply`: it keeps the latest set and minimizes
-the author's superseded evidence comments as OUTDATED (collapsed, still readable).
-NUMBER: 1 Screenshots section, 1 Verification runs section, 1 video per body; 0 live evidence comments
-beside it (1 only as the proven fallback when the body cannot embed media).
+in place, every other byte kept) and clean a PR with `pr-evidence.py one-set --repo <owner/name> --pr <n>
+--apply`: it keeps the latest body set, folds the newest evidence comment into the body (width-capped)
+when the body has none, then DELETES every evidence comment our agents posted, live or minimized.
+NUMBER: 1 Screenshots section, 1 Verification runs section, 1 video per body; 0 evidence comments.
 TEST: `bin/pr-landing-gate.py` fails a body with more than one Screenshots or Verification runs
-section or more than one video (`Evidence set:` row), and a PR with live evidence comments beside the
-body's set (`Evidence comments:` row) (the fix for a PR whose follow-up pushes left 4 evidence comments
-beside the body's set, 10 Dec 2026).
+section or more than one video (`Evidence set:` row), and any PR comment by the authenticated gh login
+carrying evidence media, minimized included (`Evidence comments:` row) (the fix for a PR whose
+follow-up pushes left 4 evidence comments beside the body's set, 10 Dec 2026, and a PR whose evidence
+went out as full-width comments, 15 Dec 2026: "there shouldn't be comments, they should be updated PR
+description images").
 
 DO reopen that pending refresh if another follow-up arrives before hand-back, or a fix changes the
 captured UI after publication. Finish the new work, then replace stale points once. Carry forward
 unchanged points only with recorded source/fixture equivalence and their original provenance; never
 relabel an old capture as newly captured. Reconcile all visible points against the final diff before
 publishing (e.g. a later color correction invalidates the earlier image of that control).
-DO re-shoot EVERY point against the current base, with no reuse proof, when a handed-back PR's
-behaviour or base moves (requested changes land, a base merge changes code it touches, a migration is
-renumbered, scope moves). The body rewrite and its trigger: `/sk:ship-pr` § Rewrite the body when the PR changes.
-TEST: every current point has final-source capture proof or explicit unchanged-point reuse proof;
+DO re-shoot EVERY AFTER point at the new head, with no reuse proof, when a handed-back PR's behaviour or
+base moves (requested changes land, a base merge changes code it touches, a migration is renumbered,
+scope moves). BEFORE stays the recorded evidence-base; re-shoot it only when the main change altered a
+captured surface (§ BEFORE is the PR's original base). The body rewrite and its trigger: `/sk:ship-pr`
+§ Rewrite the body when the PR changes.
+TEST: every current AFTER point has final-source capture proof or explicit unchanged-point reuse proof;
 zero points depict a superseded state as the current result.
 
 ### Reuse captures after revision drift
@@ -85,8 +103,8 @@ Record `git diff --no-renames --name-only <capture> <target> -- <runtime paths>`
 runtime diff is empty, or its only changes are test files proven not to supply runtime data. Preserve
 the original source SHA, fixture/archive checksum and recording environment. Never relabel old bytes
 as a fresh capture. A test seed or fixture change invalidates reuse when it changes the recorded state.
-DO apply the same proof before re-shooting BEFORE when main moves: check the site/runtime tree first.
-Re-record only takes whose runtime or fixture state changed, retain the other raw pairs and proofs,
+DO keep BEFORE at the evidence-base when main moves; apply this proof between the evidence-base and the new
+base, and re-pin plus re-record only takes whose captured surface changed on main. Retain the other raw pairs and proofs,
 then rebuild the ONE comparison and timestamp index. A final refresh is not a full retake by default.
 `compare` validates this proof using each scenario's `before_sha`, `after_sha` and `runtime_paths`,
 keeps actual SHAs in the clip bars, and records target/reuse details in the receipt and written table.
@@ -380,8 +398,8 @@ from the driver's step log, never guess equal percentages. For taps supply `befo
 
 ```sh
 python3 ~/.agents/bin/pr-evidence.py compare --manifest .context/verification-runs/scenarios.json \
-  --repo . --before-sha "$(git merge-base origin/main HEAD)" \
-  --out .context/pr-evidence/review.mp4
+  --repo . --before-sha "$BASE" --evidence-base "$BASE" \
+  --out .context/pr-evidence/review.mp4  # BASE=$(pr-evidence.py evidence-base --repo R --pr N --apply)
 ```
 
 Expect one MP4, `review.mp4.json` with provenance, chapters and hash, and `review.md` with the written
@@ -603,7 +621,7 @@ every run reuses, so evidence looks the same on every PR:
 
 ```sh
 python3 ~/.agents/bin/pr-evidence.py shots --before B.png --after A.png --pr <n> \
-  --before-sha "$(git merge-base origin/main HEAD)" \
+  --before-sha "$BASE" --evidence-base "$BASE" \
   --before-caption "<what happens on the base>" --after-caption "<the result on this PR>" \
   [--context "<shared action>"] [--before-callout x0,y0,x1,y1] [--after-callout x0,y0,x1,y1] \
   --out .context/pr-evidence/<point>-<platform>.png
@@ -647,16 +665,17 @@ capture at the full column width, so no PR body keeps one after the upload step 
 PR whose 23 phone and gallery frames each filled the reviewer's screen, three days after the 300 px
 rule for mobile frames was written for the offline report).
 TEST: the fetched `body_html` has zero `<img>` without a `width`, every mobile or iOS frame reads 300 (600
-for a pair), and `grep -c '!\[' body.md` over image lines is 0.
+for a pair), and `grep -c '!\[' body.md` over image lines is 0. `bin/pr-landing-gate.py` fails a body
+image with no width or over 800 px (`Image widths:` row) and a phone image over 400 px (`Phone images:`).
+Videos keep GitHub's player; only stills carry the cap.
 **DO write those tags with `python3 ~/.agents/bin/pr-evidence.py size-images body.md --width <300|600>`**
 (alts naming Desktop get 800): it HTML-escapes each alt, and a raw `"` in an alt ends the attribute, so
 GitHub shows the whole tag as text (the fix for 2 of 17 PR images whose alts quoted UI copy).
 TEST: `bin/pr-landing-gate.py` passes its Images row: `body_html` renders at least one `<img>` per image
 the body posts.
-DO lay out `## Screenshots` in the PR description (a comment only when description embedding is
-unsupported or blocked) exactly so:
-1. One opening line for the whole section: viewport and device, `BEFORE is <base> <sha>`, `AFTER is
-   head <sha>`. No per-image repeat of any of it.
+DO lay out `## Screenshots` in the PR description, never a comment, exactly so:
+1. One opening line for the whole section: viewport and device, `BEFORE is <base> <evidence-base sha>`,
+   `AFTER is head <sha>`. No per-image repeat of any of it.
 2. One `### <variant or state>, <what it shows>` heading per state, wrapped in `<!-- point:<id> -->`
    markers; under it at most ONE short line, only for what the images cannot show (`Pixel-identical
    to main`, a deviation Simon accepted), never a restatement of the heading.
@@ -685,7 +704,7 @@ Put the ONE comparison player only under
 `new, no before`; a device without evidence shows `not run: <reason>` or `blocked: <reason>` in
 place of its image. Feature-detect `gh pr edit --attach` and use
 `gh pr edit <n> --body-file body.md --attach <png> --attach <mp4>` when supported; apply the
-screenshot skill's destination and attachment fallback before using a comment. Verify through `/sk:ship-screenshot-changes`'s VERIFY checks: each image URL returns 200 `image/png` with
+screenshot skill's attachment fallback; evidence never goes in a comment. Verify through `/sk:ship-screenshot-changes`'s VERIFY checks: each image URL returns 200 `image/png` with
 nonzero size and each video is served as `video/mp4`, then the browser playback checks still decide.
 TEST: every posted pair shows both bands above its frames and no caption over the UI, every `<details>` in `body_html` carries `open` (GitHub's own video wrapper is one), every affected
 scenario appears in the ONE comparison video and written verdict table, no two posted images show the same

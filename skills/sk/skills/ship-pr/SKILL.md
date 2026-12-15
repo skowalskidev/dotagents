@@ -114,13 +114,15 @@ affected on deploy:
 
 ## Rewrite the body when the PR changes
 
-**DO rewrite every section in `SECTIONS` from the current diff, and re-shoot every screenshot,
-journey clip and verification run against the current base, in the same push batch, unprompted,
+**DO rewrite every section in `SECTIONS` from the current diff, and re-shoot every AFTER screenshot,
+journey clip and verification run at the new head, in the same push batch, unprompted,
 whenever the PR's behaviour or base moves after its body was written:** requested changes land, a
 base merge changes code the PR touches, a migration is renumbered, or scope moves. **A base merge that
 changes what any captured surface shows counts, even when no file the PR touches changed** (a new
 banner, copy or layout from main lands in every AFTER shot). Check it with `git diff <old base>...<new
-base> --stat` against the surfaces in `## Screenshots`. Re-derive each
+base> --stat` against the surfaces in `## Screenshots`; only such a change re-pins and re-shoots BEFORE,
+which otherwise stays the PR's original base, shot once (`references/screenshot-review.md` § BEFORE is
+the PR's original base). Re-derive each
 section from `git diff <base>...<head>` and the code at the head, never from the old body. Re-shoot
 under `references/screenshot-review.md` § Refresh after the follow-up batch.
 **DO leave the body and every capture as they are once Simon ordered the PR merged and the later commits
@@ -135,7 +137,7 @@ about superseded code, and the reviewer cannot tell which lines are still true.
 4. Re-fetch, confirm every `SECTIONS` heading is present, and run `pr-landing-gate.py` again before
    recording the gate.
 TEST: after the push, the Test matrix heading names the head sha (`## Test matrix (head <sha>)`),
-every AFTER capture records that sha and every BEFORE the current base, zero sections describe
+every AFTER capture records that sha and every BEFORE the recorded evidence-base, zero sections describe
 superseded behaviour, every reviewer-added line survives, and the gate ran on the re-fetched body
 (the fix for a PR patched line by line across five rounds of requested changes and two base merges,
 until a full rewrite and fresh screenshots had to be asked for, twice more after this rule landed).

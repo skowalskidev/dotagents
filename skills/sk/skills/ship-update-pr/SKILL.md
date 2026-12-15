@@ -17,7 +17,7 @@ gates land: `references/screenshot-review.md` § Refresh after the follow-up bat
 DO `git fetch origin`, then fast-forward the local branch to the PR head before any edit; a reviewer
 may have pushed to it. Read the newest PR comment for reviewer notes.
 DO merge the base in (never rebase or force-push) when `gh pr view <n> --json mergeStateStatus`
-reads `BEHIND`, `DIRTY` or conflicting: this refresh re-captures against the current base, which is
+reads `BEHIND`, `DIRTY` or conflicting: this refresh re-captures AFTER on the merged head, which is
 the named base change `/sk:ship-check-merge-readiness` § Draft the PR, trial-merge onto current master, merge it in once at merge prep asks for. Resolve every conflict for
 behaviour under that section, keep every rule the base introduced (a comment, lint or migration
 policy), then run `references/git-pr-deploy.md` § After a push, and after merging the base in.
@@ -29,8 +29,10 @@ move; no gate with a local command fails in the first CI run after the merge.
 ## 2 · Re-capture every changed surface in the whole diff
 
 DO run `/sk:ship-screenshot-changes` over `git diff <current base>...<head>`, the PR's WHOLE diff,
-never only the latest follow-up's commits. BEFORE comes from the current base, AFTER from the head
-stage 1 produced; add a journey clip for every flow the PR shows.
+never only the latest follow-up's commits. BEFORE is the PR's recorded evidence-base, shot once and
+reused unless the merged main changed a captured surface (`references/screenshot-review.md` § BEFORE is
+the PR's original base); AFTER comes from the head stage 1 produced; add a journey clip for every flow
+the PR shows.
 DO skip this step once Simon ordered the PR merged and every later commit is catch-up only
 (`references/screenshot-review.md` § Evidence carries once Simon ordered the merge).
 DON'T carry forward a capture from an older head as current; this refresh is the full re-shoot

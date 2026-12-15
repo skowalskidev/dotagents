@@ -758,22 +758,60 @@ def check_one_evidence_set(body, order):
     return out
 
 
+def _logins(author):
+    return {author} if isinstance(author, str) else set(author)
+
+
 def evidence_comments(comments, author):
-    """The PR author's live (not minimized) comments that post evidence media: [{id, author, body, isMinimized}]."""
-    return [c for c in comments if c.get("author") == author and not c.get("isMinimized")
+    """Comments by our agents (author: one login or several) that post evidence media, minimized ones included:
+    [{id, databaseId, author, body, isMinimized}]. Evidence belongs in the body, so each one is folded in and deleted."""
+    who = _logins(author)
+    return [c for c in comments if c.get("author") in who
             and MEDIA.search(c.get("body") or "") and EVIDENCE_COMMENT.search((c.get("body") or "").lstrip())]
 
 
-def check_evidence_comments(comments, author, body):
-    """Evidence lives in the body's one set; a comment carries it only as the one proven fallback, when the body
-    posts no evidence media (references/screenshot-review.md § One current evidence set)."""
-    live = evidence_comments(comments, author)
-    found = sections(body)[0]
-    in_body = any(MEDIA.search(prose_mask(found.get(row) or "")) for row in ("Screenshots", "Verification runs"))
-    if len(live) <= (0 if in_body else 1):
+def check_evidence_comments(comments, author, body=""):
+    """Evidence lives ONLY in the body's Screenshots / Verification runs sections, updated in place; a PR comment by our
+    agents carrying evidence media fails, live or minimized (Simon, 15 Dec 2026: "there shouldn't be comments, they
+    should be updated PR description images"; references/screenshot-review.md § One current evidence set)."""
+    found = evidence_comments(comments, author)
+    if not found:
         return []
-    return [f"Evidence comments: {len(live)} live evidence comments beside the body's set; minimize each superseded one "
-            f"as OUTDATED ({ONE_SET_FIX} --repo R --pr N --apply)"]
+    return [f"Evidence comments: {len(found)} PR comments by our agents carry evidence media; fold them into the body's "
+            f"## Screenshots / ## Verification runs and delete them ({ONE_SET_FIX} --repo R --pr N --apply)"]
+
+
+# references/screenshot-review.md § BEFORE is the PR's original base: the body records the base once as this marker
+# (pr-evidence.py evidence-base), and every BEFORE sha the body names must be that commit, never a PR commit.
+EVIDENCE_BASE = re.compile(r"<!--\s*evidence-base:\s*([0-9a-f]{7,40})\s*-->", re.I)
+BEFORE_SHA = re.compile(r"\bBEFORE\b[^\n]*?\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b")
+BASE_FIX = "python3 ~/.agents/bin/pr-evidence.py evidence-base --repo R --pr N --apply"
+
+
+def check_before_base(body, pr_commits=()):
+    """FAIL rows for a BEFORE that is not the PR's recorded original base (Simon, 15 Dec 2026: "BEFORE must mean
+    before this PR came about, not the previous iteration"): a BEFORE sha that is a commit of the PR branch, a
+    BEFORE sha with no evidence-base marker, or one that differs from the marker."""
+    shas = sorted({m.group(1).lower() for m in BEFORE_SHA.finditer(prose_mask(body))})
+    marker = EVIDENCE_BASE.search(body or "")
+    base = marker.group(1).lower() if marker else ""
+    commits = [c.lower() for c in pr_commits or ()]
+    is_pr = lambda sha: any(c.startswith(sha) or sha.startswith(c) for c in commits)
+    rows = []
+    if base and is_pr(base):
+        rows.append(f"Evidence base: the recorded evidence-base {base[:12]} is a commit of this PR; record the base "
+                    f"the PR was opened on ({BASE_FIX} --repin <base sha>)")
+    for sha in shas:
+        if is_pr(sha):
+            rows.append(f"Evidence base: BEFORE {sha[:12]} is a commit of this PR, an earlier iteration; BEFORE is the "
+                        f"base the PR was opened on, shot once and reused")
+        elif not base:
+            rows.append(f"Evidence base: BEFORE {sha[:12]} with no <!-- evidence-base: <sha> --> marker; record the "
+                        f"PR's original base once ({BASE_FIX})")
+        elif not (sha.startswith(base) or base.startswith(sha)):
+            rows.append(f"Evidence base: BEFORE {sha[:12]} differs from the recorded evidence-base {base[:12]}; reuse "
+                        f"the original BEFORE, re-pin only when main changed the captured surface")
+    return rows
 
 
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
@@ -1246,6 +1284,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += check_images(body, body_html)
     missing += check_mobile(body)
     missing += check_phone_images(body)
+    missing += check_image_widths(body)
     if unresolved:
         missing.append(f"Review threads: {unresolved} unresolved")
     return missing
@@ -1336,6 +1375,31 @@ def check_phone_images(body):
     if posted_images(body) and EVIDENCE_MARK not in body:
         rows.append("Evidence: images posted without bin/pr-evidence.py (no pr-evidence marker); compose and size them "
                     "through /sk:ship-screenshot-changes, which runs pr-evidence.py shots and size-images")
+    return rows
+
+
+WIDTH_MAX = 800         # the widest any PR body image shows (a desktop frame); a phone frame is PHONE_W
+
+
+def check_image_widths(body):
+    """FAIL rows for a body image with no width cap: GitHub draws a Markdown image or an <img> without width at the
+    full column, filling a phone screen (Simon, 15 Dec 2026: "the images shouldn't be full width on mobile").
+    Phone-named images are check_phone_images' rows; this covers every other image."""
+    mask = prose_mask(body)
+    rows = []
+    for m in MD_IMAGE.finditer(mask):
+        alt = m.group(1)
+        if alt.strip() and not (PHONE.search(alt) and not re.search(r"\bdesktop\b", alt, re.I)):
+            rows.append(f"Image widths: \"{alt[:50]}\" is a Markdown image, shown full width; size it "
+                        f"(python3 ~/.agents/bin/pr-evidence.py size-images BODY.md)")
+    for m in IMG_ATTRS.finditer(mask):
+        alt = (re.search(r'\balt="([^"]*)"', m.group(1)) or [None, ""])[1]
+        if PHONE.search(alt) and not re.search(r"\bdesktop\b", alt, re.I):
+            continue
+        width = re.search(r'\bwidth="?(\d+)', m.group(1))
+        if not width or int(width.group(1)) > WIDTH_MAX:
+            rows.append(f"Image widths: \"{alt[:50]}\" shows at {width.group(1) + ' px' if width else 'full width'}; "
+                        f"cap every image ({PHONE_W} a phone frame, {WIDTH_MAX} at most)")
     return rows
 
 
@@ -1559,6 +1623,14 @@ def fetch_comments(repo, pr):
         after = pull["comments"]["pageInfo"]["endCursor"]
 
 
+def viewer():
+    """The authenticated gh login: the account our agents post PR comments as; "" when it cannot be read."""
+    try:
+        return gh_out("api", "user", "--jq", ".login").strip()
+    except RuntimeError:
+        return ""
+
+
 def feedback_count(repo, pr):
     """Every review and review comment on the PR, plus every comment a person (not a bot) posted on it.
 
@@ -1604,6 +1676,8 @@ def main():
     try:
         body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
+        pr_commits = gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", ".[].sha")
+        ours = viewer() or author
         brief = "\n".join(Path(f).read_text(encoding="utf-8", errors="replace") for f in args.brief)
     except (RuntimeError, KeyError, TypeError, ValueError, OSError) as err:
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
@@ -1614,7 +1688,8 @@ def main():
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief)
-    missing += check_evidence_comments(comments, author, body)
+    missing += check_evidence_comments(comments, ours, body)
+    missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
     missing, waived = evidence_waiver(missing, body, ordered)
     for row in waived:

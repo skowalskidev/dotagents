@@ -14,13 +14,22 @@
   pr-evidence.py compare --manifest scenarios.json --before-sha BASE --repo CHECKOUT --out review.mp4
   pr-evidence.py size-images BODY.md [--width 300|600|800] [--desktop-width 800]
   pr-evidence.py one-set (BODY.md [--out OUT.md] | --repo OWNER/NAME --pr N [--apply]) [--new SET.md] [--head SHA]
+  pr-evidence.py evidence-base (BODY.md | --repo OWNER/NAME --pr N [--apply]) [--repin SHA]
 
 `one-set` keeps ONE current evidence set in a PR body: with --new it replaces every Screenshots and
 Verification runs section with the fresh set, in place; without it, it keeps the last section of each
 kind and drops the older ones. Every other byte stays. With --repo/--pr --apply it patches the live
-body (refusing if the body changed mid-run) and minimizes the author's superseded evidence comments as
-OUTDATED; the older sets stay reachable through the body's and comments' edit history. Rule:
-references/screenshot-review.md § One current evidence set.
+body (refusing if the body changed mid-run) and DELETES every evidence comment our agents posted (the
+authenticated gh login), live or minimized: evidence lives only in the body. When the body posts no
+evidence media yet, the newest such comment is first folded into the body as its set and sized for a
+phone. Older sets stay reachable through the body's edit history. Rule: references/screenshot-review.md
+§ One current evidence set.
+
+`evidence-base` records the PR's ORIGINAL base once, as `<!-- evidence-base: <sha> -->` in the body: the
+parent of the PR's first commit (the base it was opened on). Every BEFORE capture is that commit, shot once
+and reused across iterations and merges of main; `shots`/`video`/`compare --evidence-base SHA` refuse any
+other. An existing marker is never moved except by `--repin SHA`, for a main change that altered a captured
+surface. Rule: references/screenshot-review.md § BEFORE is the PR's original base.
 
 Every caption sits in a coloured band STACKED ABOVE its frame (never overlaid on the UI): red
 BEFORE band titled with the base, green AFTER band titled with the PR number. Portrait (phone)
@@ -552,8 +561,16 @@ def cmd_size_images(args) -> int:
     path = Path(args.body)
     if not path.is_file():
         die(f"size-images: no body file at {path}")
+    text, sized, desktop, repaired, local = size_images(path.read_text(), args.width, args.desktop_width)
+    path.write_text(text)
+    print(f"size-images: {sized} sized ({desktop} desktop at {args.desktop_width}, the rest at {args.width}), "
+          f"{repaired} alt repaired, {local} local left for upload: {path}")
+    return 0
+
+
+def size_images(text: str, default_width: int = 600, desktop_width: int = 800) -> tuple[str, int, int, int, int]:
+    """(text, sized, desktop, repaired, local): every uploaded Markdown image with alt -> a width-capped <img>."""
     gate = landing_gate()
-    text = path.read_text()
     mask = gate.prose_mask(text)
     edits, sized, desktop, local, repaired = [], 0, 0, 0, 0
     for m in gate.MD_IMAGE.finditer(mask):
@@ -568,8 +585,8 @@ def cmd_size_images(args) -> int:
         phone = gate.PHONE.search(alt) is not None and not wide
         desktop += wide
         sized += 1
-        width = (args.desktop_width if wide else
-                 gate.PHONE_PAIR_W if phone and gate.PAIR.search(alt) else gate.PHONE_W if phone else args.width)
+        width = (desktop_width if wide else
+                 gate.PHONE_PAIR_W if phone and gate.PAIR.search(alt) else gate.PHONE_W if phone else default_width)
         edits.append((m.start(), m.end(), f'<img src="{html.escape(url, quote=True)}" '
                       f'width="{width}" alt="{html.escape(alt, quote=True)}">'))
     for m in WRITTEN_IMG.finditer(mask):
@@ -581,10 +598,7 @@ def cmd_size_images(args) -> int:
         text = text[:a] + new + text[b:]
     if gate.EVIDENCE_MARK not in text and (sized or gate.posted_images(text)):
         text = text.rstrip("\n") + "\n\n" + gate.EVIDENCE_MARK + "\n"  # the landing gate's proof this tool sized it
-    path.write_text(text)
-    print(f"size-images: {sized} sized ({desktop} desktop at {args.desktop_width}, the rest at {args.width}), "
-          f"{repaired} alt repaired, {local} local left for upload: {path}")
-    return 0
+    return text, sized, desktop, repaired, local
 
 
 OPEN_MARK = re.compile(r"^\s*<!--\s*(?:sk:screenshot-changes|evidence-refresh:[^>]*)\s*-->\s*$")
@@ -616,6 +630,8 @@ def one_set(body: str, new: str | None = None, head: str = "") -> tuple[str, int
             if named or mine:
                 keep.add((named or mine)[-1])
     drop = [b for b in blocks if b not in keep]
+    if not drop and new is not None and new.strip():
+        return body.rstrip("\n") + "\n\n" + new.strip("\n") + "\n", 0  # no set yet: the new set goes at the end
     if not drop:
         return body, 0
     out, at, cut = [], 0, set()
@@ -660,15 +676,18 @@ def cmd_one_set(args) -> int:
     body = (pull.get("body") or "").replace("\r\n", "\n")
     text, dropped = one_set(body, new, args.head or pull["head"]["sha"])
     author, comments = gate.fetch_comments(args.repo, args.pr)
-    stale = gate.evidence_comments(comments, author)
+    stale = gate.evidence_comments(comments, gate.viewer() or author)
     found = gate.sections(text)[0]
-    if not any(gate.MEDIA.search(gate.prose_mask(found.get(r) or "")) for r in ("Screenshots", "Verification runs")):
-        stale = stale[:-1]  # the body posts no evidence: the newest comment stays as the one fallback
-    print(f"one-set {args.repo}#{args.pr}: {dropped} body evidence sections to drop, "
-          f"{len(stale)} evidence comments to minimize: {[c['databaseId'] for c in stale]}")
+    folded = 0
+    if stale and not any(gate.MEDIA.search(gate.prose_mask(found.get(r) or "")) for r in ("Screenshots", "Verification runs")):
+        text, _ = one_set(text, fold_comment(stale[-1]["body"]))  # the body posts no evidence: fold the newest in
+        text = size_images(text, gate.PHONE_W)[0]
+        folded = 1
+    print(f"one-set {args.repo}#{args.pr}: {dropped} body evidence sections to drop, {folded} comment folded into "
+          f"the body, {len(stale)} evidence comments to delete: {[c['databaseId'] for c in stale]}")
     if not args.apply:
         return 0
-    if dropped:
+    if dropped or folded:
         again = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
                                           text=True, check=True).stdout)
         if (again.get("body") or "").replace("\r\n", "\n") != body:
@@ -678,11 +697,74 @@ def cmd_one_set(args) -> int:
         subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-F", f"body=@{f.name}"],
                        check=True, capture_output=True)
         os.unlink(f.name)
-    for c in stale:
-        subprocess.run(["gh", "api", "graphql", "-f", "query=mutation($id:ID!){minimizeComment(input:{subjectId:$id,"
-                        "classifier:OUTDATED}){minimizedComment{isMinimized}}}", "-F", f"id={c['id']}"],
+    for c in stale:  # the body holds the evidence now; a comment copy only goes stale
+        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{args.repo}/issues/comments/{c['databaseId']}"],
                        check=True, capture_output=True)
     print(f"one-set {args.repo}#{args.pr}: applied")
+    return 0
+
+
+def fold_comment(comment: str) -> str:
+    """An evidence comment's body as a PR-body evidence set: workflow markers dropped, under ## Screenshots unless it
+    already carries a level-1/2 Screenshots or Verification runs heading."""
+    gate = landing_gate()
+    lines = [ln for ln in comment.replace("\r\n", "\n").splitlines() if not (OPEN_MARK.match(ln) or CLOSE_MARK.match(ln))]
+    text = "\n".join(lines).strip("\n")
+    if not gate.evidence_blocks(gate.headings(text)[0]):
+        text = "## Screenshots\n\n" + text
+    return text + "\n"
+
+
+def first_parent_base(repo: str, pr: str) -> str:
+    """The base the PR was opened on: the first parent of its oldest commit (GitHub lists PR commits oldest first)."""
+    commits = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}/commits?per_page=1"],
+                                        capture_output=True, text=True, check=True).stdout)
+    parents = (commits[0].get("parents") or []) if commits else []
+    if not parents:
+        die(f"evidence-base: cannot read the first commit's parent of {repo}#{pr}")
+    return parents[0]["sha"]
+
+
+def pin_base(body: str, sha: str, repin: bool = False) -> tuple[str, str]:
+    """(body, recorded sha): the evidence-base marker added once; an existing one moves only with repin."""
+    gate = landing_gate()
+    have = gate.EVIDENCE_BASE.search(body)
+    if have and not repin:
+        return body, have.group(1)
+    mark = f"<!-- evidence-base: {sha} -->"
+    if have:
+        return body[:have.start()] + mark + body[have.end():], sha
+    return body.rstrip("\n") + "\n\n" + mark + "\n", sha
+
+
+def cmd_evidence_base(args) -> int:
+    if args.body:
+        path = Path(args.body)
+        if not path.is_file():
+            die(f"evidence-base: no body file at {path}")
+        body = path.read_text()
+        have = landing_gate().EVIDENCE_BASE.search(body)
+        if not (have or args.repin):
+            die("evidence-base: the body has no marker; give --repin SHA, or use --repo/--pr to read the PR's base")
+        text, sha = pin_base(body, args.repin or have.group(1), bool(args.repin))
+        path.write_text(text)
+        print(sha)
+        return 0
+    if not (args.repo and args.pr):
+        die("evidence-base: give BODY.md, or --repo owner/name --pr N")
+    pull = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
+                                     text=True, check=True).stdout)
+    body = (pull.get("body") or "").replace("\r\n", "\n")
+    have = landing_gate().EVIDENCE_BASE.search(body)
+    sha = args.repin or (have.group(1) if have else first_parent_base(args.repo, args.pr))
+    text, sha = pin_base(body, sha, bool(args.repin))
+    print(sha)
+    if args.apply and text != body:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(text)
+        subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-F", f"body=@{f.name}"],
+                       check=True, capture_output=True)
+        os.unlink(f.name)
     return 0
 
 
@@ -775,7 +857,7 @@ def capture_provenance(repo: str, capture: str, target: str, paths: list[str]) -
 def cmd_compare(args) -> int:
     """One PR review: align every step, stack bands above UI, then concatenate in review order."""
     ffmpeg, ffprobe = need("ffmpeg"), need("ffprobe")
-    problem, record = before_source(args.repo, args.base, args.remote, args.before_sha)
+    problem, record = before_source(args.repo, args.base, args.remote, args.before_sha, args.evidence_base)
     if problem:
         die(problem)
     if _git(args.repo, "status", "--porcelain", "--untracked-files=no"):
@@ -924,9 +1006,11 @@ def _ancestor(repo: str, a: str, b: str) -> bool:
     return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
 
-def before_source(repo: str, base: str, remote: str, sha: str) -> tuple:
+def before_source(repo: str, base: str, remote: str, sha: str, evidence_base: str = "") -> tuple:
     """(problem or "", provenance). The PR body's BEFORE shows the base, never an earlier head of this PR: the
-    capture's source must be the PR's merge-base with its base branch, or a later base commit (production ahead)."""
+    capture's source must be a commit on the base branch (the PR's original base, its merge-base, or a later base
+    commit for production ahead). With evidence_base (the body's recorded marker) it must be exactly that commit,
+    so BEFORE is shot once and reused (references/screenshot-review.md § BEFORE is the PR's original base)."""
     full = _git(repo, "rev-parse", "--verify", "--quiet", sha + "^{commit}")
     base_ref = next((r for r in (f"{remote}/{base}", base) if _git(repo, "rev-parse", "--verify", "--quiet", r)), "")
     head = _git(repo, "rev-parse", "HEAD")
@@ -936,19 +1020,28 @@ def before_source(repo: str, base: str, remote: str, sha: str) -> tuple:
         return f"cannot read the base branch {base} or HEAD in {repo}", {}
     mb = _git(repo, "merge-base", base_ref, "HEAD")
     record = {"before_sha": full, "merge_base": mb, "base": base_ref, "after_head": head}
-    if full == mb or (_ancestor(repo, mb, full) and _ancestor(repo, full, base_ref)):
+    if evidence_base:
+        pinned = _git(repo, "rev-parse", "--verify", "--quiet", evidence_base + "^{commit}")
+        record["evidence_base"] = pinned or evidence_base
+        if full != pinned:
+            return (f"BEFORE {full[:12]} is not the recorded evidence-base {evidence_base[:12]}; reuse the BEFORE shot "
+                    "from the PR's original base, re-pin only when main changed the captured surface "
+                    "(references/screenshot-review.md § BEFORE is the PR's original base)"), record
+    if full == mb or _ancestor(repo, full, base_ref):
         return "", record
     if _ancestor(repo, full, "HEAD") and not _ancestor(repo, full, base_ref):
         return (f"BEFORE was captured from {full[:12]}, a PR commit; capture BEFORE from the base "
                 f"({base_ref} at the merge-base {mb[:12]}), never an earlier head of this PR "
                 "(references/screenshot-review.md § Refresh after the follow-up batch)"), record
-    return f"BEFORE source {full[:12]} is not on {base_ref} at or after the merge-base {mb[:12]}", record
+    return f"BEFORE source {full[:12]} is not a commit on {base_ref}", record
 
 
 def common(p) -> None:
     p.add_argument("--before", required=True)
     p.add_argument("--before-sha", required=True,
                    help="the commit the BEFORE capture was built from: the PR's merge-base with --base")
+    p.add_argument("--evidence-base", default="",
+                   help="the body's recorded evidence-base sha; --before-sha must equal it (pr-evidence.py evidence-base)")
     p.add_argument("--repo", default=".", help="the PR's checkout, where the merge-base is read")
     p.add_argument("--remote", default="origin")
     p.add_argument("--after", required=True)
@@ -1004,17 +1097,24 @@ def main(argv=None) -> int:
                    help="300 a single phone frame, 600 a phone pair (default), 800 desktop")
     z.add_argument("--desktop-width", type=int, choices=(300, 600, 800), default=800,
                    help="width for an image whose alt names Desktop")
-    o = sub.add_parser("one-set", help="a PR body -> ONE current evidence set; superseded evidence comments minimized")
+    o = sub.add_parser("one-set", help="a PR body -> ONE current evidence set; our evidence comments folded in and deleted")
     o.add_argument("body", nargs="?", help="a saved PR body, rewritten in place (or --out)")
     o.add_argument("--new", help="the fresh evidence set (markdown): replaces every Screenshots/Verification runs section")
     o.add_argument("--head", help="keep the last section naming this sha (default: the last of each kind)")
     o.add_argument("--out", help="write here instead of rewriting BODY.md")
     o.add_argument("--repo", help="owner/name: fetch the live PR instead of a file")
     o.add_argument("--pr", help="PR number, with --repo")
-    o.add_argument("--apply", action="store_true", help="with --repo: patch the body and minimize the stale comments")
+    o.add_argument("--apply", action="store_true", help="with --repo: patch the body and delete our evidence comments")
+    e = sub.add_parser("evidence-base", help="record the PR's original base once as the BEFORE pin (<!-- evidence-base -->)")
+    e.add_argument("body", nargs="?", help="a saved PR body holding (or, with --repin, given) the marker")
+    e.add_argument("--repo", help="owner/name: read the live PR and its first commit's parent")
+    e.add_argument("--pr", help="PR number, with --repo")
+    e.add_argument("--repin", help="move the marker to this base sha: only when main changed a captured surface")
+    e.add_argument("--apply", action="store_true", help="with --repo: write the marker into the live body")
     c = sub.add_parser("compare", help="ordered step-aligned base/head clips -> ONE review MP4, chapters and verdict table")
     c.add_argument("--manifest", required=True)
     c.add_argument("--before-sha", required=True)
+    c.add_argument("--evidence-base", default="", help="the body's recorded evidence-base; --before-sha must equal it")
     c.add_argument("--repo", default=".")
     c.add_argument("--base", default="main")
     c.add_argument("--remote", default="origin")
@@ -1039,6 +1139,8 @@ def main(argv=None) -> int:
         return cmd_size_images(args)
     if args.cmd == "one-set":
         return cmd_one_set(args)
+    if args.cmd == "evidence-base":
+        return cmd_evidence_base(args)
     if args.cmd == "visible":
         return cmd_visible(args)
     if args.cmd == "video" and not (10 <= args.target <= 15 and 4 <= args.hold <= 5):
@@ -1051,7 +1153,7 @@ def main(argv=None) -> int:
         if before.casefold() == after.casefold():
             die("--before-caption and --after-caption are identical, so the pair shows no change; "
                 "state what differs (references/tldr-report-formats.md § Before/after unit)")
-        problem, record = before_source(args.repo, args.base, args.remote, args.before_sha)
+        problem, record = before_source(args.repo, args.base, args.remote, args.before_sha, args.evidence_base)
         if problem:
             die(problem)
         code = cmd_shots(args) if args.cmd == "shots" else cmd_video(args)

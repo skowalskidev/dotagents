@@ -433,8 +433,9 @@ check(rows(broken) == {"Images"} and "show as text" in broken[0] and "size-image
 escaped = PASSING.replace('alt="Settings">', 'alt="Step &quot;Add your cards&quot; before and after">')
 check(gate.check_body(escaped, HTML, 0) == [], "An escaped alt that rendered failed")
 md_shot = PASSING + "\n![Settings before and after](https://github.com/user-attachments/assets/1)\n"
-check(rows(gate.check_body(md_shot, HTML, 0)) == {"Images"}, "A Markdown image missing from body_html passed")
-check(gate.check_body(md_shot, HTML + '<img src="x">', 0) == [], "A rendered Markdown image failed")
+check(rows(gate.check_body(md_shot, HTML, 0)) == {"Images", "Image widths"}, "A Markdown image missing from body_html passed")
+check(rows(gate.check_body(md_shot, HTML + '<img src="x">', 0)) == {"Image widths"},
+      "A rendered Markdown image (full width) did not fail only its width")
 coded = PASSING + "\n`![x](https://h/x)` and `<img>`\n```\n<img src=\"y\">\n```\n<!-- <img> -->\n![](https://h/video)\n"
 check(gate.check_body(coded, HTML, 0) == [], "Code, a comment or the empty-alt video form counted as a posted image")
 
@@ -912,8 +913,8 @@ No-regression:
 No mobile surface: test fixture, a desktop marketing page.
 <!-- pr-evidence -->
 
-![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)
-![After, 1440 px](https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333)
+<img src="https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222" width="800" alt="Before, 1440 px">
+<img src="https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333" width="800" alt="After, 1440 px">
 """
 HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
 LIGHT_MIN = LIGHT_MIN.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
@@ -968,7 +969,7 @@ check(any("walk records a FAIL" in m for m in gate.check_body(
           LIGHT_MIN.replace("| landing suite", "Real-environment walk: FAIL, box still overlaps.\n\n| landing suite"),
           HTML_MIN, 0, (SITE,), reached, native=True, changed=(SITE,))),
       "A Light PR whose walk line records a FAIL passed")
-one = LIGHT_MIN.replace("![Before, 1440 px](https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222)\n", "")
+one = LIGHT_MIN.replace('<img src="https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222" width="800" alt="Before, 1440 px">\n', "")
 check(any("BEFORE/AFTER pair" in m for m in gate.check_body(one, HTML_MIN, 0, (SITE,), reached, native=True,
                                                             changed=(SITE,))),
       "A Light PR posting one image passed without its pair")
@@ -1080,6 +1081,8 @@ case "$1 $2" in
   "pr view") f=prview.json ;;
   "run list") f=runs.json ;;
   "api graphql") f=threads.json ;;
+  "api user") f=user.txt ;;
+  "api "*/commits) f=commits.txt ;;
   "api "*contents/.github/workflows*)
     [ -f "$GH_STUB/workflows.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     f=workflows.json ;;
@@ -1131,6 +1134,8 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
+    (stub / "user.txt").write_text("simon\n")
+    (stub / "commits.txt").write_text("")
     nodes = [{"isResolved": False}] * unresolved + [{"isResolved": True}]
     # One file answers every graphql query: the review threads, and the issue comments fetch_comments reads.
     (stub / "threads.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -1706,12 +1711,36 @@ COMMENTS = [{"author": "simon", "isMinimized": False, "body": "Screenshots, head
             {"author": "reviewer", "isMinimized": False, "body": "Screenshots of the bug I hit\n\n" + MEDIA_URL},
             {"author": "simon", "isMinimized": False, "body": "Looks good, merging after CI."},
             {"author": "simon", "isMinimized": False, "body": "Head 8e46e85. Before and after at phone width\n\n" + MEDIA_URL}]
-check(any(m.startswith("Evidence comments: 3 live") for m in gate.check_evidence_comments(COMMENTS, "simon", PASSING)),
-      "two live evidence comments beside the body's set passed")
-check(gate.check_evidence_comments(COMMENTS[2:5], "simon", PASSING) == [], "minimized or other authors' comments failed")
-NO_MEDIA = section(NO_SURFACE_BODY, "Verification runs (head abc1234)", "")
-check(gate.check_evidence_comments(COMMENTS[:1], "simon", NO_MEDIA) == [],
-      "the one fallback evidence comment failed while the body posts no evidence media")
+check(any(m.startswith("Evidence comments: 4 PR comments") for m in gate.check_evidence_comments(COMMENTS, "simon", PASSING)),
+      "evidence comments by our agents (one minimized) passed beside the body's set")
+check(any(m.startswith("Evidence comments: 1 PR comments") for m in gate.check_evidence_comments(COMMENTS[:1], "simon", "")),
+      "an evidence comment passed as a fallback while the body posts no evidence media")
+check(gate.check_evidence_comments(COMMENTS[3:5], "simon", PASSING) == [], "another author's evidence or plain talk failed")
+check(gate.check_evidence_comments(COMMENTS, {"claude-bot"}, PASSING) == [], "comments by another login counted as ours")
+# Every body image carries a width cap (Simon, 15 Dec 2026: "the images shouldn't be full width on mobile").
+DESK = '<img src="https://github.com/user-attachments/assets/4" alt="Admin table, desktop">'
+check(any(r.startswith("Image widths") and "full width" in r for r in gate.check_image_widths(DESK)),
+      "a desktop <img> with no width passed")
+check(any("1200 px" in r for r in gate.check_image_widths(DESK.replace("<img ", '<img width="1200" '))),
+      "a desktop image wider than 800 px passed")
+check(any("Markdown image" in r for r in gate.check_image_widths("![Admin table, desktop](https://h/a.png)")),
+      "a Markdown desktop image passed")
+check(gate.check_image_widths(DESK.replace("<img ", '<img width="800" ')) == [], "a desktop image at 800 px failed")
+check(gate.check_image_widths('<img src="https://h/p" alt="Card, phone">') == [],
+      "a phone image doubled check_phone_images' row")
+# BEFORE is the PR's original base, recorded once (Simon, 15 Dec 2026: "BEFORE must mean before this PR came about").
+BASE_SHA, PR_SHAS = "1a2b3c4d" + "0" * 32, ["9f8e7d6c" + "1" * 32, "5e4d3c2b" + "2" * 32]
+PINNED = f"BEFORE is main 1a2b3c4, AFTER is head 5e4d3c2.\n\n<!-- evidence-base: {BASE_SHA} -->\n"
+check(gate.check_before_base(PINNED, PR_SHAS) == [], f"BEFORE at the recorded base failed: {gate.check_before_base(PINNED, PR_SHAS)}")
+check(any("a commit of this PR" in r for r in gate.check_before_base(PINNED.replace("main 1a2b3c4", "main 9f8e7d6"), PR_SHAS)),
+      "a BEFORE shot from an earlier iteration of the PR passed")
+check(any("no <!-- evidence-base" in r for r in gate.check_before_base("BEFORE is main 1a2b3c4, AFTER is head 5e4d3c2.", PR_SHAS)),
+      "a BEFORE with no recorded evidence-base passed")
+check(any("differs from the recorded" in r for r in gate.check_before_base(PINNED.replace("main 1a2b3c4", "main 7777aaa"), PR_SHAS)),
+      "a BEFORE re-shot on a later base without a re-pin passed")
+check(any("evidence-base 9f8e7d6c" in r for r in gate.check_before_base(PINNED.replace(BASE_SHA, PR_SHAS[0]).replace("main 1a2b3c4", "main 9f8e7d6"), PR_SHAS)),
+      "an evidence-base marker naming a PR commit passed")
+check(gate.check_before_base("No visible surface: config only.", PR_SHAS) == [], "a body without BEFORE owed an evidence base")
 # Port parity (references/planning-and-tracking.md § Port parity): a PR whose title or brief names a port owes a
 # ## Parity table, one row per source state with a test and MATCH or a policy-linked CANT. The port-shaped fixture
 # mirrors a real Android-port PR body: a before/after ladder table, but no Parity section (10 Dec 2026).

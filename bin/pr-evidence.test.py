@@ -551,6 +551,66 @@ def test_one_set(tmp: Path):
     body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)
     engine("one-set", str(body), "--new", str(fresh))
     check(body.read_text() == top + evidence_set("ddd4444") + foot, f"one-set --new did not replace in place:\n{body.read_text()}")
+def test_evidence_base(tmp: Path):
+    """BEFORE is the base the PR was opened on, recorded once and reused across iterations and merges of main
+    (Simon, 15 Dec 2026: "BEFORE must mean before this PR came about, not the previous iteration")."""
+    spec = importlib.util.spec_from_file_location("pr_evidence_base", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    root = tmp / "basepin"
+    run = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *a],  # noqa: E731
+                                    check=True, capture_output=True)
+    get = lambda ref: subprocess.run(["git", "-C", str(root), "rev-parse", ref], capture_output=True,  # noqa: E731
+                                     text=True).stdout.strip()
+    root.mkdir()
+    run("init", "-q", "-b", "main")
+    run("commit", "-q", "--allow-empty", "-m", "base the PR was opened on")
+    opened = get("main")
+    run("checkout", "-q", "-b", "pr")
+    run("commit", "-q", "--allow-empty", "-m", "first iteration")
+    first = get("pr")
+    run("checkout", "-q", "main")
+    run("commit", "-q", "--allow-empty", "-m", "main moves on")
+    later = get("main")
+    run("checkout", "-q", "pr")
+    run("merge", "-q", "--no-edit", "main")  # main merged into the PR: the merge-base moves to `later`
+    problem, record = mod.before_source(str(root), "main", "origin", opened)
+    check(problem == "" and record["merge_base"] == later, f"the PR's original base was refused after a main merge: {problem}")
+    problem, _ = mod.before_source(str(root), "main", "origin", opened, opened)
+    check(problem == "", f"BEFORE at the recorded evidence-base failed: {problem}")
+    problem, _ = mod.before_source(str(root), "main", "origin", later, opened)
+    check("not the recorded evidence-base" in problem, f"a BEFORE re-shot on the moved base passed: {problem}")
+    problem, _ = mod.before_source(str(root), "main", "origin", first)
+    check("a PR commit" in problem, f"a BEFORE from the PR's first iteration passed: {problem}")
+    body = "## TLDR\n\nText.\n"
+    pinned, sha = mod.pin_base(body, opened)
+    check(sha == opened and f"<!-- evidence-base: {opened} -->" in pinned, f"pin_base wrote no marker:\n{pinned}")
+    again, sha = mod.pin_base(pinned, later)
+    check(again == pinned and sha == opened, "pin_base moved an existing marker without --repin")
+    moved, sha = mod.pin_base(pinned, later, repin=True)
+    check(sha == later and moved.count("evidence-base") == 1 and later in moved, f"--repin did not move the marker:\n{moved}")
+    marked = tmp / "marked.md"
+    marked.write_text(pinned)
+    r = subprocess.run([sys.executable, str(ENGINE), "evidence-base", str(marked)], capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and r.stdout.strip() == opened, f"evidence-base did not read the marker: {r.stdout}{r.stderr}")
+
+
+def test_fold_comment():
+    """Evidence posted as a PR comment is folded into the body (sized for a phone) before the comment is deleted
+    (Simon, 15 Dec 2026: "there shouldn't be comments, they should be updated PR description images")."""
+    spec = importlib.util.spec_from_file_location("pr_evidence_fold", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    comment = ("<!-- sk:screenshot-changes -->\r\nHead 8e46e85. Before and after at phone width\r\n\r\n"
+               "![Card before and after, phone](https://github.com/user-attachments/assets/1)\r\n<!-- /sk:screenshot-changes -->")
+    folded = mod.fold_comment(comment)
+    check(folded.startswith("## Screenshots\n") and "sk:screenshot-changes" not in folded, f"fold_comment:\n{folded}")
+    body, dropped = mod.one_set("## TLDR\n\nText.\n", folded)
+    check(dropped == 0 and body.startswith("## TLDR\n\nText.\n\n## Screenshots"), f"the folded set was not appended:\n{body}")
+    sized = mod.size_images(body, 300)[0]
+    check('width="600"' in sized and "![" not in sized, f"the folded phone pair was not width-capped:\n{sized}")
+
+
 def test_visible(tmp: Path):
     """A change must be visible at the composed size before it is recorded (2026-12-11)."""
     base = Image.new("RGB", (1170, 2532), CONTENT)
@@ -582,6 +642,8 @@ def main() -> int:
         test_run_band_look()
         test_size_images(tmp)
         test_one_set(tmp)
+        test_evidence_base(tmp)
+        test_fold_comment()
         test_fails_fast(tmp)
         test_visible(tmp)
         test_shots(tmp)

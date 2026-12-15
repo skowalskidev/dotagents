@@ -3748,10 +3748,10 @@ def check_screenshot_refresh_follows_final_batch() -> None:
                      "only after the whole current batch converges", "reopen that pending refresh",
                      "unchanged points only with recorded source/fixture equivalence"):
         check(required in reference, "Final evidence lifecycle lost: " + required)
-    for required in ("**PR description first**", "A link to an evidence comment is not description embedding",
-                     "capability checks prove description embedding unsupported or blocked",
+    for required in ("**PR description first**", "Evidence never goes in a PR comment, fallback included",
+                     "width-capped `<img>`",
                      "preserve all unrelated text and automation footers byte-for-byte",
-                     "zero live obsolete or upload-only", "pr-evidence.py one-set", "saved PR description", "`body_html` unchanged",
+                     "zero workflow-owned\nevidence comments, minimized included", "pr-evidence.py one-set", "saved PR description", "`body_html` unchanged",
                      "supported Markdown local references", "zero local media refs",
                      "no duplicate appended media", "preserve unrelated text and automation footers"):
         check(required in skill, "Description-first publication lost: " + required)

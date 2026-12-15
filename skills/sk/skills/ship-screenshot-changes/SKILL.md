@@ -108,10 +108,11 @@ The default and the `new, no before` case are in `~/.agents/references/screensho
   background image/gradient), and target the EXACT element carrying the changed style — an ancestor can
   match the computed value by coincidence, so confirm with `getComputedStyle` that it actually changed
   before shooting.
-- A structural/DOM change: render BEFORE from the base in its own tree (`git worktree add <dir>
-  $(git merge-base origin/<base> HEAD)`), screenshot, then remove that tree. BEFORE is always the base,
-  never the PR's previous head, on every refresh (`references/screenshot-review.md` § Refresh after the
-  follow-up batch); `pr-evidence.py --before-sha` refuses a PR commit. Never `git stash` or a checkout in the working tree:
+- A structural/DOM change: render BEFORE from the PR's recorded evidence-base in its own tree (`git
+  worktree add <dir> <evidence-base>`), screenshot ONCE, keep the raw take, then remove that tree. BEFORE
+  is the base the PR was opened on, never a previous iteration, reused on every refresh; only AFTER is
+  retaken (`references/screenshot-review.md` § BEFORE is the PR's original base); `pr-evidence.py
+  --before-sha <base> --evidence-base <base>` refuses any other commit. Never `git stash` or a checkout in the working tree:
   the stash stack is shared by every worktree of the repo.
 - Name each pair `ba-<n>-<surface>-BEFORE.png` / `-AFTER.png`, then compose it with
   `pr-evidence.py shots` into `ba-<n>-<surface>-<platform>.png`. If the app has themes (light/dark) and
@@ -195,11 +196,10 @@ hand-back is the destination. Apply the shared native simulator default.
 DO embed the complete current evidence in the **PR description first**, in one bounded
 `<!-- sk:screenshot-changes -->` / `<!-- /sk:screenshot-changes -->` section. Read the fresh description,
 preserve all unrelated text and automation footers byte-for-byte, and verify its saved rendered media.
-A link to an evidence comment is not description embedding. Use one consolidated comment only when
-capability checks prove description embedding unsupported or blocked; record the exact reason and
-link that comment prominently from the description when editing it is available.
-TEST: a supported description contains the actual images and inline videos; a comment fallback carries
-a verified limitation, never an assumption from a missing CLI upload flag.
+Evidence never goes in a PR comment, fallback included: when embedding fails, fix the attachment route
+and write `blocked: <reason>` in the description (`references/screenshot-review.md` § One current
+evidence set). Every still is a width-capped `<img>` (`pr-evidence.py size-images`), never full width.
+TEST: the description contains the actual images and inline videos; zero evidence comments exist.
 
 **Post one block per state, laid out by the reference's § PR evidence template** (opening sha line,
 heading per state or variant, one row of same-width images). A state is the surface, variant,
@@ -215,11 +215,10 @@ is a failed inline-video check; a posted pair with an after but no before and no
 note broke the rule.
 
 DO keep ONE current evidence set (`references/screenshot-review.md` § One current evidence set): one
-consolidated section in the description, or one fresh consolidated marker-tagged comment for a proven
-fallback. A later push REPLACES the set in place with `pr-evidence.py one-set BODY.md --new SET.md`;
+consolidated section in the description. A later push REPLACES the set in place with `pr-evidence.py one-set BODY.md --new SET.md`;
 never append a second Screenshots or Verification runs section. Apply existing posting authorization
 to replacement and cleanup. Keep all current point blocks and the ONE video together; an upload-only comment is temporary and
-must not remain as duplicate evidence after the description passes verification.
+is deleted once the description passes verification.
 
 1. **Inventory and assemble.** Fetch every page of `repos/$REPO/issues/$PR/comments` and confirm the
    authenticated author. Fetch the PR description too. Read saved bodies, never reconstruct them from memory. Select only comments
@@ -231,9 +230,8 @@ must not remain as duplicate evidence after the description passes verification.
    into point blocks without losing current evidence.
 2. **Create or resume this refresh.** Start the body with `<!-- sk:screenshot-changes -->`, followed by
    `<!-- evidence-refresh:<id> -->`; save that unique refresh ID and final body locally before posting.
-   For description publication, replace only its bounded owned section and recheck the fresh body
-   before writing; preserve concurrent unrelated edits. For fallback comments, use the create/resume
-   procedure below. Start each point block with `<!-- point:<slug> -->` and end it with `<!-- /point:<slug> -->`. Before every create or retry, list
+   Replace only the description's bounded owned section and recheck the fresh body before writing;
+   preserve concurrent unrelated edits. Start each point block with `<!-- point:<slug> -->` and end it with `<!-- /point:<slug> -->`. Before every create or retry, list
    the chosen destination again for this author's refresh ID. Resume its replacement when found, including after a
    timeout or interrupted attachment upload; create only when absent. A later refresh gets a new ID.
    Use `--body-file` or `-F body=@<file>`; patch only this refresh's replacement while finishing uploads
@@ -243,15 +241,15 @@ must not remain as duplicate evidence after the description passes verification.
    resume the same refresh. A successful create response alone never authorizes cleanup.
 4. **Retire and reconcile.** After the replacement passes, update workflow-owned PR-body, plan and
    report links to its URL. Re-fetch each obsolete candidate and confirm its author and body still
-   match the inventory, then minimize it as OUTDATED (`pr-evidence.py one-set --repo $REPO --pr $PR
-   --apply` does both; the comment stays readable, collapsed); preserve and report concurrent edits. Include clearly owned unmarked legacy evidence in cleanup, without another
+   match the inventory, then fold it into the description and DELETE it (`pr-evidence.py one-set --repo
+   $REPO --pr $PR --apply` does both); preserve and report concurrent edits. Include clearly owned unmarked legacy evidence in cleanup, without another
    permission question. Re-list every page and verify exactly one current workflow-owned evidence
-   section remains in the description with zero duplicate evidence comments, or exactly one fallback
-   comment remains; all intended obsolete IDs are minimized and unrelated comments are intact.
-   On interrupted cleanup, locate the verified replacement and minimize only the remaining candidates.
+   section remains in the description with zero evidence comments; all intended obsolete IDs are
+   deleted and unrelated comments are intact.
+   On interrupted cleanup, locate the verified replacement and delete only the remaining candidates.
 
-TEST: a completed refresh has one complete current description section or one verified fallback
-comment, and zero live obsolete or upload-only workflow-owned evidence comments. A retry reuses its recorded refresh ID; failed verification minimizes
+TEST: a completed refresh has one complete current description section and zero workflow-owned
+evidence comments, minimized included. A retry reuses its recorded refresh ID; failed verification deletes
 nothing; unrelated or other-author comments survive. Record the replacement URL and cleanup result.
 
 **GitHub-only — never an external host.** DO use a GitHub-native attachment route and verify the
@@ -278,7 +276,7 @@ Apply `rules/connectors.md` before an auth question or an unsupported-capability
    command create this refresh's replacement, or target its recorded ID to finish it. Reconcile that
    ID before retrying so uploads do not create duplicate replacements. If attachments require a
    comment, use a recorded workflow-owned staging comment, embed its returned attachment URLs in the
-   description, verify the description, then retire staging. A missing description-upload flag alone
+   description, verify the description, then delete the staging comment. A missing description-upload flag alone
    does not prove existing attachment URLs cannot be embedded there.
 2. **Else use GitHub's browser attachment control** in the authenticated test browser. Upload the
    image or video to the intended repository's comment editor and preserve its generated attachment
@@ -308,8 +306,7 @@ before uploading. TEST: each clip is within the applicable limit and passes the 
 DO treat the detached-ref route as image storage only. A raw video blob or release download is not
 an inline player; do not publish one as a substitute for a verified GitHub video attachment.
 
-**VERIFY before reporting done** — fetch the saved PR description at `repos/$REPO/pulls/$PR`, or the
-fallback comment at `repos/$REPO/issues/comments/<id>`, with
+**VERIFY before reporting done** — fetch the saved PR description at `repos/$REPO/pulls/$PR` with
 `gh api -H "Accept: application/vnd.github.full+json" <endpoint>` into a
 mode-0600 evidence file and inspect `body_html` locally. Report counts and playback outcomes only;
 private media URLs can carry short-lived credentials, so never print the HTML or signed URLs.
