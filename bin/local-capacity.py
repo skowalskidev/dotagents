@@ -6,8 +6,8 @@ MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A pri
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot cap. CPU idle, swap PAGING and the allocator's memory guard decide admission:
-machine_allocator.thrash_reason refuses new heavy work at a macOS pressure warning, swap nearly full
-(80% and a quarter of RAM, unless a third of RAM is still available) or available RAM under its floor.
+machine_allocator.thrash_reason refuses new heavy work at macOS warn/critical kernel pressure, Linux PSI
+memory stall, swap paging or available RAM under its floor; swap in use alone never defers.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -816,8 +816,9 @@ def background_cpu_percent(cores):
 
 
 def memory_status_line(memory=None):
-    """One status line naming swap, macOS pressure and available RAM, and whether new heavy work is admitted, from
-    the allocator's thrash_reason (the same guard admission reads). None under a test fixture or an unreadable probe."""
+    """One status line: the kernel pressure signal first (macOS level, Linux PSI memory some avg10), then available
+    RAM and swap in use, and whether new heavy work is admitted, from the allocator's thrash_reason (the same guard
+    admission reads). Swap in use is shown for context only. None under a test fixture or an unreadable probe."""
     if memory is None:
         if PRESSURE_FIXTURE is not None or os.environ.get("LOCAL_CAPACITY_OFFLINE"):
             return None
@@ -826,12 +827,14 @@ def memory_status_line(memory=None):
         except Exception:
             return None
     import machine_allocator
+    level = {1: "normal", 2: "warn", 4: "critical"}.get(memory.get("memory_pressure_level"))
+    psi = memory.get("psi_memory_some10")
+    pressure = ("pressure " + level if level else
+                "pressure PSI some %.0f%%" % psi if psi is not None else "pressure unmeasured")
+    available = memory.get("mem_available_gib")
     total, free = memory.get("swap_total_gib"), memory.get("swap_free_gib")
     swap = ("swap %.1f/%.1f GiB" % (total - free, total) if total and free is not None else "swap none")
-    level = {1: "normal", 2: "warn", 4: "critical"}.get(memory.get("memory_pressure_level"))
-    available = memory.get("mem_available_gib")
-    parts = [swap] + (["pressure " + level] if level else []) + (
-        ["available %.1f GiB" % available] if available is not None else [])
+    parts = [pressure] + (["available %.1f GiB" % available] if available is not None else []) + [swap]
     reason = machine_allocator.thrash_reason(memory)
     return "memory: %s: %s" % (", ".join(parts), "DEFER heavy work (%s)" % reason if reason else "GO")
 

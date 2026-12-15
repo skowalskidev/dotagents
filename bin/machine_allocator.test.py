@@ -274,28 +274,34 @@ class HardFilters(unittest.TestCase):
         load = dict(IDLE_LINUX, swap_total_gib=8.0, swap_free_gib=33 / 1024)
         self.assertIsNone(alloc.thrash_reason(load, dict(LINUX, dedicated=True)))
         self.assertTrue(alloc.place([LINUX], {'box': load}, task())['placements'])
-        self.assertIn('no new heavy work', alloc.thrash_reason(dict(load, mem_available_gib=.1), LINUX))
+        self.assertIn('available RAM', alloc.thrash_reason(dict(load, mem_available_gib=.1), LINUX))
         for change in ({'swap_free_gib': 1.0}, {'swap_total_gib': 0},
                        {'swap_total_gib': None}, {'swap_free_gib': None}):
             self.assertIsNone(alloc.thrash_reason(dict(load, **change), LINUX))
 
-    def test_swap_near_full_refuses_heavy_work_before_paging(self):
-        # 2026-12-15: a 24 GiB Mac at 17.7/18 GiB swap, paging under the thrash line, still took heavy work.
-        mac = dict(IDLE_MAC, cpu_idle_percent=60, ram_gib=24, mem_available_gib=1.5, swap_io_mib_s=0.5,
-                   swap_total_gib=18.0, swap_free_gib=0.3)
-        self.assertIn('swap 17.7/18.0 GiB used (98%)', alloc.thrash_reason(mac, MAC))
-        self.assertIn('swap 17.7/18.0 GiB', alloc.busy_reason(MAC, mac))
-        self.assertEqual(alloc.place([MAC], {'mac': mac}, task(boundary='personal'))['placements'], [])
-        linux = dict(IDLE_LINUX, ram_gib=16, swap_total_gib=8.0, swap_free_gib=1.5, mem_available_gib=3)
-        self.assertIn('at or over 80%', alloc.thrash_reason(linux, LINUX))
-        for change in ({'swap_free_gib': 4.0},                       # 78%: under the line
-                       {'swap_total_gib': 2.0, 'swap_free_gib': 0.4},  # 1.6 GiB: macOS's first swap file
-                       {'mem_available_gib': 8.3},                   # a third of RAM free: stale swap
-                       {'swap_total_gib': None}, {'swap_total_gib': 0}):
-            with self.subTest(change=change):
-                self.assertIsNone(alloc.swap_near_full_reason(dict(mac, **change), MAC))
-        self.assertIsNone(alloc.thrash_reason(dict(mac, swap_free_gib=8.0, mem_available_gib=6), MAC))
-        self.assertIn('no new heavy work', alloc.thrash_reason(dict(mac, mem_available_gib=7.5), MAC))
+    def test_stale_swap_with_normal_pressure_is_go(self):
+        # 2026-12-16: 24 GiB Mac, memory_pressure 54% free, kernel level normal, 6.5 GiB available, swap 9.6/11 GiB
+        # (88%) left over from an earlier squeeze. A swap-percent line deferred heavy work here for over 2 hours.
+        today = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=0.9, ram_gib=24, mem_available_gib=6.5,
+                     memory_pressure_level=1, swap_io_mib_s=0.2, swap_total_gib=11.0, swap_free_gib=1.4)
+        self.assertIsNone(alloc.thrash_reason(today, MAC))
+        self.assertIsNone(alloc.busy_reason(MAC, today))
+        self.assertTrue(alloc.place([MAC], {'mac': today}, task(boundary='personal'))['placements'])
+        self.assertIsNone(alloc.thrash_reason(dict(today, swap_free_gib=0.3), MAC))  # 97% swap, still normal
+
+    def test_real_thrash_defers(self):
+        # 2026-12-15: the same Mac at load 240-350 with kernel pressure warn, 17.7/18 GiB swap.
+        thrash = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=300 / 8, ram_gib=24, mem_available_gib=1.5,
+                      memory_pressure_level=2, swap_io_mib_s=0.5, swap_total_gib=18.0, swap_free_gib=0.3)
+        self.assertIn('memory pressure warn', alloc.thrash_reason(thrash, MAC))
+        self.assertEqual(alloc.place([MAC], {'mac': thrash}, task(boundary='personal'))['placements'], [])
+        self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1), MAC))
+        self.assertIn('swap paging', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1,
+                                                              mem_available_gib=6.5, swap_io_mib_s=9.0), MAC))
+        linux = dict(IDLE_LINUX, ram_gib=16, mem_available_gib=6, psi_memory_some10=35.0,
+                     swap_total_gib=8.0, swap_free_gib=0.5)
+        self.assertIn('PSI', alloc.thrash_reason(linux, LINUX))
+        self.assertIsNone(alloc.thrash_reason(dict(linux, psi_memory_some10=0.0), LINUX))
 
     def test_mac_pressure_pauses_heavy_admission(self):
         self.assertIn('memory pressure', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))

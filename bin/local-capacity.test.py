@@ -410,17 +410,23 @@ class GateTests(unittest.TestCase):
             memory.assert_not_called()
 
     def test_status_reports_memory_and_the_allocator_verdict(self):
-        full = {"ram_gib": 24, "mem_available_gib": 1.5, "swap_total_gib": 18.0, "swap_free_gib": 0.3,
-                "memory_pressure_level": 1}
-        line = gate.memory_status_line(full)
-        self.assertTrue(line.startswith("memory: swap 17.7/18.0 GiB, pressure normal, available 1.5 GiB: DEFER"), line)
-        self.assertIn("at or over 80%", line)
-        self.assertTrue(gate.memory_status_line(dict(full, swap_free_gib=12.0, mem_available_gib=8)).endswith(": GO"))
-        self.assertIn("pressure critical", gate.memory_status_line(dict(full, memory_pressure_level=4)))
-        with mock.patch.object(gate.host_platform, "memory_capacity", return_value=full), \
+        # 2026-12-16: 24 GiB Mac, kernel pressure normal, 54% free, 6.5 GiB available, stale swap 9.6/11 GiB (88%).
+        today = {"ram_gib": 24, "mem_available_gib": 6.5, "swap_total_gib": 11.0, "swap_free_gib": 1.4,
+                 "memory_pressure_level": 1}
+        line = gate.memory_status_line(today)
+        self.assertEqual(line, "memory: pressure normal, available 6.5 GiB, swap 9.6/11.0 GiB: GO")
+        warn = gate.memory_status_line(dict(today, memory_pressure_level=2))
+        self.assertTrue(warn.startswith("memory: pressure warn"), warn)
+        self.assertIn("DEFER heavy work (macOS memory pressure warn", warn)
+        self.assertIn("pressure critical", gate.memory_status_line(dict(today, memory_pressure_level=4)))
+        low = gate.memory_status_line(dict(today, mem_available_gib=1.5))
+        self.assertIn("DEFER heavy work (available RAM 1.5 GiB under 4)", low)
+        linux = {"psi_memory_some10": 30.0, "mem_available_gib": 6, "swap_total_gib": 0, "swap_free_gib": 0}
+        self.assertTrue(gate.memory_status_line(linux).startswith("memory: pressure PSI some 30%"))
+        with mock.patch.object(gate.host_platform, "memory_capacity", return_value=today), \
                 mock.patch.object(gate, "sample_host", return_value=(90, 1, 4, 0)), \
                 mock.patch.object(gate, "dedicated_profile", return_value=(False, None)):
-            self.assertIn("at or over 80%", gate.host_reading()[1])
+            self.assertIsNone(gate.host_reading()[1])
 
     def test_full_swap_and_low_available_ram_share_the_allocator_guard(self):
         memory = {"ram_gib": 16, "mem_available_gib": 8, "swap_total_gib": 8, "swap_free_gib": 33 / 1024}
@@ -431,8 +437,6 @@ class GateTests(unittest.TestCase):
                 mock.patch.object(gate.Path, "exists", return_value=True):
             self.assertIsNone(gate.host_reading()[1])
             memory.update(mem_available_gib=0.1)
-            self.assertIn("no new heavy work", gate.host_reading()[1])
-            memory.update(swap_free_gib=4)
             self.assertIn("available RAM", gate.host_reading()[1])
 
     def test_a_dedicated_box_runs_flat_out_and_defers_on_memory(self):

@@ -332,12 +332,13 @@ never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`.
 `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DO use `host_platform.memory_capacity` and
-`machine_allocator.thrash_reason` for the shared memory guard: macOS warning/critical pressure,
-available RAM below the machine's floor, swap at least 80% used and at least a quarter of RAM while under a third of
-RAM is available (`swap_near_full_reason`; 2026-12-15: a 24 GiB Mac at 17.7/18 GiB swap and load 240-350 still
-admitted a simulator, a Docker stack and builds under the old 99% line), or swap at least 99% used together with low
-available RAM defers new work even with CPU headroom. `status` and the SessionStart capacity note print one
-`memory:` line with swap, pressure, available RAM and the GO or DEFER verdict. Zero or unmeasured swap never counts as full. Use available RAM, not raw free RAM
+`machine_allocator.thrash_reason` for the shared memory guard, kernel pressure first: macOS
+`kern.memorystatus_vm_pressure_level` warn or critical (2026-12-15: a 24 GiB Mac at load 240-350 read warn),
+Linux PSI memory some avg10 at or over 20, swap paging at or over 4 MiB/s, or available RAM below the machine's
+floor defers new work even with CPU headroom. DON'T defer on swap IN USE: both kernels keep old pages in swap for
+hours (2026-12-16: 9.6/11 GiB swap, pressure normal, 6.5 GiB available, deferred for 2 hours by an 80% swap line).
+`status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM, swap and the
+GO or DEFER verdict. Use available RAM, not raw free RAM
 or compressor share. Keep the guard on pre-sampled and priority leases; root-scoped offline pressure
 fixtures never read the live host's memory. DON'T gate on load alone: macOS counts threads blocked in uninterruptible I/O,
 Spotlight and mobileassetd bursts and zombies, so load read 118 to 208 on 8 cores at 51 to 66% idle and

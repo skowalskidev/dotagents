@@ -244,8 +244,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (swap paging at or
-  over `busy_swap_mib_s`, swap nearly full (`swap_near_full_reason`), Linux PSI memory, available RAM under 4 GiB). Exit 75 means every eligible
+  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (macOS warn/critical kernel
+  pressure, Linux PSI memory, swap paging at or over `busy_swap_mib_s`, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
   machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
@@ -555,7 +555,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
 - **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
-  `/proc/stat` delta), swap paging at or over 4 MiB/s, swap at least 80% used and a quarter of RAM while under a third of RAM is available, Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
+  `/proc/stat` delta), macOS kernel memory pressure warn/critical, swap paging at or over 4 MiB/s (swap in use alone never counts: it stays full for hours after a squeeze), Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
   Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
   at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
@@ -567,8 +567,8 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or Linux load over twice the vCPU count. Swap occupancy alone warns while a third of RAM is available; nearly full swap with less available,
-  low available memory, paging and memory pressure retain their admission guards. No hosting-plan change is involved.
+  or Linux load over twice the vCPU count. Swap occupancy alone never defers; low available
+  memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
   live working tasks, logical vCPUs, heavy slots, free CPU and steal-discounted capacity per machine.
