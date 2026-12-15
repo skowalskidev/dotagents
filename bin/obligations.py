@@ -2100,6 +2100,14 @@ def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     if ev == "Stop":
+        import outcome_verification
+        said = payload.get('last_assistant_message') or ''
+        if not said and payload.get('transcript_path'):
+            final_entry = latest_final(payload['transcript_path'], sid)
+            said = final_entry[1] if final_entry else ''
+        problem = outcome_verification.completion_problem(_root(payload.get('cwd')),sid,said)
+        if problem:
+            return json.dumps({'decision':'block','reason':problem})
         if isinstance(final := payload.get("last_assistant_message"), str) and final.strip():
             return ""
         ident = unanswered_input(payload)
@@ -2118,6 +2126,8 @@ def prompt_context(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     root = _root(payload.get("cwd"))
+    import outcome_verification
+    outcome_verification.scan()
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())
@@ -2618,12 +2628,15 @@ def ask_verdicts(asks, ledger_text, now=None, overrides=None):
         words = [w for w in WORD.findall(ask.lower()) if w not in STOP][:12]
         want, head = set(words), " ".join(ask.lower().split())[:40]
         best = None
+        first_closed_at = None
         for stamp, line, toks, pre in idx:
             if stamp is None or stamp < t - 60:
                 continue
             hit = (len(want) >= 2 and len(want & toks) >= max(2, round(len(want) * 0.4))) or (len(head) > 12 and head in pre)
             if hit:
                 best = (stamp, line)
+                if first_closed_at is None and VERDICT_RE.search(line).group(1).lower()=='done':
+                    first_closed_at=stamp
         verdict = VERDICT_RE.search(best[1]).group(1).lower() if best else "none"
         key = 'answer:' + sid + ':' + ident
         receipt = (overrides or {}).get(key) or (overrides or {}).get('native-' + key, {})
@@ -2634,6 +2647,7 @@ def ask_verdicts(asks, ledger_text, now=None, overrides=None):
         rows.append({"id": ident, "ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
                      "owner": who.group(1).strip() if who else "",
                      "line": best[1][:200] if best else "", "closed": bool(closed),
+                     "closed_at": best[0] if best and closed else None, "first_closed_at": first_closed_at,
                      **({"evidence": receipt["evidence"]} if verdict == "answered" else {}),
                      "breach": not closed and verdict != "blocked" and now - t > ASK_SLA_H * 3600})
     return rows
@@ -2820,13 +2834,13 @@ def main(argv):
             clear = False
         return 0 if clear else 1
     if a.cmd in ("hook", "prompt-context"):
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
-            return 0
         try:
             payload = json.loads(sys.stdin.read() or "{}")
         except ValueError:
             return 0
         if not isinstance(payload, dict):
+            return 0
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and payload.get("hook_event_name") != "Stop":
             return 0
         try:
             out = prompt_context(payload) if a.cmd == "prompt-context" else hook(payload)

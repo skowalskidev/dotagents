@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Fresh-use proof, reopening, KPI history and hand-back enforcement, isolated from live state."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import outcome_verification as outcome
+import obligations
+
+class Outcomes(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.env=mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(self.root/'outcomes.json'))
+        self.env.start();self.addCleanup(self.env.stop)
+        self.log=self.root/'live.jsonl';self.log.write_text('old use\n')
+    def register(self,**kwargs):
+        return outcome.register('session','ask','requested result holds','next 3 uses within 24 h',
+                                str(self.log),now=100,**kwargs)
+    def append(self,words):
+        offset=self.log.stat().st_size
+        with self.log.open('a') as f:f.write(words+'\n')
+        return offset
+    def test_live_proof_duplicate_replay_and_reopen(self):
+        row=self.register();ident=row['id']
+        with self.assertRaisesRegex(ValueError,'baseline'):outcome.observe(ident,0,'old','pass',101)
+        pos=self.append('unit tests passed')
+        with self.assertRaisesRegex(ValueError,'ineligible'):outcome.observe(ident,pos,'passed','pass',102)
+        for n in range(3):
+            pos=self.append('customer journey succeeded')
+            row=outcome.observe(ident,pos,'succeeded','pass',103+n)
+        self.assertEqual(row['state'],'observed')
+        with self.assertRaisesRegex(ValueError,'baseline'):outcome.observe(ident,pos,'succeeded','pass',106)
+        asks=[dict(verdict='done',session='session',id='ask',closed_at=106)]
+        self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],1)
+        self.assertFalse(outcome.metrics(asks)['asksReopenedAfterClose'])
+        pos=self.append('customer journey failed')
+        row=outcome.observe(ident,pos,'failed','fail',107)
+        self.assertEqual(row['state'],'reopened')
+        self.assertFalse(outcome.verdict('session','ask'))
+        stats=outcome.metrics(asks)
+        self.assertEqual(stats['asksReopenedAfterClose'],1)
+        self.assertEqual(stats['observedBeforeCloseRatio'],1) # historical closure proof remains real
+        outcome.reset(ident,108)
+        self.assertEqual(outcome.read()[ident]['successes'],0)
+    def test_deadline_reopens_lesson_and_land_metadata_required(self):
+        row=self.register(within_h=1)
+        rows=outcome.scan(3700)
+        self.assertEqual(rows[0]['state'],'reopened')
+        self.assertIn(row['id'],(self.root/'outcome-lessons.md').read_text())
+        self.assertEqual(outcome.metadata('Outcome: metric\nObserve: next 3 events within 24 hours'),
+                         dict(outcome='metric',observe='next 3 events within 24 hours'))
+        with self.assertRaises(ValueError):outcome.config_landed(self.root,'sha','Outcome: green tests')
+        self.assertNotIn('observe',outcome.metadata('Outcome: usable\nObserve: later'))
+    def test_placement_windows_are_real_distinct_events_and_later_miss_reopens(self):
+        row=self.register(required=2,placement=dict(events=10,machine='fast',min_share=.6))
+        for window in range(2):
+            for n in range(10):
+                self.append(json.dumps(dict(t='placement',os='linux',epoch=101+window*10+n,
+                                            machine='fast' if n<7 else 'slow')))
+            rows=outcome.scan(120+window)
+            self.assertEqual(rows[0]['successes'],window+1)
+        self.assertEqual(rows[0]['state'],'observed')
+        self.assertEqual(outcome.scan(122)[0]['successes'],2) # no new event proves nothing
+        for n in range(10):
+            self.append(json.dumps(dict(t='placement',os='linux',epoch=130+n,machine='slow')))
+        self.assertEqual(outcome.scan(140)[0]['state'],'reopened')
+    def test_completion_hook_requires_proof_but_progress_and_questions_pass(self):
+        ask=dict(id='ask',session='session',verdict='done',ask='fix worker allocation')
+        payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root),last_assistant_message='Fixed.')
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
+            self.assertEqual(json.loads(obligations.hook(payload))['decision'],'block')
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed, unverified; observation pending.')),'')
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Tests completed; next I will deploy.')),'')
+            row=self.register(required=1)
+            pos=self.append('customer journey succeeded')
+            outcome.observe(row['id'],pos,'succeeded','pass')
+            self.assertEqual(obligations.hook(payload),'')
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[dict(ask,verdict='answered',ask='why is this slow?')]):
+            self.assertEqual(obligations.hook(payload),'')
+    def test_missing_observation_is_measured_as_a_miss(self):
+        asks=[dict(verdict='done',session='session',id='ask',closed_at=105)]
+        self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],0)
+        self.assertFalse(outcome.metrics(asks)['observedBeforeCloseSloMet'])
+        self.assertIsNone(outcome.metrics([])['observedBeforeCloseRatio'])
+    def test_missing_fields_and_changed_registration_refuse(self):
+        with self.assertRaises(ValueError):outcome.register('s','a','','later')
+        self.register()
+        with self.assertRaises(ValueError):outcome.register('session','ask','different','later')
+
+if __name__=='__main__':unittest.main()

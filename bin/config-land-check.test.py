@@ -28,7 +28,7 @@ spec.loader.exec_module(mod)
 FAILS = []
 # Every landing commit carries a KPI line, an Evidence block and a Practice line (config-land-check.py validate).
 FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: none found: fixture\n"
-                "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit")
+                "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit\n\nOutcome: fixture is usable.\nObserve: next real use within 24 hours.")
 STUB_SUITE = """import os, sys, time
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
@@ -1102,8 +1102,29 @@ def test_a_yielding_process_holds_no_lock():
               f"yield: a caller does not yield before taking {lock.split(')')[0]}")
 
 
+def test_landing_requires_bounded_outcome_and_observe_fields():
+    from unittest import mock
+    sys.path.insert(0,str(SCRIPT.parent))
+    import outcome_verification
+    for fields in ('', '\nOutcome: usable', '\nOutcome: usable\nObserve: someday'):
+        body=FIXTURE_BODY.split('\n\nOutcome:')[0]+fields
+        with mock.patch.object(mod,'merged_and_reviewed',return_value=('head','digest')), \
+             mock.patch.object(mod,'git',side_effect=lambda *args,**kw: body if 'log' in args else 'base'), \
+             mock.patch.object(mod,'contract_suite') as suite:
+            try:
+                mod.validate('/tmp','origin','digest','base')
+                check(False,'missing or unbounded intended-outcome metadata passed')
+            except SystemExit:
+                check(not suite.called,'outcome metadata check ran after the suite')
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(Path(tmp)/'outcomes.json')):
+        row=outcome_verification.config_landed(tmp,'head',FIXTURE_BODY,now=100)
+        check(row['state']=='pending' and row['outcome'] and row['observe'],
+              'landing did not create an unverified outcome/observe record')
+        check(Path(tmp,'outcomes.json').stat().st_mode & 0o777 == 0o600,'private outcome record permissions')
+
+
 def main():
-    tests = [test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

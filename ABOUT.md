@@ -175,3 +175,7 @@ every screenshot. Blocked and unrun cases remain visible; captured evidence does
 Every before/after pair and journey video posted to a PR comes out of one template (`bin/pr-evidence.py`):
 red BEFORE and green AFTER bands above the UI, outline-only callouts, videos side by side. The offline
 report stays local until publication is authorized.
+
+Intended outcomes are checked in real use before closure. Each change records its metric, observation
+window and consecutive clean count; missed outcomes reopen for follow-up repair. `KPIS.md` measures
+observed-before-close coverage and recurrence from the per-ask verdicts and private outcome history.

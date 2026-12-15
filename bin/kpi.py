@@ -502,6 +502,12 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     import obligations
     out["obligations"] = obligations.stats([Path(p).read_text(encoding="utf-8") for p in obligations.registered()],
                                            obligations.events())
+    import outcome_verification
+    asks=[]
+    for path in obligations.registered():
+        text=Path(path).read_text(encoding='utf-8')
+        asks.extend(obligations.ask_verdicts([a for a in obligations.ledger_asks(text) if a[0]>=now-days*DAY],text,now))
+    out['outcomes']=outcome_verification.metrics(asks)
     return out
 
 

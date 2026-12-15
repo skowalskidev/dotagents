@@ -877,6 +877,9 @@ def validate(root, remote, reviewed, base):
         fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
              f"<phrase>` and the online check, then put its block in a commit body "
              f"(references/session-performance.md § Local evidence for a config change)")
+    import outcome_verification
+    if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
+        fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
     contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head)))
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
@@ -941,6 +944,10 @@ def land(root, remote, head, digest, base):
                     f"{git(root, 'rev-parse', '--abbrev-ref', 'HEAD', check=False)} {head[:12]} {paths}"],
                    capture_output=True, text=True)  # an open "once X lands" ask resurfaces (bin/obligations.py)
     activate_live(root)
+    import outcome_verification
+    bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
+    outcome_verification.config_landed(root,head,bodies)
+    outcome_verification.scan()
     return before
 
 
@@ -1266,7 +1273,9 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
                    f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
                    f"The landing passed its affected criteria but not the full suite on main; this restores\n"
                    f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n\n"
-                   f"KPI: quality + (main stays green)\n")
+                   f"KPI: quality + (main stays green)\n"
+                   f"Outcome: main is usable after reverting the failed config.\n"
+                   f"Observe: next real config invocation, within 24 hours, three consecutive clean uses.\n")
             subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
             head = git(work, "rev-parse", "HEAD")
             try:

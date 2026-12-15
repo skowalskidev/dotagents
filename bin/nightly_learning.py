@@ -155,7 +155,7 @@ LESSON_GLOBS = (".agents/.claude/worktrees/*/.context/config-lessons.md",
                 "dev/*/.context/config-lessons.md", "dev/*/*/.context/config-lessons.md",
                 "dev/*/*/.claude/worktrees/*/.context/config-lessons.md",
                 ".herdr/worktrees/*/*/.context/config-lessons.md",
-                ".agents/state/config-health.md")  # bin/config_health.py: parts broken right now
+                ".agents/state/config-health.md", ".agents/state/outcome-lessons.md")  # bin/config_health.py: parts broken right now
 
 
 def source_files() -> dict:
@@ -685,8 +685,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   holding the messages Simon typed per session plus mechanical `signals` (tool mix, repeated commands,
   heavy checks, captures, merge commands, questions). Open a raw transcript (its `path`) only for evidence.
 - Already-open lessons: every `config-lessons` item in the chunks.
-- Broken parts: `~/.agents/state/config-health.md` (bin/config_health.py). Repair each `config` part first, before
-  any learning: it outranks every candidate. A hook fix goes to `{proposals}` like any hook change; name each
+- Outcome misses: `~/.agents/state/outcome-lessons.md`. Reopen each missed intended outcome and repair it first; landed or tests green does not close it.
+- Broken parts: `~/.agents/state/config-health.md` (bin/config_health.py). After intended-outcome misses, repair each `config` part before
+  other learning. A hook fix goes to `{proposals}` like any hook change; name each
   `outside` part and its fix in the summary line.
 
 ## Steps
@@ -904,6 +905,8 @@ def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False
         return 0
     try:  # refresh the broken-parts list first, so this run repairs what is broken tonight
         import config_health
+        import outcome_verification
+        outcome_verification.scan()
         config_health.scan()
     except Exception as exc:  # noqa: BLE001 - the scan's own failure is reported, never fatal to learning
         print(f"nightly learning: config health scan failed: {exc}")

@@ -822,6 +822,37 @@ instead of mirroring the iPhone states, 10 Dec 2026).
 
 ## Runtime asks
 
+Every change, including this config, names `outcome:` (the intended result and metric) and `observe:`
+(the next N real opportunities or a time bound, owner, and required consecutive clean observations)
+up front. Default: three consecutive clean observations within 24 hours. Keep unaffected evidence.
+Tests alone leave a reported fix landed, unverified, with a live-check owner. Reopen and reset on
+recurrence. Report a stalled loop. Keep fixing the owning source, deploying and testing the real
+journey until the intended outcome holds; a missed observation never closes the ask.
+
+Use `bin/outcome_verification.py register --session <sid> --ask <ask-id> --outcome '<metric>'
+--observe '<N real events, owner and deadline>' --live-log <affected-surface-log> --required <N>
+--within-h <hours>`. `obligations.py asks` supplies each immutable ask ID. After each distinct real
+opportunity, `observe <id> pass|fail --offset <record-start-byte> --quote '<observed result>'` reads
+that complete record itself. Old records, duplicate offsets, tests and replays do not count. A failure
+reopens the record and resets the clean count; after the follow-up deploy, `reset <id>` establishes a
+fresh baseline (`--live-log` can bind the log after deployment). Progress says **landed, unverified**.
+The existing Stop handler rejects a done claim without this observed-outcome verdict; questions,
+progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
+observation history feed `kpi.py units`; historical premature closes remain measurable after later proof.
+
+Config commit bodies carry `Outcome:` and `Observe:` beside `Evidence:`, `Practice:` and `KPI:`.
+The land check rejects missing fields and creates a private record on activation. Bind its real-use
+log through `reset <id> --live-log <path>`, then use the same proof loop. Event hooks and the existing
+nightly run check event windows/deadlines, writing reopened lessons to `state/outcome-lessons.md` for
+learning to repair first. No new daemon is installed. A deadline miss names the next repair; it never
+becomes an observed verdict.
+
+The placement pilot observes the next 10 real Linux reservation events in the private orchestrator
+log, with a 24-hour bound. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:
+report each window's share and investigate misses against eligibility/capacity, then reset after the
+follow-up deployment. Require the declared consecutive clean windows (default three); never dispatch
+fake work to fill them. Continue watching after success so a later miss reopens the lesson.
+
 Owned by `rules/process.md` § Prove every point. A runtime clause asks what a deployed system does when
 it runs on its own: a bot, a scheduled job, a pipeline, an alert, an agent (e.g. "it merges its own
 fixes", "no false alarms", "its posts stay short").
@@ -839,9 +870,10 @@ finishes or its next scheduled slot passes. Read that run's output against every
 failed at its owning source, deploy, and wait for the next run. Start a run by hand only through a
 trigger the system already offers (e.g. `workflow_dispatch`) and only when the ask covers running it.
 **DON'T poll in a tight loop, install a cron, or hand back "done" while a row is `open`.**
-NUMBER: stop early only on one of 3 conditions, each named with its row, runs and next step: the same
-failure in 2 consecutive production runs after a fix; a decision, credential, production write or paid
-call only Simon gives; a result that flips between runs on unchanged code (a flake, both runs linked).
+NUMBER: report a stalled loop after 2 consecutive failed production observations, naming the row,
+runs and next diagnostic step; keep fixing authorized work. Wait only for a decision, credential,
+production write or paid call only Simon gives. A result that flips on unchanged code needs both
+runs linked and a follow-up investigation; neither repeated failure nor a flake closes the ask.
 TEST: every runtime row reads `observed` with a run that started after its deploy finished, or
 `blocked` with a Simon-only reason; zero `open` rows at a hand-back that says done (the fix for a
 deployed bot whose auto-merge, PR-structure and no-false-alarm asks were marked done at merge, then

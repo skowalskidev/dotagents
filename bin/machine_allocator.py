@@ -289,6 +289,10 @@ def reserve(placements, now_ts, task=None, label=None):
                'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
                'priority': (task or {}).get('priority'), 'boundary': (task or {}).get('boundary')}
               for p in placements if p.get('os')])
+    # Existing live placement events advance due outcome windows; no process or synthetic dispatch.
+    if not (os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE')):
+        import outcome_verification
+        outcome_verification.scan()
 
 
 def _write_rows(path, rows):

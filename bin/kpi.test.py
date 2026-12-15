@@ -170,5 +170,21 @@ check(not kpi.is_poll(DATA), "a loop in a heredoc python reads is data, not a po
 check(kpi.is_poll("bash <<'EOF'\nwhile true; do hc read t4; sleep 20; done\nEOF"), "a heredoc bash runs is a poll")
 check(kpi.is_poll(DATA + "\nwhile true; do hc read t4; sleep 20; done"), "a loop after a data heredoc is still a poll")
 
+
+# Per-ask close verdicts join the same private outcome history used by the completion check.
+from unittest import mock
+import outcome_verification
+import obligations
+with tempfile.TemporaryDirectory() as tmp:
+    st=Path(tmp);ledger=st/'ledger.md';ledger.write_text('ledger')
+    ask=dict(id='a',session='s',verdict='done',closed_at=100,closed=True,breach=False)
+    with mock.patch.object(obligations,'registered',return_value=[str(ledger)]), \
+         mock.patch.object(obligations,'ledger_asks',return_value=[(99,'s','fix it')]), \
+         mock.patch.object(obligations,'ask_verdicts',return_value=[ask]), \
+         mock.patch.object(outcome_verification,'read',return_value={}):
+        result=kpi.units(state=st,now=110)['outcomes']
+        check(result['observedBeforeCloseRatio']==0 and not result['observedBeforeCloseSloMet'],
+              'a done verdict without a live outcome misses the 100% SLO')
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

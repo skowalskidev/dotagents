@@ -2064,9 +2064,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
-            "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and excludes pre-recurrence records. Reassignment preserves the count and diagnosis. Recorded human cancellation retires verification separately from recovery. Test-only close receipts cannot hide it. A premature fixed claim produces quiet, deduplicated intake context and never blocks Stop (bin/obligations.test.py).",
+            "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and excludes pre-recurrence records. Reassignment preserves the count and diagnosis. Recorded human cancellation retires verification separately from recovery. Test-only close receipts cannot hide it. A premature fixed claim produces deduplicated intake context and blocks a completion hand-back until live proof (bin/obligations.test.py).",
             "An active merge order remains open in platform wait on a fresh matching-head queue entry or auto-merge request; ejection, head drift or missing evidence restores its actionable next step. The wait does not grant merge permission (bin/obligations.test.py).",
-            "Its Stop handler blocks only when a human input in the current turn lacks a nonempty final reply. Background events, workers and completed human turns finish quietly.",
+            "Its Stop handler checks a missing human answer and a completion claim with no observed-outcome verdict; progress and information-only replies finish quietly. Delegated workers retain the same outcome check without writing the supervisor ledger.",
             "The next input receives deduplicated operational context. A pending PR, handoff, ledger note, skill or worker cannot block Stop.",
             "Stop never demands an open-command pointer from Simon. Named reply words deliver human steps, including older items; status renders merge reply words instead of shell loops (bin/observed_progress.test.py).",
             "due lists an open clause whose when: trigger matches an event, that names no owner, or that is owned and open past its within: (default 4 h), and a delegated done line with no sha, #PR or link; exit 1 when any.",
@@ -3545,6 +3545,15 @@ CONTRACTS: dict[str, dict] = {
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
+        ],
+    },
+    "bin/outcome_verification.py": {
+        "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
+        "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
+        "criteria": [
+            "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
+            "Config landing requires Outcome and Observe fields and creates a private activation record; placement events advance real Linux windows. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
+            "The existing obligations Stop check refuses done claims without an observed verdict; progress, questions, drops and supersedes pass. KPIS.md targets observed-before-close coverage at 100 percent and reopened-after-close count at zero (outcome_verification.test.py).",
         ],
     },
     "bin/kpi.py": {

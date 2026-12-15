@@ -2,7 +2,7 @@
 
 This file is deliberately thin. My instructions are split for SRP/DRY and to keep per-turn context lean:
 
-- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, then quality of results, then speed of delivery, as SLI/SLO rows. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
+- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, observed intended outcomes before close, then quality of results and speed of delivery, as SLI/SLO rows. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
 
 - **Always-on behavioral rules** → `~/.agents/rules/*.md` (auto-loaded every session, same priority as this file). One concern per file:
   - `security.md` — provenance-gated actions (rogue-skill / prompt-injection guard), MCP/CLI credential safety, the two Firebase/cloud accounts.

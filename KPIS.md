@@ -29,6 +29,8 @@ which is why benchmarking tools prefer counted work to timers.
 
 | KPI | SLI | SLO | Enforced by |
 |---|---|---|---|
+| Ask coverage | Asks whose intended outcome was observed in real use before close / asks declared done | = 100% | `bin/kpi.py units` → `outcomes.observedBeforeCloseRatio`, intent-ledger per-ask verdicts joined to private `outcome`/`observe` records; the observed-outcome hand-back check in `bin/obligations.py` |
+| Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` records matches; `bin/routing_check.py` supplies deferred context; `bin/kpi.py` measures it per session and per window |
@@ -47,7 +49,7 @@ which is why benchmarking tools prefer counted work to timers.
 | Speed | Model turns per request, median / p90 | ≤ 5 / ≤ 30 | `bin/kpi.py` |
 | Speed | Time-to-human-ready: Simon-blocking waits relayed without observing the deliverable's current state | = 0 | `worker_liveness.py report`; `references/parallelization.md` § Verify readiness before relaying a wait |
 | Speed | Output tokens per request, median | down | `bin/kpi.py` (reported; load-independent effort) |
-| Speed | Stop-hook blocks per request | ≤ 0.3 | `bin/kpi.py` counts native Stop summaries; `bin/obligations.py hook` blocks only a turn with human input and no final answer |
+| Speed | Stop-hook blocks per request | ≤ 0.3 | `bin/kpi.py` counts native Stop summaries; `bin/obligations.py hook` checks missing human answers and premature done claims without observed outcomes |
 | Speed | Polls of a background task's output | = 0 | `hooks/check-cache-guard.py` |
 | Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `hooks/check-cache-guard.py` (input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
@@ -101,7 +103,7 @@ above keep headroom instead of maximising busy time.
   carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
-  `/sk:agent-config-self-optimize-analysis-after-run` ranks findings by KPI (coverage, then quality,
+  `/sk:agent-config-self-optimize-analysis-after-run` first repairs missed intended-outcome or recurrence SLOs from `kpi.py units`, then ranks findings by KPI (coverage, then quality,
   then speed), repairs the SLO furthest from target first, and proposes nothing that worsens coverage
   or quality.
 - **Size the work and the effort to the task.** A Light change or a follow-up takes the quick path:

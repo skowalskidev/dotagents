@@ -13,6 +13,7 @@ os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the te
 
 
 _T = tempfile.mkdtemp()
+os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
 os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
@@ -770,7 +771,7 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
         trace.write_text(''.join(json.dumps(dict(frame,sessionId='proof'))+'\n' for frame in rows))
     payload = dict(cwd=directory, session_id='proof', transcript_path=str(trace))
     write_native(frames[:2])
-    check(not ob.hook(dict(payload,hook_event_name='Stop')), 'unverified claim never blocks a completed native reply')
+    check('block' in ob.hook(dict(payload,hook_event_name='Stop')), 'unverified recovery claim blocks hand-back until live proof')
     write_native(frames)
     prompt = dict(payload,hook_event_name='UserPromptSubmit',prompt='status?')
     guidance = ob.prompt_context(prompt)

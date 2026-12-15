@@ -445,6 +445,8 @@ CRITERIA: list[tuple[str, str]] = [
      "load at 40-63, and that false failure cost a full land-check rerun. A child that times out "
      "gets one retry at double its budget, then fails saying it timed out under load, and a run "
      "whose only failures are such timeouts exits 75 so the land check retries just those."),
+    ("asks-close-only-after-observed-outcomes",
+     "Every ask and config repair declares its intended outcome and bounded observation, requires consecutive real-use proof before completion, reopens misses and measures both closure and recurrence KPIs."),
     ("kpis-file-holds-three-kpis-and-steers-every-change",
      "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
@@ -4504,6 +4506,18 @@ def check_config_changes_corroborate_local_records_and_practice() -> None:
           "the land check refuses a complete Evidence block and Practice line")
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
     check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
+
+
+def check_asks_close_only_after_observed_outcomes():
+    result=run(["/usr/bin/python3",str(ROOT/"bin/outcome_verification.test.py")])
+    check(result.returncode==0,"Outcome proof/Stop/KPI regression failed:\n"+result.stdout+result.stderr)
+    for path, words in (("KPIS.md",("observedBeforeCloseRatio","asksReopenedAfterClose")),
+                        ("bin/config-land-check.py",("outcome_verification.metadata","outcome_verification.config_landed")),
+                        ("bin/nightly_learning.py",("outcome_verification.scan()","outcome-lessons.md")),
+                        ("bin/kpi.py",("outcome_verification.metrics",)),
+                        ("skills/sk/skills/agent-config-update/SKILL.md",("Outcome:","Observe:")),
+                        ("references/planning-and-tracking.md",("next 10 real Linux","consecutive clean"))):
+        for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
 def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:

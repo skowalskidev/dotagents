@@ -90,7 +90,9 @@ below time findings on any single run, but above them if the same question has g
 ## The bar
 
 **DO read `KPIS.md` first and rank every finding by its KPI: ask coverage, then quality of results,
-then speed of delivery.** Start from `bin/kpi.py trend`: the SLO furthest from target is the first
+then speed of delivery.** Run `bin/outcome_verification.py scan` and `bin/kpi.py units` first;
+repair missed intended-outcome and recurrence SLOs before other findings. Resume each reopened lesson
+in `state/outcome-lessons.md` through its follow-up fix and real-use observation loop. Start from `bin/kpi.py trend`: the SLO furthest from target is the first
 repair. A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
 never a repair. TEST: each suggestion names the KPIS.md SLI it moves and its value before.
 

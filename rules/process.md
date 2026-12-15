@@ -119,8 +119,8 @@ queued step or worker pause:** same file, § Do it better before deferring.
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
-**Work in fix → verify → fix loops.** Keep unaffected evidence. Tests alone leave a reported fix
-landed, unverified, with a live-check owner. Reopen and reset on recurrence. Report a stalled loop.
+**Work in fix → verify → fix loops.** Close every change only after real use proves its intended outcome.
+Register its metric and bounded observations in `references/planning-and-tracking.md` § Runtime asks.
 
 ### Prove every point of the ask was built, before handing back
 
