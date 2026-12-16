@@ -820,6 +820,12 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
   TEST: `work_queue.test.py` dispatches an owner's queued
   fix to the cooler capable machine and retains queued rows when no machine can take them.
+- **DO resume priority-paused work as soon as higher-priority agent work drains**, including when the
+  higher item is READY and waits only for Simon. Keep every paused item in the queue; each wake emits
+  its named `QUEUE NEXT` reminder even when unchanged. Run `work_queue.py check --apply` and act on its
+  next eligible item in the same turn, without a new resume question. Preserve explicit human holds,
+  quota and capacity checks. Compose reset/triage wakes from `references/usage-limits.md` § Priority
+  triage at a reset. TEST: `bin/work_queue.test.py PriorityResume`.
 - **DO queue portable tasks while a machine is in setup.** `set-state ready` hands its next fitting
   task out in the same event, with no worker-finish event or capacity-window delay. It retains quota,
   capacity, platform and boundary checks; setup machines keep ordinary tasks queued. Act on its
@@ -1015,6 +1021,18 @@ belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded 
 line.
 
 ### Reports from a worker on another machine
+
+DO recover unanswered worker asks at every session wake with `obligations.py prompt-context`.
+Its inbox scan reads up to 2,000 available history lines from every owned live agent, eight bounded
+reads at a time. It records explicit `Action needed (<parent>)`, `DATA REQUEST:` and parent-addressed
+asks above the last line. Native hc ticket and re-dispatch messages enter the same durable store without
+a READY marker. Serve each request, reply to its verified sender, then close its item with the reply
+receipt. A later status, PR merge or mention to Simon never acknowledges the request. Incomplete
+history reads remain visible for recovery; inspect those terminals rather than claiming a clean inbox.
+Keep the normal PR handoff alongside the requested broad ticket inbox entry. A broker `DATA RESULT`
+following its request supplies the existing data-read reply receipt, so answered history stays closed.
+TEST: repeated wakes retain each unanswered ask once; an explicitly closed ask stays closed when its
+old screen returns (the fix for a worker request left unanswered for hours).
 
 `hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
 terminal. DO use the pull path the data broker already uses: the worker prints one line starting

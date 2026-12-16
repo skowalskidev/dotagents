@@ -213,6 +213,7 @@ SCENARIOS: list[dict] = [
     #
     # meta-orchestrator-all-sessions-and-machines — the top-level role over every Herdr session; it dispatches
     # and reports, never builds. Discriminator: the whole FLEET of sessions, not one task's plan.
+    {"phrase": "be the orchestrator and resume the paused queue after the priorities are ready", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
@@ -629,7 +630,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
-    # Only current-turn human-answer and unexhausted connector-ladder checks may interrupt Stop.
+    # Only current-turn human-answer and unexhausted native connector-ladder checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.

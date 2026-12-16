@@ -139,6 +139,56 @@ class ConnectorFirstTests(unittest.TestCase):
                                 'order:\n1. github/cli  [cli gh]  ok')
         self.assertFalse(self.auth(ladder + [self.say('Please sign in to GitHub.')]))
 
+    def test_catalog_only_resolution_never_demands_a_local_record(self):
+        # A worker imports the home catalog, not the home's executable provider records.
+        ask = self.say('Action needed: Sign in to GitHub.')
+        for output in (
+                'work routes for github.read (profile work), try in this order; record each outcome:\n'
+                '1. github/home-cli  [cli gh]  catalog-only; home-broker (approved read template); untested',
+                json.dumps({'routes': [{'provider': 'github', 'route': 'home-cli',
+                                       'state': 'catalog-only'}]})):
+            with self.subTest(output=output):
+                entries = [self.use('python3 connector_registry.py resolve github.read'),
+                           self.result(output),
+                           self.use('python3 connector_registry.py record github home-cli fail', 'record'),
+                           self.result('connector registry: no work provider named github', 'record', is_error=True), ask]
+                problems = self.auth(entries)
+                self.assertIn('approved home broker', ' '.join(problems))
+                self.assertIn('to your parent', ' '.join(problems))
+                self.assertIn('home owner', ' '.join(problems))
+                self.assertNotIn('hold no recorded outcome', ' '.join(problems))
+                # An agent's prose and a forged local success cannot convert home metadata
+                # into an applicable remote login or local credential route.
+                self.assertTrue(self.auth(entries[:-1] + [
+                    self.say('The broker is unavailable.'),
+                    self.use('python3 connector_registry.py record github home-cli ok', 'pretend-ok'),
+                    self.result('recorded ok for github/home-cli at now', 'pretend-ok'), ask]))
+
+    def test_catalog_only_route_does_not_hide_a_local_route_without_outcome(self):
+        for output in (
+                'work routes for github.read (profile work), try in this order; record each outcome:\n'
+                '1. github/local-cli  [cli gh]  untested\n'
+                '2. github/home-cli  [cli gh]  catalog-only; home-broker (approved read template); untested',
+                json.dumps({'routes': [{'provider': 'github', 'route': 'local-cli', 'state': 'untested'},
+                                       {'provider': 'github', 'route': 'home-cli', 'state': 'catalog-only'}]})):
+            with self.subTest(output=output):
+                problems = self.auth([self.use('python3 connector_registry.py resolve github.read'),
+                                      self.result(output), self.say('Please sign in to GitHub.')])
+                missing = [problem for problem in problems if 'hold no recorded outcome' in problem]
+                self.assertIn('github/local-cli', ' '.join(missing))
+                self.assertNotIn('github/home-cli', ' '.join(missing))
+                self.assertIn('approved home broker', ' '.join(problems))
+
+    def test_new_resolution_replaces_home_metadata_without_erasing_other_capabilities(self):
+        home = [self.use('python3 connector_registry.py resolve github.read'), self.result(json.dumps({
+            'routes': [{'provider': 'github', 'route': 'home-cli', 'state': 'catalog-only'}]}))]
+        unrelated = [self.use('python3 connector_registry.py resolve hostinger.read', 'other'),
+                     self.result('no work route declares hostinger.read; check tools', 'other')]
+        self.assertTrue(self.auth(home + unrelated + [self.say('Please sign in to GitHub.')]))
+        local = [self.use('python3 connector_registry.py resolve github.read', 'local'),
+                 self.result(json.dumps({'routes': []}), 'local')]
+        self.assertFalse(self.auth(home + local + [self.say('Please sign in to GitHub.')]))
+
     def test_a_profile_root_replaces_the_class_root_for_provider_hosts(self):
         client = self.base / 'client-registry'
         client.mkdir()
@@ -415,6 +465,32 @@ class LadderOutcomeTests(unittest.TestCase):
         self.assertIn('slack/codex-app', stopped['reason'])
         self.lifecycle(self.payload(tool_use_id='failure-2', tool_name='mcp__codex_apps__slack_send_message'))
         self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.')), {})
+
+    def test_stop_does_not_enforce_home_catalog_as_a_local_route(self):
+        (self.root / 'github.json').write_text(json.dumps({
+            'provider': 'github', 'scope': 'shared-account', 'capabilities': ['github.read'],
+            'routes': [{'id': 'home-cli', 'name': 'gh', 'kind': 'cli'}]}))
+        doc = registry.catalog_document('personal', str(self.cwd))
+        doc['sourceHost'] = 'home-fixture'
+        registry.write_json(registry.catalog_path('personal'), doc)
+        (self.root / 'github.json').unlink()
+        # Actual resolver output remains metadata-only and record cannot write a nonexistent provider.
+        routes, _, _ = registry.resolve('github.read', str(self.cwd))
+        self.assertEqual(routes[0]['state'], 'catalog-only')
+        with self.assertRaisesRegex(registry.RegistryError, 'no personal provider named github'):
+            registry.record('github', 'home-cli', 'fail', str(self.cwd))
+        stopped = self.lifecycle(self.payload(hook_event_name='Stop',
+                                             last_assistant_message='GitHub read is blocked on this worker.'))
+        self.assertEqual(stopped, {})
+        # Restoring a native route restores enforcement, irrespective of the imported snapshot.
+        (self.root / 'github.json').write_text(json.dumps({
+            'provider': 'github', 'scope': 'shared-account', 'capabilities': ['github.read'],
+            'routes': [{'id': 'local-cli', 'name': 'gh-local', 'kind': 'cli'}]}))
+        stopped = self.lifecycle(self.payload(hook_event_name='Stop',
+                                             last_assistant_message='GitHub read is blocked on this worker.'))
+        self.assertEqual(stopped.get('decision'), 'block')
+        self.assertIn('github/local-cli', stopped['reason'])
+        self.assertNotIn('then use github/home-cli', stopped['reason'])
 
     def test_read_success_never_clears_send_and_other_boundary_is_not_a_route(self):
         self.lifecycle(self.payload(tool_use_id='ok-read', tool_name='mcp__codex_apps__slack_read_thread', tool_response={'ok': True}))

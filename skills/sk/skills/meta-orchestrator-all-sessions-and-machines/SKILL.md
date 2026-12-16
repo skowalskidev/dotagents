@@ -1,6 +1,6 @@
 ---
 name: meta-orchestrator-all-sessions-and-machines
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and answers status with the grouped overview (waiting on your word, you walk later, being finished, other sessions working, not started, parked). Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", or /sk:meta-orchestrator-all-sessions-and-machines.
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and answers status with the grouped overview (waiting on your word, you walk later, being finished, other sessions working, not started, parked). Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:meta-orchestrator-all-sessions-and-machines.
 ---
 
 # Be the orchestrator
@@ -95,8 +95,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
    refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
    puprose of the orchestrator agent is to delegate to agnetss not be blocked".
-5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>`
-   in the background and `hc read` it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
+5. **Serve data requests.** At every wake, serve the durable worker inbox and inspect incomplete history reads
+   (`references/parallelization.md` § Reports from a worker on another machine). Close each request
+   only after replying to its sender; a last-line status never clears an older ask.
+   While a remote task you dispatched runs, keep `hc wait <machine>/<tN>` in the background and `hc read`
+   it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
    request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).
@@ -135,6 +138,7 @@ only Simon can do.
 Simon, 2026-12-10: "so it doesnt go silent when it's done but there's more work it could be doing".
 TEST: no worker slot sits idle 10 minutes beside a fitting queued item, and no READY report waits past the
 next reply.
+DO compose priority/reset triage wakes from `references/usage-limits.md` § Priority triage at a reset.
 
 ## When Simon steps away
 

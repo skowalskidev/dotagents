@@ -49,6 +49,28 @@ The hooks enforce it, so no session polls the meter:
 DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
 reading, read the meter page every 30 to 60 minutes of agent work.
 
+## Priority triage at a reset
+
+DO create every priority/reset triage wake with this contract, adapting only its target time and named
+priorities. A priority pause reorders existing authorization; it does not cancel work or require a new
+resume word. Keep explicit human holds and the quota soft stop separate from a priority pause.
+
+> QUOTA RESET TRIAGE: Read both subscription meters and the open queue. Focus eligible work on the
+> highest priority first. Checkpoint any lower-priority task that must yield and record it with
+> `machine_allocator.py park --state paused --machine <machine> --worker <address> --priority <priority>
+> --label <task>` plus its existing brief. On each READY/done report and every session wake, run
+> `work_queue.py check --apply`. When no higher-priority agent work remains, dispatch the next eligible
+> paused task immediately, without asking Simon whether to resume. A higher item waiting only for
+> Simon's look or merge word does not keep the lower queue stopped. Retain explicit human holds,
+> subscription quota and capacity checks; a quota checkpoint keeps its existing reset timer. Report
+> only ready results or a step only Simon can do.
+
+NUMBER: zero priority-paused items omitted from the queue; zero new resume questions for already
+authorized work. TEST: `bin/work_queue.test.py PriorityResume` replays a high READY followed by a low
+resume, repeated wakes, and quota/capacity/named-human-wait controls. The one-shot wake may disappear
+after firing; its paused rows and resume trigger remain in the queue (the fix for triage ending with
+“stop” while the lower queue waited for another human word).
+
 ## Resume after the reset
 
 `checkpoint` (and the StopFailure `rate_limit` hook, for a turn that dies on the hard limit anyway;
