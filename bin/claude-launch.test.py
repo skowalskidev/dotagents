@@ -255,6 +255,20 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'claudeMdExcludes'):
             launcher.merged_settings(['--settings', str(file)], self.nested, ['/required'], True)
 
+    def test_native_replacement_decode_preserves_caller_policy(self):
+        path = self.base / 'legacy-label.json'
+        raw = b'{"permissions":{"deny":["Read(/fixture-settings-deny)"]},"sandbox":{"enabled":true},"env":{"SYNTHETIC_LABEL":"caf\xe9"}}'
+        path.write_bytes(raw)
+        loaded = subprocess.CompletedProcess([], 0, '{"loads":true}', '')
+        with patch.object(launcher.subprocess, 'run', return_value=loaded) as validator:
+            settings, args = launcher.merged_settings(['--settings', str(path)], self.nested, [], True, 'claude')
+        self.assertEqual(settings['permissions']['deny'], ['Read(/fixture-settings-deny)'])
+        self.assertTrue(settings['sandbox']['enabled'])
+        self.assertEqual(settings['env']['SYNTHETIC_LABEL'], 'caf\ufffd')
+        self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
+        self.assertEqual(validator.call_args.kwargs['input'], raw.decode('utf-8', errors='replace'))
+        self.assertEqual(path.read_bytes(), raw)
+
     def test_worker_settings_at_native_byte_limit(self):
         path = self.base / 'boundary.json'
         source = json.dumps({'permissions': {'deny': ['Read(/fixture)']}, 'note': ''}, separators=(',', ':'))

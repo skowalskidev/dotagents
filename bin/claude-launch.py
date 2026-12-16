@@ -131,7 +131,9 @@ def merged_settings(args, cwd, excludes, delegated=False, native_single=None):
                         raw = source.read(MAX_SETTINGS_BYTES + 1)
                         if len(raw) > MAX_SETTINGS_BYTES:
                             raise ValueError('--settings file exceeds 2 MiB')
-                        source_text = raw.decode(json.detect_encoding(raw))
+                        # Native Claude replaces undecodable bytes. A label saved in a
+                        # legacy encoding must not discard otherwise enforced policy.
+                        source_text = raw.decode(json.detect_encoding(raw), errors='replace')
                         settings = json.loads(source_text)
                     except (UnicodeError, json.JSONDecodeError):
                         print('agent config: native Claude ignores malformed worker settings files', file=sys.stderr)
