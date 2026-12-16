@@ -37,6 +37,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Create from the caller checkout's actual HEAD under the canonical external root; return one absolute path on stdout and diagnostics only on stderr. Reject traversal, symlink roots and foreign existing paths.",
             "Copy only project-local regular files that match .worktreeinclude and are gitignored, using Git's matcher. Keep contents out of output and preserve caller repository identity.",
+            "Preserve native original-object reads and repository-program isolation across checkout and status: neutralize local filters, hooks and fsmonitor; refuse unsafe conditional/LFS/transport config, disable lazy fetch, and retain trusted global drivers without changing repository config.",
             "Remove only receipt-owned unchanged clean worktrees with unchanged creation copies. Keep unique, dirty, untracked, unknown ignored and foreign work; use nonforced Git removal and expected-old branch deletion.",
             "Exercise real throwaway Git repositories in bin/native_worktrees.test.py. Register paired Claude lifecycle hooks and omit both events from Codex projection, preserving all native trust and approval checks.",
         ],

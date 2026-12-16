@@ -1273,6 +1273,27 @@ Claude keeps custom subagent worktrees after their agents finish, so apply that 
 gate at task closure. Codex has no equivalent lifecycle events; its adapter omits these Claude hooks.
 TEST: `bin/native_worktrees.test.py` covers caller HEAD, include patterns, receipt ownership,
 stdout, path escapes and preservation; `bin/agent_runtime.test.py` rejects fictitious native events.
+
+DO keep the adapter's Git bootstrap inside its fixed local command set and scoped configuration.
+Preserve native original-object and repository-program safeguards on creation and cleanup alike:
+
+| Git execution family | Bootstrap boundary |
+|---|---|
+| Repository/worktree/include filters | Neutralize every local driver's clean, smudge, process and required fields; preserve trusted global/system drivers |
+| Local conditional includes and LFS transfer/extension programs | Refuse before checkout; never edit repository config to clear the refusal |
+| Default/custom Git hooks and fsmonitor | Disable only for the helper's Git commands |
+| Partial-clone lazy fetch, transport and credential programs | Disable lazy fetch and all Git protocols; refuse local program selectors |
+| Submodule custom update and recursion | Run no submodule update command; disable recursive checkout |
+| Pager and automatic maintenance | Use no-pager; disable automatic maintenance and GC |
+| Editors, signers, aliases, diff/textconv/merge tools, alternate-ref commands | Unreachable from the fixed bootstrap command set |
+| Replacement refs and inherited Git context/config overrides | Pin original objects; discard inherited context/config-pair injection |
+
+TEST: `bin/native_worktrees.test.py` uses throwaway marker programs for filters, hooks, fsmonitor
+and a missing-object remote; markers remain absent, local config bytes remain unchanged, local LFS
+pointers stay intact and a trusted global driver still works. Native guarantees:
+[Claude worktree filters](https://code.claude.com/docs/en/worktrees#git-lfs-files-are-pointer-files-in-a-worktree-claude-code-created),
+[Git config scopes](https://git-scm.com/docs/git-config#SCOPES) and
+[Git execution environment](https://git-scm.com/docs/git#_environment_variables).
 Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
 for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
 folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),

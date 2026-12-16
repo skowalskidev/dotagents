@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -147,6 +148,134 @@ class NativeWorktreesTests(unittest.TestCase):
             self.remove(path)
         self.assertFalse(path.exists())
         self.assertEqual(self.git('rev-parse', 'refs/heads/' + branch), self.first)
+
+    def filter_fixture(self):
+        pointer = 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 12\n'
+        (self.repo / '.gitattributes').write_text('asset filter=fixture\n')
+        (self.repo / 'asset').write_text(pointer)
+        self.git('add', '.gitattributes', 'asset')
+        self.git('commit', '-qm', 'pointer fixture')
+        marker = self.home / 'must-not-run'
+        program = self.home / 'fixture-program'
+        program.write_text('#!/bin/sh\nprintf invoked > ' + shlex.quote(str(marker)) + '\ncat\n')
+        program.chmod(0o755)
+        return pointer, marker, program
+
+    def test_local_filter_hook_and_fsmonitor_programs_never_run(self):
+        pointer, marker, program = self.filter_fixture()
+        for field in ('clean', 'smudge', 'process'):
+            self.git('config', '--local', 'filter.fixture.' + field, str(program))
+        self.git('config', '--local', 'filter.fixture.required', 'true')
+        hookdir = self.home / 'hooks'
+        hookdir.mkdir()
+        for name in ('post-checkout', 'reference-transaction'):
+            (hookdir / name).write_bytes(program.read_bytes())
+            (hookdir / name).chmod(0o755)
+        self.git('config', '--local', 'core.hooksPath', str(hookdir))
+        self.git('config', '--local', 'core.fsmonitor', str(program))
+        before = (self.repo / '.git/config').read_bytes()
+        path = self.create()
+        self.assertEqual((path / 'asset').read_text(), pointer)
+        self.assertFalse(marker.exists())
+        self.remove(path)  # status must not run a clean/process filter or fsmonitor either.
+        self.assertFalse(marker.exists())
+        self.assertEqual((self.repo / '.git/config').read_bytes(), before)
+
+    def test_default_repo_hooks_are_disabled_too(self):
+        _pointer, marker, program = self.filter_fixture()
+        for name in ('post-checkout', 'reference-transaction'):
+            hook = self.repo / '.git/hooks' / name
+            hook.write_bytes(program.read_bytes())
+            hook.chmod(0o755)
+        path = self.create()
+        self.remove(path)
+        self.assertFalse(marker.exists())
+
+    def test_included_and_worktree_local_filters_are_neutralized(self):
+        pointer, marker, program = self.filter_fixture()
+        config = self.home / 'included-config'
+        config.write_text('[filter "fixture"]\n smudge = ' + str(program) + '\n required = true\n')
+        self.git('config', '--local', 'include.path', str(config))
+        self.git('config', '--local', 'extensions.worktreeConfig', 'true')
+        self.git('config', '--worktree', 'filter.fixture.clean', str(program))
+        path = self.create()
+        self.assertEqual((path / 'asset').read_text(), pointer)
+        self.assertFalse(marker.exists())
+
+    def test_local_conditional_lfs_and_transport_program_keys_fail_closed(self):
+        marker = self.home / 'must-not-run'
+        for number, key in enumerate(('includeIf.gitdir:/any.path', 'lfs.customtransfer.fixture.path',
+                                     'lfs.customtransfer.fixture.args', 'lfs.standalonetransferagent',
+                                     'lfs.extension.fixture.clean', 'core.sshCommand', 'core.askPass',
+                                     'core.gitProxy', 'credential.helper', 'credential.https://example.invalid.helper',
+                                     'remote.origin.uploadpack', 'remote.origin.receivepack', 'remote.origin.vcs')):
+            self.payload['name'] = 'refuse-' + str(number)
+            self.git('config', '--local', key, 'touch ' + str(marker))
+            with self.subTest(key=key), self.assertRaises(ValueError): self.create()
+            self.git('config', '--local', '--unset-all', key)
+            self.assertFalse(marker.exists())
+        self.assertFalse((self.home / '.herdr').exists())
+
+    def test_unneutralizable_filter_name_fails_before_creation(self):
+        with (self.repo / '.git/config').open('a') as output:
+            output.write('\n[filter "bad=name"]\n smudge = cat\n')
+        with self.assertRaises(ValueError): self.create()
+        self.assertFalse((self.home / '.herdr').exists())
+
+    def test_native_replacement_object_behavior_is_preserved(self):
+        self.git('replace', self.head, self.first)
+        with patch.dict(os.environ, {'GIT_NO_REPLACE_OBJECTS': '0'}):
+            path = self.create()
+        self.assertEqual((path / 'tracked').read_text(), 'actual caller head\n')
+
+    def test_git_bootstrap_env_cannot_fetch_or_inherit_context_overrides(self):
+        with patch.dict(os.environ, {'GIT_DIR': '/not-this-repo', 'GIT_WORK_TREE': '/not-this-tree',
+                                   'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'core.fsmonitor',
+                                   'GIT_CONFIG_VALUE_0': '/not-a-program', 'GIT_NO_LAZY_FETCH': '0',
+                                   'GIT_ALLOW_PROTOCOL': 'ssh:ext'}):
+            env = worktrees.git_environment()
+            path = self.create()
+        self.assertEqual(env['GIT_NO_LAZY_FETCH'], '1')
+        self.assertEqual(env['GIT_ALLOW_PROTOCOL'], '')
+        self.assertNotIn('GIT_DIR', env)
+        self.assertNotIn('GIT_CONFIG_COUNT', env)
+        self.assertNotIn('GIT_CONFIG_VALUE_0', env)
+        self.assertTrue(path.is_dir())
+
+    def test_trusted_global_filter_keeps_native_behavior(self):
+        pointer, _marker, _program = self.filter_fixture()
+        config = self.home / 'global-config'
+        config.write_text('[filter "fixture"]\n smudge = sed \'s/size 12/size 13/\'\n')
+        with patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': str(config)}):
+            path = self.create()
+        self.assertEqual((path / 'asset').read_text(), pointer.replace('size 12', 'size 13'))
+
+    def test_missing_partial_clone_object_never_runs_remote_helper(self):
+        marker = self.home / 'must-not-run'
+        self.git('config', '--local', 'extensions.partialClone', 'fixture')
+        self.git('config', '--local', 'remote.fixture.promisor', 'true')
+        self.git('config', '--local', 'remote.fixture.url', 'ext::sh -c touch% ' + str(marker))
+        blob = self.git('rev-parse', 'HEAD:tracked')
+        (self.repo / '.git/objects' / blob[:2] / blob[2:]).unlink()
+        with self.assertRaises(ValueError): self.create()
+        self.assertFalse(marker.exists())
+
+    def test_other_git_program_families_are_unreachable_from_bootstrap(self):
+        _pointer, marker, program = self.filter_fixture()
+        command = str(program)
+        for key in ('core.editor', 'sequence.editor', 'gpg.program', 'gpg.ssh.program',
+                    'diff.external', 'diff.fixture.command', 'diff.fixture.textconv',
+                    'merge.fixture.driver', 'difftool.fixture.cmd', 'mergetool.fixture.cmd',
+                    'core.alternateRefsCommand', 'core.pager', 'pager.worktree'):
+            self.git('config', '--local', key, command)
+        self.git('config', '--local', 'alias.status', '!' + command)
+        self.git('config', '--local', 'submodule.fixture.update', '!' + command)
+        self.git('config', '--local', 'submodule.recurse', 'true')
+        self.git('config', '--local', 'gc.auto', '1')
+        self.git('config', '--local', 'maintenance.auto', 'true')
+        path = self.create()
+        self.remove(path)
+        self.assertFalse(marker.exists())
 
 
 if __name__ == '__main__':

@@ -19,9 +19,80 @@ import sys
 from atomic_file import write_text
 
 
+BOOTSTRAP_CONFIG = ('core.hooksPath=/dev/null', 'core.fsmonitor=false',
+                    'gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false')
+# This helper never invokes an editor, signer, alias, diff driver, merge tool, transport or submodule
+# updater. Filters, hooks and fsmonitor ARE reachable during checkout/status/ref operations.
+LOCAL_PROGRAM_KEY = re.compile(
+    r'^(?:lfs\.(?:customtransfer\.|extension\.|standalonetransferagent$)|'
+    r'core\.(?:sshcommand|gitproxy|askpass)$|credential\.(?:.*\.)?helper$|'
+    r'remote\..*\.(?:uploadpack|receivepack|vcs)$)', re.I)
+
+
+def git_environment():
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))
+           and key not in ('GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_COMMON_DIR',
+                           'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+                           'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_REPLACE_REF_BASE')}
+    env.update(GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='',
+               GIT_TERMINAL_PROMPT='0')
+    return env
+
+
+def raw_git(cwd, args, env, config=(), data=None):
+    argv = ['git', '--no-pager', '-C', str(cwd)]
+    for value in (*BOOTSTRAP_CONFIG, *config):
+        argv.extend(('-c', value))
+    return subprocess.run([*argv, *args], input=data, text=True, env=env,
+                          capture_output=True, timeout=60)
+
+
+def safe_config(cwd, env):
+    # Config enumeration reads names only and never runs repository programs. First refuse local
+    # conditional includes before asking Git to evaluate includes in the caller/target contexts.
+    for scope in ('--local', '--worktree'):
+        if scope == '--worktree':
+            enabled = raw_git(cwd, ['config', '--type=bool', '--get', 'extensions.worktreeConfig'], env)
+            if enabled.returncode not in (0, 1):
+                raise ValueError('cannot inspect worktree configuration scope safely')
+            if enabled.stdout.strip() != 'true':
+                continue
+        raw = raw_git(cwd, ['config', scope, '--no-includes', '--null', '--name-only', '--list'], env)
+        if raw.returncode:
+            raise ValueError('cannot inspect repository Git config safely')
+        if any(key.lower().startswith('includeif.') for key in raw.stdout.split('\0')):
+            raise ValueError('Git was not run: repository config has a conditional include')
+    keys = raw_git(cwd, ['config', '--includes', '--show-scope', '--null', '--name-only', '--list'], env)
+    if keys.returncode:
+        raise ValueError('cannot inspect effective repository Git config safely')
+    fields = keys.stdout.split('\0')
+    if fields and fields[-1] == '': fields.pop()
+    if len(fields) % 2:
+        raise ValueError('cannot parse repository Git config scopes safely')
+    filters = set()
+    for scope, key in zip(fields[::2], fields[1::2]):
+        if scope not in ('local', 'worktree'):
+            continue  # Trusted user/system drivers retain the native host's behavior.
+        lowered = key.lower()
+        if lowered.startswith('includeif.') or LOCAL_PROGRAM_KEY.search(key):
+            raise ValueError('Git was not run: repository config defines a conditional include or external program')
+        if lowered.startswith('filter.'):
+            driver, separator, _field = key[7:].rpartition('.')
+            if not separator or not driver or any(char in driver for char in '=\r\n\0'):
+                raise ValueError('Git was not run: repository filter name cannot be neutralized')
+            filters.add(driver)
+    return tuple('filter.' + driver + '.' + field + '=' + value
+                 for driver in sorted(filters)
+                 for field, value in (('clean', ''), ('smudge', ''), ('process', ''), ('required', 'false')))
+
+
 def git(cwd, *args, data=None, check=True):
-    result = subprocess.run(['git', '-C', str(cwd), *args], input=data, text=True,
-                            capture_output=True, timeout=60)
+    if not args or args[0] not in ('rev-parse', 'worktree', 'check-ref-format', 'symbolic-ref',
+                                    'status', 'ls-files', 'check-ignore', 'update-ref'):
+        raise ValueError('unsupported Git command in native worktree bootstrap')
+    env = git_environment()
+    result = raw_git(cwd, args, env, safe_config(cwd, env), data)
     if check and result.returncode:
         raise ValueError(result.stderr.strip() or 'Git operation failed')
     return result
