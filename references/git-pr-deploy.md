@@ -225,6 +225,15 @@ for a base-merge-only head, the scoped pass of `references/testing-strategy.md` 
 A repo with no CI workflow has no CI to start: its recorded local gate list on the final head stands in
 (`references/testing-strategy.md` § Defects first, `note gatelist`).
 
+DO distinguish merge prep from completed validation: a draft's green PR-metadata job never proves
+its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validation jobs with
+`--require "<workflow> / <job>"`; each must finish SUCCESS. Nonapplicable skipped jobs can remain.
+The default rejects known PR-metadata-only and all-skipped/neutral results; arbitrary job names
+cannot establish full verification scope. Its output names the successful checks it observed.
+Keep the exact-head tiered ship gate before READY; an empty or metadata-only run never creates PASS.
+TEST: `bin/pr-ci-wait.test.py` rejects metadata success beside skipped tests, while successful
+required checks, unchanged draft development and no-workflow local gate lists retain their paths.
+
 **DO run merge prep for independent PRs, stacked ones included, in parallel: one worktree and one
 capacity owner per PR** (`--owner <session-id>-pr<n>`, `references/dev-server-hygiene.md`
 § Machine-wide capacity), so each PR's heavy rows take a free heavy slot. A stacked child never waits

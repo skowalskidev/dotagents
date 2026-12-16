@@ -7,8 +7,10 @@ or `queue #N at <sha>`, passes only when this session's ledger (hooks/intent-led
 exact head, a newest gate record that is a PASS at a named tier, at or above the highest tier any record names
 for that branch. Otherwise it denies, naming what is missing:
 the head, the record found (BLOCKED, N/A or a PASS below the branch's tier) and its reason. CI needs no second
-read: intent-ledger.sh records a PASS for a branch with an open PR only when bin/pr-ci-wait.py --once finds
-every check green on that sha, so a red CI shows here as no PASS.
+read: intent-ledger.sh records a PASS for a branch with an open PR only when bin/pr-ci-wait.py --once
+finds terminal acceptable checks plus executed validation on that sha. Known metadata-only or skipped
+validation cannot create a PASS; named required jobs must succeed. This remains execution proof,
+not a claim that arbitrary successful job names cover the project's entire verification scope.
 WHY: 2026-12-10, three workers sent "ready" for #2076 (gate BLOCKED standard at that head), #2057 (CI red) and
 #2036/#2065 (PASS light where standard was required); each cost Simon a merge round trip.
 
