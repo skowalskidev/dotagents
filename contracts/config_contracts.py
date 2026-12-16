@@ -2388,7 +2388,7 @@ CONTRACTS: dict[str, dict] = {
             "revert a fix the other side shipped.",
             "Never merges/pushes/writes the base; leaves the new PR DRAFT; closes each superseded PR with a "
             "comment linking the new one.",
-            "Immediately after the replacement is pushed and opened, close every original with Superseded by #N, retain its branch, and transfer existing merge orders and holds through git-pr-deploy.md Superseding PRs and decision_ledger.py supersede. Verify closure and transferred live targets before hand-back; no wait for Simon's test.",
+            "Apply git-pr-deploy.md Superseding PRs to replacements and fixes already on the default branch. Verify closure and retained branches, and request a decision only for unique work or unapproved scope.",
             "Clears the inherited dead-code scan to 0 (delete / export-the-leaked-type / justified "
             "suppression / flag-if-unwired) and reconciles every ask to a verdict + committed-test evidence "
             "at hand-back.",
@@ -4273,7 +4273,7 @@ CONTRACTS: dict[str, dict] = {
             "A merge or approve decision stands only with a merge-family verb in its quote (merge, land, ship, deploy, approve, auto-merge) or inside a merge exchange (the previous message logged a merge, or the previous reply asked a merge question); bin/decision_ledger.test.py case 8b replays the 5 Dec 2026 recording order 'Go ahead: #1298 base, then the heads' and logs nothing.",
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only typed prompts create human decisions; supersession retargets existing signed decisions without a new quote or approval.",
-            "supersede scopes reads/closes to the Git origin and closes validated same-author/repo originals only after their heads are ancestors of the current checkout's pushed open replacement named by its Supersedes body line; retain branches, move signed orders and holds without minting merge authority, preserve held/retracted states, and omit closed PRs from Standing merge orders (bin/decision_ledger.test.py supersession).",
+            "Close only after the immutable source delta adds zero changes to the live destination and replacement scope is verified. Comment with evidence, retain branches, preserve holds, transfer exact-scope orders only and grant none for default-branch closure.",
             "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it remains pending until GitHub reports MERGED; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged or bound; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
@@ -4287,7 +4287,7 @@ CONTRACTS: dict[str, dict] = {
             "most 10 words or one the reply quoted for him to type ('merge #2116 when ready'); bare #N, URL, 'when ready', "
             "'if safe', a typed slash command's arguments, a trailing /sk: call, '#N merge when ready' and several numbers "
             "each log one order per PR; an order whose PR GitHub reports CLOSED moves to the one open PR in the same repo "
-            "by the same author with the same title ticket ids whose body says 'Replaces #N' (a carry line names both "
+            "by the same author with the same title ticket ids whose body says 'Replaces #N' only after exact source-head and replacement scope proof (a carry line names both "
             "numbers; a typed hold on either number still wins; a retracted order never moves); a typed numberless "
             "re-confirmation ('merge the ones that I've asked you to merge') re-arms this session's open or carried "
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "

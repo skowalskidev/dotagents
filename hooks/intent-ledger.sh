@@ -697,9 +697,26 @@ runtime_open() { # every `runtime: open` line of the NEWEST reconcile entry, out
   ' "$1"
 }
 
-gate_pairs() { # branch and sha of every recorded gate, outside prompt fences
-  section_lines gate "$1" | awk '/^gate: [^ ]+ [0-9a-f]+ (PASS|BLOCKED|N\/A)( |$)/ { print $2, $3 }'
+saved_gate_pairs() {
+  local rows
+  rows="$(section_lines gate "$2" | awk -v mode="$1" '
+    /^gate: [^ ]+ [0-9a-f]+ (PASS|BLOCKED|N\/A)( |$)/ {
+      waiver = ($4 == "N/A" && index($0,"waived by Simon:"))
+      if (mode == "waivers" && !waiver) next
+      if (waiver && index($0,"[order ")) {
+        id=$0; sub(/^.*\[order /,"",id); sub(/\].*$/,"",id)
+        if (id !~ /^[A-Za-z0-9_-]+$/) next
+        print $2, $3, id
+      } else print $2, $3
+    }')"
+  if printf '%s\n' "$rows" | awk 'NF == 3 { found=1 } END { exit !found }'; then
+    printf '%s\n' "$rows" | python3 "$CFG_ROOT/bin/decision_ledger.py" waiver-pairs "$1" --root "${root:-$PWD}"
+  else
+    printf '%s\n' "$rows"
+  fi
 }
+
+gate_pairs() { saved_gate_pairs gates "$1"; }
 
 # The stage skills each tier requires on the recorded head: the ONE home of this list. The gate, the
 # gate context, `stages` and the receipt recorder read it; skills/sk/skills/ship-full-detailed-workflow
@@ -927,9 +944,7 @@ ask_text() { # every ask recorded in the ledger, normalized
 }
 
 # waiver_pairs — branch and sha of every recorded N/A gate holding Simon's waiver, outside prompt fences.
-waiver_pairs() {
-  section_lines gate "$1" | awk '/^gate: [^ ]+ [0-9a-f]+ N\/A .*waived by Simon:/ { print $2, $3 }'
-}
+waiver_pairs() { saved_gate_pairs waivers "$1"; }
 
 # receipt_record SKILL DIR — print the ledger entry for SKILL run on DIR's HEAD; the caller holds the lock.
 receipt_record() {
@@ -1629,7 +1644,7 @@ in \"skipped: <stages>\", not \"Not run:\"." >&2; exit 2 ;;
     esac
     quote="$(printf '%s' "$after" | norm_text | sed -e 's/^[ "]*//' -e 's/[ "]*$//')"
     if [ -n "$order_id" ]; then
-      said="$(python3 "$CFG_ROOT/bin/decision_ledger.py" quote "$order_id" --root "$PWD" 2>/dev/null | norm_text)"
+      said="$(python3 "$CFG_ROOT/bin/decision_ledger.py" quote "$order_id" --root "$PWD" --head "$sha" 2>/dev/null | norm_text)"
       if [ "${#quote}" -lt 8 ] || [ -z "$said" ] || ! printf '%s' "$said" | grep -qF -- "$quote"; then
         echo "gate: waiver refused: \"$quote\" is not 8+ characters of merge order $order_id as \
 bin/decision_ledger.py logged it from Simon's typed words (decision_ledger.py list shows the ids)." >&2; exit 2
