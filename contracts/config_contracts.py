@@ -301,6 +301,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "PostToolUse delivers the Needs you advisory once per native tool, including Bash and Skill aliases. An advisory failure leaves sibling hooks and their decisions intact.",
             "Native context includes the same private boundary catalog; shared connector Stop decisions are preserved, with no fabricated Claude-only failure event support.",
             "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
@@ -1002,7 +1003,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
             "Each ask restates every required human step and fact in full in that message, including exact terminals, links and reply words; no reference to an earlier message replaces needed content. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
-            "PR status asks use the repository-wide PR inventory in references/tldr-report-formats.md; session scope applies only to non-PR status answers. bin/pr_status.test.py rejects missing authored PR rows.",
+            "Default orchestrator status and changed reply endings use Needs you. Explicit full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
             "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1660,7 +1661,8 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
-            "PR inventory renders every authored open PR, requested review and session-pushed PR exactly once with substantive state, CI and owner; routine base refresh appears only in an ending FYI, never a primary state or group. Compose bin/pr_status.py and its answer validator with no row cap. Status table is for non-PR progress only.",
+            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration uses Needs you; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
+            "Needs you derives referenced ready actions from existing records, newest-ready first, with links and reply words. Exclude active work, pending/red checks, closed/merged and already-authorized merging; scoped human action removes only its generation.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
             "§ Priority line: while a high-priority item is open, every reply to Simon opens with one `Priority:` line per item (at most 3), above the Action needed line, holding its blocker or its exact merge words, built from a fresh read of its worker and PR.",
@@ -1943,19 +1945,18 @@ CONTRACTS: dict[str, dict] = {
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
         "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
                    "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
-                   "answers with the grouped overview.",
+                   "defaults to Needs you and keeps explicit full-session overviews.",
         "criteria": [
             "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
             "Never edits product code or runs a build; every change goes to a worker space or subagent.",
             "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
-            "Reads herdr-app ls and the busy spaces before every status answer and answers with "
-            "references/tldr-report-formats.md § Orchestrator overview.",
+            "Default status and changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
             "Compose priority/reset triage prompts from usage-limits.md Priority triage at a reset; after higher-priority agent work drains, resume the next eligible paused task without another human word, retaining explicit holds and quota/capacity gates (work_queue.test.py PriorityResume).",
             "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
             "and every exit 75 is parked with machine_allocator.py park in the same turn.",
-            "Every pending task sits in the one work queue (park --state queued --where mac|any --brief); each QUEUE NEXT line the work_queue.py hook injects on a worker's done, ready or blocked report is acted on in that turn, each READY or BLOCKED report is relayed to Simon in that reply, and work_queue.py check --apply runs at every turn boundary.",
+            "Keep pending tasks in the one queue; act on QUEUE NEXT and run check --apply at turn boundaries. Surface actionable ready items through Needs you; absorb agent-doable blocks.",
             "Records snapshots and waits with bin/orchestrator_log.py; the end-of-session learning repairs the "
             "placement defect its summary shows.",
             "contracts/agent_roles.json lists every agent role with its Herdr space name and skill; "
@@ -2098,6 +2099,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
+            "Changed-view presentation fingerprints include the empty state and acknowledge delivery only. Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",
             "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
             "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and excludes pre-recurrence records. Reassignment preserves the count and diagnosis. Recorded human cancellation retires verification separately from recovery. Test-only close receipts cannot hide it. A premature fixed claim produces deduplicated intake context and blocks a completion hand-back until live proof (bin/obligations.test.py).",
             "An active merge order remains open in platform wait on a fresh matching-head queue entry or auto-merge request; ejection, head drift or missing evidence restores its actionable next step. The wait does not grant merge permission (bin/obligations.test.py).",
@@ -2127,6 +2130,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "A definite review or merge-word wait holds that action, permitting separately queued prerequisite CI/conflict repair. Whole-work and ambiguous holds remain binding; maintenance never consumes the human decision or grants approval.",
             "Orchestrator events discover work beside running or held rows, deduplicate project/task identities and preserve source constraints. Bounded fleet passes use guarded claims and native launches; repeated events, unknown bindings and session restarts cannot duplicate or strand work.",
             "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
             "Each queue-session wake names paused and queued work through QUEUE NEXT even after context deduplication. A high READY frees its slot for the next paused item; quota, capacity and named human waits remain binding (work_queue.test.py PriorityResume).",

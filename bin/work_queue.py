@@ -342,11 +342,8 @@ def open_prs(root, timeout=20, fresh=False):
     return None if fresh and not held['ok'] else held['prs']
 
 
-def pr_work(pr):
-    """What an agent still has to do on an open PR, or None: conflicts at merge prep, a failing check, still draft.
-    The base merges in once, at merge prep (references/git-pr-deploy.md § CI runs once, at merge prep): BEHIND is
-    never work (the merge queue tests the combination), and a draft's conflict waits for its merge prep. Queuing
-    both put 22 'Merge main' commits on one PR branch, 12 in two days (2026-12-13)."""
+def pr_repair(pr):
+    """An observed CI failure or a conflict at merge preparation is independently repairable."""
     state = (pr.get('mergeStateStatus') or '').upper()
     if state == 'DIRTY' and not pr.get('isDraft'):
         return 'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates'
@@ -354,29 +351,70 @@ def pr_work(pr):
                if (c.get('conclusion') or c.get('state') or '').upper() in ('FAILURE', 'ERROR', 'TIMED_OUT')]
     if failing:
         return 'failing check %s: fix it and push' % ', '.join(failing[:3])
+    return None
+
+
+def pr_work(pr):
+    repair = pr_repair(pr)
+    if repair:
+        return repair
     if pr.get('isDraft'):
         return 'still draft: finish its unfinished gates and evidence'
     return None
 
 
+def human_pr_actions(items):
+    """Only an explicit, structured handback limits a human wait to review or a merge word."""
+    import obligations
+    holds = {}
+    for item in items:
+        if not item.get('pr') or not (item.get('kind') == 'simon' or item.get('status') == 'simon'
+                                      or obligations.waits_on_simon(item)):
+            continue
+        handback = item.get('needs_you')
+        wait = ' '.join(str(item.get(k) or '') for k in ('on', 'reason', 'next'))
+        whole_work = re.search(r'\b(?:hold|pause|stop|suspend|freeze)\s+(?:all|work|this PR|this task)|'
+                              r"\b(?:do not|don't)\s+(?:work|touch|change|fix|push)|\bno further work", wait, re.I)
+        scoped = (not whole_work and isinstance(handback, dict) and handback.get('kind') in ('feedback', 'merge')
+                  and item.get('state') != 'blocked' and item.get('status') != 'blocked')
+        key = str(item['pr'])
+        holds[key] = 'repair' if scoped and holds.get(key) != 'hold' else 'hold'
+    return holds
+
+
+def pr_assignment(pr, holds):
+    number = str(pr['number'])
+    action = holds.get(number)
+    if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
+        return None
+    why = pr_repair(pr) if action == 'repair' else pr_work(pr)
+    if not why:
+        return None
+    if action == 'repair':
+        return (f'Repair prerequisites for #{number}', f'Repair PR {pr.get("url") or "#" + number} in its isolated '
+                f'checkout: {why}. Return the repaired head for review. Leave merge and close pending.', why)
+    return (('#%s %s' % (number, (pr.get('title') or '')[:60])).strip(),
+            f'Continue PR {pr.get("url") or "#" + number} ({pr.get("title", "")}) in its isolated checkout. {why}.', why)
+
+
 def open_work(root, sid='', prs=None, obligation_rows=None):
     """[(label, brief)] an agent can do now, rebuilt from open work when the queue ran empty: open PRs with work
     left (pr_work) and open obligations whose owner is not Simon (bin/obligations.py collect)."""
-    out = []
-    for pr in (open_prs(root) if prs is None else prs):
-        why = pr_work(pr)
-        if why:
-            out.append((('#%s %s' % (pr['number'], (pr.get('title') or '')[:60])).strip(),
-                        'Finish PR #%s (%s): %s. Report to your parent with hc send; never address Simon.'
-                        % (pr['number'], pr.get('url', ''), why)))
     if obligation_rows is None:
         try:
             import obligations
             obligation_rows, _ = obligations.collect(root, obligations._ledger_text(root), sid)
         except Exception:  # noqa: BLE001 - a missing ledger or hc never hides the PR half
             obligation_rows = []
+    holds = human_pr_actions(obligation_rows)
+    out = []
+    for pr in (open_prs(root) if prs is None else prs):
+        assignment = pr_assignment(pr, holds)
+        if assignment:
+            out.append(assignment[:2])
     for r in obligation_rows:
-        if r.get('kind') != 'simon' and r.get('status') in ('overdue', 'worker'):
+        if (r.get('kind') != 'simon' and str(r.get('pr')) not in holds
+                and r.get('status') in ('overdue', 'worker')):
             out.append(('ob %s' % r['id'], 'Open obligation %s: %s. Next: %s. Report to your parent with hc send; '
                         'never address Simon.' % (r['id'], r.get('item', ''), r.get('next', ''))))
     return out
@@ -527,7 +565,7 @@ def source_constraints(terminal, rows, boundary, cwd):
     return base
 
 
-def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, boundary=None, cwd=None):
+def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, boundary=None, cwd=None, pr_holds=None):
     """Find idle/done PR sources with open work, honoring their explicit role and event hold.
     With apply each gets one nudge per NUDGE_EVERY. Unbound workers keep name-based escalation.
     """
@@ -545,9 +583,10 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
             continue
         for number in stalled_prs(t):
             pr = by_number.get(number)
-            why = pr_work(pr) if pr else None
-            if not why:
+            assignment = pr_assignment(pr, pr_holds or {}) if pr else None
+            if not assignment:
                 continue
+            label, brief, why = assignment
             key = '%s#%s' % (t['address'], number)
             head = 'STALLED: %s (%s) is %s while PR #%s has open work: %s' % (
                 t['address'], t.get('name'), t.get('status'), number, why)
@@ -563,15 +602,14 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                 if rows is None:
                     out.append(head + '; run python3 ~/.agents/bin/work_queue.py check --apply')
                     continue
-                label = ('#%s %s' % (number, (pr.get('title') or '')[:60])).strip()
                 existing = next((r for r in rows if r['label'] == label), None)
                 if existing and not (existing.get('constraints_pending') and existing.get('owner') == t['address']
                                      and existing.get('state') == 'queued'):
                     continue
-                brief = f'Continue PR {pr.get("url") or "#" + number} on its existing branch. {why}.'
                 constraints = source_constraints(t, rows, boundary, cwd)
-                if constraints.get('brief'):
-                    brief += '\nOriginal assignment: ' + constraints.pop('brief')
+                original = constraints.pop('brief', None)
+                if original and not (pr_holds or {}).get(number):
+                    brief += '\nOriginal assignment: ' + original
                 if existing is None:
                     refill(rows, [(label, brief)], ts, boundary)
                     existing = rows[-1]
@@ -1101,12 +1139,18 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         numbers = [str(labels['queue.pr'])] if labels.get('queue.pr') else PR_IN_NAME.findall(t.get('name') or '')
         for number in numbers:
             sources.setdefault(number, []).append(t)
-    human_prs = {str(o['pr']) for o in obligations_rows if o.get('pr') and (
-        o.get('kind') == 'simon' or o.get('status') == 'simon' or obligations.waits_on_simon(o))}
+    holds = human_pr_actions(obligations_rows)
+    human_prs = set(holds)
     for pr in prs:
         number = str(pr['number'])
-        why = pr_work(pr)
-        if not why or number in human_prs:
+        assignment = pr_assignment(pr, holds)
+        if not assignment:
+            continue
+        label, brief, why = assignment
+        repair = holds.get(number) == 'repair'
+        if repair and any(r.get('state') in ('running', 'paused') and
+                          (r.get('source_id') == project + '/pr/' + number or
+                           ('#' + number) in re.findall(r'#\d+', r['label'])) for r in existing):
             continue
         constraints, owner = {}, None
         matches = sources.get(number, [])
@@ -1121,9 +1165,12 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             if not constraints.get('cwd') or constraints.get('boundary') != boundary or project_key(constraints['cwd']) != project:
                 notes.append(f'PR #{number}: source project or placement requirements unverified for {owner}')
                 continue
-        label = ('#%s %s' % (number, (pr.get('title') or '')[:60])).strip()
-        brief = f'Continue PR {pr.get("url") or "#" + number} ({pr.get("title", "")}) in its isolated checkout. {why}.'
-        offer('pr/' + number, label, brief, str(pr.get('headRefOid') or '') + '/' + why, constraints, owner)
+        if repair:
+            # A previously recorded assignment may include a request to land. Carry its
+            # placement constraints only. The new row owns just the observed prerequisite.
+            constraints.pop('brief', None)
+        source = ('repair/' if repair else 'pr/') + number
+        offer(source, label, brief, str(pr.get('headRefOid') or '') + '/' + why, constraints, owner)
     for o in obligations_rows:
         owner = o.get('owner')
         own = o.get('kind') == 'self' or obligations.owner_kind(owner) == 'self'
@@ -1323,15 +1370,18 @@ def cmd_check(args):
     import obligations
     import worker_launch
     root = Path(args.root).resolve() if args.root else obligations._root(None)
+    items, _ = obligations.collect(root, obligations._ledger_text(root), '')
+    holds = human_pr_actions(items)
+    prs = open_prs(root)
     if needs_refill(rows):
-        work = open_work(root, '')
+        work = open_work(root, '', prs=prs, obligation_rows=items)
     hold = quota_hold()
     try:
         boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
     except ValueError:
         boundary = None
-    found = stalled(agent_terminals(), open_prs(root), now_ts(), apply=args.apply, hold=hold,
-                    rows=rows, boundary=boundary, cwd=str(root))
+    found = stalled(agent_terminals(), prs, now_ts(), apply=args.apply, hold=hold,
+                    rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root))
     found += queue_findings

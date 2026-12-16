@@ -25,8 +25,12 @@ NUMBER: at most 5 bullets and 5 steps, each ≤20 words; pending-item lists use 
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
-**DO answer PR status asks across ALL his repo PRs:** tldr § PR inventory.
-**DO use `obligations.py status` (tldr § Status table) for non-PR status; scope non-PR status, follow-up, TLDR and close-session answers to THIS session's work.**
+**DO default orchestrator status and changed reply endings to ONE derived `Needs you` list:** tldr
+§ Needs you. Include only referenced items ready for his action, newest-ready first; remove an item
+when he acts. TEST: active work and merging stay absent; addressed feedback ready for review appears.
+**DO answer explicit PR status asks across ALL his repo PRs when he asks for the full inventory:**
+tldr § PR inventory. Use § Status table for explicit full progress and for non-PR status outside orchestration.
+Scope non-PR status, follow-up, TLDR and close-session answers to THIS session's work.
 TEST: `references/tldr-report-formats.md` § Answer-first TEST.
 
 ## Close the session: finish it, learn from it, say it can be archived
@@ -44,7 +48,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 ## Five rules for anything you write
 
 **DO link each item named in § Links once per message (full-URL markdown), and end PR hand-backs
-with the PR status block.**
+with the PR status block, or the default orchestrator Needs you view.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
 **DO run commands yourself; never ask Simon to paste/type one.** Open a named Herdr terminal at its

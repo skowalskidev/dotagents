@@ -452,6 +452,45 @@ class ProactiveReconciliation(unittest.TestCase):
                                         [pr, dict(pr, number=1303)], [held, blocked], sources, 100)
         self.assertEqual((result, tasks), (([], []), []))
 
+    def test_feedback_or_merge_wait_allows_only_current_ci_or_conflict_repairs(self):
+        root = self.row['cwd']
+        for kind in ('feedback', 'merge'):
+            for dirty in (True, False):
+                with self.subTest(kind=kind, dirty=dirty):
+                    pr = dict(number=1303, title='checkout', isDraft=False, headRefOid='a',
+                              mergeStateStatus='DIRTY' if dirty else 'CLEAN',
+                              statusCheckRollup=[{'name': 'tests', 'conclusion': 'FAILURE' if not dirty else 'SUCCESS'}])
+                    hold = dict(id='human', pr='1303', owner='Simon', kind='simon', status='simon',
+                                needs_you={'kind': kind, 'head': 'a'})
+                    human_row = dict(row('#1303 checkout', state='waiting-human'), on='Review the repaired head',
+                                     project_key='project')
+                    tasks = [human_row]
+                    eligible, added = wq.discover_event_work(tasks, root, 'project', 'work', [pr], [hold], [], 100)
+                    self.assertEqual(added, ['Repair prerequisites for #1303'])
+                    self.assertEqual([r['source_id'] for r in eligible], ['project/repair/1303'])
+                    self.assertIn('Leave merge and close pending', eligible[0]['brief'])
+                    self.assertEqual(human_row['state'], 'waiting-human')
+                    self.assertNotEqual(human_row, eligible[0])
+                    clean = dict(pr, mergeStateStatus='CLEAN', statusCheckRollup=[])
+                    eligible, added = wq.discover_event_work(tasks, root, 'project', 'work', [clean], [hold], [], 101)
+                    self.assertEqual((eligible, added), ([], []))
+                    self.assertIn('discovery_hold', tasks[1])
+
+    def test_explicit_whole_hold_unknown_wait_decision_and_active_source_precede_review_scope(self):
+        pr = dict(number=1303, title='fix', isDraft=False, mergeStateStatus='DIRTY')
+        review = dict(pr='1303', kind='simon', status='simon', needs_you={'kind': 'feedback'})
+        blocked = [dict(review, state='blocked'), dict(review, next='Stop all work until my decision'),
+                   dict(review, needs_you={}), dict(review, needs_you={'kind': 'decision'}),
+                   dict(review, needs_you={'kind': 'close'})]
+        cases = [([review, other], []) for other in blocked]
+        cases.append(([review], [dict(status='working', labels={'queue.pr': '1303', 'queue.role': 'source'})]))
+        for holds, terms in cases:
+            tasks = []
+            result = wq.discover_event_work(tasks, self.row['cwd'], 'project', 'work', [pr], holds, terms, 101)
+            self.assertEqual((result, tasks), (([], []), []))
+        for other in blocked:
+            self.assertEqual(wq.open_work(self.row['cwd'], prs=[pr], obligation_rows=[review, other]), [])
+
     def test_native_drain_fills_two_free_workers_and_resumes_partial_event_without_duplicates(self):
         import io
         from contextlib import ExitStack, redirect_stdout
