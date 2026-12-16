@@ -127,9 +127,12 @@ def _receipt_step(state, entry, _streams):
                     capability = words[1].lower()
                     routes = None
                     if isinstance(value, dict) and isinstance(value.get('routes'), list):
-                        routes = [r['provider'] + '/' + r['route'] for r in value['routes']]
+                        routes = [r['provider'] + '/' + r['route'] for r in value['routes']
+                                  if r.get('state') != 'catalog-only']
                     elif re.search(r'\broutes for ' + re.escape(capability) + r'(?:\s|,|$)', body):
-                        routes = re.findall(r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[', body, re.M)
+                        routes = [match[1] for match in re.finditer(
+                            r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[[^\n]*$', body, re.M)
+                            if not re.search(r'\]\s+catalog-only(?:;|\s|$)', match[0])]
                     elif re.search(r'\bno [\w-]+ route declares ' + re.escape(capability) + r'(?:;|\s|$)', body):
                         routes = []
                     # The resolver deliberately exits 1 for a valid empty lookup.
@@ -149,7 +152,7 @@ def session_receipts(path):
     if not path:
         return _receipt_init()
     try:
-        return transcript_index.fold(path, 'connector-receipts', 2, _receipt_init, _receipt_step)[0]
+        return transcript_index.fold(path, 'connector-receipts', 3, _receipt_init, _receipt_step)[0]
     except Exception:
         return transcript_index.fold_memory(path, _receipt_init, _receipt_step)[0]
 
@@ -324,11 +327,11 @@ def ladder_state(payload):
     return {'events': events, 'attempts': attempts}
 
 
-def next_route(capability, cwd, attempts):
+def next_route(capability, cwd, attempts, local_only=False):
     routes, _, project = registry.resolve(capability, cwd)
     for route in routes:
         key = route['provider'] + '/' + route['route']
-        if key in attempts or route['blocker']:
+        if key in attempts or route['blocker'] or local_only and route['state'] == 'catalog-only':
             continue
         if route.get('quietWindow') and registry.quiet_resume(route['quietWindow'], registry.quiet_now(), project):
             continue
@@ -436,7 +439,9 @@ def blocked_problems(payload):
             attempts = state['attempts'].get(cap, {})
             if 'ok' in attempts.values():
                 continue
-            route = next_route(cap, cwd, attempts)
+            # Imported metadata is not an executable local provider record. A worker cannot
+            # satisfy `record` for it; the approved home-broker path remains advisory guidance.
+            route = next_route(cap, cwd, attempts, local_only=True)
             if route:
                 problems.append(next_step(cap, route))
     return list(dict.fromkeys(problems))
