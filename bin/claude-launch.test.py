@@ -200,6 +200,57 @@ class LauncherTests(unittest.TestCase):
                 launcher.launch()
             self.assertEqual(execute.call_args.args[2].get('AGENT_DELEGATED_WORKER') == '1', marked, argv)
 
+    def test_first_task_with_worker_onboarding_disabled(self):
+        # The same launch entry that receives a remote worker's brief, with an empty home.
+        binary = self.base / 'capture-claude'
+        binary.write_text('#!' + sys.executable + '\n'
+                          'import json,sys\nfrom pathlib import Path\n'
+                          'args=sys.argv[1:]\nvalue=args[args.index("--settings")+1]\n'
+                          'settings=json.loads(value if value.startswith("{") else Path(value).read_text())\n'
+                          'print(json.dumps([settings,args[-1]]))\n')
+        binary.chmod(0o700)
+        machine = self.base / 'machine.json'
+        baseline = {'permissions': {'deny': ['Bash(curl *)']}, 'sandbox': {'enabled': True},
+                    'skillOverrides': {'machine': 'name-only', 'auto-mode-setup': 'on'}}
+        machine.write_text(json.dumps(baseline))
+        task = 'Check the fixture.\nPreserve the original task text.'
+        env = dict(os.environ, AGENT_CLAUDE_BIN=str(binary), AGENT_MACHINE_SETTINGS=str(machine),
+                   AGENT_DELEGATED_WORKER='1')
+        for files in (False, True):
+            args = ['--settings={"skillOverrides":{"caller":"off"}}'] if files else []
+            if not files:
+                env['AGENT_MACHINE_SETTINGS'] = str(self.base / 'absent')
+            else:
+                env['AGENT_MACHINE_SETTINGS'] = str(machine)
+            result = subprocess.run([sys.executable, str(SOURCE), *args, '--', task],
+                                    cwd=self.project, env=env, capture_output=True, text=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            settings, delivered = json.loads(result.stdout)
+            self.assertEqual(delivered, task)
+            self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
+            if files:
+                self.assertEqual(settings, {**baseline, 'skillOverrides': {
+                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
+        self.assertEqual(json.loads(machine.read_text()), baseline)
+
+    def test_worker_version_probe_keeps_native_argv(self):
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), \
+             patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value='claude'), \
+             patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve') as execute, \
+             patch.object(launcher.sys, 'argv', ['claude-launch.py', '--version']):
+            launcher.launch()
+        self.assertEqual(execute.call_args.args[1], ['claude', '--version'])
+
+    def test_interactive_settings_keep_onboarding(self):
+        args = ['--settings={"skillOverrides":{"auto-mode-setup":"on"}}', 'ordinary session']
+        with patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value='claude'), \
+             patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve') as execute, \
+             patch.object(launcher.sys, 'argv', ['claude-launch.py', *args]):
+            launcher.launch()
+        self.assertEqual(execute.call_args.args[1], ['claude', *args])
+
     def test_a_resumed_session_print_run_keeps_its_own_plan(self):
         binary = self.base / 'claude'
         binary.write_text('fixture')

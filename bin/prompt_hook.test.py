@@ -2,6 +2,7 @@
 """Exercise the prompt latency budget offline with disposable state and synthetic input."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -72,6 +73,26 @@ class PromptBudget(unittest.TestCase):
         self.addCleanup(scope.stop)
         self.payload = {"cwd": str(self.project), "session_id": "fixture", "hook_event_name": "UserPromptSubmit",
                         "prompt": "Synthetic prompt fixture."}
+
+    def test_first_worker_prompt_receipt_and_unavailable_log(self):
+        digest = hashlib.sha256(self.payload['prompt'].encode()).hexdigest()
+        path = self.home / 'orchestrator-log.jsonl'
+        with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='a' * 32 + ':' + digest,
+                        AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)):
+            prompt_hook.record_first_worker_prompt(self.payload)
+            prompt_hook.record_first_worker_prompt(dict(self.payload, prompt='second'))
+            with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='b' * 32 + ':' + digest):
+                prompt_hook.record_first_worker_prompt(dict(self.payload, prompt='wrong first prompt'))
+            rows = list(map(json.loads, path.read_text().splitlines()))
+            self.assertEqual([r['brief_matches'] for r in rows], [True, False])
+            self.assertNotIn(self.payload['prompt'], path.read_text())
+            pipe = self.home / 'unavailable'
+            os.mkfifo(pipe)
+            with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='c' * 32 + ':' + digest,
+                            AGENT_ORCHESTRATOR_LOG=str(pipe)):
+                prompt_hook.record_first_worker_prompt(self.payload)
+            prompt_hook.record_first_worker_prompt(self.payload)
+            self.assertEqual(len(path.read_text().splitlines()), 2)
 
     def test_timeout_reaps_same_process_group(self):
         late = self.home / "escaped"

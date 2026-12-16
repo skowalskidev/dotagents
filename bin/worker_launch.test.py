@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """worker_launch.py: the standing order picks codex; a failed codex start falls back to claude and is logged."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -189,6 +190,11 @@ rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_from']
       and 'claude-launch.py' in state['runs'][0][-2],
       f'claude-first order: claude was not started first, or codex ran: {result} {state["runs"]}')
+
+native = state['runs'][0]
+launch_id = next(arg.removeprefix('launch_id=') for arg in native if arg.startswith('launch_id='))
+check('AGENT_CLAUDE_FIRST_TASK=' + launch_id + ':' + hashlib.sha256(native[-1].encode()).hexdigest() in native,
+      'native Claude worker lost the hash of its complete first task')
 
 # 2026-12-09: the registry named the box by its ssh alias while Herdr named it otherwise, so `hc run --on` failed
 # machine_unknown. --on resolves through the registry: ssh gets the alias, hc gets Herdr's own name.

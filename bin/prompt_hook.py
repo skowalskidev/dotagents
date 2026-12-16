@@ -10,8 +10,10 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -234,10 +236,37 @@ def _invoke(handler, payload, budget):
         return ''
 
 
+def record_first_worker_prompt(payload):
+    """Compare one native prompt per delegated launch without retaining prompt text."""
+    expected = os.environ.get('AGENT_CLAUDE_FIRST_TASK', '')
+    if (os.environ.get('AGENT_DELEGATED_WORKER') != '1' or
+            not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected) or
+            payload.get('hook_event_name') != 'UserPromptSubmit' or not isinstance(payload.get('prompt'), str)):
+        return
+    launch_id, digest = expected.split(':')
+    base = Path(os.environ.get('AGENT_PROMPT_STATE', str(Path.home() / '.agents/state/prompt-hooks')))
+    try:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Claim this launch before logging. A later prompt cannot stand in for its first one.
+        (base / ('first-task-' + launch_id)).touch(mode=0o600, exist_ok=False)
+        import orchestrator_log
+        row = dict(t='claude_worker_first_task', epoch=time.time(), launch_id=launch_id,
+                   brief_matches=hashlib.sha256(payload['prompt'].encode()).hexdigest() == digest)
+        path = Path(orchestrator_log.log_path())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags, 0o600), 'wb', buffering=0) as log:
+            if stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+                log.write((json.dumps(row) + '\n').encode())
+    except (ImportError, OSError, UnicodeError):
+        pass  # Missing telemetry stays unknown and never rejects the task.
+
+
 def dispatch(payload):
     # One interpreter replaces sixteen simultaneous cold Python starts. Capture
     # durable intake separately; all inventory and reconciliation is deferred.
     started = time.monotonic()
+    record_first_worker_prompt(payload)
     handlers = [h for h in catalog() if h.get('foreground')]
     contexts = []
     os.environ['AGENT_PROMPT_DISPATCH'] = '1'

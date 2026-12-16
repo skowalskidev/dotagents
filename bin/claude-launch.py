@@ -14,6 +14,7 @@ from agent_runtime import ensure_native_python, project, trust_own_claude_projec
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
+WORKER_SKILL_OVERRIDES = {'auto-mode-setup': 'off'}
 
 
 def launch_cwd():
@@ -47,9 +48,10 @@ def exclusion_patterns(cwd):
     return list(dict.fromkeys(patterns))
 
 
-def merged_settings(args, cwd, excludes):
-    """Keep caller settings intact while adding this launch's exclusion list."""
+def merged_settings(args, cwd, excludes, delegated=False):
+    """Merge caller settings with the instruction and skill overrides for this launch."""
     merged = {}
+    overrides = {}
     forwarded = []
     iterator = iter(args)
     for arg in iterator:
@@ -74,11 +76,18 @@ def merged_settings(args, cwd, excludes):
             settings = json.loads(path.read_text())
         if not isinstance(settings, dict):
             raise ValueError('--settings must contain a JSON object')
+        if delegated and 'skillOverrides' in settings:
+            if not isinstance(settings['skillOverrides'], dict):
+                raise ValueError('skillOverrides must be a JSON object')
+            overrides.update(settings['skillOverrides'])
         merged.update(settings)
+    if delegated:
+        merged['skillOverrides'] = {**overrides, **WORKER_SKILL_OVERRIDES}
     existing = merged.get('claudeMdExcludes', [])
     if not isinstance(existing, list) or any(not isinstance(value, str) for value in existing):
         raise ValueError('claudeMdExcludes must be a list of strings')
-    merged['claudeMdExcludes'] = list(dict.fromkeys([*existing, *excludes]))
+    if excludes or 'claudeMdExcludes' in merged:
+        merged['claudeMdExcludes'] = list(dict.fromkeys([*existing, *excludes]))
     return merged, forwarded
 
 
@@ -169,15 +178,17 @@ def launch():
                                       Path.home() / '.config/agents/claude-settings.local.json'))
         if machine.is_file():
             args = ['--settings', str(machine), *args]
-        caller_settings = sum(1 for arg in args if arg == '--settings' or arg.startswith('--settings='))
-        if caller_settings > 1 and not manifest.get('ignoreProjectInstructions', False):
-            settings, args = merged_settings(args, cwd, [])
+        options = args[:args.index('--')] if '--' in args else args
+        caller_settings = sum(arg == '--settings' or arg.startswith('--settings=') for arg in options)
+        informational = any(arg in ('-h', '--help', '-v', '--version') for arg in options)
+        delegated = os.environ.get('AGENT_DELEGATED_WORKER') == '1' and not informational
+        excludes = exclusion_patterns(cwd) if manifest.get('ignoreProjectInstructions', False) else []
+        if excludes or caller_settings > 1 or (delegated and caller_settings):
+            settings, args = merged_settings(args, cwd, excludes, delegated)
             status = run_with_settings(binary, args, settings, cwd)
             raise SystemExit(128 - status if status < 0 else status)
-        if manifest.get('ignoreProjectInstructions', False):
-            settings, args = merged_settings(args, cwd, exclusion_patterns(cwd))
-            status = run_with_settings(binary, args, settings, cwd)
-            raise SystemExit(128 - status if status < 0 else status)
+        if delegated:
+            args = ['--settings', json.dumps({'skillOverrides': WORKER_SKILL_OVERRIDES}), *args]
         os.chdir(cwd)
         os.execve(binary, [binary, *args], dict(os.environ))
     except (ValueError, OSError, json.JSONDecodeError) as error:

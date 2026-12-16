@@ -59,7 +59,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
         "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
-        "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
+        "criteria": ["Compare the first native prompt with its delegated Claude launch brief once. Record the match on the worker host without storing the brief or blocking delivery on missing observations.",
+                     "Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
                      "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py.",
                      "Join native-dispatch test refreshes through worker.lock with a bounded failing wait outside frontend timing; verify every invocation's receipts before resetting or deleting its fixture (bin/prompt_hook.test.py)."],
     },
@@ -397,6 +398,7 @@ CONTRACTS: dict[str, dict] = {
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches; preserve native permission review for the visible worker_launch.py relaunch command, verify terminal birth and parent before recovery, and carry the original task and newest instruction (bin/observed_progress.test.py).",
+            "Bind delegated Claude workers to the digest of the complete first task and their native launch ID for the first-prompt receipt.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Resolve --on through the machine registry: hc run --on gets the name Herdr lists for that machine and ssh gets its ssh alias (bin/worker_launch.test.py).",
             "A successful launch returns its native Herdr address separately from allocator placement. Save cleanup evidence on the target machine through receipt-store: matching native terminal birth, boot-aware process births and process-bound transcript paths; unknown capture retains the agent and cannot fail a successful launch (bin/observed_progress.test.py).",
@@ -420,8 +422,9 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
             "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
-            "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
+            "Exclude project instruction files through native claudeMdExcludes only for projects with ignoreProjectInstructions enabled.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
+            "Disable auto-mode-setup through skillOverrides only for delegated Claude workers. Preserve the first task, other skill overrides, native permissions and interactive preferences.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
         ],
