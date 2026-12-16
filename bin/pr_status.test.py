@@ -164,7 +164,7 @@ class Orchestrator(unittest.TestCase):
         data, facts = inventory_48()
         answer = ps.render_orchestrator(data, facts)
         for n in range(1, 49):
-            self.assertEqual(answer.count(f'/pull/{n})'), 1)
+            self.assertEqual(sum(line.startswith(f'| [#{n} ') for line in answer.splitlines()), 1)
         self.assertEqual([s for s in answer.splitlines() if s.startswith('## ')],
                          ['## Actionable (3)', '## Merging (2)', '## In progress (41)', '## Stale or conflicting (2)'])
         actions, rest = answer.split('## Merging')
@@ -174,6 +174,55 @@ class Orchestrator(unittest.TestCase):
             self.assertIn(phrase, actions)
         self.assertIn('worker-8', rest)
         self.assertIn('Needs main merge at merge time', rest)
+
+    def test_all_repeats_in_status_and_footer_link_to_observed_inventory(self):
+        import obligations
+        data,facts=inventory_48()
+        context={'questions':[dict(q='Does #3 depend on #7?',a='Yes, #7 is staged.',corrected=False)]}
+        facts['history']={'3':context}
+        expected='Q: Does [#3](https://github.com/org/repo/pull/3) depend on [#7](https://github.com/org/repo/pull/7)?'
+        status=ps.render_orchestrator(data,facts)
+        footer=obligations.needs_text([dict(facts['actions']['3'],pr='3',target='#3',context=context,
+             pr_urls={str(pr['number']):pr['url'] for pr in data['prs']})])
+        for rendered in (status,footer):
+            self.assertIn(expected,rendered)
+            self.assertIn('‘[merge #3](https://github.com/org/repo/pull/3)’',rendered)
+            self.assertIn('Yes, [#7](https://github.com/org/repo/pull/7) is staged.',rendered)
+        self.assertEqual(ps.link_pr_mentions('other/repo#7 and #99',{'7':data['prs'][6]['url']}),
+                         'other/repo#7 (link unavailable) and #99 (link unavailable)')
+
+    def test_explicit_and_generic_and_footer_render_the_same_references(self):
+        import obligations
+        data,facts=inventory_48()
+        pr3,pr7=data['prs'][2]['url'],data['prs'][6]['url']
+        question=f'Are [#3 and #7]({pr3}) related?'
+        answer='See step #7 at line #3 or ask about #99.'
+        context={'questions':[dict(q=question,a=answer,corrected=False)]}
+        facts['history']={'3':context}
+        row=dict(facts['actions']['3'],pr='3',target='#3',context=context,pr_urls={'3':pr3,'7':pr7})
+        for rendered in (ps.render(data,projection=facts),ps.render_orchestrator(data,facts),obligations.needs_text([row])):
+            self.assertIn(f'Are [#3]({pr3}) and [#7]({pr7}) related?',rendered)
+            self.assertIn('See step #7 at line #3 or ask about #99 (link unavailable).',rendered)
+            self.assertEqual(ps.reference_formatter()(rendered)[1],[])
+
+    def test_status_keeps_links_with_code_and_distinguishes_runs_from_prs(self):
+        import obligations
+        data, facts = inventory_48()
+        pr = data['prs'][6]['url']
+        run = 'https://github.com/org/repo/actions/runs/7'
+        question = f'Did [#7 fix `npm test`]({pr}) land?'
+        answer = f'CI run #7, workflow run #7, PR #7 and CI run [#7]({run}).'
+        context = {'questions': [dict(q=question, a=answer, corrected=False)]}
+        facts['history'] = {'3': context}
+        row = dict(facts['actions']['3'], pr='3', target='#3', context=context,
+                   pr_urls={'3': data['prs'][2]['url'], '7': pr})
+        expected = (f'CI run #7 (link unavailable), workflow run #7 (link unavailable), '
+                    f'PR [#7]({pr}) and CI run [#7]({run}).')
+        for rendered in (ps.render(data, projection=facts), ps.render_orchestrator(data, facts),
+                         obligations.needs_text([row])):
+            self.assertIn(question, rendered)
+            self.assertIn(expected, rendered)
+            self.assertEqual(ps.reference_formatter()(rendered)[1], [])
 
     def test_repository_projection_combines_native_sources_without_plan_filter(self):
         import obligations, decision_ledger

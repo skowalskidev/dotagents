@@ -3,6 +3,11 @@
 This private configuration provides Simon's cross-project skills, rules, hooks and reference guides.
 `README.md` covers installation and the inventory; `AGENTS.md` covers maintenance instructions.
 
+A verified sleep order closes admission on the bedroom worker configured in the private
+`sleepPlacement` settings. The fleet reconciler checks the pushed branch, destination checkout
+and successor pickup before retiring each source owner. The orchestrator log records delivery of
+the quiet gate, capacity while quiet and the count of transferred and retained workers.
+
 Every session and worker receives its boundary's complete private connector catalog. Remote hosts
 receive work metadata through config sync and worker dispatch, with home reads marked for the existing
 broker. Credentials stay on their source host.

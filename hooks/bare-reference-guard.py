@@ -18,13 +18,15 @@ from pathlib import Path
 
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.S | re.M)
 OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*", re.S | re.M)  # an unclosed fence runs to the end
-CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
+CODE_SPAN = re.compile(r"(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)", re.S)
 MD_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*<?[a-z][a-z0-9+.-]*://[^)\s]*>?(?:\s+\"[^\"]*\")?\s*\)", re.I)
+# A link label may contain code, and a code example may contain a link. The outer opener wins.
+INLINE = re.compile(r'(?P<link>' + MD_LINK.pattern + ')|' + CODE_SPAN.pattern, re.I | re.S)
 AUTOLINK = re.compile(r"<[a-z][a-z0-9+.-]*://[^>\s]+>", re.I)
 BARE_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", re.I)
 BLOCKQUOTE = re.compile(r"^[ \t]*>.*$", re.M)  # a draft for another surface (2026-12-03: 0.80 Stop blocks per request)
 
-PR_REF = re.compile(r"(?<![&#\w])#\d{2,}\b|\b[\w.-]+/[\w.-]+#\d+\b")
+PR_REF = re.compile(r"(?<![&#\w])#\d+\b|\b[\w.-]+/[\w.-]+#\d+\b")
 TICKET = re.compile(r"(?<![\w/.-])([A-Z][A-Z0-9]{1,5})-\d+\b")
 NOT_TICKETS = {
     "UTF", "UCS", "SHA", "MD", "AES", "RSA", "DES", "ECDSA", "ED", "HMAC", "CRC", "BLAKE", "PBKDF",
@@ -38,7 +40,7 @@ QUOTED_TOOL = re.compile(
     r"<(tool_result|tool_output|hook_output|hook_result|system-reminder)\b[^>]*>.*?</\1\s*>",
     re.S | re.I,
 )
-LINKED_NUM = re.compile(r"#(\d+)\b|/(?:pull|issues)/(\d+)\b")
+
 
 
 def strip_quoted_code(text: str) -> str:
@@ -48,27 +50,118 @@ def strip_quoted_code(text: str) -> str:
     return text
 
 
-def linked_references(text: str) -> tuple[set[str], set[str]]:
-    """IDs in links anywhere in the message cover their repeated plain mentions."""
-    links = [m.group(0) for pattern in (MD_LINK, AUTOLINK, BARE_URL)
-             for m in pattern.finditer(text)]
-    numbers = {a or b for link in links for a, b in LINKED_NUM.findall(link)}
-    tickets = {m.group(0) for link in links for m in TICKET.finditer(link)
-               if m.group(1) not in NOT_TICKETS}
-    return numbers, tickets
+LITERAL_HASH = re.compile(r"\b(?:color\s*[:=]|step|line|rank|position|build number)\s*#\d+\b", re.I)
+RUN_PREFIX = re.compile(r'\b(?:CI|workflow)\s+run\s+', re.I)
+UNAVAILABLE = ' (link unavailable)'
+
+
+def reference_matches(text, starts_with_run=False):
+    for pattern in (CODE_SPAN, LITERAL_HASH):
+        text = pattern.sub(lambda m: ' ' * len(m.group()), text)
+    matches = list(PR_REF.finditer(text))
+    matches.extend(m for m in TICKET.finditer(text) if m[1] not in NOT_TICKETS)
+    run_offsets = {m.end() for m in RUN_PREFIX.finditer(text)}
+    if starts_with_run:
+        run_offsets.add(0)
+    return [(m, m.start() in run_offsets and m.group().startswith('#'))
+            for m in sorted(matches, key=lambda m: m.start())]
+
+
+def destination_path(url):
+    from urllib.parse import urlsplit, unquote
+    try:
+        return unquote(urlsplit(url).path)
+    except ValueError:
+        return ''
+
+
+def covers(url, ref, is_run):
+    path = destination_path(url)
+    if is_run:
+        target = re.fullmatch(r'/[^/]+/[^/]+/actions/runs/(\d+)(?:/.*)?', path, re.I)
+        return bool(target and target[1] == ref[1:])
+    if '#' in ref:
+        repo, number = ref.split('#')
+        target = re.fullmatch(r'/([^/]+/[^/]+)/(?:pull|issues)/(\d+)/?',path,re.I)
+        return bool(target and target[2]==number and (not repo or repo.casefold()==target[1].casefold()))
+    return bool(re.search(r'(?<![\w-])'+re.escape(ref)+r'(?![\w-])',path,re.I))
+
+
+def transform_references(text, urls=None):
+    """Render or diagnose the same token stream. Source Markdown establishes only its own target."""
+    missing = []
+    def plain(value, destination=None, starts_with_run=False):
+        refs = reference_matches(value, starts_with_run)
+        pieces = []
+        end = 0
+        for m, is_run in refs:
+            token = m.group()
+            pieces.append(value[end:m.start()])
+            end = m.end()
+            if value.startswith(UNAVAILABLE,end):
+                pieces.append(token)
+                continue
+            url = destination if destination and covers(destination,token,is_run) else None
+            if urls is not None and not url and not is_run:
+                candidate = urls.get(token.split('#')[-1] if '#' in token else token)
+                if candidate and covers(candidate,token,is_run):
+                    url = candidate
+            if url:
+                pieces.append('['+token+']('+url+')')
+            else:
+                missing.append(token)
+                pieces.append(token+(UNAVAILABLE if urls is not None else ''))
+        return ''.join(pieces)+value[end:]
+
+    def link(value, starts_with_run):
+        label, _, tail = value.partition('](')
+        start = 2 if label.startswith('![') else 1
+        label = label[start:]
+        dest = tail[:-1].strip().split()[0].strip('<>')
+        refs = reference_matches(label, starts_with_run)
+        covered = [covers(dest, m.group(), is_run) for m, is_run in refs]
+        if all(covered):
+            return value
+        # A single opaque source link already identifies its own label. A label with
+        # several distinct IDs cannot use that opaque destination as proof for all of them.
+        if len(refs)==1 and not TICKET.search(destination_path(dest).replace('/',' ')) and not re.search(r'/(pull|issues)/\d+',dest):
+            return value
+        normalized = plain(label, dest, starts_with_run)
+        if urls is not None and not any(covered):
+            normalized += ' [Source]('+dest+')'
+        return normalized
+
+    spans = [(text or '',False)]
+    for pattern in (QUOTED_TOOL,FENCE,OPEN_FENCE,BLOCKQUOTE,INLINE,AUTOLINK,BARE_URL):
+        result = []
+        for value, done in spans:
+            if done:
+                result.append((value,done))
+                continue
+            end=0
+            for m in pattern.finditer(value):
+                result.append((value[end:m.start()],False))
+                kind = MD_LINK if pattern is INLINE and m['link'] is not None else pattern
+                result.append((m.group(), kind))
+                end=m.end()
+            result.append((value[end:],False))
+        spans=result
+    output = []
+    run_offsets = {m.end() for m in RUN_PREFIX.finditer(text or '')}
+    offset = 0
+    for value, kind in spans:
+        start = offset
+        offset += len(value)
+        if kind is MD_LINK:
+            value = link(value, start in run_offsets)
+        elif not kind:
+            value = plain(value)
+        output.append(value)
+    return ''.join(output), missing
 
 
 def bare_references(text: str) -> list[str]:
-    text = strip_quoted_code(text or "")
-    numbers, tickets = linked_references(text)
-    plain = text
-    for pattern in (MD_LINK, AUTOLINK, BARE_URL):
-        plain = pattern.sub(" ", plain)
-    matches = [m for m in PR_REF.finditer(plain)
-               if m.group(0).rsplit("#", 1)[-1] not in numbers]
-    matches += [m for m in TICKET.finditer(plain)
-                if m.group(1) not in NOT_TICKETS and m.group(0) not in tickets]
-    return list(dict.fromkeys(m.group(0) for m in sorted(matches, key=lambda m: m.start())))
+    return transform_references(text)[1]
 
 
 def final_message(payload: dict) -> str:
@@ -105,7 +198,29 @@ def advice(refs: list[str]) -> str:
     return f"Link advisory: {listed} could use a clickable link; no rewrite required."
 
 
+def record_observation(payload):
+    """Record counts from an actual delivered reply, never its private text."""
+    if not isinstance(payload, dict) or payload.get('hook_event_name') != 'Stop':
+        return
+    text = final_message(payload)
+    stripped=strip_quoted_code(text)
+    refs=reference_matches(stripped)
+    if not text or not refs:
+        return  # A reply without references is not a real-use opportunity.
+    import time
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+    import orchestrator_log
+    missing=len(bare_references(text))
+    unavailable=sum(stripped.startswith(UNAVAILABLE,m.end()) for m,_ in refs)
+    orchestrator_log._append([dict(t='status-links-observed', policy_id='per-mention-v1',
+        epoch=time.time(), unlinked=missing, unavailable=unavailable, fully_linked=missing==0 and unavailable==0)],
+        orchestrator_log.log_path())
+
+
 def main() -> int:
+    if sys.argv[1:] == ['--record-observation']:
+        record_observation(json.loads(sys.stdin.read() or '{}'))
+        return 0
     if len(sys.argv) >= 3 and sys.argv[1] == "--check":
         text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
         refs = bare_references(text)

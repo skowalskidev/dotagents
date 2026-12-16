@@ -47,7 +47,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 
 ## Five rules for anything you write
 
-**DO link each item named in § Links once per message (full-URL markdown), and end PR hand-backs
+**DO link every mention of the items named in § Links (full-URL Markdown), and end PR hand-backs
 with the PR status block, or the changed Needs you footer.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 

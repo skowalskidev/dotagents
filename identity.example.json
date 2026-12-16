@@ -21,6 +21,11 @@
     "~/path/to/project/.claude-runner"
   ],
   "machineRegistry": "~/.config/agents/machines.json",
+  "sleepPlacement": {
+    "source": "bedroom-worker",
+    "destination": "always-on-worker",
+    "timeZone": "Etc/UTC"
+  },
   "configHomeHost": "your-mac",
   "selfSlackDm": "U00000000",
   "profiles": {

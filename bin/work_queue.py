@@ -101,6 +101,8 @@ def fleet_loads(machines, rows, ts):
     data = {'machines': list(machines.values())}
     loads, _ = alloc.live_loads(dict(alloc.read_registry(), **data))
     alloc.apply_reservations(data, loads, ts)
+    if any(alloc.quiet_active(m.get('_quiet_order')) for m in data['machines']):
+        alloc.log_rows(alloc.capacity_rows(data['machines'],loads,rows))
     # Awaiting launch is a queue claim. The launcher owns the durable reservation once started.
     launched = {(r.get('name'), r.get('label')) for r in alloc._reserved(ts)}
     for r in rows:
@@ -325,7 +327,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             with alloc.migration_log() as (_, append):
                 append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'], source_id=r.get('source_id'), source_generation=r.get('source_generation'),
                             status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
-                            actual_s=max(0, ts - r.get('started_at', ts))))
+                            claim=claim_key(r), actual_s=max(0, ts - r.get('started_at', ts))))
         if status == 'done':
             rows = [x for x in rows if x is not r]
         else:
@@ -997,6 +999,59 @@ def cmd_next(args):
     return 0 if row else 1
 
 
+def claim_key(row):
+    return [row.get(k) for k in ('decision_id','label','started_at')]
+
+
+def owned_claims(address):
+    with queue_lock():
+        return [claim_key(row) for row in alloc.read_parked() if row.get('worker') == address
+                and row.get('state') in ('running','waiting-human','paused')]
+
+
+def transfer_owner(move):
+    """Rebind the running claim under the same lock used by reports and launches."""
+    source, successor = move['address'], move['successor']
+    with queue_lock():
+        rows, workers = alloc.read_parked(), read_workers()
+        machine = alloc.machine_alias(alloc.read_registry(),move['destination'])
+        if not machine:
+            raise ValueError('successor queue machine unavailable')
+        completed = []
+        for claim in move['claims']:
+            hits = [r for r in rows if claim_key(r) == claim and r.get('state') in ('running','waiting-human','paused')]
+            if not hits and claim[0]:
+                # report consumes the row under this same queue lock and journals
+                # the exact claim before writing the queue. An absent row alone proves nothing.
+                with alloc.migration_log() as (history, _):
+                    done = any(event.get('t') == 'queue-report' and event.get('status') == 'done'
+                               and event.get('claim') == claim and event.get('worker') == source for event in history)
+                if done:
+                    completed.append(claim)
+                    continue
+            if len(hits) != 1 or hits[0].get('worker') not in (source,successor):
+                raise ValueError('original queue claim changed before successor release')
+            row = hits[0]
+            if row.get('worker') == successor:
+                previous = row.get('handover') or {}
+                if (previous.get('order'),previous.get('source_birth'),previous.get('successor_birth')) != (
+                        move['sleep_order'],move['source_birth'],move['successor_birth']):
+                    raise ValueError('queue claim belongs to a different handover')
+            else:
+                row.update(worker=successor,to=machine['name'],handover=dict(
+                    order=move['sleep_order'],source=source,source_birth=move['source_birth'],
+                    successor_birth=move['successor_birth'],source_supervisor=move['source_supervisor'],
+                    source_supervisor_birth=move['source_supervisor_birth'],supervisor=move['native_parent'],
+                    supervisor_birth=move['supervisor_birth']))
+        if completed and len(completed) == len(move['claims']):
+            return completed
+        if not move.get('source_reused'):
+            workers.pop(source,None)
+        workers.pop(successor,None)
+        write(rows,workers)
+        return completed
+
+
 def cmd_report(args):
     if args.status in ('ready', 'blocked') and not (args.on or '').strip():
         raise SystemExit('report --status %s needs --on "<the step only Simon can do>"; a block an agent can clear '
@@ -1513,10 +1568,20 @@ def cmd_reconcile(args):
     started_at = time.monotonic()
     passes = []
     args.check_snapshot = []
+    sleep_pending = False
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         signal.setitimer(signal.ITIMER_REAL, 55)
         if getattr(args, 'drain_capacity', False):
+            alloc.recover_sleep_references()
+            data = alloc.read_registry()
+            order = alloc.read_quiet(alloc.quiet_order_path())
+            if order and alloc.this_role(data) == 'orchestrator':
+                alloc.retry_quiet_delivery(data)
+                import subscription_switch
+                if subscription_switch.pending_sleep_handover(order):
+                    sleep_pending = bool(subscription_switch.cmd_sleep_handover(args))
+                sleep_pending = sleep_pending or bool(alloc.read_quiet(alloc.quiet_order_path()).get('delivery_pending'))
             result = {'held': 'no registered machine'}
             capacity = 0
             for machine in machines_by_name().values():
@@ -1541,6 +1606,8 @@ def cmd_reconcile(args):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
     if getattr(args, 'drain_capacity', False):
+        if sleep_pending:
+            result.update(retryable=True, sleep_handover='pending; see native census and retained owners')
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     journal = [dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
                     elapsed_s=round(time.monotonic() - started_at, 2), **result)]

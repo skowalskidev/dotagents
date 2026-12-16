@@ -47,9 +47,10 @@ elif cmd == 'wait':
     if t and t.get('screen','').startswith('CHECKPOINTED '): t['status'] = 'done'
 elif cmd == 'exec':
     save()
-    command = args[3]
-    if command.startswith('test -e '):
-        sys.exit(0 if os.path.exists(command[8:].strip("'")) else 1)
+    remote = args[3:]
+    if remote and remote[0]=='--':remote=remote[1:]
+    if len(remote)==3 and remote[:2]==['test','-e']:
+        sys.exit(0 if os.path.exists(remote[2]) else 1)
     sys.exit(1)
 elif cmd == 'kill':
     next(t for t in d['terminals'] if t['address'] == args[1])['killed'] = True
@@ -110,6 +111,21 @@ def run(tmp, *args, pickup='1'):
                         *args], capture_output=True, text=True, env=env, timeout=120)
     check(r.returncode == 0, 'migrate exits 0: ' + r.stderr[-400:])
     return r.stdout, json.loads((tmp / 'state.json').read_text())
+
+
+def test_sleep_move_excludes_only_its_native_owner():
+    tmp=setup()
+    state=tmp/'state.json'
+    data=json.loads(state.read_text())
+    for t in data['terminals']:
+        t['created_ms']=20
+    state.write_text(json.dumps(data))
+    with patch.dict(os.environ,{'AGENT_HOME':str(tmp/'agents')}):
+        m.record(address='vps/t48',source_birth=20,sleep_order='night',step='asked')
+        m.record(address='vps/t4f',source_birth=9,sleep_order='old',step='asked')
+    _, result=run(tmp)
+    sends=[c[1] for c in result['calls'] if c[0]=='send']
+    check(sends==['vps/t4f'],'ordinary migration excludes active sleep birth and admits unrelated incarnation')
 
 
 def test_workers_move_one_at_a_time():
@@ -181,8 +197,8 @@ def test_memory_rebalance_uses_shared_migration_and_remote_pickup():
         if mode == 'pass':
             check(d['launches'] == [dict(role='worker',name='project-build-codex',cwd=str(target_note.parent.parent),on='vps')],
                   'same-provider rebalance did not reuse the worker launcher at the remote note')
-            probes = [c for c in d['calls'] if c[0] == 'exec' and c[3].startswith('test -e ')]
-            check(probes and all(c[2] == 'vps' and str(target_note) in c[3] for c in probes),
+            probes = [c for c in d['calls'] if c[0] == 'exec' and c[3:6] == ['--','test','-e']]
+            check(probes and all(c[2] == 'vps' and c[6] == str(target_note)+'.picked-up' for c in probes),
                   'pickup was checked on the source instead of the successor machine')
             check(len([c for c in d['calls'] if c[0] == 'send']) == 1,'rebalance checkpointed more than one owner')
 
@@ -221,7 +237,14 @@ def test_tonight_rebalance_pressure_and_pins():
         return m.rebalance_candidate([mac,vps],loads,[term],{'t2':info},{'t2':receipt})
     with patch.object(worker_launch,'repo_boundary',return_value='personal'):
         check(select()['destination']=='vps','measured paging did not move the eligible project owner to remote headroom')
-        for changed in (dict(receipt,needs='macos'),dict(receipt,brief='Run simulator checks'),
+        catalog = '\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload'
+        eligible = select(dict(receipt, brief=receipt['brief'] + catalog))
+        check(eligible and eligible['destination'] == 'vps', 'catalog metadata pinned a portable worker')
+        for needs in ('any', 'linux'):
+            eligible = select(dict(receipt, needs=needs, brief='Review simulator logs.'))
+            check(eligible and eligible['destination'] == 'vps', f'saved {needs} platform overridden by task text')
+        for changed in (dict(receipt,needs='macos'),dict(receipt,needs='macos',brief='Run simulator checks'),
+                        {k:v for k,v in receipt.items() if k!='needs'}, dict(receipt,needs='unknown'),
                         dict(receipt,placement_reason='credential boundary Mac-only route'),
                         dict(receipt,cwd=str(m.quota_resume.home()/'bin')),dict(receipt,created_ms=88)):
             check(select(changed) is None,'native/config/boundary/stale receipt pin was ignored')
@@ -272,7 +295,7 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
 
 
 if __name__ == '__main__':
-    for fn in (test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
+    for fn in (test_sleep_move_excludes_only_its_native_owner, test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
                test_pressure_rebalance_without_cost_admission_stays,
                test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):
