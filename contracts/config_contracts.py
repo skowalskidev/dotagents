@@ -2090,6 +2090,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "Show each PR’s native questions with the latest attributable answer and marked corrections. List finding dispositions and reasons. Ready to merge requires completed findings and current-head proof. Status and Needs you share the format.",
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
             "Orchestrator status renders verified actions first, then merges, ongoing work with owners, and stale or conflicting PRs. Routine base refresh remains informational until merge preparation. Existing landing checks remain required.",
             "Verify every inventory row occurs exactly once. The 48-PR fixture covers all four groups. The 24-PR fixture rejects a session subset and duplicate rows.",

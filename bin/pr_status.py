@@ -15,7 +15,7 @@ import time
 FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid
 author { login } mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
-commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"""
+commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }"""
 QUERY = """query($search: String!, $endCursor: String) {
   viewer { login }
   search(query: $search, type: ISSUE, first: 100, after: $endCursor) {
@@ -171,7 +171,7 @@ def cell(value):
     return str(value).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
 
 
-def render(snapshot, evidence=None):
+def render(snapshot, evidence=None, projection=None):
     evidence = evidence or {}
     now = datetime.fromisoformat(snapshot["at"])
     lines = [f"PR status: {snapshot['repo']} ({snapshot['viewer']}); {snapshot['at']}", "",
@@ -183,6 +183,16 @@ def render(snapshot, evidence=None):
         rank = next((i for i, prefix in enumerate(groups) if facts[0].startswith(prefix)), len(groups))
         ranked.append((rank, pr['number'], pr, facts))
     for _, _, pr, (state, ci, conflict, owner) in sorted(ranked, key=lambda r: r[:2]):
+        if projection is not None:
+            n = str(pr['number'])
+            action = projection.get('actions',{}).get(n) or {}
+            verified = (current_merge_handback(pr,action) and n not in projection.get('owners',{}) and
+                        n not in projection.get('orders',set()))
+            context = projection.get('history',{}).get(n,{})
+            reason = 'Current-head handback and required checks pass' if verified else state
+            if not verified and state.startswith('ready for your word'):
+                reason = state = 'Current-head merge readiness unverified'
+            state += ''.join('<br>• '+line for line in context_lines(context,verified,reason,pr.get('headRefOid')))
         lines.append(f"| [#{pr['number']} {cell(pr['title'])}]({pr['url']}) | "
                      f"{cell(state)} | {ci} | {cell(owner)} |")
     if not snapshot["prs"]:
@@ -192,6 +202,309 @@ def render(snapshot, evidence=None):
     answer = "\n".join(lines)
     verify_answer(snapshot, answer)
     return answer
+
+
+def safe_history_line(text, number, root):
+    """Only compact prose belonging to this PR is eligible for reproduction."""
+    import decision_ledger, human_record, obligations
+    text = ' '.join(text.split())
+    if 'github.com/' in text:
+        url = obligations._repo_url(root) + '/pull/' + number
+        text = re.sub(re.escape(url)+r'(?![\w/#?-])', '#'+number, text)
+    if (not text or decision_ledger.sensitive(text) or human_record._SENSITIVE.search(text)
+            or re.search(r'`{3}|<[^>]+>|https?://|[A-Za-z0-9_-]{40,}|[\w.-]+/[\w.-]+#\d+', text)
+            or obligations.user_pr_refs(text, root) - {number}):
+        return ''
+    return (text if len(text) <= 190 else text[:187].rsplit(' ', 1)[0] + '…')
+
+
+def question_parts(text):
+    import obligations
+    parts = re.split(r'(?<=\?)\s+|\n+', text)
+    return [re.sub(r'^\s*(?:[-*]|\d+[.)])\s+', '', part).strip() for part in parts
+            if '?' in part or obligations.question_only(part)]
+
+
+def history_turns(path, sid, root, codex, limit):
+    """Read bounded main-thread turns. Tools, peer prompts and intermediate replies are boundaries."""
+    import obligations, typed_messages
+    index = obligations._transcript_index()
+    current, candidate, answer = None, '', ''
+    bound = True
+    for raw in reversed(list(index.reverse_lines(str(path), max_bytes=limit))):
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('type')
+        frame = event.get('payload' if codex else 'message') or {}
+        if not isinstance(frame, dict) or event.get('isSidechain'):
+            continue
+        if codex:
+            if kind == 'turn_context' and frame.get('cwd'):
+                bound = Path(frame['cwd']).resolve() == Path(root).resolve()
+                if not bound:
+                    current, candidate, answer = None, '', ''
+            if not bound:
+                continue
+            if kind == 'response_item' and frame.get('role') == 'assistant' and frame.get('phase') == 'final_answer':
+                candidate = '\n'.join(part['text'] for part in (frame.get('content') or [])
+                                      if isinstance(part,dict) and part.get('type')=='output_text' and isinstance(part.get('text'),str))
+                continue
+            if kind == 'event_msg' and frame.get('type') == 'task_complete':
+                delivered = frame.get('last_agent_message') or ''
+                answer = candidate if candidate == delivered else ''
+                continue
+            if kind != 'event_msg' or frame.get('type') != 'user_message':
+                continue
+            prompt = frame.get('message') or ''
+        else:
+            if event.get('sessionId') != sid:
+                continue
+            if kind == 'assistant':
+                content = frame.get('content') or []
+                if frame.get('stop_reason') == 'end_turn' and isinstance(content, list) and all(
+                        isinstance(part,dict) and part.get('type') == 'text' for part in content):
+                    answer = index.content_text(content)
+                continue
+            if kind in ('system','attachment') and (event.get('subtype') == 'stop_hook_feedback' or 'stop hook feedback' in str(event).lower()):
+                answer = ''
+                continue
+            queued = kind == 'attachment' and (event.get('attachment') or {}).get('type') == 'queued_command'
+            if kind != 'user' and not queued:
+                continue
+            data = event['attachment'] if queued else event
+            prompt = index.content_text(data.get('prompt') if queued else frame.get('content'))
+            if not prompt:
+                continue
+            if ('stop hook feedback' in prompt.lower() or event.get('isMeta') or data.get('isMeta')
+                    or not typed_messages.typed_origin(data) or event.get('turnOrigin') not in (None, 'human')
+                    or event.get('promptSource') not in (None,'typed','queued','queued_command')
+                    or Path(event.get('cwd') or '/').resolve() != Path(root).resolve()):
+                current, candidate, answer = None, '', ''
+                continue
+        if current:
+            yield (*current, answer)
+        words = obligations.own_words(typed_messages.own_text(prompt))
+        current = (obligations._stamp(event.get('timestamp') or ''), words) if words else None
+        candidate, answer = '', ''
+    if current:
+        yield (*current, answer)
+
+
+def history_source(root, sid, overrides):
+    import human_record, uuid
+    try:
+        if str(uuid.UUID(sid)) != sid:
+            return None, False
+        candidates = {row['evidence']['transcript'] for row in overrides.values()
+                      if row.get('session') == sid and isinstance(row.get('evidence'),dict) and row['evidence'].get('transcript')}
+        candidates.update(str(p) for p in (Path.home()/'.claude'/'projects').glob('*/'+sid+'.jsonl'))
+        for name in sorted(candidates):
+            try:
+                path, _ = human_record._standing_path(name, sid, root)
+                return path, False
+            except (ValueError, OSError):
+                continue
+        name = human_record._codex_rollout(sid)
+        if name:
+            path = Path(name)
+            if path.resolve(strict=True) != path:
+                return None, False
+            with path.open('rb') as stream:
+                meta = json.loads(stream.readline(65536))
+            frame = meta.get('payload') or {}
+            if (meta.get('type') == 'session_meta' and frame.get('id') == sid and not isinstance(frame.get('source'),dict) and
+                    Path(frame.get('cwd') or '/').resolve() == Path(root).resolve()):
+                return path, True
+    except (ValueError, OSError, TypeError, KeyError):
+        pass
+    return None, False
+
+
+def pr_context(roots, numbers, session='', handbacks=None):
+    """Rebuild from existing typed ledgers and verified native turn pairs, without keeping a new journal."""
+    import obligations
+    wanted = set(map(str, numbers))
+    history = {n: {} for n in wanted}
+    if not wanted:
+        return {}
+    findings = {n:{} for n in wanted}
+    remaining = 8 * 1024 * 1024
+    deadline = time.monotonic()+3
+    for root in roots:
+        ledger_text = obligations._ledger_text(root)
+        asks = obligations.ledger_asks(ledger_text, session)
+        for stamp, lines, owner_session in obligations.reconciles(ledger_text, with_session=True):
+            if session and owner_session != session:
+                continue
+            for line in lines:
+                match = re.match(r'^-\s*(.+?)\s*->\s*(open|blocked|done|dropped|superseded)\s*:\s*([^|]*)',line,re.I)
+                if not match or not re.search(r'\b(?:research|review) finding\b',match[1],re.I):
+                    continue
+                refs = obligations.user_pr_refs(match[1],root)
+                if len(refs)!=1 or not refs <= wanted:
+                    continue
+                n = next(iter(refs))
+                title = safe_history_line(match[1],n,root)
+                why = safe_history_line(match[3],n,root)
+                if title:
+                    state = ('added' if match[2]=='done' and re.search(r'\b(?:added|fixed|implemented|applied)\b',why,re.I)
+                             else 'not added' if match[2] in ('open','blocked','dropped') else 'unverified')
+                    findings[n][('reconcile',title.casefold())]=dict(title=title,state=state,reason=why,
+                                                                    resolved=match[2]=='dropped' and bool(why))
+        obligations_by_id, receipts = obligations.store_state(root)
+        verified = {}
+        if any((row.get('needs_you') or {}).get('changed') for row in obligations_by_id.values()):
+            source_rows = handbacks if handbacks is not None else obligations.needs_candidates(root,session)[0]
+            verified = {row['id']:row['needs_you'] for row in source_rows if row.get('root')==str(root)}
+        for row in obligations_by_id.values():
+            number = str(row.get('pr') or '')
+            if number not in wanted or (session and row.get('session') != session):
+                continue
+            item = str(row.get('item') or '')
+            if not re.search(r'\b(?:research|review|finding|feedback)\b',item,re.I) and not (row.get('needs_you') or {}).get('changed'):
+                continue
+            title = safe_history_line(item,number,root)
+            if not title:
+                continue
+            proof = verified.get(row['id'],{})
+            added = proof.get('changed') if proof.get('kind') == 'feedback' else ''
+            done = row.get('state') == 'closed'
+            detail = safe_history_line(added or row.get('reason') or row.get('next') or '',number,root)
+            disposition = 'added' if added else 'unverified' if done else 'not added'
+            findings[number][(str(root),row['id'])] = dict(title=title, state=disposition, reason=detail,
+                                                            head=proof.get('head') if added else None)
+        sessions = {}
+        for stamp, sid, text in asks:
+            sessions.setdefault(sid, []).append((stamp, text))
+        for sid, ledger in sessions.items():
+            if not any(obligations.user_pr_refs(text, root) & wanted for _,text in ledger):
+                continue
+            path, codex = history_source(root,sid,receipts) if remaining and time.monotonic()<deadline else (None,False)
+            turns = {}
+            if path:
+                try:
+                    limit = min(path.stat().st_size, remaining, 2 * 1024 * 1024)
+                except OSError:
+                    limit = 0
+                remaining -= limit
+                for stamp, prompt, reply in history_turns(path,sid,root,codex,limit):
+                    if time.monotonic()>=deadline:
+                        break
+                    for part in obligations.split_asks(prompt):
+                        turns.setdefault(part, []).append((stamp,prompt,reply))
+            for stamp, text in ledger:
+                matches = [r for r in turns.get(text, []) if r[0] and stamp and abs(r[0]-stamp)<=5]
+                prompt, reply = matches[0][1:] if len(matches)==1 else (text,'')
+                named = obligations.user_pr_refs(prompt,root)
+                if len(named)==1 and named <= wanted:
+                    n=next(iter(named))
+                    for earlier in (history[n].values() if 'correction to ' in reply.casefold() else ()):
+                        correction=re.search(r'(?im)^\s*(?:[-*]\s*)?correction to [“\"‘]?' +
+                                             re.escape(earlier['q']) + r'[”\"’]?\s*[:—-]\s*([^\n]+)',reply)
+                        if correction and (stamp or 0)>=earlier['at']:
+                            corrected=safe_history_line(correction[1],n,root)
+                            if corrected:
+                                earlier.update(a=corrected,corrected=True,at=stamp or 0)
+                    for state, title, why in re.findall(r'(?im)^\s*(?:[-*]\s*)?(?:review|research) finding\s*[—–:·-]\s*(added|not added|pending)\s*[:—-]\s*(.+?)(?:\s+[—·]\s+(.+))?$',reply):
+                        title = safe_history_line(title,n,root)
+                        why = safe_history_line(why,n,root)
+                        if title:
+                            findings[n][('reported',title.casefold())]=dict(title=title,state=state.casefold(),reason=why)
+                # A full status table or Needs you footer is never an answer to a scoped question.
+                answer_body = re.split(r'(?m)^(?:#{1,4}\s+)?Needs you\s*$|^\|\s*PR\s*\|',reply,maxsplit=1)[0].strip()
+                answer_body = '\n'.join(line for line in answer_body.splitlines() if not re.match(
+                    r'^\s*(?:[-*]\s*)?(?:review|research) finding\s*[—–:·-]',line,re.I))
+                parts = question_parts(text)
+                all_parts = question_parts(prompt)
+                numbered = {int(idx):line for idx,line in re.findall(r'(?m)^\s*(\d+)[.)]\s+([^\n]+)', answer_body)}
+                for part in parts:
+                    refs = obligations.user_pr_refs(part,root) or obligations.user_pr_refs(prompt,root)
+                    if len(refs)!=1 or not refs <= wanted:
+                        continue
+                    n = next(iter(refs))
+                    q = safe_history_line(part,n,root)
+                    if not q:
+                        continue
+                    answer = ''
+                    if all_parts.count(part)==1 and len(numbered)==len(all_parts) and set(numbered)==set(range(1,len(all_parts)+1)):
+                        answer = numbered[all_parts.index(part)+1]
+                    elif len(all_parts)==1 and len(answer_body)<=1600 and not re.search(r'(?m)^#|^\|',answer_body):
+                        answer = answer_body
+                    else:
+                        # Match a quoted question and its own explicitly delimited answer.
+                        hit = re.search(re.escape(part)+r'\s*(?:[—–:-]|\nA:)\s*([^\n]+)',answer_body,re.I)
+                        if hit:
+                            answer=hit[1]
+                        else:
+                            # An unnumbered answer needs a topic unique to this question and this answer.
+                            others=set().union(*(obligations._tokens(other) for other in all_parts if other!=part))
+                            terms={w for w in obligations._tokens(part)-others if w.isalpha() and len(w)>3}
+                            bullets=re.findall(r'(?m)^\s*[-*]\s+([^\n]+)',answer_body)
+                            matched=[line for line in bullets if terms & obligations._tokens(line)]
+                            if len(matched)==1 and len(bullets)==len(all_parts):
+                                answer=matched[0]
+                    answer=safe_history_line(answer,n,root)
+                    key=' '.join(part.casefold().split())
+                    previous=history[n].get(key)
+                    corrected=bool(answer and (re.search(r'\b(?:correction|corrected|actually)\b',answer,re.I)
+                                               or previous and previous['a'] and previous['a']!=answer))
+                    item=dict(q=q,a=answer,corrected=corrected,at=stamp or 0)
+                    if not previous or item['at']>=previous['at']:
+                        history[n][key]=item
+    return {n:dict(questions=sorted(items.values(),key=lambda item:item['at']),
+                   findings=list(findings[n].values())) for n,items in history.items()}
+
+
+def commit_summary(pr, root):
+    commits = (pr.get('commits') or {}).get('nodes') or []
+    commit = (commits[-1].get('commit') or {}) if commits else {}
+    if not commit.get('oid') or commit['oid'] != pr.get('headRefOid'):
+        return ''
+    return safe_history_line(commit.get('messageHeadline') or '',str(pr.get('number')),root)
+
+
+def pending_findings(context, head):
+    pending = []
+    for finding in context.get('findings',[]):
+        if finding.get('head') and finding['head'] != head:
+            pending.append(finding['title'])
+        elif finding['state'] != 'added' and not finding.get('resolved'):
+            pending.append(finding['title'])
+    return pending
+
+
+def current_merge_handback(pr, action):
+    return (action.get('kind') == 'merge' and action.get('head') == pr.get('headRefOid') and
+            pr.get('state') == 'OPEN' and not pr.get('isDraft') and ci_state(pr) == 'pass' and
+            not pr.get('autoMergeRequest') and not pr.get('mergeQueueEntry') and pr.get('mergeable') == 'MERGEABLE' and
+            pr.get('mergeStateStatus') in ('CLEAN','HAS_HOOKS') and
+            pr.get('reviewDecision') not in ('REVIEW_REQUIRED','CHANGES_REQUESTED'))
+
+
+def context_lines(context, ready, reason, head=None):
+    lines = ['Q: '+item['q']+' · '+('Corrected answer: ' if item['corrected'] else 'A: ')+
+             (item['a'] or 'Answer unverified') for item in context.get('questions',[])]
+    if not lines:
+        lines.append('Q&A: No verified question history available.')
+    added, pending = [], pending_findings(context, head)
+    for finding in context.get('findings',[]):
+        state = finding['state']
+        if finding.get('head') and finding['head'] != head:
+            state = 'unverified'
+        detail = finding.get('reason') or ('verification missing' if state!='added' else '')
+        lines.append('Finding · '+state+': '+finding['title']+(' · '+detail if detail else ''))
+        if state == 'added':
+            added.append(detail or finding['title'])
+    verdict = 'Yes' if ready and not pending else 'No'
+    why = ('Outstanding finding: '+', '.join(pending)) if pending else reason
+    summary = ' · Added: '+'; '.join(added) if added else (
+        ' · Latest change: '+context['change'] if context.get('change') else ' · Added changes unverified')
+    lines.append('Ready to merge: '+verdict+' · '+why+summary)
+    return lines
 
 
 def orchestrator_facts(root, snapshot):
@@ -235,8 +548,14 @@ def orchestrator_facts(root, snapshot):
             unknown = True
         else:
             verified.append(row)
+    history = pr_context(sources,[pr['number'] for pr in snapshot['prs']])
+    for pr in snapshot['prs']:
+        number = str(pr['number'])
+        if number in history:
+            history[number]['change'] = commit_summary(pr,root)
     return dict(actions={r['pr']: r for r in verified if r['pr']},
-                other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders, unknown=unknown)
+                other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders, unknown=unknown,
+                history=history)
 
 
 def render_orchestrator(snapshot, facts):
@@ -247,6 +566,10 @@ def render_orchestrator(snapshot, facts):
         action = facts['actions'].get(n)
         owner = facts['owners'].get(n)
         ci = ci_state(pr)
+        history = facts.get('history',{}).get(n,{})
+        unfinished = pending_findings(history,pr['headRefOid'])
+        if unfinished and action and action['kind']=='merge':
+            action = None
         stale = now - datetime.fromisoformat(pr['updatedAt'].replace('Z', '+00:00')) > timedelta(days=7)
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
         if pr['state'] != 'OPEN':
@@ -264,6 +587,8 @@ def render_orchestrator(snapshot, facts):
             detail = action['detail'] + (' [Inspect](' + link + ')' if link != pr['url'] else '')
             detail += ' · Reply ' + ' or '.join('‘' + word + '’' for word in action['replies'])
             owner = 'Simon'
+        elif unfinished:
+            group, detail = 'In progress', 'Outstanding finding: '+', '.join(unfinished)
         elif stale or refresh:
             group = 'Stale or conflicting'
             detail = 'Stale over 7 days' if stale else 'Base refresh pending'
@@ -273,6 +598,15 @@ def render_orchestrator(snapshot, facts):
                       'Waiting for checks' if ci == 'pending' else 'Current readiness unverified')
         if refresh:
             detail += ' · Needs main merge at merge time'
+        merge_ready = group == 'Actionable' and current_merge_handback(pr,action)
+        if merge_ready:
+            reason = 'Current-head handback and required checks pass'
+        elif group == 'Actionable':
+            reason = 'Your review is pending' if action['kind']=='feedback' else 'Your decision is pending'
+        else:
+            reason = detail
+        context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
+        detail += ''.join('<br>• '+line for line in context)
         row = f"| [#{n} {cell(pr['title'])}]({pr['url']}) | {cell(detail)} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action['at'] if group == 'Actionable' else 0), pr['number'], row))
     lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
@@ -334,7 +668,10 @@ def main():
         if args.orchestrator:
             print(render_orchestrator(snapshot, orchestrator_facts(args.root.resolve(), snapshot)))
         else:
-            print(render(snapshot, evidence))
+            import obligations
+            same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
+            projection = orchestrator_facts(args.root.resolve(), snapshot) if same_repo else {}
+            print(render(snapshot, evidence, projection))
         return 0
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"PR status unavailable: {exc}", file=sys.stderr)

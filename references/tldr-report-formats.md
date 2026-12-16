@@ -841,6 +841,9 @@ unordered, with no sense of how far along each task was).
 
 ## PR inventory
 
+**DO put the PR’s question history below each row in status and Needs you.** Give one bullet per question with its latest delivered answer. Mark corrections. Show an unverified answer when the native source cannot establish it.
+Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
+
 **DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
 Show every authored open PR once. Lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
 Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.

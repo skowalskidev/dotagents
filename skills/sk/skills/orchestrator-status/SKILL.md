@@ -125,6 +125,7 @@ answering a test or review question holds no test steps and issues the hand-off 
    before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
+   Include each PR’s question history, corrected answers, finding dispositions, changes and Ready to merge verdict.
    Record completed feedback on the existing obligation before rendering; refresh current source facts
    outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
    § Status table, § PR inventory and § Orchestrator overview respectively.

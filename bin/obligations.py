@@ -3158,6 +3158,10 @@ def needs_observations(root, sid, rows, inventory=None):
                      n not in facts or facts[n].get('policy_unknown') for n in policy_prs))
     if inventory is not None:
         return cache
+    import pr_status
+    cache['pr_context'] = pr_status.pr_context([root],candidates,sid,handbacks=rows)
+    for number, context in cache['pr_context'].items():
+        context['change'] = pr_status.commit_summary(facts.get(number,{}),root)
     path = context_directory(root, sid) / 'needs-you-observations.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(cache), mode=0o600)
@@ -3373,15 +3377,26 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
 
 
 def needs_view(root, sid, refresh=False):
-    ready, unknown, _, _, _ = needs_projection(root, sid, refresh)
-    return [{k: v for k, v in row.items() if k != 'head'} for row in ready], unknown
+    ready, unknown, cache, _, _ = needs_projection(root, sid, refresh)
+    for row in ready:
+        if row.get('pr'):
+            row['context'] = (cache.get('pr_context') or {}).get(row['pr'], {})
+    import pr_status
+    return [r for r in ready if r['kind']!='merge' or not
+            pr_status.pending_findings(r.get('context',{}),r.get('head'))], unknown
 
 
 def needs_text(rows, unknown=False):
+    import pr_status
     lines = ['Needs you']
     for row in rows:
         lines.append(f"- [{row['target']}]({row['link']}) {row['detail']} · Reply " +
                      ' or '.join('‘' + w + '’' for w in row['replies']))
+        if row.get('pr'):
+            reason = {'merge':'Current-head handback and required checks pass', 'feedback':'Your review is pending',
+                      'decision':'Your decision is pending', 'close':'Your close decision is pending'}[row['kind']]
+            for line in pr_status.context_lines(row.get('context',{}),row['kind']=='merge',reason,row.get('head')):
+                lines.append('  - '+line)
     if unknown:
         lines.append('Current readiness is unverified for some items.')
     elif not rows:

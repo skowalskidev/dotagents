@@ -213,6 +213,81 @@ class Orchestrator(unittest.TestCase):
             self.assertIsNone(obligations.worker_project(remote, {'remote/t1':{project}}))
 
 
+class QuestionHistory(unittest.TestCase):
+    def test_three_questions_with_individual_answers_and_latest_correction(self):
+        import obligations, tempfile, uuid
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            sid=str(uuid.uuid4())
+            path=root/'fixture.jsonl'
+            qs=['How does #1 retry?', 'Who can approve #1?', 'What changed in #1?']
+            prompt=' '.join(qs)
+            response='1. It retries twice.\n2. The maintainer approves.\n3. The timeout changed.\nReview finding — added: retry metrics — counters emitted'
+            events=[]; ledger=[]
+            for minute,words,answer in [(1,prompt,response),(2,qs[0],'Correction: it retries three times.'),
+                    (3,'Does #2 log failures?','API_KEY=fixture-secret'),(4,'What changed in #22?','Private unrelated answer')]:
+                stamp=f'2026-12-14T10:0{minute}:00Z'
+                ledger.append(f'## {stamp} · ask · session {sid}\n```\n{words}\n```\n')
+                events.extend([dict(type='event_msg',timestamp=stamp,payload=dict(type='user_message',message=words)),
+                     dict(type='response_item',payload=dict(type='message',role='assistant',phase='final_answer',
+                          content=[dict(type='output_text',text=answer)])),
+                     dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=answer))])
+            path.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid,cwd=str(root))))+'\n'+''.join(json.dumps(e)+'\n' for e in events))
+            (root/'.context').mkdir()
+            (root/'.context/intent-ledger.md').write_text(''.join(ledger))
+            import human_record
+            with patch.object(human_record,'_codex_rollout',return_value=str(path)):
+                contexts=ps.pr_context([root],[1,2])
+                result=contexts['1']
+            lines=ps.context_lines(result,True,'Current-head checks pass','abc')
+            self.assertEqual(len(result['questions']),3)
+            self.assertTrue(any(q['q']==qs[0] and q['corrected'] and 'three times' in q['a'] for q in result['questions']))
+            for idx,answer in ((1,'maintainer'),(2,'timeout')):
+                self.assertTrue(any(q['q']==qs[idx] and answer in q['a'] for q in result['questions']))
+            self.assertNotIn('fixture-secret',str(contexts))
+            self.assertNotIn('unrelated answer',str(lines))
+            self.assertEqual(contexts['2']['questions'][0]['a'],'')
+            self.assertIn('Ready to merge: Yes',lines[-1])
+            self.assertIn('counters emitted',lines[-1])
+            self.assertEqual(result['findings'][0]['title'],'retry metrics')
+
+    def test_footer_reads_precomputed_context_and_preserves_ready_only_filter(self):
+        import obligations
+        ready=dict(id='id',pr='3',kind='merge',head='abc',target='#3',detail='Green',replies=['merge #3'],
+                   link='https://github.com/org/repo/pull/3')
+        context=dict(questions=[dict(q='Does it retry?',a='Twice',corrected=True)], findings=[])
+        cache={'pr_context':{'3':context}}
+        with patch.object(obligations,'needs_projection',return_value=([ready],False,cache,set(),[])), \
+                patch.object(ps,'pr_context',side_effect=AssertionError('footer read transcript')):
+            rows,unknown=obligations.needs_view(Path('.'),'sid')
+            footer=obligations.needs_text(rows,unknown)
+            self.assertIn('Corrected answer: Twice',footer)
+            self.assertIn('Ready to merge: Yes',footer)
+            context['findings'].append(dict(title='Research retry timing',state='pending',reason='Measurements running'))
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+
+    def test_findings_and_status_use_same_head_and_worker(self):
+        data,facts=inventory_48()
+        key='3'
+        context=dict(questions=[],findings=[dict(title='Review retry backoff',state='not added',reason='Worker updating tests')])
+        facts['history']={key:context}
+        facts['owners'][key]='worker'
+        answer=ps.render_orchestrator(data,facts)
+        row=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: No',row)
+        self.assertIn('Worker updating tests',row)
+        self.assertNotIn('merge #3',row)
+        del facts['owners'][key]
+        self.assertNotIn('| [#3 ',ps.render_orchestrator(data,facts).split('## Merging')[0])
+        context['findings'][0].update(state='added',reason='Capped retry backoff',head='abc')
+        answer=ps.render_orchestrator(data,facts)
+        row=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: Yes',row)
+        self.assertIn('Added: Capped retry backoff',row)
+        self.assertIn('merge #3',row)
+
+
 class States(unittest.TestCase):
     def test_green_ci_alone_never_means_ready(self):
         p = pr(1)
