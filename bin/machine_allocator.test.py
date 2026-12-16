@@ -222,6 +222,8 @@ class SSHTransport(unittest.TestCase):
              mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(load), '')) as run:
             loads, changed = alloc.live_loads({'machines':[bad,good]})
             self.assertIsNone(loads['bad'])
+            sample_at=loads['good'].pop('ram_sampled_at')
+            self.assertLess(abs(alloc.time.time()-sample_at),5)
             self.assertEqual(loads['good'], load)
             self.assertEqual(changed, [])
             self.assertEqual(run.call_count, 1)
@@ -1246,6 +1248,43 @@ class FillFreeCapacity(unittest.TestCase):
         self.assertEqual(picks, [])
         self.assertIn('provider missing', notes['box'])
 
+    def test_small_server_fill_charges_the_candidate_and_existing_reservations_once(self):
+        import copy
+        machine=copy.deepcopy(LINUX)
+        machine.update(dedicated=True,role='worker')
+        machine['audit']['hardware']['ram_gib']=7.1
+        reading=dict(self.FREE_BOX, ram_gib=7.1,mem_available_gib=5.3,cpu_idle_percent=85,load_per_core=.05)
+        self.assertIsNone(alloc.fill_reason(machine,reading,[machine]))
+        row=self.row('ready','high')
+        loads={'box':reading}
+        _,_,window=alloc.fill_decision([machine],loads,[row],[],{},1000)
+        picks,_,_=alloc.fill_decision([machine],loads,[row],[],window,1121)
+        self.assertEqual([p['to'] for p in picks],['box'])
+        self.assertEqual(reading['mem_available_gib'],5.3)
+        alloc.charge(reading,machine['audit']['hardware'])
+        rejected=alloc.fill_reason(machine,reading,[machine])
+        self.assertIn('5.3 GiB measured',rejected)
+        self.assertIn('8.0 GiB committed',rejected)
+        self.assertNotIn('-2.7',rejected)
+
+    def test_failed_background_scan_leaves_existing_placement_available(self):
+        import outcome_verification
+        with mock.patch.dict(os.environ,{'AGENT_ALLOCATOR_PROBE_FIXTURE':'','AGENT_ALLOCATOR_HERDR_FIXTURE':''}), \
+             mock.patch.object(outcome_verification,'scan',side_effect=AssertionError('foreground scan')), \
+             mock.patch.object(alloc.subprocess,'Popen',side_effect=OSError('unavailable')) as spawn:
+            alloc.schedule_outcome_scan()
+            self.assertTrue(spawn.call_args.kwargs['close_fds'])
+            self.assertIn('--defer',spawn.call_args.args[0])
+
+    def test_stale_or_invalid_native_ram_never_makes_a_machine_free(self):
+        for sample in (dict(mem_available_gib=-2.7),dict(mem_available_gib=float('nan')),
+                       dict(mem_available_gib=5.3,ram_sampled_at=800),
+                       dict(mem_available_gib=5.3,ram_sampled_at=1200)):
+            with self.subTest(sample=sample),mock.patch.object(alloc.time,'time',return_value=1000):
+                why=alloc.fill_reason(LINUX,dict(self.FREE_BOX,**sample),[LINUX])
+                self.assertRegex(why,'stale|invalid')
+        self.assertIsNotNone(alloc.fill_reason(LINUX,dict(self.FREE_BOX,mem_available_gib=0.8),[LINUX]))
+
     def test_reservation_arithmetic_keeps_exact_backlog_ceiling(self):
         for load, allowed in ((7, True), (7.001, False)):
             reading = {'load_per_core':load/6}
@@ -1474,14 +1513,33 @@ class InterleavedTiming(unittest.TestCase):
 class HerdrNames(unittest.TestCase):
     LISTING = [{'name': 'box-vps', 'host': 'box-ssh'}]
 
-    def test_a_registry_name_missing_from_herdr_resolves_through_the_ssh_host(self):
-        box = dict(LINUX, herdr='box-ssh', ssh='box-ssh')
-        name, problem = alloc.herdr_name(box, self.LISTING)
-        self.assertEqual(name, 'box-vps')
-        self.assertIn('not in Herdr', problem)
-        self.assertEqual(alloc.herdr_name(dict(box, herdr='box-vps'), self.LISTING), ('box-vps', None))
-        self.assertEqual(alloc.herdr_name(MAC, self.LISTING), (None, None))
-        self.assertEqual(alloc.herdr_name(box, None), ('box-ssh', None))  # Herdr unreadable: no claim either way
+    def test_native_identity_controls_route_selection_even_when_labels_agree(self):
+        machine=dict(LINUX,ssh='ssh-a',herdr='old-native')
+        selected=('core-a',42)
+        channels={None:selected,'old-native':('core-b',42),'new-native':selected}
+        listing=[dict(name='old-native',host='ssh-a',via=True,target='ssh -p 2222 other@ssh-a'),
+                 dict(name='new-native',host='unrelated',via=True,target='ssh -i private -o StrictHostKeyChecking=yes agent@a')]
+        def run(argv,**kw):
+            if argv[0]=='ssh':
+                self.assertEqual(argv[:-1],alloc.ssh_argv(machine))
+                self.assertIn('server',argv[-1])
+                identity=channels[None]
+            else:
+                self.assertEqual(argv[:3],['hc','exec','--on'])
+                self.assertEqual(argv[4:7],['--timeout','5','--'])
+                self.assertEqual(argv[7:],alloc.ROUTE_PROBE)
+                identity=channels[argv[3]]
+            return subprocess.CompletedProcess(argv,0,json.dumps(identity),'')
+        self.assertEqual(alloc.herdr_name(machine,listing,run)[0],'new-native')
+        with mock.patch.dict(channels,{'old-native':None}):
+            self.assertEqual(alloc.herdr_name(machine,listing,run)[0],'new-native')
+        for alias,reply in [('new-native',('core-a',43)),('old-native',selected),
+                            ('new-native',['',42]),(None,None)]:
+            with self.subTest(alias=alias,reply=reply),mock.patch.dict(channels,{alias:reply}):
+                self.assertIsNone(alloc.herdr_name(machine,listing,run)[0])
+        self.assertIsNone(alloc.herdr_name(machine,[listing[0],listing[0]],run)[0])
+        self.assertIsNone(alloc.herdr_name(machine,None,run)[0])
+        self.assertEqual(alloc.herdr_name(MAC,listing,run),(None,None))
 
     def test_status_corrects_the_registry_and_an_unknown_name_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1489,7 +1547,10 @@ class HerdrNames(unittest.TestCase):
             data = {'machines': [dict(LINUX, herdr='box-ssh', ssh='box-ssh'), dict(LINUX, name='ghost', herdr='ghost',
                                                                                    ssh='ghost')]}
             with mock.patch.dict(os.environ, {'AGENT_MACHINE_REGISTRY': str(reg)}):
-                lines = alloc.sync_herdr_names(data, self.LISTING)
+                def identity(machine,native,run,deadline):
+                    return ('core',42) if native is not None or machine['name']=='box' else None
+                with mock.patch.object(alloc,'route_identity',side_effect=identity):
+                    lines = alloc.sync_herdr_names(data, self.LISTING)
                 self.assertEqual(json.loads(reg.read_text())['machines'][0]['herdr'], 'box-vps')
             self.assertTrue(any('registry corrected' in l for l in lines))
             self.assertTrue(any(l.startswith('ghost:') and 'hc machine ls' in l for l in lines))

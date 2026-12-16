@@ -325,7 +325,7 @@ class ClaimedLaunch(unittest.TestCase):
                 before_start()
                 return 0, {'address': 'box/t5' if expected == 'box' else 't5'}
             with patch('boundaries.origin', return_value='git@example.test:team/test.git'), \
-                    patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd), \
+                    patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd), \
                     patch('worker_launch.targets', side_effect=lambda on, run: (on, on)), \
                     patch('worker_launch.checkout_origin', side_effect=origin), \
                     patch('worker_launch.launch', side_effect=start):
@@ -474,7 +474,7 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
-            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch.object(wq, 'open_prs', return_value=[pr]))
             launch = stack.enter_context(patch('worker_launch.launch', side_effect=start))
             result = wq.reconcile_event(args)
@@ -563,7 +563,7 @@ class ProactiveReconciliation(unittest.TestCase):
             stack.enter_context(patch.object(wq.alloc,'live_loads',side_effect=lambda _: (copy.deepcopy(loads), [])))
             stack.enter_context(patch.object(wq,'open_prs',return_value=[]))
             stack.enter_context(patch('worker_launch.targets',side_effect=lambda on,run:(on,on)))
-            stack.enter_context(patch('worker_launch.destination_cwd',side_effect=lambda cwd,on,run:cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd',side_effect=lambda cwd,on,run,**kw:cwd))
             def start(args, *, placement, before_start):
                 self.assertEqual(placement['name'], 'vps')
                 before_start()
@@ -619,7 +619,7 @@ class ProactiveReconciliation(unittest.TestCase):
             stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
                                 ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11) for m in data['machines']}, [])))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
-            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
             with patch.object(wq, 'quota_hold', return_value=True):
                 self.assertEqual(event()[1]['launched_count'], 0)
@@ -680,7 +680,7 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
-            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch.object(wq, 'open_prs', return_value=prs))
             stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lookup))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
@@ -704,7 +704,7 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
-            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             prs = stack.enter_context(patch.object(wq, 'open_prs', return_value=[pr]))
             with patch.object(wq, 'terminal_labels', return_value=None):
                 rc, result = event('one')
@@ -752,7 +752,7 @@ class ProactiveReconciliation(unittest.TestCase):
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
-            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
             stack.enter_context(patch.object(wq, 'terminal_labels', return_value=None))
             discover = stack.enter_context(patch.object(wq, 'open_prs'))
             def start(args, *, placement, before_start):

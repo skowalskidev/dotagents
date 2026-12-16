@@ -264,9 +264,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
   parked task per machine, highest priority then oldest: `resume: ... hc send <worker> "resume heavy"` or
-  `place: ... place --prefer <m> ...`. A machine qualifies only when, after charging the resumed task plus
-  `fill_reserve_slots` (1) more, it is still under every busy, thrash, overload and budget line (and the
-  orchestrator under its core cap), on two reads at least `fill_window_min_s` (120 s) apart with no gap over
+  `place: ... place --prefer <m> ...`. A machine qualifies only when, after charging the resumed task and retaining
+  `fill_reserve_slots` (1) more CPU slot, it is still under every busy, thrash, overload and budget line (and the
+  orchestrator under its core cap). RAM headroom uses fresh kernel availability, real pending reservations,
+  one candidate and the host memory floor. Fill requires two reads at least `fill_window_min_s` (120 s) apart with no gap over
   `fill_window_max_s` (1800 s). A pick restarts that machine's window, so the next start waits for a
   reading that includes the task just resumed; low work never resumes beside held high work. It never
   waits or polls: no daemon, the turn boundary is the clock. Tune the three thresholds only through
@@ -1151,7 +1152,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
 - **DO start every worker as a child of the agent that dispatches it**, local or remote, the way
   Herdr's own agent guidance does it (`hc --skill`: "Terminals you start are your children"):
   `python3 ~/.agents/bin/worker_launch.py --name <slug> --cwd <absolute worktree>
-  --boundary <b> "<brief>"`; omit `--on` and let placement select the target. It runs `hc run --bg ... --outlive-parent` with
+  --boundary <b> "<brief>"`; use `--repo <registered-project>` instead of `--cwd` for portable work and resolve its checkout from the selected host's existing Git inventory. Keep `--cwd` for an exact worktree. Browser fallback needs API failure receipts for the verified destination project. The SSH and native routes must report the same Herdr core ID and effective user. Startup confirms the selected native machine, terminal birth and launch ID. An ambiguous start retains its claim for reconciliation. Omit `--on` and let placement select the target. It runs `hc run --bg ... --outlive-parent` with
   the launcher of the first provider in Simon's standing order (`references/agent-hosts.md` § Standing
   worker-provider order), falling back when that agent does not start; a remote terminal's address is
   `<machine>/t<n>`. The brief goes in `run`, since a send to a booting agent can be dropped.
