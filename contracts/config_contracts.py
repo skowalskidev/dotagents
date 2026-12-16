@@ -360,6 +360,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A queue claim supplies its freshly scored, constrained reservation through the internal launch call; CLI launches still place themselves. Preserve project/provider boundary checks, native liveness and original constraints in recovery receipts (queue and launcher tests).",
             "Registry, SSH and Herdr aliases resolve one registered machine; translate caller-home or tilde cwd before remote origin reads, preserving already-remote paths. An ordinary helper reference to ~/.agents never imposes macOS; native tools and home-config edits still do. Every registered remote alias/path fixture launches through the real allocator without weakening boundary or health checks (worker_launch.test.py).",
             "Inject the complete destination-boundary catalog into worker briefs and sync work metadata before remote dispatch; never send personal catalogs, keys or executable recipes.",

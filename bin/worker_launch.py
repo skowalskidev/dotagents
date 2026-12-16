@@ -47,6 +47,18 @@ LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
 
+FILESYSTEM_BRIEF = ('Worker file operations: inspect exact task-owned targets before cleanup. '
+                    'Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" '
+                    '(for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. '
+                    'Follow references/code-best-practices.md, Agent-written shell. '
+                    'Keep native permissions active; never approve a prompt, widen permissions or '
+                    'retry a denied write/delete through another tool.')
+
+
+def filesystem_brief(brief):
+    """Give every provider the existing deletion rule before it performs worker cleanup."""
+    return brief if FILESYSTEM_BRIEF in brief else FILESYSTEM_BRIEF + '\n\n' + brief
+
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
 
@@ -582,6 +594,7 @@ def destination_cwd(cwd, on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None):
     args = copy.copy(args)
+    args.brief = filesystem_brief(args.brief)
     args.project_cwd = args.cwd
     explicit = args.on is not None
     args.placement_on = args.on
