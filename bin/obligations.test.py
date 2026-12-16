@@ -16,6 +16,7 @@ _T = tempfile.mkdtemp()
 os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
 os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
+os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path(_T) / "observations.jsonl")
 os.environ.update(AGENT_OBLIGATION_EVENTS=str(Path(_T) / "state" / "events.jsonl"), DECISION_LEDGER_HOME=str(Path(_T) / "state"),
                   OBLIGATIONS_PR_STATES="{}", OBLIGATIONS_LIVE="")
 os.environ.pop("HC_TERMINAL_ID", None)

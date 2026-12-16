@@ -73,7 +73,7 @@ class AdvisoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
-                with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root), \
+                with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root,AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
                         mock.patch.object(obligations,'_root',return_value=root):
                     self.assertEqual(obligations.hook(payload),'')
                     self.assertEqual(obligations.hook(dict(payload,last_assistant_message='All updates linked.')),'')
@@ -85,6 +85,32 @@ class AdvisoryTests(unittest.TestCase):
             self.assertEqual(stop(linked,'orchestrator'),'')
             self.assertIn('#2320',stop(linked+' and #2320','orchestrator'))
             self.assertEqual(stop('color: #123456; Step #12; #release-ready','orchestrator'),'')
+
+    def test_native_observation_records_counts_without_text(self):
+        sys.path.insert(0,str(HOOK.parent.parent/'bin'))
+        import orchestrator_log
+        with mock.patch.object(orchestrator_log,'_append') as append:
+            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='A private sentence [#7](https://github.com/example/repo/pull/7).'))
+            row=append.call_args.args[0][0]
+            self.assertEqual((row['t'],row['unlinked']),('status-links-observed',0))
+            self.assertNotIn('private',json.dumps(row))
+            self.assertTrue(row['fully_linked'])
+            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='See #99 (link unavailable).'))
+            self.assertFalse(append.call_args.args[0][0]['fully_linked'])
+            append.reset_mock()
+            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='No reference in this reply.'))
+            append.assert_not_called()
+
+    def test_observation_failure_keeps_stop_and_next_prompt_working(self):
+        sys.path.insert(0,str(HOOK.parent.parent/'bin'))
+        import obligations,prompt_hook
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root), \
+             mock.patch('outcome_verification.stop_problem',return_value=None), mock.patch.object(obligations,'_root',return_value=root):
+            payload=dict(hook_event_name='Stop',session_id='observation-failure',cwd=root,last_assistant_message='See #7.')
+            with mock.patch.object(prompt_hook,'deferred_context',side_effect=RuntimeError('telemetry unavailable')):
+                self.assertEqual(obligations.hook(payload),'')
+            with mock.patch.object(prompt_hook,'catalog',return_value=[]), mock.patch.object(prompt_hook,'deferred_context',return_value=''):
+                self.assertIn('#7',prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit')))
 
     def test_single_digit_and_bundled_wrong_target(self):
         self.assertEqual(guard.bare_references('PR #7'),['#7'])

@@ -3438,7 +3438,7 @@ CONTRACTS: dict[str, dict] = {
         "activation": {"mode": "manual", "check_args": ["--check", "-"], "expected": "ok"},
         "criteria": [
             "The standalone hook writes no marker and exits 0. BARE_REFERENCE_ADVISORY=1 enables at most one stderr line. Orchestrator Stop stages a local advisory consumed directly at the next native intake, without a blocking decision or additionalContext.",
-            "Every bare PR/issue number or ticket key is flagged, including a repeat after a linked mention; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
+            "Every bare PR/issue number or ticket key is flagged, including a repeat after a linked mention; code spans, code blocks, quoted hook/tool output, correctly targeted Markdown link labels and URLs are exempt.",
             "The advisory inspects only last_assistant_message through final_message; missing, empty or malformed text stays silent. The shared last_message transcript reader retains its behavior for other hooks. Delegated workers and malformed payloads pass silently.",
             "hooks/bare-reference-guard.test.py pins opt-in advice, role-scoped queued Stop diagnostics, per-mention links, exempt text, final-message isolation, native Codex adapter integration and never-blocking output; the Stop routing contract excludes advisories.",
         ],

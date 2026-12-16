@@ -198,7 +198,29 @@ def advice(refs: list[str]) -> str:
     return f"Link advisory: {listed} could use a clickable link; no rewrite required."
 
 
+def record_observation(payload):
+    """Record counts from an actual delivered reply, never its private text."""
+    if not isinstance(payload, dict) or payload.get('hook_event_name') != 'Stop':
+        return
+    text = final_message(payload)
+    stripped=strip_quoted_code(text)
+    refs=reference_matches(stripped)
+    if not text or not refs:
+        return  # A reply without references is not a real-use opportunity.
+    import time
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
+    import orchestrator_log
+    missing=len(bare_references(text))
+    unavailable=sum(stripped.startswith(UNAVAILABLE,m.end()) for m,_ in refs)
+    orchestrator_log._append([dict(t='status-links-observed', policy_id='per-mention-v1',
+        epoch=time.time(), unlinked=missing, unavailable=unavailable, fully_linked=missing==0 and unavailable==0)],
+        orchestrator_log.log_path())
+
+
 def main() -> int:
+    if sys.argv[1:] == ['--record-observation']:
+        record_observation(json.loads(sys.stdin.read() or '{}'))
+        return 0
     if len(sys.argv) >= 3 and sys.argv[1] == "--check":
         text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
         refs = bare_references(text)

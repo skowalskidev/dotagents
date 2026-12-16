@@ -2297,7 +2297,11 @@ def hook(payload):
                 if missing:
                     from prompt_hook import stage_ready
                     stage_ready('status-links',payload,links.advice(missing))
-            except (OSError, ValueError, ImportError):
+                from prompt_hook import deferred_context
+                deferred_context('status-links-observation', payload,
+                    [sys.executable, str(Path(__file__).resolve().parents[1]/'hooks/bare-reference-guard.py'),
+                     '--record-observation'], budget=5)
+            except Exception:  # Advisory and telemetry failures cannot change Stop progression.
                 pass
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
