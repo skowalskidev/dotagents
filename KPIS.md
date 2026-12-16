@@ -25,6 +25,7 @@ Map each criterion to a test, a failure-isolated background signal, its real-use
 Before merge, require current-head test proof and an armed observation; after deploy, require smoke and observed
 criterion results. A fixture or a registration is not real-use proof. Missing signals remain unknown or overdue,
 never healthy. `references/contracts-and-outcomes.md` owns the shared evidence contract.
+Server placement follows this priority order when comparing throughput and idle capacity. [Placement policy](references/parallelization.md#place-tasks-across-machines)
 
 ## Format
 

@@ -696,7 +696,41 @@ def complete_landed_delta(cwd, original):
         return False
 
 
-def github(cwd, capability="github.write"):
+def bounded_job_log(cwd, env, repo, job, deadline):
+    """Read at most 128 KiB from one Actions job, killing the child on timeout or overflow."""
+    import selectors
+    import time
+    buf = bytearray()
+    with subprocess.Popen(["gh","api",f"repos/{repo}/actions/jobs/{job}/logs"], cwd=cwd, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            with selectors.DefaultSelector() as poll:
+                poll.register(proc.stdout, selectors.EVENT_READ)
+                while len(buf) <= 131072:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not poll.select(left):
+                        raise RuntimeError("GitHub job log deadline expired")
+                    chunk = os.read(proc.stdout.fileno(),8192)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+            if len(buf) > 131072 or proc.wait(timeout=max(.001,deadline-time.monotonic())):
+                raise RuntimeError("GitHub job log unavailable within limit")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return buf.decode("utf-8",errors="replace")
+
+
+def github(cwd, capability="github.write", *, deadline=None):
+    import time
+    def budget(seconds):
+        if deadline is None:
+            return seconds
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired("GitHub route", seconds)
+        return min(seconds,left)
     import connector_registry as cr
     if capability not in ("github.read", "github.write"):
         raise ValueError("unsupported GitHub capability")
@@ -717,14 +751,14 @@ def github(cwd, capability="github.write"):
             continue
         # Named profile is a GitHub login, not GH_CONFIG_DIR. Consume its key without echoing it.
         token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", profile],
-                               env=base, capture_output=True, text=True, timeout=15)
+                               env=base, capture_output=True, text=True, timeout=budget(15))
         if token.returncode or not token.stdout.strip():
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: named GitHub login unavailable")
             continue
         env = dict(base, GH_TOKEN=token.stdout.strip())
         if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
             continue
-        identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=15)
+        identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=budget(15))
         try:
             login = json.loads(identity.stdout).get("login") if identity.returncode == 0 else None
         except ValueError:
@@ -732,21 +766,69 @@ def github(cwd, capability="github.write"):
         if not login or login.lower() != profile.lower():
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: GitHub identity mismatch")
             continue
-        def run(args, env=env, provider=provider, route_id=route_id, root=root, raw=raw, project=project):
+        @contextlib.contextmanager
+        def operation():
+            try:
+                if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
+                    raise RuntimeError("GitHub route is in its connector quiet window")
+                yield
+            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+                cr.record(provider, route_id, "fail", cwd, reason="scoped GitHub operation unavailable")
+                raise
+            else:
+                cr.record(provider, route_id, "ok", cwd, reason="scoped GitHub operation succeeded")
+
+        def execute(args, timeout=30, require_json=False, verify_viewer=False):
+            with operation():
+                got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True,
+                                     timeout=budget(timeout))
+                if got.returncode:
+                    raise RuntimeError("GitHub operation failed")
+                try:
+                    data = json.loads(got.stdout)
+                except ValueError:
+                    if require_json:
+                        raise
+                    return got.stdout.strip()
+                if require_json and any(isinstance(page,dict) and page.get("errors")
+                                        for page in (data if isinstance(data,list) else [data])):
+                    raise RuntimeError("GitHub returned an incomplete response")
+                if verify_viewer:
+                    pages = data if isinstance(data,list) else [data]
+                    if not pages or any(not isinstance(page,dict) or
+                            str((((page.get('data') or {}).get('viewer') or {}).get('login')) or '').casefold()!=login.casefold()
+                            for page in pages):
+                        raise RuntimeError("Authenticated account changed during the GitHub read")
+                return data
+
+        def run(args):
             if capability == "github.read" and (len(args) != 2 or args[0] != "api"
                     or not isinstance(args[1], str) or not args[1].startswith("repos/")):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
-            if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-                raise RuntimeError("GitHub route is in its connector quiet window")
-            got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-            cr.record(provider, route_id, "fail" if got.returncode else "ok", cwd,
-                      reason="guarded rollback: scoped GitHub operation " + ("failed" if got.returncode else "succeeded"))
-            if got.returncode:
-                raise RuntimeError("GitHub operation failed")
-            try:
-                return json.loads(got.stdout)
-            except ValueError:
-                return got.stdout.strip()
+            return execute(args)
+
+        def graphql(query, *, search=None, timeout=30, verify_viewer=False):
+            if not re.match(r"\s*(?:query\b|\{)", query) or re.search(r"\b(?:mutation|subscription)\b", query):
+                raise ValueError("expected a read-only GraphQL query")
+            args = ["api","graphql"]
+            if search is not None:
+                args.extend(["--paginate","--slurp","-f","search="+search])
+            return execute([*args,"-f","query="+query], timeout, require_json=True, verify_viewer=verify_viewer)
+
+        def authored_prs(repo):
+            return execute(["pr","list","--repo",repo,"--author",login,"--state","open","--limit","50","--json",
+                            "number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid"], require_json=True)
+
+        def job_log(repo, job, end):
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or not str(job).isdigit():
+                raise ValueError("expected a repository and numeric job")
+            with operation():
+                end = min(end, time.monotonic()+budget(30))
+                return bounded_job_log(cwd, env, repo, job, end)
+        run.graphql = graphql
+        run.authored_prs = authored_prs
+        run.job_log = job_log
+        run.login = login
         run.environment = env
         run.route = {"provider": provider, "route": route_id}
         return run

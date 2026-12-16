@@ -64,24 +64,24 @@ def audit(args: argparse.Namespace) -> int:
             for sha, subject, _ in clean:
                 print(f"  {sha[:9]} {subject}")
     if failed:
-        print("Merge the base or parent once at merge prep, or for a conflict; the merge queue tests the "
+        print("Merge main once at final merge prep, or integrate a required stack dependency; the merge queue tests the "
               "real merge (references/git-pr-deploy.md § Refresh a PR branch only for a reason).")
     return 1 if failed else 0
 
 
 def check(args: argparse.Namespace) -> int:
     if not merges_clean(args.repo, args.into, args.source):
-        print(f"ok: {args.source} conflicts with {args.into}; this merge is needed")
+        print(f"ok: {args.source} conflicts with {args.into}; the churn count excludes conflicts; defer main until final merge prep")
         return 0
     if args.ci != "green":
-        print("ok: CI is red; a merge that fixes it is allowed")
+        print("ok: CI is red; the churn count is advisory. Defer main until final merge prep")
         return 0
     done = [r for r in refresh_merges(args.repo, args.into, dt.date.today()) if r[2]]
     if len(done) >= args.max:
         print(f"REFUSE: {args.into} already has {len(done)} clean refresh merges today and {args.source} "
               f"merges clean. Skip it: the merge queue tests the real merge; merge once at merge prep.")
         return 1
-    print(f"ok: refresh merge {len(done) + 1} of {args.max} today")
+    print(f"ok: churn count {len(done) + 1} of {args.max} today; defer main until final merge prep")
     return 0
 
 

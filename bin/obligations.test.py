@@ -1507,6 +1507,122 @@ def needs_you_contract():
             observed = ob.needs_observations(root,sid,rows)
             check(ob.eligible_needs(rows,asks,observed,[],ready+2)[0] == items and
                   obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
+        import hashlib, work_queue, worker_launch
+        local_key = hashlib.sha256(b'test/repo').hexdigest()
+        remote = dict(agent='codex', address='remote/t1', name='fix #2116', status='working',
+                      cwd=str(root), labels={'queue.pr':num, 'queue.repo':'other/repo'})
+        with patch.object(ob,'ObligationSnapshot',return_value=obs), patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(
+                decision_ledger,'policy_states',return_value={}), patch.object(monitoring_only,'spec_for',return_value=(None,'none')), patch.object(
+                worker_launch,'registry_machine',return_value={'local':False}), patch.object(work_queue,'project_key',return_value=local_key), patch.object(ob,'_now',return_value=ready+1):
+            def with_worker():
+                obs.read.return_value=json.dumps({'terminals':[remote]})
+                return ob.needs_observations(root,sid,rows)
+            other = with_worker()
+            check(other['workers']==[] and bool(ob.eligible_needs(rows,asks,other,[],ready+2)[0]),
+                  'another repository worker on the same PR number preserves local readiness')
+            remote['labels'].pop('queue.repo')
+            unclear = with_worker()
+            check(unclear['workers'][0]['scope']=='unknown' and ob.eligible_needs(rows,asks,unclear,[],ready+2)==([],True),
+                  'a remote worker without project binding gives unknown readiness, never a numbered owner claim')
+            remote['labels']['queue.repo']='test/repo'
+            own = with_worker()
+            check(own['workers'][0]['scope']=='project' and ob.eligible_needs(rows,asks,own,[],ready+2)==([],False),
+                  'a verified same-project worker suppresses its ready item')
+            queue_file.write_text(json.dumps([dict(state='running',machine='remote',cwd=str(root),label='#2116 repair')]))
+            unsure = set()
+            check(ob.current_claims(root,unsure)==set() and unsure=={num}, 'remote queue path equality supplies no project proof')
+            queue_file.unlink()
+        check(bool(view(workers=[dict(pr='2100',numbers=['2100',num],scope='project')])[0]),
+              'explicit assignment beats incidental PR numbers in terminal names')
+        check(ob.worker_pr_numbers(dict(numbers=['2100',num]))==set(),
+              'ambiguous display names cannot assign any PR to a worker')
+        # Real typed source and handback live only in the sibling. All external observations are fixtures.
+        import pr_status, shutil, subprocess
+        driver, sibling = root / 'driver-checkout', root / 'sibling-checkout'
+        driver.mkdir()
+        message = driver / 'fixture-message'
+        message.write_text('fixture\n')
+        for args in (['init','-q'], ['remote','add','origin','https://github.com/test/repo.git'],
+                     ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                      '-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false','commit','-q','-F',str(message),'--allow-empty'],
+                     ['-c','core.hooksPath=/dev/null','worktree','add','--quiet','--detach',str(sibling),'HEAD']):
+            subprocess.run(['git','-C',str(driver),*args],capture_output=True,check=True)
+        shutil.copytree(root/'.context', sibling/'.context')
+        decision_ledger.append(sibling,dict(t='decision',id='finite',target='3000',action='merge',ts=at))
+        fixture = dict(repo='test/repo', viewer='viewer', authored_open=[2116, 3000],
+                       prs=[dict(number=2116,headRefOid=head),dict(number=3000,headRefOid=head)])
+        observations = dict(cache,repo='https://github.com/test/repo')
+        # Source generation is valid at the observed instant; later input invalidates it below.
+        source_marker = ob.context_directory('/',sid)/'needs-you-invalidated'
+        source_marker.unlink(missing_ok=True)
+        with patch.dict(sys.modules,obligations=ob), patch.object(ob,'_now',return_value=ready+2), patch.object(
+                ob,'needs_observations',return_value=observations) as native:
+            state = pr_status.orchestrator_facts(driver,fixture)
+            check(state['actions'].get(num,{}).get('head') == head and state['orders']=={'3000'},
+                  'sibling typed ask, original handback head and signed finite order reach the driver status')
+            check(Path(native.call_args.args[2][0]['root']).resolve()==sibling.resolve() and native.call_args.kwargs['inventory']==[2116,3000],
+                  'project observation keeps the original source root and every authored number')
+            decision_ledger.append(driver,dict(t='decision',id='wrong',target='3001',action='hold',
+                                               ts='2026-12-15T11:01:00Z'))
+            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
+                  'a newer hold in another worktree for a different PR does not clear the order')
+            decision_ledger.append(driver,dict(t='decision',id='pause',target='3000',action='hold',
+                                               ts='2026-12-15T11:02:00Z'))
+            check(not pr_status.orchestrator_facts(sibling,fixture)['orders'],
+                  'later signed numbered hold in a sibling checkout removes the old merging classification')
+            decision_ledger.append(sibling,dict(t='decision',id='renew',target='3000',action='merge',
+                                                ts='2026-12-15T11:03:00Z'))
+            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
+                  'only a newer signed merge word restores the finite order')
+            decision_ledger.append(driver,dict(t='decision',id='stop',target='',action='cancel',supersedes=['all'],
+                                               ts='2026-12-15T11:04:00Z'))
+            check(not pr_status.orchestrator_facts(driver,fixture)['orders'],
+                  'later signed global cancellation suppresses the renewed sibling order')
+            with patch.object(decision_ledger,'replay',return_value={'carried':dict(pr='3000',action='merge',
+                              status='pending',carried_from=['123'],consolidation_head='b'*40)}):
+                check('3000' not in pr_status.orchestrator_facts(driver,fixture)['orders'],
+                      'a carried merge word never puts a changed destination head into Merging')
+                if hasattr(decision_ledger,'order_at_head'):
+                    next_fixture = dict(fixture,prs=[fixture['prs'][0],dict(number=3000,headRefOid='b'*40)])
+                    check('3000' in pr_status.orchestrator_facts(driver,next_fixture)['orders'],
+                          'a signed carried merge word applies to its pinned destination head')
+            source_marker.touch()
+            invalid = pr_status.orchestrator_facts(driver,fixture)
+            check(not invalid['actions'] and invalid['unknown'], 'sibling generation invalidation suppresses the old proof')
+        # Closing the source obligation preserves its verified change at the pinned head only.
+        ob.store_add(sibling,dict(t='close',id='proof1',ts=ready+10,session=sid,reason='Simon verified this change'))
+        with patch.dict(sys.modules,obligations=ob):
+            historical=pr_status.pr_context([sibling],[num],sid,handbacks=[])[num]
+        check(not ob.needs_candidates(sibling,sid)[0], 'closed feedback never reappears as a human action')
+        proof_finding=next(f for f in historical['findings'] if f.get('head')==head)
+        check(proof_finding['state']=='added' and proof_finding['reason']==opts['changed'] and
+              not pr_status.pending_findings(historical,head),'closed verified handback retains same-head historical change')
+        check(bool(pr_status.pending_findings(historical,'b'*40)),'historical completion cannot certify a different head')
+        # A real class evaluator checks the full-file manifest on an authored PR with no handback.
+        policy = {'order':dict(kind='standing',status='active',action='merge',verified=True,source_complete=True,
+                               scope={'class':'sre-bot-fixes'},ts=at)}
+        spec = dict(workerPaths=['ops/**'],paths=['ops/**'])
+        fact = dict(f,number=3000,url='https://github.com/test/repo/pull/3000',author={'login':'viewer','__typename':'User'},
+                    headRefName='ops/fixture',isCrossRepository=False,changedFiles=1,files={'nodes':[dict(path='ops/monitor.py',changeType='MODIFIED')]})
+        obs.github_read.return_value=json.dumps({'data':{'viewer':{'login':'Viewer'},'repository':{'p3000':fact}}})
+        obs.read.return_value=json.dumps({'terminals':[]})
+        with patch.object(ob,'ObligationSnapshot',return_value=obs), patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(
+                decision_ledger,'policy_states',return_value=policy), patch.object(monitoring_only,'spec_for',return_value=(spec,'')):
+            scoped = ob.needs_observations(root,'',[],inventory=[3000])
+            check('pullRequest(number:3000)' in obs.github_read.call_args.args[0] and
+                  scoped['prs']['3000'].get('standing_action')=='merge' and not scoped['policy_unknown'],
+                  'authored PR without a handback receives a verified scoped standing merge assessment')
+            first = dict(fact,id='PR3000',updatedAt=at,changedFiles=2,files={'nodes':fact['files']['nodes'],
+                         'pageInfo':{'hasNextPage':True,'endCursor':'second'}})
+            more = dict(headRefOid=head,updatedAt=at,changedFiles=2,files=dict(nodes=[dict(path='ops/b.py',changeType='ADDED')],
+                        pageInfo={'hasNextPage':False,'endCursor':None}))
+            for next_head, expected in ((head,2),('b'*40,0)):
+                obs.github_read.return_value=json.dumps({'data':{'viewer':{'login':'Viewer'},'node':dict(more,headRefOid=next_head)}})
+                check(len(ob.policy_files(obs,first,'viewer'))==expected,
+                      'standing file pagination retains only a complete single-head generation')
+            obs.github_read.return_value=None
+            check(ob.needs_observations(root,'',[],inventory=[3000])['policy_unknown'],
+                  'failed required full-scope PR facts preserve unknown standing-order classification')
         check(bool(view(inputs=asks+[(ready+1,sid,'Can you show me the status of #2116?', 'q')])[0]),
               'a native status question preserves the open feedback action')
         for kind in ('merge','close','feedback','decision'):

@@ -35,6 +35,7 @@ check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
       "the repoint message must name the new address to hc send to and the old one to stop using")
 check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
       "a failed send must be reported, not dropped")
+check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
 check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
@@ -180,6 +181,14 @@ with _tf.TemporaryDirectory() as _td:
     rev = [{"address": "t95", "state": "live", "agent": "claude", "where": "shop-app / Reviewer"}]
     check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
           "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
+
+from unittest.mock import patch
+with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={
+        'address':'box/t7','status':'blocked'}), patch.object(ar,'_herdr') as focus:
+    code, notice = ar.send(roles,'reviewer','/repo','review')
+    focus.assert_called_once_with('agent.focus',{'terminal':'box/t7'})
+    check(code==3 and 'focused' in notice and 'hc attach' not in notice,
+          'agent focuses a blocked role and leaves its permission choice to Simon')
 
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

@@ -5,7 +5,7 @@ The one way to wait on PR CI after a push (references/git-pr-deploy.md § After 
 merging the base in). It refuses the two quiet states an ad-hoc loop reads as done:
 
   * a PR that conflicts with its base: GitHub starts no pull_request run, so "no checks reported"
-    lasts forever. Exit 3 at once with the instruction to merge the base in and push.
+    lasts forever. Exit 3 at once with a merge-time note.
   * no workflow run for the head sha yet: "no checks" is never done. Exit 4 after --start-min.
 
 A repository whose head commit defines no GitHub Actions workflow (no `.github/workflows/*.yml` or
@@ -185,7 +185,7 @@ def parse_args(argv: list) -> argparse.Namespace:
         description="Wait until every CI check on a PR's head commit is terminal. Exit codes: "
                     "0 every check is acceptable and validation executed; 1 a check failed or was cancelled; "
                     "2 bad arguments or a gh failure after retries; 3 the PR conflicts with its base "
-                    "(merge the base in and push); 4 no workflow run for the head sha within --start-min; "
+                    "(defer base integration until final merge prep); 4 no workflow run for the head sha within --start-min; "
                     "5 the PR head moved off --sha; 6 --timeout-min reached with checks still pending "
                     "(with --once: a check still pending); 7 the head defines no workflow and reports no "
                     "check, so there is no CI (the local gate list stands in).")
@@ -254,7 +254,7 @@ def wait(args: argparse.Namespace) -> int:
         head = pr.get("headRefOid") or ""
         if conflicted(pr):
             print(f"CONFLICTING: PR #{args.pr} {merge_state(pr)}; GitHub starts no pull_request run on a "
-                  f"conflicting PR. Merge the base in and push; reruns and empty commits start nothing.")
+                  f"conflicting PR. Needs main merge at merge time. At final merge prep, merge the base once, push and rerun required gates.")
             return EXIT_CONFLICT
         if not sha:
             sha = head

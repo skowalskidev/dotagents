@@ -41,8 +41,7 @@ and flagged as blocking.**
   **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** the one
   real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep
   and § Refresh a PR branch only for a reason (`bin/refresh_merges.py check` before each merge).
-  TEST: between two review rounds the branch gains no base-merge commit without a named conflict in a
-  file the PR changes or a base change the fix needs (the fix for a PR whose base was merged in seven
+  TEST: between two review rounds the branch gains no base-merge commit solely because main moved (the fix for a PR whose base was merged in seven
   times in one day, each forcing a migration renumber and a rerun of every stage and CI while the PR's
   own diff stood still).
 
@@ -52,8 +51,8 @@ and flagged as blocking.**
   that unmistakable and stops a reviewer approving a half-updated diff. It goes back to ready only in
   Step 5, once the assembly holds and every blocking dependency is tracked. If it was already draft,
   leave it and note so.
-- At merge prep (or for a named conflict or needed base change), merge current master into each
-  branch of the stack, bottom first; never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
+- Before final merge prep, integrate only the named required parent head into its dependent branch.
+  At final merge prep, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
   § Force-pushing a shared PR branch). Tag restore points first; a half-finished merge is the worst mid-state. When a later fix lands on a BASE branch, restacking
   the branches above it is clean if the edits sit on different lines — verify the merge kept BOTH
   intents (the base fix and each upper branch's own changes).

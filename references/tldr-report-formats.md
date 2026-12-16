@@ -49,8 +49,8 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
-For a password or interactive approval only he can provide, start the command in a named Herdr
-terminal using `hc run --bg --name <what> --cwd <absolute-workspace> <program> <args...>`.
+For human input, open a visible named Herdr space on the target machine in its trusted project folder. Focus the first prompt. Focus an existing blocked agent with `herdr-app do agent.focus --terminal <address>`.
+For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
 that terminal and the input: "Type your Asus password in Herdr terminal asus-tailscale."
 Never request the password in chat or put it in arguments, logs or a file; native approval rules
@@ -738,9 +738,9 @@ and "open the pdf for me").
 
 ## Needs you
 
-**DO default generic orchestrator status and “what is waiting on me” to one derived `Needs you`
+**DO answer “what is waiting on me” with one derived `Needs you`
 list.** Append the current list at the end of every orchestrator reply that changes it, including
-removing the last item. Render it on every direct status ask even when unchanged. Keep explicit
+removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
 “all PRs”, “full inventory”, “all workers” and an individual PR request on their existing routes below.
 For routine replies this replaces the broad overview and duplicate PR status block; substantive outcomes
 can precede it. A removal to zero renders `Needs you: nothing ready for your action` only with complete
@@ -798,7 +798,7 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
-**DO use § Needs you for generic orchestrator status; use § PR inventory for an explicit all-PR inventory.**
+**DO use § PR inventory for generic orchestrator status and explicit all-PR inventories.**
 **DO answer an explicit full progress request or a non-PR status or progress check outside orchestration by running
 `obligations.py status` yourself and rendering its table,
 below the § Priority line and the `Action needed` line:**
@@ -841,6 +841,14 @@ unordered, with no sense of how far along each task was).
 
 ## PR inventory
 
+**DO put the PR’s question history below each row in status and Needs you.** Give one bullet per question with its latest delivered answer. Mark corrections. Show an unverified answer when the native source cannot establish it.
+Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
+
+**DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
+Show every authored open PR once. Lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
+Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
+Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
+
 **DO answer an explicit all-PR inventory request with every open PR authored by Simon in the current repo, plus PRs
 requesting his review and PRs this session pushed, deduplicated by repo and number.** An explicit
 subset ("status of #101") narrows only that answer. Session scope never narrows "all PRs".
@@ -861,7 +869,7 @@ Unknown CI stays unknown. Green CI alone never proves ready: use `--evidence <lo
 keyed by PR number with `head`, `owner`, `ready`, `gate`, `merging`, `blocked_reason`, `decision` or
 `remaining`; readiness needs the current head, landing gate PASS and passing checks. Without proof,
 name the remaining verification and owner. Group by substantive state, never GitHub's base status;
-put routine base refresh only in an ending `(main merge runs before merge)` FYI. A status request
+put routine base refresh only in an ending `(needs main merge at merge time)` FYI. A status request
 grants no merge permission; the merge flow still refreshes the base and runs its required new-head checks.
 
 **DO derive the reply from that inventory and verify the final draft before sending:**
@@ -899,12 +907,12 @@ The pointer lives in `rules/communication.md` § Five rules. This section holds 
 decision, being built with what remains, or blocked with the real reason and owner. Bringing main in
 is the routine last step, never a primary state or a task for Simon. Do not group a PR under
 `Needs main brought in`, `behind main`, `conflicts with main` or `DIRTY`. A gated, CI-passing PR stays
-`ready (main merge runs before merge)` when its base needs refresh. Put that FYI at the end only.
+`ready (needs main merge at merge time)` when its base needs refresh. Put that FYI at the end only.
 Keep the merge-time base refresh and all required checks; the status wording skips none of them.
 TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready with the ending FYI,
 while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
-**DO use § Needs you for default orchestrator replies and § PR inventory for explicit all-PR requests.
+**DO use § Needs you for changed reply endings and § PR inventory for generic status and explicit all-PR requests.
 For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
 `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
 short title.** Simon then never has to ask which PRs are merged, merging or waiting on him. Groups, in
@@ -936,7 +944,7 @@ lines are those merge asks' numbered steps, so DON'T repeat them under `Your cal
 line of at most 20 words besides the URL; block lines do not count toward the 5-bullet cap. Group a
 PR by its state at send time (`gh pr view <N> --json state,mergeStateStatus,autoMergeRequest,url,title`),
 never from memory. It replaces the old `Merge list:` line: DON'T write one.
-TEST: outside the default orchestrator Needs you route, every PR this session opened, pushed, reviewed or merged appears exactly once in the block, as a
+TEST: outside the orchestrator inventory and Needs you routes, every PR this session opened, pushed, reviewed or merged appears exactly once in the block, as a
 link; each `Needs your ok` line holds `merge #N`; the message holds no `Merge list:` line (the fix for a
 long session whose hand-backs mixed merged, queued and waiting PRs on one `Merge list:` line until
 Simon asked "which prs are approved and to be merged and which ones need my ok").

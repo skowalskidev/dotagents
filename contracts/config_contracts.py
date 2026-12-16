@@ -74,6 +74,15 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
                      "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
+    "bin/claude_login.py": {
+        "mission": "Simon signs in once per machine in visible trusted login tabs.",
+        "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
+        "criteria": [
+            "When subscriptions carry billing labels only, offer recorded work login addresses. Choose an already trusted config checkout or matching current or registered project that permits ordinary instruction loading. Missing evidence holds the host.",
+            "Report one account verdict per host. Close a verified login space only with its native creation ID, unchanged contents, and an idle or finished login-only terminal receipt.",
+            "Each key requires an exact reported native auth picker, unchanged foreground and birth, both accounts in one declared work profile, and a fresh target-account probe in the worker checkout and home. Uncertain outcomes remain pending.",
+        ],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
@@ -136,8 +145,11 @@ CONTRACTS: dict[str, dict] = {
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Gate simulator probes through host_platform: Linux web admission never invokes xcrun, an explicit simulator run or claim requires ios-simulator and names the Mac handoff, and capable Mac admission still reads simulator state (bin/local-capacity.test.py PlatformProbeTests).",
-            "Defer ordinary admission, stack starts included, below 20% CPU idle, above 1.5 load per core while idle is below 35%, at swap paging of host_platform.SWAP_THRASH_MIB_S (4 MiB/s) or more, or under the shared machine_allocator.thrash_reason memory guard (macOS warning/critical kernel pressure, Linux PSI memory, available RAM below its floor; swap in use alone never defers, bin/machine_allocator.test.py test_stale_swap_with_normal_pressure_is_go); status prints one `memory:` line with pressure first, then available RAM, swap and that guard's GO or DEFER verdict (bin/local-capacity.test.py test_status_reports_memory_and_the_allocator_verdict). cpu reports the reading, and a waiting run proceeds when pressure clears. Root-scoped offline pressure fixtures never read the live host memory; pre-sampled and priority leases retain the memory guard.",
-            "On a machine whose own registry entry is `dedicated: true` (machine_allocator.this_dedicated), admission waives the CPU idle and load lines and defers on swap paging or the shared memory guard with the dedicated RAM floor (machine_allocator.thrash_reason), holds at most min(HEAVY_SLOTS, machine_allocator.dedicated_slots) heavy leases, and jobs prints the cores divided by that cap; on Linux with a working `systemd-run --user`, each leased heavy command runs in its own scope with MemoryHigh, MemoryMax and MemorySwapMax from machine_allocator.job_memory_limits, and runs unchanged elsewhere (bin/local-capacity.test.py test_a_linux_heavy_job_runs_in_its_own_memory_scope); with no dedicated or explicit full-budget Linux-worker entry the conservative lines above hold (bin/local-capacity.test.py test_a_dedicated_box_runs_flat_out_and_defers_on_memory).",
+            "Ordinary leases and stack starts defer below 20% idle or above 1.5 load per logical CPU. Active paging, kernel pressure, Linux memory stalls and short available RAM defer heavy work, including priority leases.",
+            "Status reports pressure, available RAM, swap and admission. Waiting runs proceed when pressure clears. Offline samples avoid live memory probes.",
+            "Shared thrash_reason supplies macOS warn/critical, Linux PSI and available-RAM floors. Swap occupancy alone never defers. Paging retains host_platform.SWAP_THRASH_MIB_S (4 MiB/s). Pre-sampled and priority leases retain this guard.",
+            "Dedicated machines may run at full CPU within the backlog ceiling. RAM limits concurrent heavy leases. Linux systemd user scopes apply per-job memory limits when available; other platforms retain native leases.",
+            "Dedicated leases stay at min(HEAVY_SLOTS, dedicated_slots); jobs prints cores divided by that cap. Linux user scopes retain MemoryHigh, MemoryMax and MemorySwapMax. Without working systemd, commands and native leases run unchanged.",
             "The first pressure deferral of a run stops every abandoned stack (the stack_sweep rules) once and prints each stop, and a memory (swap paging) deferral also runs session_park.py auto once.",
             "Admission reads min(CPU idle now, its EWMA over recent probes) from host_platform.smoothed_idle, so one high sample never admits into a choked host; Linux reads /proc/stat, macOS iostat; leased commands start at nice HEAVY_NICE; jobs prints host_platform.build_jobs from that reading.",
             "Admit one supervised priority command under CPU contention for its own --max-min, including simulator stages. Ordinary non-priority work still defers.",
@@ -738,7 +750,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
         "purpose": "Waits on a pull request's CI for one head sha and exits with a distinct code per outcome.",
         "criteria": [
-            "Exit 3 printing CONFLICTING and the merge-the-base-in instruction when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
+            "Exit 3 printing CONFLICTING and a final merge-preparation note when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
             "Exit 4 with the merge state when no workflow run and no check exists for the head sha within --start-min (default 10); an empty check list never passes.",
             "Pass only after every check and newest run is terminal on two polls, each --require check finishes SUCCESS, and successful validation beyond known metadata exists; share newest-check and metadata interpretation through ci_checks.py.",
             "Print the sha, counts, failing checks and successful validation names. Permit nonapplicable skipped or neutral checks beside executed validation; fail other conclusions, reject moved heads and retain the 50-minute timeout.",
@@ -1004,7 +1016,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
             "Each ask restates every required human step and fact in full in that message, including exact terminals, links and reply words; no reference to an earlier message replaces needed content. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
-            "Default orchestrator status and changed reply endings use Needs you. Explicit full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
+            "Default orchestrator status includes every authored open PR, actionable first. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
             "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1369,7 +1381,7 @@ CONTRACTS: dict[str, dict] = {
             "After one completed migration-batch remerge pass, hand back merge in order now; another main migration never relaunches the batch without Simon merging or explicitly requesting a pass. Report changed mergeability honestly.",
             "Every merge runs as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha>` (plus the repo's method flag) alone in its own Bash call; reads of the head, CI and gate run in earlier calls, never chained with &&, ;, |, cd or a second merge.",
             "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
-            "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
+            "Merge main once during final preparation on a merge order or the finish-line flow. A named required stack dependency can integrate earlier. Base drift, including conflicts, creates no worker assignment.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
             "A stack takes the default branch through its bottom: merge it into the bottom PR's branch, then each base into its child; git diff <base-branch>...<child> then lists only the child's own files.",
             "Owns never-`-m`-always-`-F` and the conventional subject standard.",
@@ -1662,7 +1674,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
-            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration uses Needs you; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
+            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration shows every authored open PR, actionable first; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
             "Needs you derives referenced ready actions from existing records, newest-ready first, with links and reply words. Exclude active work, pending/red checks, closed/merged and already-authorized merging; scoped human action removes only its generation.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
@@ -1941,17 +1953,17 @@ CONTRACTS: dict[str, dict] = {
             "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
         ],
     },
-    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+    "skills/sk/skills/orchestrator-status/SKILL.md": {
         "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
         "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
                    "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
-                   "defaults to Needs you and keeps explicit full-session overviews.",
+                   "defaults to actionable-first authored PR inventory and keeps explicit full-session overviews.",
         "criteria": [
             "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
             "Never edits product code or runs a build; every change goes to a worker space or subagent.",
             "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
-            "Default status and changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
+            "Default status uses the authored PR inventory. Changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
             "Compose priority/reset triage prompts from usage-limits.md Priority triage at a reset; after higher-priority agent work drains, resume the next eligible paused task without another human word, retaining explicit holds and quota/capacity gates (work_queue.test.py PriorityResume).",
@@ -2089,11 +2101,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/pr_status.py": {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
-        "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
+        "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "Show each PR’s native questions with the latest attributable answer and marked corrections. List finding dispositions and reasons. Ready to merge requires completed findings and current-head proof. Status and Needs you share the format.",
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
-            "Render one linked row per PR with substantive state, reply words, CI and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence and passing CI. DIRTY/BEHIND or base conflicts add an ending FYI only; they never determine grouping or a blocked verdict. Actual merge checks remain required.",
-            "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
+            "Orchestrator status renders verified actions first, then merges, ongoing work with owners, and stale or conflicting PRs. Routine base refresh remains informational until merge preparation. Existing landing checks remain required.",
+            "Verify every inventory row occurs exactly once. The 48-PR fixture covers all four groups. The 24-PR fixture rejects a session subset and duplicate rows.",
         ],
     },
     "bin/obligations.py": {
@@ -2133,7 +2146,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
             "A definite review or merge-word wait holds that action, permitting separately queued prerequisite CI/conflict repair. Whole-work and ambiguous holds remain binding; maintenance never consumes the human decision or grants approval.",
-            "Orchestrator events discover work beside running or held rows, deduplicate project/task identities and preserve source constraints. Bounded fleet passes use guarded claims and native launches; repeated events, unknown bindings and session restarts cannot duplicate or strand work.",
+            "Orchestrator events discover work beside running or held rows, deduplicate project/task identities and preserve source constraints. Bounded slot-count passes revalidate native launches and pre-start claims; retries preserve existing workers and uncertain starts.",
             "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
             "Each queue-session wake names paused and queued work through QUEUE NEXT even after context deduplication. A high READY frees its slot for the next paused item; quota, capacity and named human waits remain binding (work_queue.test.py PriorityResume).",
             "Place queued fixes by priority, age and fresh fleet load through allocator filters. Owner affinity never pins new work; paused work retains its machine. Reuse an owner only when its machine wins (bin/work_queue.test.py).",
@@ -2142,7 +2155,7 @@ CONTRACTS: dict[str, dict] = {
             "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
             "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
-            "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
+            "Refill from substantive CI failures, draft work and agent-owned obligations. DIRTY, BEHIND and confirmed base-only Select work failures cause no dispatch or STALLED nudge. Preserve held rows and place independent work.",
             "hook: an ended worker or consumed completion receives no repeat end instruction. UserPromptSubmit turns each actionable <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; next-input context reports local findings, only in a session whose transcript uses the queue; no daemon, no polling loop.",
             "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
             "Queue idle/done sources' open PR fixes once per 30 minutes for fresh placement; quota_hold exempts them. Derive ownership from native queue.pr/queue.role labels, falling back to terminal names (bin/work_queue.test.py StalledOwnership).",
@@ -2358,8 +2371,8 @@ CONTRACTS: dict[str, dict] = {
             "another owner's work, a step release order forces into a later release, or a deferral "
             "Simon stated, and each ticket names which.",
             "Until merge prep it checks the assembly with a trial merge that writes nothing; the base is "
-            "merged into the branch once, at merge prep, or earlier only for a named conflict or a base "
-            "change the fix needs, never because the branch reads behind.",
+            "merged into the branch once, at final merge prep, or for a required stacked dependency, "
+            "never because the branch reads behind.",
             "Re-reads the project's working rules and deploy docs after every merge of the default "
             "branch that changed them, and re-checks the PR and its Deploy TLDR against the new rule.",
             "Runs safely one-per-branch when several execute at once: each touches only its own "
@@ -2726,7 +2739,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Thin orchestrator that brings one open PR current: base, evidence, old-media removal, description, feedback and landing gate.",
         "criteria": [
             "Composes ship-check-merge-readiness, ship-screenshot-changes, ship-pr and ship-resolve-pr-comments by section name, never by step number, and restates none of their methods.",
-            "Merges the base in when the PR is behind or conflicting, never rebases or force-pushes, keeps the base's own rules, and runs the gates before capturing.",
+            "Follows the pushed PR head during review. Integrates main once at merge prep or a named stacked dependency when required, and runs affected gates before capture.",
             "Every changed surface in the PR's whole diff against the current base has a before/after pair or a reason line; AFTER captures record the pushed head.",
             "The fetched description holds zero media from an older head and zero workflow-owned media comments remain; another author's comment is never touched.",
             "Records the landing gate on the pushed head at the PR's tier after pr-landing-gate.py and the body_html render check.",
@@ -4012,7 +4025,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every part of the config knows what this host can run, so a Linux box skips Mac-only work with a reason instead of failing or faking a pass.",
         "purpose": "The one host-platform probe: OS and native capabilities (iOS simulator, lockf, launchd, zsh, Android emulator, package manager).",
         "criteria": [
-            'Linux headline and placement CPU share linux_cpu_average: fresh sysstat ten-minute window or a settled sample of at least five seconds, with source/window/time and a separately labelled instant. Never substitute probe startup noise for the headline (host_platform.test.py).',
+            "Linux headline and provider contention use timestamped interval averages. Dispatch ranks current measured CPU, available RAM and unrounded one-minute load per vCPU. A missing current CPU sample never becomes an idle reading.",
 
             "Agent counts use local live native Herdr sessions, including version-named Claude executables. The existing raw executable-name fallback is a lower bound; never recognize arbitrary MainThread processes or numeric executable names as agents (host_platform.test.py).",
             "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux (stat, vmstat, pressure) and on macOS makes one `ps -axo comm=`, one iostat (mac_idle_percent, the one macOS idle reader local-capacity also uses) and two `vm_stat` calls; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
@@ -4031,10 +4044,10 @@ CONTRACTS: dict[str, dict] = {
             "Admit running handoffs only at clean checkpoints after sustained saturation and faster total completion including context, setup and rebuild. Priority never bypasses costs; pending outcomes or slower last-five totals disable further moves (allocator regression tests).",
             "Join accepted decisions and observed end-to-end completion by ID, rechecking load at acceptance. Refuse expired advice, duplicate events, nonfinite durations and completion without acceptance; queued placement remains enabled (allocator regression tests).",
             "All registry-backed SSH callers share ssh_argv: validated private HostKeyAlias/UserKnownHostsFile/IdentityFile/Port metadata, mandatory BatchMode and connection timeout, strict host-key checks and argument arrays. Ambiguous identifiers and rejected settings fail closed for that host while healthy hosts continue; evidence listing and rsync reuse one route and failed writebacks remain queued.",
-            'A Linux backlog over 2.0 load per vCPU for one minute and at least 1.0 for five minutes refuses new work, full-budget workers included. Use the shared averaged CPU input; keep provider allowances and productive full CPU use (FullCpuBudget).',
-            "A registry entry with `dedicated: true` (set by register --dedicated or profile --dedicated on|off) gets dedicated_slots = min(cores, floor((RAM - max(1 GiB, 10% of RAM)) / 2.5 GiB)) slots (4 cores and 7.1 GiB: 2) and is never busy or worker-full for CPU idle or transient load; sustained Linux load backlog still refuses new work; it stops on steal, its cpu_budget, overload_reason and thrash_reason with an available-RAM floor of max(1 GiB, 10% of RAM); an entry without it keeps every conservative line (bin/machine_allocator.test.py DedicatedProfile).",
-            "Partial cpu_budget values retain their 15-minute load/core limit. Full-budget Linux workers use measured memory and severe contention; optional local credit estimates never refuse productive work. CPU steal discounts throughput; refuse only above 60% sustained for at least 300 seconds or Linux load above twice vCPU count. Unknown current full-budget CPU/memory probes fail closed. Local heavy admission shares this owner (FullCpuBudget and FullBudgetAdmission tests).",
-            "Swap occupancy alone never refuses when available memory is healthy; full swap with low available RAM, macOS memory pressure, paging and Linux PSI memory retain the shared thrash guard. CPU overload holds new work with every machine unusable, except Mac-only native work under its lease.",
+            "Every host queues new work when one-minute load exceeds 1.5 per logical CPU, including dedicated, full-budget, native and urgent work. Local heavy admission observes the same ceiling.",
+            "Dedicated heavy capacity equals min(cores, floor((RAM minus max(1 GiB, 10% RAM)) / 2.5 GiB)). Dedicated workers may use full CPU subject to backlog, budget, steal, and memory gates.",
+            "Partial budgets retain the 15-minute share limit. Full-budget workers require current CPU and memory samples. Severe steal above 60% for 300 seconds defers work. Advisory credit estimates never block placement.",
+            "Healthy available RAM permits high swap occupancy. Active paging, kernel pressure, Linux memory stalls and insufficient available RAM defer new work. Native tasks also wait above the backlog ceiling.",
             "Each registry machine carries one role label, orchestrator or worker, and validate_roles requires exactly one orchestrator; show prints every machine with its role and exits 1 when that fails; role prints this machine's (its local entry); set-role moves the orchestrator role; the labels are never master or slave (bin/machine_allocator.test.py).",
             "balance_decision steals a queued task off a saturated machine to one with headroom and lets a running task finish unless it has over running_min_remaining_s left, a clean checkpoint and a source saturated over running_min_saturated_s; split_decision splits only slices sharing no files, each at least split_min_slice_s; thresholds come from state/allocator-thresholds.json over the defaults (bin/machine_allocator.test.py).",
             "move_decision (the CLI's move check) moves a task off a machine only when it is busy now (busy_reason) and its 5-minute load is over the busy line, "
@@ -4049,22 +4062,18 @@ CONTRACTS: dict[str, dict] = {
             "After a verified transition to ready, hand the existing queue its next fitting task immediately, without a worker-finish event; retain quota and capacity checks. Setup and missing-state machines leave ordinary queue rows parked (bin/work_queue.test.py and allocator Cli).",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
             "Strength weighs published Geekbench 6 per-core score x physical-core CPU capacity and RAM equally, never instantaneous load; big tasks go to a machine with strength >= 0.5 and a weaker one only as a printed fallback when every strong eligible machine is busy; --count spreads in proportion to capacity.",
-            "Within each eligible tier, every priority ranks expected throughput: GB6 single-core speed times free logical vCPUs times one minus steal. Live working-agent and pending reservation counts spread load; matching live worker names clear reservation charges. Status prints Tasks / capacity; real reservations emit private placement events. Regression replays strong 2629x4 at 21.7% steal versus weak 1219x4; strong wins while it has capacity (ThroughputRegression).",
+            "Rank eligible servers by speed-weighted free logical CPUs, steal, available RAM and normalized load. Count working agents and pending reservations once. Status reports capacity and private events record actual reservations.",
             "Default audit reads CPU model, guest-visible physical/logical cores and maximum clock without benchmarks or installs. The private registry owns one published Geekbench 6 score/source per model; reject other suite versions, use a labelled clock fallback, and print speed in status. Only audit --suspect-speed on one remote with recorded slowdown/steal evidence runs a bounded existing-Python CPU-duty observation, discounting the published score for at most 24 hours; placement retains urgent headroom and big-task strength gates (bin/machine_allocator.test.py MeasuredCpuPlacement; bin/host_platform.test.py CpuHardwareTests).",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
-            "place with a named machine (the machine Simon named) places on it while it is under its busy line and otherwise on a machine under its own line, reporting spilled_from and spill_reason; --priority high/live ranks every machine with headroom by expected throughput, the orchestrator included; --measure --quiet places only on a machine under its busy line and records the load per core it was picked at (bin/machine_allocator.test.py PreferPriorityMeasure).",
+            "Honor explicit machine preferences within admission limits and report spills. At every priority favor capable servers over Mac spill. Quiet measurements require headroom and record normalized load.",
             "One priority model owns placement, preemption and resume: PRIORITIES live, high, normal, low with LEVEL_ORDER ranking live first; live places as high does, holds its machine, resumes first in fill, and classify_priority reads live-walk labels as live; a stack or preview task (--needs docker) and a live task leave a Mac at 1.5 per core and 0% idle for an idle docker worker (bin/machine_allocator.test.py OnePriorityModel).",
             "route_live sends a live item to the agent holding Simon's live stack when it can read now, else an idle agent on a machine neither thrashing nor overloaded (the orchestrator's machine first), else to the orchestrator itself; it never picks an agent whose step is long or that is working without an interactive step; route records the send, ack records the queued seconds, and live-check and every fill re-route each item unacknowledged after LIVE_ACK_S (120 s) with a reroute: line and a logged rerouted row (bin/machine_allocator.test.py LiveRouting).",
             "--measure without --quiet places like normal work and prints an interleave: line; ab-plan prints N runs per arm in ABBA blocks with each block's direction seeded; ab-verdict pairs the runs, needs at least 5 pairs and exits 0 when the median B/A ratio is at most 1 + tolerance (default 0.02), passing a 0.5% slower B and failing a 6% slower B under a load drifting 4x (bin/machine_allocator.test.py InterleavedTiming).",
             "place, fill and status append one cap row per readable machine (free with the reserve slot, thrashing or overloaded, parked count) to the orchestrator log, and fill prints a pull <machine>: line for each machine free with nothing parked for it (bin/machine_allocator.test.py OnePriorityModel case 7).",
             "place --priority low (or a label classify_priority reads as low: SRE, bot upkeep, re-checks of green PRs, backlog, config learning) takes a worker, a full one before the orchestrator, and never the orchestrator while high work is held there or held on a machine past its busy line; a task whose need only the orchestrator meets stays there whatever its priority; high work is not stopped by the orchestrator core cap where low work is held and lists that low work under yield; priority_moves recommends new placement for held work; queued priority work can reroute immediately, while running work retains total-cost admission (bin/machine_allocator.test.py PriorityPlacement).",
-            "fill names at most one parked (paused or queued) task per machine, highest priority then oldest, only when the "
-            "machine stays under every busy, thrash, overload and budget line after charging that task plus "
-            "fill_reserve_slots more (and the orchestrator under its core cap) on two reads at least fill_window_min_s "
-            "apart with no gap over fill_window_max_s; a pick restarts the window, low work never resumes beside held high "
-            "work, and fill reads load once with no wait (bin/machine_allocator.test.py FillFreeCapacity).",
-            "park takes --brief, --owner and --where mac|any, so the parked store is the one work queue; fill resumes or places only paused and queued rows and skips a row queue_fits refuses (a pin, a Mac-only row on a non-macOS machine, a boundary the machine does not run); running and waiting-human rows belong to bin/work_queue.py (bin/machine_allocator.test.py FillFreeCapacity).",
+            "Fill admits one paused task per eligible machine after two sustained free reads and reserve-slot charging. Priority then age orders tasks; low work waits behind held high work. Each pick restarts its window.",
+            "Paused workers retain their machine, project boundary, agent and required capabilities. Unassigned resumes share placement ranking; queued dispatch belongs to work_queue. Unknown required ownership or billing keeps a row parked.",
             "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
             "hold-sync, run inside every fill, writes a hold on each machine over its CPU budget, overloaded or thrashing whose floor is the top priority in flight (set-priority and worker_launch rows, held placements, parked rows; a label naming a PR with a live merge order classifies high) and lifts it under the line; a heavy step below the floor waits at admission with a wait beacon and goes when the hold lifts, lapses after HOLD_TTL_S or its machine's own load falls under the release line, exiting 75 after HOLD_MAX_WAIT_S; nothing running is signalled; each top-priority worker on a capped machine gets an offload: line naming a machine free with its reserve slot (bin/machine_allocator.test.py PriorityHeavyHolds).",
         ],

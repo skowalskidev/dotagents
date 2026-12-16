@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What the orchestrator measures so placement tunes itself (/sk:meta-orchestrator-all-sessions-and-machines).
+"""What the orchestrator measures so placement tunes itself (/sk:orchestrator-status).
 
   orchestrator_log.py snapshot            read `herdr-app ls` once; one row per agent terminal (machine, space, status)
   orchestrator_log.py wait --machine M --space S --seconds N --reason "<why>"

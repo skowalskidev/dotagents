@@ -208,6 +208,8 @@ state. TEST: every message names one change and one action, and none is a status
 
 ## Place tasks across machines
 
+Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
+
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
 and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
@@ -251,9 +253,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (macOS warn/critical kernel
-  pressure, Linux PSI memory, swap paging at or over `busy_swap_mib_s`, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
-  machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+  under `busy_idle_percent`; load over 1.5 per vCPU; steal) or thrash (macOS warn/critical kernel
+  pressure, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
+  machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
@@ -297,9 +299,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** takes the highest expected throughput with headroom, the orchestrator included, ahead of the worker-first
-    tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
-    cap does not stop high work there) and `place` prints a `yield:` line for it.
+  - **high** and **live** use capable servers first. Rank by usable capacity, which favors the stronger server when both have room.
+    Use the Mac for platform requirements or when the servers lack headroom. Explicit placement still obeys the backlog and memory gates.
   - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
@@ -509,12 +510,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
-  over twice its vCPU count on Linux, or twice its busy line with measured idle CPU under 5% on macOS) also takes nothing new, except Mac-only native work,
-  which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
-  `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). All machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
+  capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
-  that memory failure and uses a Linux load above twice vCPUs to verify general work queues and holds native work until
+  that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
   paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
@@ -561,20 +560,20 @@ regressions replay a worker at five times its core count beside a cool capable w
     `--boundary` and the repo disagree. A work repo's worker never runs on a personal subscription, nor the
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
-- **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
-  `/proc/stat` delta), macOS kernel memory pressure warn/critical, swap paging at or over 4 MiB/s (swap in use alone never counts: it stays full for hours after a squeeze), Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
-  Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
-  at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
+- **Busy:** All platforms queue new work above 1.5 one-minute load per logical CPU, including native and priority work.
+  Kernel memory pressure, Linux memory stalls and short available RAM also defer dispatch. High swap use with adequate RAM is normal.
+  Active swap paging at the configured rate defers work even with ample available RAM. At each event, unpinned queued work can move to a capable server with room.
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
-  logical vCPUs x (1 - CPU steal fraction). Free capacity subtracts the greater of measured CPU use
+  logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
+  Rank current CPU utilization from the live probe. Keep the historical CPU headline and sustained-steal measurements separate.
   Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
   charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,
   native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or Linux load over twice the vCPU count. Swap occupancy alone never defers; low available
+  or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
@@ -639,7 +638,7 @@ Research behind the design (checked 2026-12-01):
 
 ## Orchestrate from the top: dispatch, track, place
 
-One session can hold the orchestrator role (`/sk:meta-orchestrator-all-sessions-and-machines`): it sees
+One session can hold the orchestrator role (`/sk:orchestrator-status`): it sees
 every Herdr space, local and remote, dispatches tasks to them and tracks each to done. Workers below it
 build. This is the orchestrator-workers shape ([Anthropic, Building effective agents](https://www.anthropic.com/engineering/building-effective-agents);
 the lead agent of [Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
@@ -771,7 +770,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   brief names a deadline and a review-round cap; no priority worker runs a third review round (the fix
   for a merge-ready priority PR missed while the orchestrator walked Simon through low-priority
   credential setup, and a second priority worker that ran open-ended review rounds).
-- **DO answer “what is waiting on me?” and generic status requests with Needs you.** Use the
+- **DO answer “what is waiting on me?” with Needs you and generic status requests with the actionable-first PR inventory.** Use the
   Orchestrator overview for an explicit all-sessions request. Both formats are in `references/tldr-report-formats.md`.
 - **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
   dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
@@ -847,7 +846,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
-  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by the registered machine count;
+  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by audited slot capacity and the shared deadline;
   no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by
   project and stable PR/obligation identity, and uses the existing claim-and-launch path for eligible work.
@@ -886,7 +885,7 @@ chezmoi keeps per-machine data in one untracked file
   exit 1 unless exactly one is the orchestrator), `role` (this machine's, from its `local` entry),
   `set-role --name <m> --role orchestrator|worker` (a new orchestrator turns the old one into a worker),
   `register ... --role`. Each machine's registry lists itself `--local`.
-- **DO run `/sk:meta-orchestrator-all-sessions-and-machines` only where `role` says `orchestrator`;** a
+- **DO run `/sk:orchestrator-status` only where `role` says `orchestrator`;** a
   worker takes dispatch. The session-start version line names this machine's role.
 TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
 `show` prints each role; every session start shows `role orchestrator` or `role worker`.
@@ -907,7 +906,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
@@ -1008,7 +1007,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   whose review item was then lost in chat). Simon: "the reviewer is already an agent ... you should have
   opened that up and given it to it".
 - **DON'T type into a role agent whose status is `blocked`** (a permission or mode dialog): `send` exits 3
-  and types nothing; `hc read` it and tell Simon in one line the dialog text and `hc attach <terminal>`;
+  and focuses its native tab; read the dialog and name the focused tab and input Simon needs;
   the dialog is his (the fix for a Reviewer left on two auto-mode prompts).
   TEST: `hc ls --json` shows the Reviewer agent in its own `Reviewer` tab with no `parent`, its workers
   carry its address as `parent`, and every review or preview ask in an Orchestrator turn ends in an
@@ -1166,7 +1165,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the
     `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
-    Simon in one line: the exact prompt text and the command that opens it, `hc attach <machine/tN>`. A
+    Simon the prompt text after focusing its tab with `herdr-app do agent.focus --terminal <address>`. A
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:
@@ -1186,7 +1185,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - Simon, 2026-12-03: "ensure remote etc agents are not blocked by permissions"; a server worker had sat
     on a prompt for an hour.
 
-  TEST: a worker blocked on a prompt produces a one-line note to Simon, with the prompt and `hc attach`,
+  TEST: a worker blocked on a prompt produces a one-line note to Simon with the prompt and focused tab name
   within the parent's next turn; a launched worker's routine steps (read, edit, test, commit, push in its
   worktree) trigger no prompt.
 - **DO end a worker the moment its work is done and preserved.** Workers are ephemeral, the way
@@ -1220,6 +1219,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: a finished worker with merged work and a learning record is ended on its done report; one with
   no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
   report.
+  Use the visible human login procedure in `references/agent-hosts.md` § Fleet Claude login.
   Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work
   in himself; it has no parent, so `hooks/headless-agent-guard.py` denies an agent-typed `space.new` or
   `tab.new` that starts claude or codex, and `hc run --no-parent` of one, unless the command carries
@@ -1730,8 +1730,8 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   undecided design waits, with its unresolved decision named. TEST: zero approved-dependency landing
   waits; every such brief directs integration, adaptation, tests and push before queue landing.
 - **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
-  the worker merges the default branch or a parent branch only at merge prep, once, or for a named conflict or needed
-  change, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  the worker merges main once at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  A DIRTY/BEHIND PR or a Select work failure proved to be only base drift never creates an assignment or STALLED nudge.
   **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more

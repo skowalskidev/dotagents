@@ -25,10 +25,10 @@ NUMBER: at most 5 bullets and 5 steps, each ≤20 words; pending-item lists use 
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
-**DO default orchestrator status and changed reply endings to ONE derived `Needs you` list:** tldr
+**DO default changed orchestrator reply endings and explicit waiting-on-me requests to ONE derived `Needs you` list:** tldr
 § Needs you. Include only referenced items ready for his action, newest-ready first; remove an item
 when he acts. TEST: active work and merging stay absent; addressed feedback ready for review appears.
-**DO answer explicit PR status asks across ALL his repo PRs when he asks for the full inventory:**
+**DO answer generic orchestrator status with ALL his authored open repo PRs, actionable first:**
 tldr § PR inventory. Use § Status table for explicit full progress and for non-PR status outside orchestration.
 Scope non-PR status, follow-up, TLDR and close-session answers to THIS session's work.
 TEST: `references/tldr-report-formats.md` § Answer-first TEST.
@@ -48,11 +48,10 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 ## Five rules for anything you write
 
 **DO link each item named in § Links once per message (full-URL markdown), and end PR hand-backs
-with the PR status block, or the default orchestrator Needs you view.**
+with the PR status block, or the changed Needs you footer.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO run commands yourself; never ask Simon to paste/type one.** Open a named Herdr terminal at its
-input prompt or login in the test browser; ask only for that input. tldr § Human-facing messages.
+**DO run commands yourself; never ask Simon to paste/type one.** Focus a visible named Herdr tab at its human-input prompt, or open the login in the test browser. For requested Claude login on every machine, run `bin/claude_login.py open` then `verify` after sign-in; ask only for that input. tldr § Human-facing messages.
 
 **DO repeat every step, fact and option of an ask in full each time it appears, repeats too:** tldr § Human-facing messages.
 

@@ -56,6 +56,42 @@ class CpuHardwareTests(unittest.TestCase):
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_admission_preserves_fractional_backlog_on_linux_and_mac(self):
+        import contextlib
+        import host_platform as hp
+        import machine_allocator as alloc
+        for linux in (True, False):
+            with contextlib.ExitStack() as stack:
+                for obj, name, value in ((hp.Path, 'exists', linux), (hp.os, 'cpu_count', 4),
+                        (hp.os, 'getloadavg', (6.01, 1, 1)), (hp, '_meminfo', {}), (hp, '_linux_cpu', (0, 75, 0)),
+                        (hp, '_mac_cpu', (75, 0)), (hp, 'smoothed_idle', 75), (hp, 'memory_capacity', {}),
+                        (hp, '_agent_count', 0), (hp, '_psi_some10', 0), (hp, 'linux_cpu_average',
+                         dict(cpu_average_idle_percent=75, cpu_average_steal_percent=0))):
+                    stack.enter_context(patch.object(obj, name, return_value=value))
+                sample = hp.load()
+                self.assertEqual(sample['load_per_core'], 6.01 / 4)
+                self.assertIn('overloaded', alloc.cpu_backlog_reason({}, sample))
+                if linux:
+                    with patch.object(hp, 'linux_cpu_average', return_value=dict(cpu_average_idle_percent=0,
+                              cpu_average_busy_percent=100, cpu_average_steal_percent=0)), patch.object(
+                              hp.os, 'getloadavg', return_value=(2.2, 1, 1)):
+                        sample = hp.load()
+                    self.assertEqual((sample['cpu_idle_percent'], sample['cpu_busy_percent']), (75, 25))
+                    self.assertEqual(sample['cpu_average_busy_percent'], 100)
+                    hw = {'cores':4, 'ram_gib':15.6}
+                    worker = dict(name='vps', role='worker', state='ready', boundary='work',
+                                  subscriptions=[{'agent':'codex', 'boundary':'work'}],
+                                  audit={'os':'linux', 'hardware':hw})
+                    mac = dict(worker, name='mac', role='orchestrator', local=True,
+                               audit={'os':'macos', 'hardware':{'cores':8,'ram_gib':24}})
+                    sample.update(mem_available_gib=11, swap_used_percent=96)
+                    fleet_load = {'vps':sample, 'mac':dict(sample, load_per_core=.1, cpu_idle_percent=95)}
+                    for priority in alloc.PRIORITIES:
+                        job = dict(priority=priority, boundary='work', agent='codex', kind='general', size='small')
+                        self.assertEqual(alloc.place([mac,worker], fleet_load, job)['placements'][0]['name'], 'vps')
+
+
+
     def test_tonight_cpu_uses_latest_ten_minute_average_not_instant(self):
         import host_platform as hp
         history = [dict(at=600*(n+1), start_at=600*n, cpu_percent=v, steal_percent=2)
@@ -74,7 +110,7 @@ class HostPlatformTests(unittest.TestCase):
         self.assertEqual(row['cpu_average_percent'], 30)
         self.assertEqual(row['cpu_average_source'], 'settled sample')
 
-    def test_allocator_load_consumes_average_even_when_instant_is_missing(self):
+    def test_missing_current_cpu_retains_only_the_historical_fields(self):
         import host_platform as hp
         average = dict(cpu_average_percent=38, cpu_average_idle_percent=62,
                        cpu_average_steal_percent=2, cpu_average_busy_percent=35, cpu_history=[])
@@ -87,8 +123,9 @@ class HostPlatformTests(unittest.TestCase):
                 patch.object(hp, '_agent_count', return_value=4), \
                 patch.object(hp, '_psi_some10', return_value=0):
             row = hp.load(cpu_history=True)
-        self.assertEqual(row['cpu_idle_percent'],62)
-        self.assertEqual(row['cpu_busy_percent'],35)
+        self.assertIsNone(row['cpu_idle_percent'])
+        self.assertIsNone(row['cpu_busy_percent'])
+        self.assertEqual(row['cpu_average_idle_percent'],62)
         self.assertEqual(row['steal_percent'],2)
         self.assertIsNone(row['cpu_instant_percent'])
 

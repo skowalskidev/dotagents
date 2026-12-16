@@ -599,6 +599,32 @@ def replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     return copy.deepcopy(_HOOK_READS[key])
 
 
+def finite_veto_covers(control, order):
+    """Scope of a signed numbered, order-specific or global finite hold/cancellation."""
+    covers = set(control.get("supersedes") or [])
+    target = control.get("pr")
+    return ("all" in covers or order.get("id") in covers or
+            (target and (target == order.get("pr") or target in order.get("carried_from", []))) or
+            (not target and not covers and not control.get("target_text")))
+
+
+def status_decisions(roots):
+    """Read-only repository view. A later sibling veto can withdraw an existing finite order."""
+    records = [(root, row) for root in roots for row in replay(Path(root)).values()]
+    controls = [(root, row, _instant(row.get('ts'))) for root, row in records
+                if row.get('action') in ('hold', 'cancel') and row.get('status') == 'recorded'
+                and row.get('kind') != 'standing']
+    result = []
+    for root, order in records:
+        if order.get('action') in ('merge', 'approve') and order.get('status') in ('pending', 'queued'):
+            stamp = _instant(order.get('ts'))
+            if any(source != root and finite_veto_covers(control, order) and
+                   (not stamp or not when or when >= stamp) for source, control, when in controls):
+                continue
+        result.append(order)
+    return result
+
+
 def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     """id -> decision state after replaying every valid line: status pending|superseded|executed|cancelled,
     pr (the number it is bound to), surfaced (count)."""
@@ -635,15 +661,12 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                  "surfaced": 0}
             if e["action"] in ("hold", "cancel"):
                 d["status"] = "recorded"
-                covers = set(e.get("supersedes") or [])
                 for prev in out.values():
                     if (e.get('kind')=='native-veto' and _instant(prev.get('ts')) and _instant(e.get('ts'))
                             and _instant(prev['ts'])>_instant(e['ts'])):
                         continue
-                    if prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve") and (
-                            "all" in covers or prev["id"] in covers
-                            or (d["pr"] and (d["pr"] == prev["pr"] or d["pr"] in prev.get("carried_from", [])))
-                            or (not d["pr"] and not covers and not e.get("target_text"))):
+                    if (prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve")
+                            and finite_veto_covers(d, prev)):
                         prev["status"] = "superseded"
             out[e["id"]] = d
         elif t == "bind" and e.get("id") in out and out[e["id"]]["status"] == "pending":

@@ -119,12 +119,71 @@ def provider_hold(agent):
     return bool(quota_resume.soft_stop(agent))
 
 
+def generated_repair(row):
+    brief = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
+    if not (row.get('refilled') or row.get('source_id')):
+        return None
+    return re.match(r'(?:Continue|Repair) PR (?:https://github\.com/([\w.-]+/[\w.-]+)/pull/|#)(\d+)\b',brief,re.I)
+
+
+def obsolete_refresh(row):
+    match = generated_repair(row)
+    if not match:
+        return False
+    brief = row['brief'].split('\nOriginal assignment:',1)[0]
+    return ('merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates' in brief or
+            bool(re.search(r'failing check [^.\n:]*\bSelect work\b[^.\n:]*: fix it and push',brief,re.I)))
+
+
+def with_source_brief(brief, source):
+    """Carry source requirements through repeated discovery, omitting obsolete generated repair envelopes."""
+    for part in (source or '').split('\nOriginal assignment:'):
+        part = part.strip()
+        part = re.sub(
+            r'^(?:Continue PR (?:https://github\.com/[\w.-]+/[\w.-]+/pull/|#)\d+ \([^\n]*?\) in its isolated checkout\. '
+            r'|Repair PR (?:https://github\.com/[\w.-]+/[\w.-]+/pull/|#)\d+ in its isolated checkout: )'
+            r'(?:merge conflicts \(DIRTY\): merge origin/main, resolve, rerun its gates'
+            r'|failing check [^.:\n]*\bSelect work\b[^.:\n]*: fix it and push)\.'
+            r'(?: Return the repaired head for review\. Leave merge and close pending\.)?', '', part).strip()
+        if part:
+            brief += '\nOriginal assignment: ' + part
+    return brief
+
+
+def clean_generated_source(row):
+    """Upgrade recalled source instructions on older queue rows, retaining their primary assignment."""
+    if generated_repair(row):
+        primary, marker, source = row['brief'].partition('\nOriginal assignment:')
+        if marker:
+            row['brief'] = with_source_brief(primary, source)
+
+
+def cached_repair_hold(row):
+    """Keep direct dispatch local; discovery replaces stale generated instructions with the current assignment."""
+    match = generated_repair(row)
+    if not match or 'select work' not in row['brief'].split('\nOriginal assignment:',1)[0].casefold():
+        return False
+    root = row.get('cwd') or row.get('project_root')
+    if not root:
+        return False
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not repo or match[1] and match[1].casefold() != repo.casefold():
+        return True
+    cache = read_pr_cache(root, repo)
+    if not cache.get('ok') or not 0 <= time.time()-cache.get('at',0) < PR_CACHE_TTL_S:
+        return False
+    pr = next((p for p in cache['prs'] if str(p['number'])==match[2]),None)
+    return not pr or (not pr_work(pr) if row['brief'].startswith('Continue PR ') else not pr_repair(pr))
+
+
 def select(rows, machines, loads, ts, record=False, require_headroom=False):
     import worker_launch
     reasons = []
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     for r in pending:
+        clean_generated_source(r)
         task = dict(r)
         named = worker_launch.named_provider(r.get('brief'))
         reason = None
@@ -138,7 +197,9 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
         task['platform'] = worker_launch.platform_need(argparse.Namespace(
             needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
             brief=task.get('brief') or task['label']))
-        if task.get('discovery_hold'):
+        if obsolete_refresh(task) or cached_repair_hold(task):
+            reason = 'generated assignment awaits current discovery; base drift is deferred until merge prep'
+        elif task.get('discovery_hold'):
             reason = task['discovery_hold']
         elif task.get('constraints_pending'):
             reason = task['constraints_pending']
@@ -299,7 +360,20 @@ def log_line(text):
 
 def _pr_cache(root):
     import hashlib
-    return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(root).encode()).hexdigest()[:12])
+    return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(Path(root).resolve()).encode()).hexdigest()[:12])
+
+
+def read_pr_cache(root, repo):
+    import pr_status
+    try:
+        cache = json.loads(_pr_cache(root).read_text())
+        if (isinstance(cache,dict) and isinstance(cache.get('prs'),list) and repo and cache.get('repo','').casefold() == repo.casefold()
+                and (not cache.get('prs') or cache.get('viewer'))
+                and all(pr_status.matches_repo(p, repo) for p in cache.get('prs',[]))):
+            return cache
+    except (OSError, ValueError, KeyError, TypeError,AttributeError):
+        pass
+    return {}
 
 
 def open_prs(root, timeout=20, fresh=False):
@@ -309,31 +383,46 @@ def open_prs(root, timeout=20, fresh=False):
     fixture = os.environ.get('WORK_QUEUE_PRS')
     if fixture is not None:
         return json.loads(fixture) if fixture.strip() else []
+    import guarded_rollback
+    import monitoring_only
+    import pr_status
+    deadline = time.monotonic() + timeout
+    repo = monitoring_only.origin_slug(root)
     cache = _pr_cache(root)
-    try:
-        held = json.loads(cache.read_text())
-    except (OSError, ValueError):
-        held = {}
-    if not fresh and held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+    held = read_pr_cache(root, repo)
+    if not fresh and held and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', [])
     why = ''
     try:
-        out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
-                              'number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid'], cwd=str(root),
-                             capture_output=True, text=True, timeout=max(0.5, timeout))
-        if out.returncode == 0 and out.stdout.strip():
-            prs = json.loads(out.stdout)
-            held = {'at': time.time(), 'ok': True, 'prs': prs}
-        else:
-            why = 'exit %s: %s' % (out.returncode, (out.stderr or '').strip()[:160])
+        if not repo:
+            raise ValueError("no verified GitHub origin")
+        route = guarded_rollback.github(root, 'github.read', deadline=deadline)
+        if held.get('viewer') != route.login:
+            held = {}
+        prs = route.authored_prs(repo)
+        if not all(pr_status.matches_repo(p,repo) for p in prs):
+            raise ValueError("PR list contains rows outside the verified origin")
+        old = {p.get('number'):p for p in held.get('prs',[])}
+        unresolved = []
+        for p in prs:
+            prior = old.get(p.get('number'),{})
+            failures = pr_status.failed_checks(p)
+            ids = {c.get('detailsUrl') for c in failures}
+            if (prior.get('baseFailureChecks') and prior.get('headRefOid') == p.get('headRefOid') and
+                    all(pr_status.select_work(c) for c in failures) and set(prior['baseFailureChecks']) == ids):
+                p['baseFailureChecks'] = prior['baseFailureChecks']
+            else:
+                unresolved.append(p)
+        pr_status.observe_base_failures(route,unresolved,deadline-time.monotonic(),repo=repo)
+        held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
     except subprocess.TimeoutExpired:
         why = 'timed out after %.1f s' % timeout
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RuntimeError) as e:
         why = str(e)[:160]
     if why:
         log_line('open_prs %s: gh pr list %s; using the last good list (%d PRs) for %d s'
                  % (root, why, len(held.get('prs', [])), PR_CACHE_TTL_S))
-        held = {'at': time.time(), 'ok': False, 'prs': held.get('prs', [])}
+        held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo)
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(held))
@@ -343,22 +432,25 @@ def open_prs(root, timeout=20, fresh=False):
 
 
 def pr_repair(pr):
-    """An observed CI failure or a conflict at merge preparation is independently repairable."""
-    state = (pr.get('mergeStateStatus') or '').upper()
-    if state == 'DIRTY' and not pr.get('isDraft'):
-        return 'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates'
-    failing = [c.get('name') or c.get('context') or '?' for c in pr.get('statusCheckRollup') or []
-               if (c.get('conclusion') or c.get('state') or '').upper() in ('FAILURE', 'ERROR', 'TIMED_OUT')]
-    if failing:
-        return 'failing check %s: fix it and push' % ', '.join(failing[:3])
-    return None
+    """Base drift remains a final-step concern. Only independent failures need a worker."""
+    import pr_status
+    failures = pr_status.failed_checks(pr)
+    confirmed = set(pr.get('baseFailureChecks') or [])
+    failures = [c for c in failures if not (pr_status.select_work(c) and c.get('detailsUrl') in confirmed)]
+    if not failures:
+        return None
+    if any(pr_status.select_work(c) for c in failures):
+        names = ', '.join(c.get('name') or c.get('context') or '?' for c in failures)
+        return (f'Inspect failing checks ({names}); fix substantive failures. If Select work only reports '
+                'main is not an ancestor, defer it to merge prep. Do not merge main during triage')
+    return 'failing check %s: fix it and push' % ', '.join(c.get('name') or c.get('context') or '?' for c in failures[:3])
 
 
 def pr_work(pr):
     repair = pr_repair(pr)
     if repair:
         return repair
-    if pr.get('isDraft'):
+    if pr.get('isDraft') and not pr.get('baseFailureChecks'):
         return 'still draft: finish its unfinished gates and evidence'
     return None
 
@@ -427,15 +519,18 @@ def all_done(rows):
 
 def needs_refill(rows):
     return all_done([r for r in rows if r.get('state', 'queued') != 'queued'
-                     or (r.get('boundary') and not r.get('constraints_pending'))])
+                     or (r.get('boundary') and not r.get('constraints_pending') and not obsolete_refresh(r) and not cached_repair_hold(r))])
 
 
 def refill(rows, work, ts, boundary=None):
     """Queue each open-work item not already in the queue; returns (rows, added labels)."""
-    have = {r.get('label') for r in rows}
+    have = {r.get('label'):r for r in rows}
     added = []
     for label, brief in work:
         if label in have:
+            old = have[label]
+            if old.get('state')=='queued' and old.get('refilled') and not old.get('source_id') and obsolete_refresh(old):
+                old['brief'] = brief
             continue
         rows.append({'label': label, 'state': 'queued', 'priority': 'normal', 'machine': None, 'worker': None,
                      'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': boundary, 'refilled': True})
@@ -609,7 +704,7 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                 constraints = source_constraints(t, rows, boundary, cwd)
                 original = constraints.pop('brief', None)
                 if original and not (pr_holds or {}).get(number):
-                    brief += '\nOriginal assignment: ' + original
+                    brief = with_source_brief(brief,original)
                 if existing is None:
                     refill(rows, [(label, brief)], ts, boundary)
                     existing = rows[-1]
@@ -671,7 +766,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     machines = machines_by_name() if machines is None else machines
     out = []
     if work and needs_refill([r for r in rows if not r.get('stalled_followup')]):
-        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows}]
+        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows if not (
+            r.get('state')=='queued' and r.get('refilled') and not r.get('source_id') and obsolete_refresh(r))}]
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
                        'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),
@@ -689,7 +785,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     if capacity_only and machines:
         slots.append((None, next(iter(machines))))
     for addr, name in slots:
-        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
+        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in rows):
             break
         if apply:
             row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
@@ -769,7 +865,7 @@ def uses_queue(payload):
 
 def queue_reminder(rows):
     """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
-    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
+    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     if not pending:
         return ''
@@ -934,6 +1030,7 @@ def prepare_launch(args):
               f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
               f'After verifying it is absent, run work_queue.py reclaim --claim {args.claim} --confirmed-absent.')
         return 1
+    clean_generated_source(row)
     machines = machines_by_name()
     ts = now_ts()
     path = alloc.reservations_path()
@@ -1102,7 +1199,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     notes = [] if notes is None else notes
     def local_row(row):
         return row.get('project_key') == project or (
-            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)))
+            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)
+                or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing = [r for r in rows if local_row(r)]
     eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
                 and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')]
@@ -1133,7 +1231,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         row.update(source_id=source_id, source_generation=generation, project_key=project, brief=brief, owner=owner)
         if constraints:
             if constraints.get('brief'):
-                row['brief'] += '\nOriginal assignment: ' + constraints['brief']
+                row['brief'] = with_source_brief(row['brief'],constraints['brief'])
             row.update({k: v for k, v in constraints.items() if k != 'brief'})
             if 'constraints_pending' not in constraints:
                 row.pop('constraints_pending', None)
@@ -1253,9 +1351,24 @@ def prepare_reconcile(args):
         unknown = 'fresh project PR read unavailable'
     notes = [unknown] if unknown else []
     rows, workers = alloc.read_parked(), read_workers()
-    pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker')
-               and r.get('event_headroom') and (r.get('event_project', r.get('project_key')) == project
-                   or (not r.get('event_project') and not r.get('project_key') and r.get('cwd') == str(root)))]
+    # Only queue-pick receipts identify unstarted manual claims. A native name or completed
+    # receipt excludes recovery even if a queue writer missed the worker-address update.
+    picked = {(r.get('decision_id'), r.get('label'), r.get('to')) for r in history
+              if r.get('t') == 'rebalance-decision' and r.get('event') == 'queue-pick' and r.get('to')}
+    finished = {r.get('decision_id') for r in history if r.get('t') in ('queue-started', 'queue-report', 'queue-requeued')}
+    names = {t.get('name') for t in inventory}
+    def known_claim(row):
+        claim = row.get('decision_id')
+        if not claim or claim in finished or slug(row['label']) + '-' + claim[:10] in names:
+            return False
+        if row.get('event_headroom'):
+            return True
+        return (None not in names and '' not in names and
+                (claim, row['label'], row.get('to')) in picked and row.get('boundary') == boundary)
+    pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker') and known_claim(r)
+               and (r.get('event_project', r.get('project_key')) == project
+                    or (not r.get('event_project') and not r.get('project_key') and r.get('cwd')
+                        and project_key(r['cwd']) == project))]
     if any(r.get('decision_id') in previous and r.get('launch_attempted') for r in pending):
         return {'held': 'prior native launch requires receipt verification'}
     # Revalidate the original source against this event. The persisted row remains running until
@@ -1297,7 +1410,7 @@ def prepare_reconcile(args):
                    any(candidate is probes[r['decision_id']] for candidate in eligible)), None)
     if resume:
         claim = resume['decision_id']
-        resume.update(probes[claim], state='running')
+        resume.update(probes[claim], state='running', event_project=project, event_session=args.session, event_headroom=True)
         write(rows)
     else:
         eligible = [r for r in eligible if r.get('decision_id') not in probes]
@@ -1348,7 +1461,12 @@ def cmd_reconcile(args):
         signal.setitimer(signal.ITIMER_REAL, 55)
         if getattr(args, 'drain_capacity', False):
             result = {'held': 'no registered machine'}
-            for index in range(len(machines_by_name())):
+            capacity = 0
+            for machine in machines_by_name().values():
+                hardware = (machine.get('audit') or {}).get('hardware') or {}
+                if machine.get('state') == 'ready' and hardware.get('cores'):
+                    capacity += alloc.slots(hardware, machine)
+            for index in range(capacity):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
                 passes.append(dict(result, event_id=event_id))
@@ -1435,7 +1553,7 @@ def main(argv=None):
     p.add_argument('--session', required=True)
     p.add_argument('--event-id', help='stable native event identity for delivery retries')
     p.add_argument('--drain-capacity', action='store_true',
-                   help='native events: attempt at most one claim per registered machine within the shared deadline')
+                   help='native events: revalidate one claim at a time up to registered worker-slot capacity within the shared deadline')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_reconcile)
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')

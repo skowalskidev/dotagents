@@ -248,7 +248,7 @@ class PriorityResume(unittest.TestCase):
         for phrase in ('QUOTA RESET TRIAGE', 'park --state paused', 'READY/done', 'every session wake',
                        'work_queue.py check --apply', 'without asking Simon', 'explicit human holds'):
             self.assertIn(phrase, triage)
-        skill = (root / 'skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md').read_text()
+        skill = (root / 'skills/sk/skills/orchestrator-status/SKILL.md').read_text()
         self.assertIn('Priority triage at a reset', skill)
 
 
@@ -270,6 +270,31 @@ class ClaimedLaunch(unittest.TestCase):
                         cwd=str(root), started_at=12, needs=[], kind='general')
         self.args = argparse.Namespace(claim='claim123')
         wq.write([self.row])
+
+    def test_persisted_composite_and_preexisting_claim_clean_only_generated_source(self):
+        # Serialized output from ff24e274^ discovery after DIRTY becomes CLEAN with a failing unit check.
+        primary = 'Continue PR #2116 (feature) in its isolated checkout. failing check unit: fix it and push.'
+        obsolete = 'Continue PR #2116 (feature) in its isolated checkout. merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates.'
+        requirement = 'Implement search, integrate the named stack parent now and refresh main at final prep.'
+        original = primary+'\nOriginal assignment: '+obsolete+'\nOriginal assignment: '+requirement
+        persisted = dict(self.row, source_id='p/pr/2116', refilled=True, brief=original)
+        loads = {'box':dict(LOAD),'mac':dict(LOAD)}
+        direct, _, why = wq.select([dict(persisted,state='queued')],MACHINES,loads,100)
+        self.assertIsNotNone(direct,why)
+        expected=primary+'\nOriginal assignment: '+requirement
+        self.assertEqual(direct['brief'],expected)
+        user, _, why = wq.select([dict(persisted,state='queued',source_id=None,refilled=False)],MACHINES,loads,100)
+        self.assertEqual(user['brief'],original,why)
+        held, _, why = wq.select([dict(persisted,state='queued',brief=obsolete+'\nOriginal assignment: '+requirement)],MACHINES,loads,100)
+        self.assertIsNone(held,why)
+        wq.write([persisted])
+        def start(args, *, placement, before_start):
+            self.assertEqual(args.brief,'Provider: codex\n'+expected)
+            before_start()
+            return 0,{'address':'t1'}
+        with patch('worker_launch.launch',side_effect=start):
+            self.assertEqual(wq.cmd_launch(self.args),0)
+        self.assertEqual(wq.alloc.read_parked()[0]['brief'],expected)
 
     def test_native_brief_selects_mac_and_supplies_platform_to_launcher(self):
         self.row.update(machine=None, brief='Run xcodebuild for the fix', where='any')
@@ -401,13 +426,39 @@ class ClaimedLaunch(unittest.TestCase):
 class ProactiveReconciliation(unittest.TestCase):
     setUp = ClaimedLaunch.setUp
 
-    def test_fresh_conflict_fills_cool_host_past_held_and_running_work_once(self):
+    def test_both_producers_remove_nested_generated_repairs_but_preserve_source_requirements(self):
+        root = self.row['cwd']
+        pr = dict(number=2116, title='feature', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        term = dict(address='box/t4', name='codex-2116', agent='codex', status='done')
+        requirement = 'Implement the feature. Integrate its named parent now and refresh main during final prep.'
+        source = ('Continue PR #2116 (feature) in its isolated checkout. merge conflicts (DIRTY): '
+                  'merge origin/main, resolve, rerun its gates. Keep the exact labels.'
+                  '\nOriginal assignment: Repair PR #2116 in its isolated checkout: failing check Select work: '
+                  'fix it and push. Return the repaired head for review. Leave merge and close pending.'
+                  '\nOriginal assignment: ' + requirement)
+        receipt = dict(cwd=root, boundary='work', brief=source, platform='any')
+        with patch.object(wq,'source_constraints',side_effect=lambda *a: dict(receipt)):
+            for via_event in (True, False):
+                tasks = []
+                if via_event:
+                    wq.discover_event_work(tasks,root,wq.project_key(root),'work',[pr],[],[term],100)
+                else:
+                    wq.stalled([term],[pr],100,apply=True,rows=tasks,boundary='work',cwd=root)
+                picked, _, reasons = wq.select(tasks,MACHINES,{'box':dict(LOAD),'mac':dict(LOAD)},100)
+                self.assertIsNotNone(picked,reasons)
+                self.assertIn('failing check unit',picked['brief'])
+                self.assertIn('Keep the exact labels.',picked['brief'])
+                self.assertIn(requirement,picked['brief'])
+                self.assertNotIn('merge origin/main',picked['brief'])
+                self.assertNotIn('failing check Select work',picked['brief'])
+
+    def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):
         import argparse
         from contextlib import ExitStack
         self.row.update(worker='t2', to='mac')
         root = self.row['cwd']
         wq.write([dict(row('missing boundary', boundary=None), cwd=root), self.row])
-        pr = dict(number=1302, title='fix issue', isDraft=False, mergeStateStatus='DIRTY', headRefOid='a')
+        pr = dict(number=1302, title='fix issue', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')], headRefOid='a')
         args = argparse.Namespace(root=root, session='source-session', event_id='wake1', json=True)
         def start(args, *, placement, before_start):
             self.assertEqual(placement['name'], 'box')
@@ -443,7 +494,7 @@ class ProactiveReconciliation(unittest.TestCase):
             launch.assert_called_once()
 
     def test_active_source_and_human_hold_do_not_become_assignments(self):
-        pr = dict(number=1302, title='fix', isDraft=False, mergeStateStatus='DIRTY')
+        pr = dict(number=1302, title='fix', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         sources = [dict(name='source', status='working', labels={'queue.pr': '1302', 'queue.role': 'source'})]
         held = dict(id='human', pr='1303', owner='Simon', kind='simon', status='simon')
         blocked = dict(id='waiting', item='waiting', status='overdue', state='blocked')
@@ -466,6 +517,10 @@ class ProactiveReconciliation(unittest.TestCase):
                                      project_key='project')
                     tasks = [human_row]
                     eligible, added = wq.discover_event_work(tasks, root, 'project', 'work', [pr], [hold], [], 100)
+                    if dirty:
+                        self.assertEqual((eligible,added),([],[]))
+                        self.assertEqual(human_row['state'],'waiting-human')
+                        continue
                     self.assertEqual(added, ['Repair prerequisites for #1303'])
                     self.assertEqual([r['source_id'] for r in eligible], ['project/repair/1303'])
                     self.assertIn('Leave merge and close pending', eligible[0]['brief'])
@@ -477,7 +532,7 @@ class ProactiveReconciliation(unittest.TestCase):
                     self.assertIn('discovery_hold', tasks[1])
 
     def test_explicit_whole_hold_unknown_wait_decision_and_active_source_precede_review_scope(self):
-        pr = dict(number=1303, title='fix', isDraft=False, mergeStateStatus='DIRTY')
+        pr = dict(number=1303, title='fix', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         review = dict(pr='1303', kind='simon', status='simon', needs_you={'kind': 'feedback'})
         blocked = [dict(review, state='blocked'), dict(review, next='Stop all work until my decision'),
                    dict(review, needs_you={}), dict(review, needs_you={'kind': 'decision'}),
@@ -491,11 +546,59 @@ class ProactiveReconciliation(unittest.TestCase):
         for other in blocked:
             self.assertEqual(wq.open_work(self.row['cwd'], prs=[pr], obligation_rows=[review, other]), [])
 
+    def test_manual_unattempted_claim_relocates_on_next_event(self):
+        from contextlib import ExitStack, redirect_stdout
+        import copy
+        import io
+        root = self.row['cwd']
+        fleet = [dict(BOX, name=n, herdr=n, role='worker') for n in ('asus', 'vps')]
+        wq.alloc._write_rows(wq.alloc.registry_path(), {'machines':fleet})
+        wq.write([dict(row('research'), agent='codex', cwd=root, platform='any')])
+        loads = {'asus':dict(LOAD), 'vps':None}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals':[]}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch.object(wq.alloc,'live_loads',side_effect=lambda _: (copy.deepcopy(loads), [])))
+            stack.enter_context(patch.object(wq,'open_prs',return_value=[]))
+            stack.enter_context(patch('worker_launch.targets',side_effect=lambda on,run:(on,on)))
+            stack.enter_context(patch('worker_launch.destination_cwd',side_effect=lambda cwd,on,run:cwd))
+            def start(args, *, placement, before_start):
+                self.assertEqual(placement['name'], 'vps')
+                before_start()
+                return 0, {'address':'vps/t4'}
+            launch = stack.enter_context(patch('worker_launch.launch',side_effect=start))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(wq.main(['next','--machine','asus']),0)
+                before, = wq.alloc.read_parked()
+                self.assertEqual((before['to'],before['worker']),('asus',None))
+                loads.update(asus=dict(LOAD,load_per_core=2.25),vps=dict(LOAD,load_per_core=.55))
+                argv = ['reconcile','--drain-capacity','--root',root,'--session','sid','--event-id','wake']
+                expected_name = wq.slug(before['label']) + '-' + before['decision_id'][:10]
+                with patch('worker_liveness.hc_json',return_value={'terminals':[{'name':expected_name}]}):
+                    self.assertEqual(wq.main(argv),0)
+                launch.assert_not_called()
+                wq.write([dict(before, launch_attempted=True)])
+                self.assertEqual(wq.main(argv),0)
+                launch.assert_not_called()
+                wq.write([before])
+                self.assertEqual(wq.main(argv),0)
+            after, = wq.alloc.read_parked()
+            self.assertEqual((after['decision_id'],after['worker']), (before['decision_id'],'vps/t4'),output.getvalue())
+            launch.assert_called_once()
+
     def test_native_drain_fills_two_free_workers_and_resumes_partial_event_without_duplicates(self):
+        self.check_native_drain(('node-a', 'node-b'))
+
+    def test_native_drain_fills_two_slots_on_one_healthy_vps(self):
+        self.check_native_drain(('node-a',))
+
+    def check_native_drain(self, names):
         import io
         from contextlib import ExitStack, redirect_stdout
         root = str(Path(self.row['cwd']).resolve())
-        fleet = [dict(BOX, name=name, herdr=name, role='worker') for name in ('node-a', 'node-b')]
+        fleet = [dict(BOX, name=name, herdr=name, role='worker', audit=dict(BOX['audit'], hardware={'cores':4, 'ram_gib':15.6})) for name in names]
         wq.alloc._write_rows(wq.alloc.registry_path(), {'machines': fleet})
         wq.write([dict(row(f'research {i}'), agent='codex', cwd=root, platform='any') for i in range(2)])
         argv = ['reconcile', '--drain-capacity', '--root', root, '--session', 'sid', '--event-id', 'wake', '--json']
@@ -507,14 +610,14 @@ class ProactiveReconciliation(unittest.TestCase):
         def start(args, *, placement, before_start):
             before_start()
             started.append(placement['name'])
-            return 0, {'address': placement['name'] + '/t5'}
+            return 0, {'address': placement['name'] + '/t' + str(len(started))}
         with ExitStack() as stack:
             for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
                                   ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
-                                ({m['name']: dict(LOAD) for m in data['machines']}, [])))
+                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11) for m in data['machines']}, [])))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
@@ -522,10 +625,12 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(event()[1]['launched_count'], 0)
             with patch.object(wq, 'open_prs', return_value=[]):
                 rc, result = event()
-                self.assertEqual((rc, result['launched_count'], set(started)), (0, 2, {'node-a', 'node-b'}), result)
+                self.assertEqual((rc, result['launched_count'], set(started)), (0, 2, set(names)), result)
                 self.assertEqual(event()[1]['launched_count'], 0)
                 self.assertEqual(len(started), 2)
                 self.assertEqual(len({r['decision_id'] for r in wq.alloc.read_parked()}), 2)
+                if len(names) == 1:
+                    return
                 # A new native event has two more explicitly parked assignments. Memory pressure holds both.
                 argv[argv.index('wake')] = 'next-wake'
                 wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])
@@ -552,7 +657,7 @@ class ProactiveReconciliation(unittest.TestCase):
         root = self.row['cwd']
         terms = [dict(address=f'box/t{i}', name=f'worker-{i}', state='live', agent='codex', status='working')
                  for i in range(24)]
-        prs = [dict(number=n, title=f'fix {n}', isDraft=False, mergeStateStatus='DIRTY', headRefOid='rev')
+        prs = [dict(number=n, title=f'fix {n}', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')], headRefOid='rev')
                for n in (2116, 2117)]
         first_wave = threading.Barrier(4, timeout=6)
         inspected = set()
@@ -587,7 +692,7 @@ class ProactiveReconciliation(unittest.TestCase):
         import io
         from contextlib import ExitStack, redirect_stdout
         root = self.row['cwd']
-        pr = dict(number=2116, title='fix auth', isDraft=False, mergeStateStatus='DIRTY', headRefOid='rev')
+        pr = dict(number=2116, title='fix auth', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')], headRefOid='rev')
         term = dict(name='fix-auth', address='box/t6', status='working', state='live', agent='codex')
         def event(key, sid='sid'):
             with redirect_stdout(io.StringIO()) as output:
@@ -664,7 +769,7 @@ class ProactiveReconciliation(unittest.TestCase):
     def test_current_orchestrator_research_and_fresh_source_revalidation(self):
         root = self.row['cwd']
         tasks = [self.row, dict(row('legacy hold', boundary=None), cwd=root)]
-        pr = dict(number=1291, title='xcodebuild evidence', isDraft=False, mergeStateStatus='DIRTY')
+        pr = dict(number=1291, title='xcodebuild evidence', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         research = dict(id='research12', state='open', owner='t1', kind='self', status='waiting',
                         item='Research existing Linux packaging', next='Report findings without deployment')
         with patch.object(wq, 'provider_hold', return_value=False):
@@ -782,14 +887,14 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
         self.assertTrue(all(r['state'] == 'running' for r in rows2))
 
     def test_a_done_worker_whose_pr_still_has_work_is_stalled_and_nudged_once(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False},
+        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False},
                {'number': 2200, 'mergeStateStatus': 'CLEAN', 'statusCheckRollup': [], 'isDraft': False}]
         terms = [{'address': 'vps/t6n', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'},
                  {'address': 'vps/t6p', 'name': 'codex-2200', 'status': 'done', 'agent': 'codex'},
                  {'address': 'vps/t6q', 'name': 'codex-2116-b', 'status': 'working', 'agent': 'codex'}]
         found = wq.stalled(terms, prs, ts=0)
         self.assertEqual(len(found), 1, found)
-        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: merge conflicts', found[0])
+        self.assertIn('STALLED: vps/t6n (codex-2116) is done while PR #2116 has open work: failing check unit', found[0])
         self.assertEqual(wq.stalled(terms, prs, ts=0, hold=True), [], 'the quota rules may hold a worker')
         with patch('worker_liveness.dispatch', return_value={'delivered': True}) as send:
             first = wq.stalled(terms, prs, ts=100, apply=True, rows=[], boundary='work')
@@ -849,7 +954,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertLess(took, 9.0, 'the hook passed its 10 s timeout with gh stubbed slow')
         log = (self.tmp / 'work-queue-hook.log').read_text()
-        self.assertIn('gh pr list timed out', log)
+        self.assertIn('no verified GitHub origin', log)
         again, took2 = self.hook()
         self.assertLess(took2, 3.0, 'a failed gh read was retried inside its cache window')
         self.assertEqual(again.returncode, 0, again.stderr)
@@ -862,10 +967,12 @@ class PromptHookBudget(unittest.TestCase):
             self.assertIn('machine_allocator.py rebalance --event wake', out.stdout)
 
     def test_a_cached_pr_list_keeps_the_stalled_verdict_and_nudge(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
+        prs = [{'number': 2116, 'url':'https://github.com/fixture/project/pull/2116', 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False}]
+        subprocess.run(['git','init','-q',str(self.tmp)],check=True)
+        subprocess.run(['git','-C',str(self.tmp),'remote','add','origin','https://github.com/fixture/project.git'],check=True)
         os.environ['AGENT_MACHINE_REGISTRY'] = self.env['AGENT_MACHINE_REGISTRY']
         try:
-            wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs}))
+            wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs,'repo':'fixture/project','viewer':'fixture-user'}))
         finally:
             os.environ['AGENT_MACHINE_REGISTRY'] = str(_T / 'machines.json')
         out, took = self.hook()
@@ -874,7 +981,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertIn('work_queue.py check --apply', out.stdout)
 
     def test_an_exhausted_budget_defers_the_nudge_without_marking_it_sent(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [], 'isDraft': False}]
+        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False}]
         terms = [{'address': 'vps/t9z', 'name': 'codex-2116', 'status': 'done', 'agent': 'codex'}]
         import time
         found = wq.stalled(terms, prs, ts=10 ** 9, apply=True, deadline=time.monotonic())
@@ -896,14 +1003,76 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
         why = wq.pr_work({'mergeStateStatus': 'DIRTY', 'isDraft': True})
         self.assertNotIn('merge origin/main', why)
 
-    def test_a_ready_pr_conflict_is_merged(self):
-        self.assertIn('merge origin/main', wq.pr_work({'mergeStateStatus': 'DIRTY', 'isDraft': False}))
+    def test_a_ready_conflict_creates_no_queue_item_or_stalled_nudge(self):
+        pr=dict(number=2116, mergeStateStatus='DIRTY', isDraft=False)
+        terms=[dict(address='box/t1',name='worker-2116',status='done')]
+        self.assertEqual(wq.open_work('.',prs=[pr],obligation_rows=[]),[])
+        self.assertEqual(wq.stalled(terms,[pr],100,apply=True),[])
+
+    def test_legacy_generated_drift_head_never_starves_real_work(self):
+        obsolete=dict(row('old'),refilled=True,at=0,brief='Continue PR #42: merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates')
+        valid=dict(row('repair unit failure'),at=1)
+        with patch.object(wq,'provider_hold',return_value=False):
+            picked,_,_=wq.select([obsolete,valid],MACHINES,{'mac':LOAD,'box':LOAD},100)
+        self.assertEqual(picked['label'],valid['label'])
+        self.assertTrue(wq.needs_refill([obsolete]))
+        self.assertFalse(wq.queue_reminder([obsolete]))
+        wq.refill([obsolete],[('old','Repair the failed unit test')],100)
+        self.assertFalse(wq.obsolete_refresh(obsolete))
+
+    def test_generated_selector_dispatch_waits_for_discovery_and_preserves_explicit_work(self):
+        repo='fixture/project'
+        link='https://github.com/'+repo+'/pull/42'
+        check=dict(name='Select work',conclusion='FAILURE',detailsUrl='https://github.com/'+repo+'/actions/runs/1/job/2')
+        pr=dict(number=42,title='fix',url=link,headRefOid='a'*40,statusCheckRollup=[check])
+        generated=dict(row('#42 fix'),refilled=True,cwd='/fixture',brief='Continue PR '+link+' (fix) in its isolated checkout. failing check Select work: fix it and push.')
+        explicit=dict(generated,label='manual assignment',refilled=False)
+        placed=lambda rows:wq.take_next(rows,{},'box',machines=MACHINES,loads={'mac':LOAD,'box':LOAD},hold=False,reserve=False)[0]
+        cache=dict(ok=True,at=__import__('time').time(),prs=[dict(pr,baseFailureChecks=[check['detailsUrl']])])
+        with patch('monitoring_only.origin_slug',return_value=repo),patch.object(wq,'read_pr_cache',return_value=cache),patch.object(wq,'provider_hold',return_value=False):
+            self.assertIsNone(placed([generated]))
+            self.assertIsNotNone(placed([explicit]))
+            wq.refill([generated],[wq.pr_assignment(pr,{})[:2]],100,'work')
+            self.assertIn('Do not merge main',generated['brief'])
+            self.assertIsNone(placed([generated]))
+            cache['prs']=[pr]
+            self.assertIsNotNone(placed([generated]))
+        self.assertIn('fix it and push',wq.pr_repair(dict(pr,statusCheckRollup=[dict(name='unit',conclusion='FAILURE')])))
+
+    def test_queue_diagnostic_passes_verified_repo_profile_and_deadline(self):
+        from types import SimpleNamespace
+        repo='fixture/project'
+        pr=dict(number=42,url='https://github.com/'+repo+'/pull/42')
+        from unittest.mock import Mock
+        scope=Mock(login='verified-user')
+        scope.authored_prs.return_value=[pr]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), patch('monitoring_only.origin_slug',return_value=repo), patch(
+                'guarded_rollback.github',return_value=scope) as session, patch.object(wq,'_pr_cache',return_value=Path(temp)/'cache'), patch(
+                'pr_status.observe_base_failures') as diagnosis:
+            os.environ.pop('WORK_QUEUE_PRS',None)
+            self.assertEqual(wq.open_prs(temp,fresh=True),[pr])
+            scope.authored_prs.assert_called_once_with(repo)
+            self.assertIs(diagnosis.call_args.args[0],scope)
+            self.assertEqual(diagnosis.call_args.kwargs,dict(repo=repo))
+            self.assertEqual(session.call_args.args,(temp,'github.read'))
+            scope.authored_prs.return_value=[dict(pr,url='https://github.com/other/repo/pull/42')]
+            self.assertIsNone(wq.open_prs(temp,fresh=True))
+            self.assertEqual(diagnosis.call_count,1)
+
+    def test_selector_only_drift_waits_for_merge_other_failures_remain_actionable(self):
+        check=dict(name='Select work',conclusion='FAILURE',detailsUrl='u')
+        pr=dict(number=2116,isDraft=False,statusCheckRollup=[check])
+        self.assertIn('Do not merge main',wq.pr_work(pr))
+        pr['baseFailureChecks']=['u']
+        self.assertIsNone(wq.pr_work(pr))
+        pr['statusCheckRollup'].append(dict(name='auth',conclusion='FAILURE'))
+        self.assertIn('failing check auth',wq.pr_work(pr))
 
 
 class StalledOwnership(unittest.TestCase):
     """A capture helper waits on the source head; it does not own the failing source check."""
     PRS = [{'number': 2128, 'statusCheckRollup': [{'name': 'audit', 'conclusion': 'FAILURE'}]},
-           {'number': 2400, 'mergeStateStatus': 'DIRTY', 'isDraft': False}]
+           {'number': 2400, 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False}]
 
     def term(self, address='mac/t7', role='capture', state='waiting', pr='2128', wait='final source head'):
         return {'address': address, 'name': 'worker-2128', 'status': 'done',

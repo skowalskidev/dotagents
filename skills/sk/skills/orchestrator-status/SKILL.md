@@ -1,6 +1,6 @@
 ---
-name: meta-orchestrator-all-sessions-and-machines
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and defaults status and changed reply endings to one derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:meta-orchestrator-all-sessions-and-machines.
+name: orchestrator-status
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and reports every authored open PR on status, actionable first, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status.
 ---
 
 # Be the orchestrator
@@ -124,7 +124,8 @@ answering a test or review question holds no test steps and issues the hand-off 
    and take a stalled one over that turn (`references/parallelization.md` § Verify a worker is alive
    before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
-   is open, even on a side-task step, then § Needs you for generic status and changed reply endings.
+   is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
+   Include each PR’s question history, corrected answers, finding dispositions, changes and Ready to merge verdict.
    Record completed feedback on the existing obligation before rendering; refresh current source facts
    outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
    § Status table, § PR inventory and § Orchestrator overview respectively.
@@ -169,7 +170,7 @@ stands until the PR merges). DON'T hand him the command to run (2026-12-09: "if 
 you cannot ignore me like with this merge and backfill").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
-tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers
+focus its existing tab with `herdr-app do agent.focus --terminal <address>`, then tell Simon the prompt and tab name. Permission choices are his. For a requested Claude fleet login, use `bin/claude_login.py` (references/agent-hosts.md § Fleet Claude login). Launch workers
 with `--cwd <worktree>` and `--add-dir` for other directories they need (`references/parallelization.md`
 § Herdr spaces).
 

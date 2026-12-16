@@ -186,11 +186,7 @@ CRITERIA: list[tuple[str, str]] = [
      "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
-     "One priority model (live > high > normal > low) in bin/machine_allocator.py decides placement, preemption and "
-     "resume; a live item is routed to an agent that can read it now, never one inside a long step, and re-routed to "
-     "the orchestrator after 120 s without an ack; timing comparisons run interleaved instead of waiting for a quiet "
-     "box; an ended owner's kept stack frees its slot at the cap; and the log measures live waits, idle capacity "
-     "while work was parked and overload minutes as KPIS.md SLOs each session."),
+     "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
      "cost admission with joined completion observations and a measured stop after slower moves."),
@@ -504,8 +500,8 @@ CRITERIA: list[tuple[str, str]] = [
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
      "addresses Simon (bin/agent_roles.test.py)."),
     ("refresh-merges-replay-stack-churn",
-     "A PR branch takes the default branch or a parent branch only for a conflict, a needed change or "
-     "merge prep: bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
+     "A PR takes main at final merge prep or integrates a named stacked dependency. The churn check at "
+     "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
      "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
      "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
      "ship-check-merge-readiness name the check."),
@@ -1455,7 +1451,7 @@ def check_pr_status_covers_all_authored_open_prs() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
     check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
     rule = read("rules/communication.md")
-    check("PR status asks across ALL" in rule and "for non-PR status" in rule,
+    check("ALL his authored open repo PRs" in rule and "for non-PR status" in rule,
           "communication.md again narrows PR status to session scope.")
     ref = read("references/tldr-report-formats.md")
     for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
@@ -3108,7 +3104,7 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
     for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
                      "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
         check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap",
                      "§ Priority line first while a high-priority item is open"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
@@ -3142,7 +3138,7 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
                      "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
 
@@ -3153,7 +3149,7 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
-    skill = read("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = read("skills/sk/skills/orchestrator-status/SKILL.md")
     check("rebalance --event wake" in skill and "--event dispatch" in skill,
           "orchestrator skill lost automatic wake or owner re-dispatch load checks")
     check("last five completions" in read("KPIS.md"), "measured migration stop lost its KPI")
@@ -3162,7 +3158,7 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
 def check_allocator_one_priority_model_routes_live_work() -> None:
     def flat(rel: str) -> str:
         return " ".join((ROOT / rel).read_text().split())
-    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming"]),
+    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
                        ("local-capacity.test.py", ["StackTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
@@ -3181,7 +3177,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
     check("loadBalancing" in flat("references/session-performance.md"),
           "session-performance.md § End-of-session learning no longer repairs the loadBalancing SLOs")
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     check("machine_allocator.py route --label" in skill, "The orchestrator skill no longer routes live items")
 
 
@@ -3968,7 +3964,7 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
         check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py"):
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py", "claude_login.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
     skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"
@@ -4265,7 +4261,7 @@ def check_draft_worker_fix_is_time_boxed() -> None:
     for required in ("10-minute time box", "no full build, static export"):
         check(required in worker, "bin/draft_mode.py worker line lost: " + required)
     for rel in ("references/parallelization.md",
-                "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md"):
+                "skills/sk/skills/orchestrator-status/SKILL.md"):
         text = " ".join((ROOT / rel).read_text().split())
         check("Simon's live preview" in text and "10 minutes" in text,
               rel + " lost the draft-fix live-preview routing or 10-minute nudge")
