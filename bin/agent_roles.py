@@ -321,8 +321,9 @@ def send(roles, role, cwd, message, argv=None):
     if not t:
         address = start(roles, role, cwd, message, argv)
     elif _state(t) == "blocked":
-        return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog. Tell Simon its text (hc read "
-                   f"{t['address']}) and `hc attach {t['address']}`; nothing was typed into it.")
+        _herdr("agent.focus", {"terminal": t["address"]})
+        return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in the focused Herdr tab. "
+                   f"Read its prompt with hc read {t['address']} and tell Simon the input it needs.")
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message)

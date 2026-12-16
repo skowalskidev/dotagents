@@ -186,11 +186,7 @@ CRITERIA: list[tuple[str, str]] = [
      "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
-     "One priority model (live > high > normal > low) in bin/machine_allocator.py decides placement, preemption and "
-     "resume; a live item is routed to an agent that can read it now, never one inside a long step, and re-routed to "
-     "the orchestrator after 120 s without an ack; timing comparisons run interleaved instead of waiting for a quiet "
-     "box; an ended owner's kept stack frees its slot at the cap; and the log measures live waits, idle capacity "
-     "while work was parked and overload minutes as KPIS.md SLOs each session."),
+     "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
      "cost admission with joined completion observations and a measured stop after slower moves."),
@@ -3160,7 +3156,7 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
 def check_allocator_one_priority_model_routes_live_work() -> None:
     def flat(rel: str) -> str:
         return " ".join((ROOT / rel).read_text().split())
-    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming"]),
+    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
                        ("local-capacity.test.py", ["StackTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
@@ -3966,7 +3962,7 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
         check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py"):
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py", "claude_login.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
     skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"

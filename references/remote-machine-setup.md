@@ -404,7 +404,7 @@ Neither establishes a fixed sustainable budget. CPU steal can reflect a provider
   `nice` only orders work within the VM.
 - **DO share the placement and heavy-build health policy** in `references/parallelization.md`
   § Place tasks across machines: CPU steal discounts throughput, refusing only above 60% for at least
-  five minutes or Linux load above twice vCPUs; swap occupancy alone does not refuse. Explicit partial
+  five minutes or one-minute load above 1.5 per vCPU; swap occupancy alone does not refuse. Explicit partial
   CPU budgets retain their 15-minute share limit. Unknown current full-budget CPU/memory samples wait.
   Running workers are not killed. Verify the requested slice quota, then exercise live placement and
   an explicit `worker_launch.py --on <registry-or-Herdr-alias> --reason 'use idle capacity'` with either

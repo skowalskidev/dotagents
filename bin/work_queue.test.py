@@ -521,11 +521,59 @@ class ProactiveReconciliation(unittest.TestCase):
         for other in blocked:
             self.assertEqual(wq.open_work(self.row['cwd'], prs=[pr], obligation_rows=[review, other]), [])
 
+    def test_manual_unattempted_claim_relocates_on_next_event(self):
+        from contextlib import ExitStack, redirect_stdout
+        import copy
+        import io
+        root = self.row['cwd']
+        fleet = [dict(BOX, name=n, herdr=n, role='worker') for n in ('asus', 'vps')]
+        wq.alloc._write_rows(wq.alloc.registry_path(), {'machines':fleet})
+        wq.write([dict(row('research'), agent='codex', cwd=root, platform='any')])
+        loads = {'asus':dict(LOAD), 'vps':None}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals':[]}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch.object(wq.alloc,'live_loads',side_effect=lambda _: (copy.deepcopy(loads), [])))
+            stack.enter_context(patch.object(wq,'open_prs',return_value=[]))
+            stack.enter_context(patch('worker_launch.targets',side_effect=lambda on,run:(on,on)))
+            stack.enter_context(patch('worker_launch.destination_cwd',side_effect=lambda cwd,on,run:cwd))
+            def start(args, *, placement, before_start):
+                self.assertEqual(placement['name'], 'vps')
+                before_start()
+                return 0, {'address':'vps/t4'}
+            launch = stack.enter_context(patch('worker_launch.launch',side_effect=start))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(wq.main(['next','--machine','asus']),0)
+                before, = wq.alloc.read_parked()
+                self.assertEqual((before['to'],before['worker']),('asus',None))
+                loads.update(asus=dict(LOAD,load_per_core=2.25),vps=dict(LOAD,load_per_core=.55))
+                argv = ['reconcile','--drain-capacity','--root',root,'--session','sid','--event-id','wake']
+                expected_name = wq.slug(before['label']) + '-' + before['decision_id'][:10]
+                with patch('worker_liveness.hc_json',return_value={'terminals':[{'name':expected_name}]}):
+                    self.assertEqual(wq.main(argv),0)
+                launch.assert_not_called()
+                wq.write([dict(before, launch_attempted=True)])
+                self.assertEqual(wq.main(argv),0)
+                launch.assert_not_called()
+                wq.write([before])
+                self.assertEqual(wq.main(argv),0)
+            after, = wq.alloc.read_parked()
+            self.assertEqual((after['decision_id'],after['worker']), (before['decision_id'],'vps/t4'),output.getvalue())
+            launch.assert_called_once()
+
     def test_native_drain_fills_two_free_workers_and_resumes_partial_event_without_duplicates(self):
+        self.check_native_drain(('node-a', 'node-b'))
+
+    def test_native_drain_fills_two_slots_on_one_healthy_vps(self):
+        self.check_native_drain(('node-a',))
+
+    def check_native_drain(self, names):
         import io
         from contextlib import ExitStack, redirect_stdout
         root = str(Path(self.row['cwd']).resolve())
-        fleet = [dict(BOX, name=name, herdr=name, role='worker') for name in ('node-a', 'node-b')]
+        fleet = [dict(BOX, name=name, herdr=name, role='worker', audit=dict(BOX['audit'], hardware={'cores':4, 'ram_gib':15.6})) for name in names]
         wq.alloc._write_rows(wq.alloc.registry_path(), {'machines': fleet})
         wq.write([dict(row(f'research {i}'), agent='codex', cwd=root, platform='any') for i in range(2)])
         argv = ['reconcile', '--drain-capacity', '--root', root, '--session', 'sid', '--event-id', 'wake', '--json']
@@ -537,14 +585,14 @@ class ProactiveReconciliation(unittest.TestCase):
         def start(args, *, placement, before_start):
             before_start()
             started.append(placement['name'])
-            return 0, {'address': placement['name'] + '/t5'}
+            return 0, {'address': placement['name'] + '/t' + str(len(started))}
         with ExitStack() as stack:
             for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
                                   ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
                                   ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
-                                ({m['name']: dict(LOAD) for m in data['machines']}, [])))
+                                ({m['name']: dict(LOAD, load_per_core=.55, cpu_idle_percent=75, mem_available_gib=11) for m in data['machines']}, [])))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
@@ -552,10 +600,12 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(event()[1]['launched_count'], 0)
             with patch.object(wq, 'open_prs', return_value=[]):
                 rc, result = event()
-                self.assertEqual((rc, result['launched_count'], set(started)), (0, 2, {'node-a', 'node-b'}), result)
+                self.assertEqual((rc, result['launched_count'], set(started)), (0, 2, set(names)), result)
                 self.assertEqual(event()[1]['launched_count'], 0)
                 self.assertEqual(len(started), 2)
                 self.assertEqual(len({r['decision_id'] for r in wq.alloc.read_parked()}), 2)
+                if len(names) == 1:
+                    return
                 # A new native event has two more explicitly parked assignments. Memory pressure holds both.
                 argv[argv.index('wake')] = 'next-wake'
                 wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])

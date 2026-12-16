@@ -316,7 +316,7 @@ class GateTests(unittest.TestCase):
              mock.patch.object(gate, "cpu_idle_percent", return_value=30):
             with self.assertRaises(gate.Busy) as refused:
                 gate.acquire(self.root, "beta", os.getpid(), None)
-        self.assertIn("exceeds 1.5 x 8 logical cores with CPU idle 30% below 35%", str(refused.exception))
+        self.assertIn("1-minute load 17.0 exceeds 1.5 x 8 logical cores", str(refused.exception))
         self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
 
     def test_a_lease_already_in_the_second_file_still_counts_with_no_migration(self):
@@ -483,8 +483,8 @@ class GateTests(unittest.TestCase):
         self.assertIn("swap paging 10.0 MiB/s", reason)
         self.assertIsNone(gate.host_reading(sample=(60, 1, 8, 0.0))[1])
         # a priority waives CPU contention, never memory thrash (2026-12-03: load 768, paging 14.7 MiB/s)
-        self.assertIn("memory thrash", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
-        self.assertIsNone(gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
+        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
+        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.2)])
         with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05):
@@ -543,8 +543,9 @@ class GateTests(unittest.TestCase):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
         with mock.patch.object(gate.sys, "platform", "linux"):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
-        # 15% raw idle plus 22.5% background-QoS work admits: the incident's mediaanalysisd load no longer defers
-        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
+        # Reclaimable CPU helps below the backlog ceiling. Above it, new work still waits.
+        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 12.0, 8, None))[1])
+        self.assertIn('1-minute load 15.0 exceeds', gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
 
     def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
@@ -643,24 +644,13 @@ class GateTests(unittest.TestCase):
                 with self.assertRaises(gate.Busy):
                     gate.acquire(self.root, "over", os.getpid(), None)
 
-    def test_high_load_with_idle_cpu_is_go_and_with_a_busy_cpu_is_defer(self):
-        """Load 200 on 8 cores at 57% idle is I/O-wait load, not saturation: GO."""
-        self.assertEqual(gate.LOAD_CONFIRM_IDLE_PERCENT, 35)
-        with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)):
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=57):
-                line, reason = gate.host_reading()
-                self.assertIsNone(reason)
-                self.assertTrue(line.startswith("GO idle=57%"), line)
-                gate.release(self.root, gate.acquire(self.root, "io-wait", os.getpid(), None))
-            for idle in (10, 30):  # 10 trips the idle floor; 30 only the confirmed load reason
-                with mock.patch.object(gate, "cpu_idle_percent", return_value=idle):
-                    line, reason = gate.host_reading()
-                    self.assertTrue(line.startswith("DEFER"), line)
-                    self.assertIn("1-minute load 200.0 exceeds" if idle == 30 else "CPU idle 10% is below 20%", reason)
-                    with self.assertRaises(gate.Busy):
-                        gate.acquire(self.root, "saturated", os.getpid(), None)
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=35):
-                self.assertIsNone(gate.host_reading()[1])  # the confirming threshold is strict
+    def test_overloaded_host_defers_with_or_without_measured_idle(self):
+        for idle in (10, 30, 57):
+            with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
+                 mock.patch.object(gate, "cpu_idle_percent", return_value=idle):
+                self.assertIn("1-minute load 200.0 exceeds", gate.host_reading()[1])
+                with self.assertRaises(gate.Busy):
+                    gate.acquire(self.root, "saturated", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
     def test_explicit_migration_preserves_old_live_receipt(self):
@@ -1724,7 +1714,8 @@ class PriorityTests(unittest.TestCase):
         self.assertIsNone(gate.read_state(self.root))
         with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
              mock.patch.object(gate, "cpu_idle_percent", return_value=57):
-            gate.release(self.root, gate.acquire(self.root, "vip", os.getpid(), None))
+            with self.assertRaises(gate.Busy):
+                gate.acquire(self.root, "vip", os.getpid(), None)
 
     def test_prioritize_does_not_bypass_the_simulator_cap(self):
         gate.acquire(self.root, "harbor", os.getpid(), SIM)
@@ -1887,8 +1878,8 @@ class PriorityTests(unittest.TestCase):
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
         io_wait = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual(io_wait.returncode, 0, io_wait.stdout)
-        self.assertTrue(io_wait.stdout.startswith("GO idle=57% (min 20) load=200.0"), io_wait.stdout)
+        self.assertEqual(io_wait.returncode, gate.BUSY, io_wait.stdout)
+        self.assertIn("1-minute load 200.0 exceeds 1.5 x 8 logical cores", io_wait.stdout)
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
@@ -2322,7 +2313,7 @@ class PriorityAllowanceTests(unittest.TestCase):
 
     def test_priority_progresses_under_cpu_contention(self):
         gate.prioritize(self.root, "primary", 30, False)
-        for idle, load in ((5, 0), (2, 300)):
+        for idle, load in ((5, 0), (2, 12)):
             marker = Path(self.tmp.name) / "completed"
             with mock.patch.object(gate, "cpu_idle_percent", return_value=idle), \
                  mock.patch.object(gate, "simulator_pressure", return_value=(load, 8)):
@@ -2330,6 +2321,13 @@ class PriorityAllowanceTests(unittest.TestCase):
             self.assertTrue(marker.exists())
             marker.unlink()
             self.assertFalse(any(gate.read_state(self.root, slot=s) for s in gate.SLOTS))
+
+        with mock.patch.object(gate, "cpu_idle_percent", return_value=2), \
+             mock.patch.object(gate, "simulator_pressure", return_value=(300, 8)), \
+             mock.patch.object(gate, "launch_granted") as launch:
+            with self.assertRaisesRegex(gate.Busy, "1-minute load 300.0 exceeds"):
+                self.run_payload()
+            launch.assert_not_called()
 
     def test_allowed_live_payload_survives_transient_priority_state_lock(self):
         gate.prioritize(self.root, "primary", 30, False)
@@ -3827,7 +3825,7 @@ class FullBudgetAdmission(unittest.TestCase):
                    'load15_per_core': 1.2, 'cpu_idle_percent': 0}
         with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
              mock.patch.object(gate, 'full_budget_profile', return_value=(machine, healthy)):
-            line, reason = gate.host_reading(sample=(0, 16, 4, 0))
+            line, reason = gate.host_reading(sample=(0, 4.8, 4, 0))
             self.assertIsNone(reason)
             self.assertIn('full CPU budget', line)
         for change, expected in (({'steal_percent': 61, 'cpu_average_window_s':300}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),

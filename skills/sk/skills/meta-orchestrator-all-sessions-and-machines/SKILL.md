@@ -169,7 +169,7 @@ stands until the PR merges). DON'T hand him the command to run (2026-12-09: "if 
 you cannot ignore me like with this merge and backfill").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
-tell Simon in one line the prompt text and `hc attach <machine/tN>`; never answer it yourself. Launch workers
+focus its existing tab with `herdr-app do agent.focus --terminal <address>`, then tell Simon the prompt and tab name. Permission choices are his. For a requested Claude fleet login, use `bin/claude_login.py` (references/agent-hosts.md § Fleet Claude login). Launch workers
 with `--cwd <worktree>` and `--add-dir` for other directories they need (`references/parallelization.md`
 § Herdr spaces).
 
