@@ -176,6 +176,82 @@ class FleetDispatch(unittest.TestCase):
         self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
 
 
+class PriorityResume(unittest.TestCase):
+    """Priority triage retains authorized work; READY and wakes resume it without a human word."""
+
+    def test_high_ready_resumes_low_paused_while_human_item_stays_waiting(self):
+        high = dict(row('urgent fix', 'high', state='running'), worker='box/t1', to='box')
+        low = dict(row('background fix', 'low', state='paused'), worker='box/t2', machine='box')
+        held = dict(row('explicit human hold', 'high', state='waiting-human'), on='Simon explicitly said hold')
+        lines, rows, _ = wq.apply_report([high, low, held], {}, 'box/t1', 'ready',
+                                        on="Simon's look", ts=1000, machines=MACHINES)
+        self.assertTrue(any(line.startswith('resume: background fix') for line in lines), lines)
+        self.assertEqual(high['state'], 'waiting-human')
+        self.assertEqual(low['state'], 'running')
+        self.assertEqual(held['state'], 'waiting-human')
+
+    def test_paused_resume_keeps_quota_and_capacity_controls(self):
+        for quota, loads in ((True, {'box': dict(LOAD)}), (False, {'box': None, 'mac': dict(LOAD)})):
+            low = dict(row('paused fix', 'low', state='paused'), worker='box/t2', machine='box')
+            picked, line, _, _ = wq.take_next([low], {}, 'box', ts=1000, machines=MACHINES,
+                                             loads=loads, hold=quota)
+            self.assertIsNone(picked, line)
+            self.assertIn('held:', line)
+            self.assertEqual(low['state'], 'paused')
+
+    def test_each_wake_names_paused_work_even_when_quiet_context_suppresses_repeats(self):
+        payload = dict(hook_event_name='UserPromptSubmit', prompt='SESSION WAKE [priority]: reconcile workers',
+                       cwd=str(_T), session_id='priority')
+        rows = [dict(row('background fix', 'low', state='paused'), worker='box/t2', machine='box'),
+                dict(row('human hold', 'high', state='waiting-human'), on='human decision')]
+        with patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                patch.object(wq, 'read_workers', return_value={}), patch.object(wq, 'write'), \
+                patch.object(wq, 'uses_queue', return_value=True), \
+                patch('obligations.quiet_context', return_value=''):
+            for _ in range(2):
+                context = json.loads(wq.hook(payload))['hookSpecificOutput']['additionalContext']
+                self.assertIn('QUEUE NEXT: background fix (low, paused)', context)
+                self.assertIn('work_queue.py check --apply', context)
+                self.assertNotIn('human hold', context)
+        self.assertEqual(rows[0]['state'], 'paused')  # Hook gives an action; the fresh check owns dispatch.
+
+    def test_unrelated_session_gets_no_queue_dispatch_and_human_only_queue_gets_no_resume(self):
+        payload = dict(hook_event_name='UserPromptSubmit', prompt='SESSION WAKE [other]: reconcile',
+                       cwd=str(_T), session_id='other')
+        rows = [dict(row('human hold', state='waiting-human'), on='human decision')]
+        with patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                patch.object(wq, 'read_workers', return_value={}), patch.object(wq, 'write'), \
+                patch.object(wq, 'uses_queue', return_value=False), \
+                patch('obligations.quiet_context', return_value=''):
+            self.assertNotIn('QUEUE NEXT', wq.hook(payload))
+        self.assertEqual(wq.queue_reminder(rows), '')
+
+    def test_busy_queue_lock_keeps_wake_resume_action(self):
+        import io
+        payload = dict(hook_event_name='UserPromptSubmit', prompt='SESSION WAKE [priority]: reconcile',
+                       cwd=str(_T), session_id='priority')
+        rows = [dict(row('background fix', 'low', state='paused'), worker='box/t2', machine='box')]
+        output = io.StringIO()
+        with patch.object(wq, 'queue_lock', side_effect=BlockingIOError), \
+                patch.object(wq, 'uses_queue', return_value=True), \
+                patch.object(wq.alloc, 'read_parked', return_value=rows), \
+                patch('sys.stdin', io.StringIO(json.dumps(payload))), patch('sys.stdout', output):
+            self.assertEqual(wq.main(['hook']), 0)
+        context = json.loads(output.getvalue())['hookSpecificOutput']['additionalContext']
+        self.assertIn('QUEUE NEXT: background fix (low, paused)', context)
+        self.assertIn('work_queue.py check --apply', context)
+
+    def test_triage_prompt_and_orchestrator_keep_resume_trigger(self):
+        root = HERE.parent
+        limits = (root / 'references/usage-limits.md').read_text()
+        triage = limits.split('## Priority triage at a reset', 1)[1].split('## Resume after the reset', 1)[0]
+        for phrase in ('QUOTA RESET TRIAGE', 'park --state paused', 'READY/done', 'every session wake',
+                       'work_queue.py check --apply', 'without asking Simon', 'explicit human holds'):
+            self.assertIn(phrase, triage)
+        skill = (root / 'skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md').read_text()
+        self.assertIn('Priority triage at a reset', skill)
+
+
 class ClaimedLaunch(unittest.TestCase):
     def setUp(self):
         import argparse

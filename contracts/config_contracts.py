@@ -1922,6 +1922,7 @@ CONTRACTS: dict[str, dict] = {
             "references/tldr-report-formats.md § Orchestrator overview.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
+            "Compose priority/reset triage prompts from usage-limits.md Priority triage at a reset; after higher-priority agent work drains, resume the next eligible paused task without another human word, retaining explicit holds and quota/capacity gates (work_queue.test.py PriorityResume).",
             "Every turn boundary runs machine_allocator.py fill and acts on each resume: or place: line; every pause heavy "
             "and every exit 75 is parked with machine_allocator.py park in the same turn.",
             "Every pending task sits in the one work queue (park --state queued --where mac|any --brief); each QUEUE NEXT line the work_queue.py hook injects on a worker's done, ready or blocked report is acted on in that turn, each READY or BLOCKED report is relayed to Simon in that reply, and work_queue.py check --apply runs at every turn boundary.",
@@ -2096,6 +2097,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
             "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
+            "Each queue-session wake names paused and queued work through QUEUE NEXT even after context deduplication. A high READY frees its slot for the next paused item; quota, capacity and named human waits remain binding (work_queue.test.py PriorityResume).",
             "Place queued fixes by priority, age and fresh fleet load through allocator filters. Owner affinity never pins new work; paused work retains its machine. Reuse an owner only when its machine wins (bin/work_queue.test.py).",
             "Recheck original constraints at launch, reserve once and bind the actual address. Requeue proven failures; retain uncertain starts until native inventory resolves them. Rebuilt PR work preserves source requirements; spare capacity dispatches without idle-agent prerequisites (work_queue.test.py).",
             "Infer native platforms from briefs, revalidate temporary receipt holds, and keep unrelated refill available. Validate candidate checkout identity; source-only PR worktrees use a verified project clone plus isolated-checkout instructions, or another eligible candidate (work_queue.test.py).",
