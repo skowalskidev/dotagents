@@ -304,36 +304,92 @@ def test_a_criterion_the_host_fails_is_decided_here():
 
 
 def test_host_hand_backs_start_here_while_the_host_runs():
-    """A criterion the host handed back last time starts here before the host run returns; only a new
-    hand-back runs here afterwards; a criterion the host now passes leaves the list."""
-    events = []
-    real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
-    try:
-        mod.suite_host = lambda: "box"
-
-        def remote(root, host, extra, timeout):
-            time.sleep(0.3)
-            events.append("remote-done")
-            return subprocess.CompletedProcess(["ssh"], 1, "PASS  a\nFAIL  fonts\nSKIP  sim: needs macos\nFAIL  ruby\n", "")
+    """The actual selector drives immediate overlap and a newly reported remote failure still runs here."""
+    from threading import Event
+    ready = Event()
+    first = "skills-frontmatter-is-portable"
+    fresh = "repro-readme-counts-are-live"
+    retired = "cap"
+    unrelated = "session-performance-and-capacity"
+    real_local = mod.local_suite
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        args = ["--only", "skills-frontmatter", "--only", "repro-readme"]
+        cache.write_text(json.dumps({"criteria": [retired, first, unrelated, "unknown-old-id"]}))
+        calls = []
 
         def local(root, *extra, timeout):
-            only = tuple(extra[i + 1] for i, a in enumerate(extra) if a == "--only")
-            events.append(("local", only))
-            return subprocess.CompletedProcess(["here"], 0, "".join(f"PASS  {c}\n" for c in only), "")
-        mod.remote_suite, mod.local_suite = remote, local
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Repo(tmp)
-            gaps = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir")) / mod.HOST_GAPS
-            gaps.write_text(json.dumps({"criteria": ["sim", "fonts", "a"]}))
-            r = mod.run_suite(str(repo.config), timeout=60)
-            kept = json.loads(gaps.read_text())["criteria"]
-        check(r.returncode == 0, f"overlap: every hand-back passed here but the run failed: {r.stdout}")
-        check(events[:2] == [("local", ("sim", "fonts", "a")), "remote-done"],
-              f"overlap: the known hand-backs did not start here before the host run returned: {events}")
-        check(events[2:] == [("local", ("ruby",))], f"overlap: only the new hand-back should run here after: {events}")
-        check(kept == ["sim", "fonts", "ruby"], f"overlap: the gap list did not drop the host-passed one or add the new: {kept}")
-    finally:
-        mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
+            if "--selection-json" in extra:
+                return real_local(root, *extra, timeout=timeout)
+            preview = real_local(root, *extra, "--selection-json", timeout=timeout)
+            ids = json.loads(preview.stdout)["selected"]
+            calls.append(ids)
+            ready.set()
+            return subprocess.CompletedProcess(extra, 0, "".join(f"PASS  {cid}\n" for cid in ids), "")
+
+        def remote(root, host, extra, timeout):
+            check(list(extra) == args, "overlap changed the original remote request")
+            check(ready.wait(10), "the cached reference check did not overlap the remote run")
+            return subprocess.CompletedProcess([], 1, f"SKIP  {first}: requires platform\n", f"FAIL  {fresh}\n")
+
+        with patch.object(mod, "suite_host", return_value="fixture"), patch.object(mod, "remote_suite", remote), \
+             patch.object(mod, "local_suite", local):
+            result = mod._suite_under_lock(str(repo.config), args, 30)
+        check(result.returncode == 0 and calls == [[first], [fresh]],
+              f"retry scope or new remote-only failure lost: {calls}, {result.stderr}")
+        kept = json.loads(cache.read_text())["criteria"]
+        check(kept == [first, unrelated, fresh], f"obsolete IDs persisted or unrelated valid IDs were lost: {kept}")
+        row = json.loads((repo.config / "state/orchestrator-log.jsonl").read_text())
+        check(row["scope_difference"] == 0 and row["requested"] == row["observed"] == 1,
+              "cached reference receipt did not measure the actual criterion output")
+
+
+def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
+    real_local = mod.local_suite
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        failed = repo.config / ".git" / "failure-fixture.json"
+        cid = "repro-readme-counts-are-live"
+        unrelated = "session-performance-and-capacity"
+        failed.write_text(json.dumps({"failed": [cid]}))
+        initial = failed.read_bytes()
+        cache.write_text(json.dumps({"criteria": [unrelated, "cap"]}))
+
+        def collect_only(root, *extra, timeout):
+            assert "--selection-json" in extra, f"empty overlap started local checks: {extra}"
+            return real_local(root, *extra, timeout=timeout)
+        with patch.dict(os.environ, AGENT_CONTRACT_CACHE=str(failed)), \
+             patch.object(mod, "suite_host", return_value="fixture"), patch.object(mod, "local_suite", collect_only), \
+             patch.object(mod, "remote_suite", return_value=subprocess.CompletedProcess([], 0, f"PASS  {cid}\n", "")) as remote:
+            for args in (["--only", "repro-readme"], ["--affected", "unrelated-fixture-input.zzz"], ["--last-failed"]):
+                result = mod._suite_under_lock(str(repo.config), args, 30)
+                check(result.returncode == 0, f"valid selection failed: {result.stderr}")
+            check(remote.call_args.args[2] == ["--only-id", cid], "remote retry lost this checkout's failure scope")
+            check(failed.read_bytes() == initial, "read-only selection changed the caller's failure cache")
+            check(not (repo.config / "state/orchestrator-log.jsonl").exists(), "a collection-only run claimed real use")
+            # An obsolete substring can match several public --only results and no exact cached ID.
+            broad = real_local(str(repo.config), "--selection-json", "--only", "cap", timeout=30)
+            narrow = real_local(str(repo.config), "--selection-json", "--only-id", "cap", timeout=30)
+            check(len(json.loads(broad.stdout)["selected"]) > 1 and not json.loads(narrow.stdout)["selected"],
+                  "collection confused public substring selection and stored criterion identity")
+            catalog = json.loads(broad.stdout)["catalog"]
+            cache.write_text(json.dumps({"criteria": catalog}))
+            result = mod._suite_under_lock(str(repo.config), [], 30)
+            check(result.returncode == 0 and remote.call_args.args[2] == [],
+                  "a cache covering the entire catalog duplicated the full suite or changed its scope")
+            check(cid not in json.loads(cache.read_text())["criteria"],
+                  "a current criterion the remote now passes remained in the gap cache")
+            timed_out = subprocess.CompletedProcess([], mod.EXIT_LOAD_TIMEOUT, "", f"FAIL  {cid}\n")
+            with patch.object(mod, "run_suite", return_value=subprocess.CompletedProcess([], 0, f"PASS  {cid}\n", "")) as retry:
+                recovered = mod.retry_load_timeout(str(repo.config), timed_out, 30)
+                check(recovered.returncode == 0 and retry.call_args.args[1:] == ("--only-id", cid),
+                      "a named timeout retry used stale failure-cache contents")
 
 
 def test_suites_run_on_a_remote_linux_machine_unless_local():
@@ -1124,7 +1180,7 @@ def test_landing_requires_bounded_outcome_and_observe_fields():
 
 
 def main():
-    tests = [test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

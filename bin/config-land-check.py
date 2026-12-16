@@ -605,12 +605,46 @@ def host_gaps(root):
         got = json.loads(open(os.path.join(common_dir(root), HOST_GAPS), encoding="utf-8").read()).get("criteria", [])
     except (OSError, ValueError, AttributeError):
         return []
-    return [c for c in got if isinstance(c, str)]
+    return [c for c in got if isinstance(c, str)] if isinstance(got, list) else []
 
 
-def record_host_gaps(root, here, host_passed):
+def supports_exact_ids(root):
+    # Post-merge attribution can run this lander against a tree from before the collection protocol.
+    # A legacy suite may ignore unknown arguments and run everything, so never probe it by execution.
+    try:
+        with open(os.path.join(root, "hooks", "config-contract.test.py"), encoding="utf-8") as suite:
+            return "\nCONTRACT_SELECTION_PROTOCOL = 1\n" in suite.read()
+    except OSError:
+        return False
+
+
+def criterion_args(ids, exact):
+    option = "--only-id" if exact else "--only"
+    return [arg for cid in ids for arg in (option, cid)]
+
+
+def run_cached_criteria(root, expected, selected, catalog, timeout):
+    """Report what the reference runner actually checked in its cached share."""
+    result = local_suite(root, *criterion_args(expected, True), timeout=timeout)
+    output = result.stdout + "\n" + result.stderr
+    observed = catalog.intersection(PASS_LINE.findall(output) + FAIL_LINE.findall(output) + SKIP_LINE.findall(output))
+    row = {"t": "landing_cached_criteria", "at": now_iso(), "requested": len(expected),
+           "observed": len(observed), "scope_difference": len(observed.symmetric_difference(expected) | (observed - selected))}
+    try:
+        path = os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row) + "\n")
+    except OSError as exc:
+        note(f"could not record cached criterion scope: {exc.strerror}")
+    return result
+
+
+def record_host_gaps(root, here, host_passed, catalog=None):
     """Keep the list current: add this run's hand-backs, drop any the host now passes (an installed tool)."""
-    keep = [c for c in dict.fromkeys(host_gaps(root) + list(here)) if c not in set(host_passed)]
+    passed = set(host_passed)
+    keep = [c for c in dict.fromkeys(host_gaps(root) + list(here))
+            if c not in passed and (catalog is None or c in catalog)]
     path = os.path.join(common_dir(root), HOST_GAPS)
     with contextlib.suppress(OSError):
         tmp = f"{path}.{os.getpid()}.tmp"
@@ -627,12 +661,34 @@ def _suite_under_lock(root, extra, timeout):
     if not host:
         note('suite path: local (no remote suite host selected)')
         return local_suite(root, *extra, timeout=timeout)
-    early = host_gaps(root)
+    cached = host_gaps(root)
+    exact = supports_exact_ids(root)
+    catalog = None
+    early = []
+    if exact and (cached or "--last-failed" in extra):
+        # Resolve the caller's filters on this checkout before a worker can change its failure cache.
+        # Collection shares the runner's selector and does not execute criteria or write cache files.
+        plan = local_suite(root, *extra, "--selection-json", timeout=timeout)
+        if plan.returncode:
+            return plan
+        selection = json.loads(plan.stdout)
+        catalog = set(selection["catalog"])
+        selected = selection["selected"]
+        gaps = set(cached)
+        early = [cid for cid in selected if cid in gaps]
+        if set(early) == catalog:
+            early = []  # never start a speculative full suite
+        if "--last-failed" in extra:
+            if not selected:
+                return subprocess.CompletedProcess(plan.args, 2, "", "no criterion matches --last-failed\n")
+            # A disposable remote worktree has its own (empty) failure cache.
+            extra = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
+                     else criterion_args(selected, exact))
     pool = early_run = None
     if early:
         import concurrent.futures
         pool = concurrent.futures.ThreadPoolExecutor(1)
-        early_run = pool.submit(local_suite, root, *extra, *[a for c in early for a in ("--only", c)], timeout=timeout)
+        early_run = pool.submit(run_cached_criteria, root, early, set(selected), catalog, timeout)
     try:
         remote = remote_suite(root, host, extra, timeout)
         if remote is None:
@@ -646,7 +702,7 @@ def _suite_under_lock(root, extra, timeout):
             note(f'suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict')
             return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
         here = list(dict.fromkeys(skipped + failed))
-        record_host_gaps(root, here, PASS_LINE.findall(remote.stdout))
+        record_host_gaps(root, here, PASS_LINE.findall(remote.stdout), catalog)
         if not here:
             return remote
         # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
@@ -660,7 +716,7 @@ def _suite_under_lock(root, extra, timeout):
         decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + failed_criteria(r, root)}
         rest = [c for c in here if c not in decided]
         if rest:
-            runs.append(local_suite(root, *[a for c in rest for a in ("--only", c)], timeout=timeout))
+            runs.append(local_suite(root, *criterion_args(rest, exact), timeout=timeout))
         passed = {c for r in runs for c in PASS_LINE.findall(r.stdout)}
         rc = 0 if all(c in passed for c in here) else (
             EXIT_LOAD_TIMEOUT if any(r.returncode == EXIT_LOAD_TIMEOUT for r in runs) else 1)
@@ -734,7 +790,7 @@ def rerun_failed_once(root, suite, what, budget):
         return suite  # an unattributed failure never turns into an empty or broad retry
     note(f"{what} failed {', '.join(failed)}; rerunning those once")
     try:
-        again = run_suite(root, *[a for c in failed for a in ("--only", c)], timeout=budget)
+        again = run_suite(root, *criterion_args(failed, supports_exact_ids(root)), timeout=budget)
     except subprocess.TimeoutExpired:
         return suite
     passed = set(re.findall(r"^PASS  ([a-z0-9-]+)$", again.stdout, re.M))
@@ -743,6 +799,14 @@ def rerun_failed_once(root, suite, what, budget):
         return again
     return subprocess.CompletedProcess(again.args, again.returncode or 1, suite.stdout + "\n[rerun]\n" + again.stdout,
                                        suite.stderr + again.stderr)
+
+
+def retry_load_timeout(root, suite, timeout):
+    """Retry this attempt's verdicts when present. Legacy runners can report just exit 75."""
+    names = failed_criteria(suite, root)
+    if names:
+        return rerun_failed_once(root, suite, "load-limited contract run", timeout)
+    return run_suite(root, "--last-failed", timeout=timeout)
 
 
 def contract_suite(root, tree, affected=None):
@@ -776,7 +840,7 @@ def contract_suite(root, tree, affected=None):
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         note(f"{what} failed only on children that timed out under load; retrying those criteria once")
         try:
-            suite = run_suite(root, "--last-failed", timeout=budget)
+            suite = retry_load_timeout(root, suite, budget)
         except subprocess.TimeoutExpired:
             fail(f"the retry of {what}'s timed-out criteria timed out under load")
     if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and failed_criteria(suite, root):
@@ -1108,7 +1172,7 @@ def full_suite_at(root, sha):
         try:
             suite = run_suite(work, timeout=suite_timeout(*host_load()))
             if suite.returncode == EXIT_LOAD_TIMEOUT:
-                suite = run_suite(work, "--last-failed", timeout=suite_timeout(*host_load()))
+                suite = retry_load_timeout(work, suite, suite_timeout(*host_load()))
             elif suite.returncode:
                 suite = rerun_failed_once(work, suite, f"post-merge suite on {sha[:12]}", suite_timeout(*host_load()))
         except subprocess.TimeoutExpired:
@@ -1127,7 +1191,7 @@ def failing_at(root, sha, criteria):
     with _worktree_at(root, sha) as work:
         for attempt in range(2):
             try:
-                suite = run_suite(work, *[a for c in wanted for a in ("--only", c)], timeout=suite_timeout(*host_load()))
+                suite = run_suite(work, *criterion_args(wanted, supports_exact_ids(work)), timeout=suite_timeout(*host_load()))
             except subprocess.TimeoutExpired:
                 raise Unattributed(f"--only run on {sha[:12]} timed out under load")
             failed = [c for c in failed_criteria(suite, work) if c in wanted]
