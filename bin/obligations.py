@@ -1770,14 +1770,17 @@ def next_for(text, sender, orders):
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
 
-def record_handoffs(root, prompt, session="", reports=None):
+def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
     if reports is None:
         reports = handoffs(prompt)
     if not reports:return []
     orders = None
     made, existing = [], None
     for sender, text in reports:
-        request = bool(WORKER_REQUEST.search(text))
+        request = bool(WORKER_REQUEST.search(text)) if _request_mode is None else _request_mode
+        if request and _request_mode is None and READY_RE.search(text) and PR_RE.search(text):
+            # The requested broad ticket inbox must not replace an existing PR/report lifecycle.
+            made.extend(record_handoffs(root, '', session, [(sender, text)], _request_mode=False))
         # A ticket/data/re-dispatch request has its own lifecycle, even beside a PR report.
         pr = None if request else PR_RE.search(text)
         if pr and orders is None:
@@ -1801,7 +1804,7 @@ def record_handoffs(root, prompt, session="", reports=None):
             event('ready',f'{sender} status recorded')
             continue
         import hashlib
-        report_key = hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
+        report_key = hashlib.sha256((('request:' if request else '') + ' '.join(text.split())).encode()).hexdigest()
         url = URL_RE.search(text)
         row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
                                "url": url.group(0).rstrip(").,>") if url else "",
@@ -1837,6 +1840,7 @@ def scan_worker_requests(snapshot):
     missed, made = [], []
     known = [r for r in store_rows(snapshot.root) if r.get('t') == 'open'
              and r.get('source') == 'handoff' and r.get('worker_request') and r.get('session') == snapshot.sid]
+    active = store_state(snapshot.root)[0]
     # Parallel bounded native reads prevent a slow first worker starving the remaining inboxes.
     with ThreadPoolExecutor(max_workers=8) as pool:
         for sender, text, available, complete in pool.map(read, workers):
@@ -1844,10 +1848,24 @@ def scan_worker_requests(snapshot):
                 missed.append(sender)
             clean = _strip_quoted(text)
             markers = list(SCREEN_REQUEST.finditer(clean))
+            result_at = clean.rfind('DATA RESULT')
+            answered = max((m.start() for m in markers if m.start() < result_at
+                            and clean[m.start():].lstrip().startswith('DATA REQUEST:')), default=-1)
             for number, marker in enumerate(markers):
                 end = markers[number + 1].start() if number + 1 < len(markers) else len(clean)
                 paragraph = clean[marker.start():end].split('\n\n', 1)[0].strip()
                 if paragraph:
+                    if marker.start() == answered:
+                        # Reuse the broker's own screen acknowledgement rule, so its delivered result
+                        # does not become a fresh parent request on every history scan.
+                        for row in known:
+                            if (row.get('from') == sender and 'DATA REQUEST:' in row.get('report', '')
+                                    and active.get(row['id'], {}).get('state') == 'open'
+                                    and same_screen_request(row['report'], paragraph)):
+                                store_add(snapshot.root, dict(t='close', id=row['id'], session=snapshot.sid,
+                                    evidence='native worker history: broker DATA RESULT follows this request'), blocking=False)
+                                active[row['id']]['state'] = 'done'
+                        continue
                     # A screen paragraph gains status lines and changes wrapping. Reuse the complete
                     # recorded request, including closed receipts, rather than hashing the tail.
                     if any(r.get('from') == sender and same_screen_request(r.get('report', ''), paragraph)
@@ -1857,7 +1875,7 @@ def scan_worker_requests(snapshot):
                     made.extend(added)
                     known.extend(added)
     snapshot.inbox_missed = missed
-    if made:
+    if made or known:
         snapshot.refresh()
     return made
 

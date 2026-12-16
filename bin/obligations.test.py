@@ -1280,6 +1280,19 @@ with tempfile.TemporaryDirectory() as d:
     snap.read = lambda *a, **k: json.dumps(dict(text='partial',complete=False))
     ob.scan_worker_requests(snap)
     check(snap.inbox_missed==['box/t0','box/t1'], 'incomplete history remains visible for manual recovery')
+    body = 'READY: PR #1940 for ticket ENG-12'
+    mixed = ob.record_handoffs(inbox_root, '<hc from="box/t2">'+body+'</hc>', 'inbox')
+    check(len(mixed)==2 and any(r.get('pr')=='1940' and not r.get('worker_request') for r in mixed)
+          and any(r.get('worker_request') and not r.get('pr') for r in mixed),
+          'broad ticket capture preserves the separate normal PR handoff')
+    data = 'DATA REQUEST:\n- capability: logs.read | query: bounded existing read'
+    pending = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+data+'</hc>', 'inbox')[0]
+    snap.read = lambda *a, **k: json.dumps(dict(text=data+'\n\nDATA RESULT: delivered by the home broker',complete=True))
+    ob.scan_worker_requests(snap)
+    check(not any(r['id']==pending['id'] for r in snap.rows), 'broker-answered request closes on its delivered result')
+    before = len(ob.store_rows(inbox_root))
+    check(not ob.scan_worker_requests(snap) and len(ob.store_rows(inbox_root))==before,
+          'answered broker history cannot create a new request or repeated closure')
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

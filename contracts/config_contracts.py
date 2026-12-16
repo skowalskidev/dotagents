@@ -50,7 +50,8 @@ CONTRACTS: dict[str, dict] = {
     "contracts/prompt_hooks.json": {
         "mission": "Every registered producer keeps an explicit prompt-intake mode.",
         "purpose": "List foreground and deferred prompt callbacks for both native hosts.",
-        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable."],
+        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
+                     "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
