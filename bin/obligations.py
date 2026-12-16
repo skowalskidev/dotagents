@@ -1848,11 +1848,10 @@ def scan_worker_requests(snapshot):
                 end = markers[number + 1].start() if number + 1 < len(markers) else len(clean)
                 paragraph = clean[marker.start():end].split('\n\n', 1)[0].strip()
                 if paragraph:
-                    # A screen paragraph gains status lines and changes wrapping. Reuse its first
-                    # recorded request anchor, including closed receipts, rather than hashing the tail.
-                    normalized = ' '.join(paragraph.split())
-                    if any(r.get('from') == sender and request_anchor(r.get('report', '')) in normalized
-                           for r in known if request_anchor(r.get('report', ''))):
+                    # A screen paragraph gains status lines and changes wrapping. Reuse the complete
+                    # recorded request, including closed receipts, rather than hashing the tail.
+                    if any(r.get('from') == sender and same_screen_request(r.get('report', ''), paragraph)
+                           for r in known):
                         continue
                     added = record_handoffs(snapshot.root, '', snapshot.sid, [(sender, paragraph.strip())])
                     made.extend(added)
@@ -1863,18 +1862,13 @@ def scan_worker_requests(snapshot):
     return made
 
 
-def request_anchor(text):
-    """The original request's leading line, independent of later screen output and line wrapping."""
-    marker = SCREEN_REQUEST.search(text)
-    if marker:
-        text = text[marker.start():]
-    lines = text.strip().splitlines()
-    if not lines:
-        return ''
-    first = lines[0].strip()
-    if first.endswith(':') and len(lines) > 1:
-        first += ' ' + lines[1].strip()
-    return ' '.join(first.split())
+def same_screen_request(recorded, current):
+    """Match the complete recorded request, allowing wrapping and later lines, never a word prefix."""
+    tokens = recorded.split()
+    if not tokens:
+        return False
+    pattern = r'^\s*' + r'\s+'.join(re.escape(token) for token in tokens) + r'(?=[^\S\n]*\n|[^\S\n]*$)'
+    return bool(re.match(pattern, current))
 
 
 SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`
@@ -2224,7 +2218,7 @@ def prompt_context(payload):
     # Native history stitching measured >3 seconds on a real remote. This runs only in the
     # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""),
-                                  deadline=time.monotonic() + 26 if waking else None)
+                                  deadline=time.monotonic() + 23 if waking else None)
     if waking:
         snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)

@@ -1267,6 +1267,12 @@ with tempfile.TemporaryDirectory() as d:
     check(not ob.scan_worker_requests(snap), 'acknowledged scrollback does not reopen the request')
     snap.read = lambda *a, **k: json.dumps(dict(text='Action needed (t1): a scrolled-past\nask\nnew status',complete=True))
     check(not ob.scan_worker_requests(snap), 'status appended without a blank and rewrapped request retain closure')
+    snap.read = lambda *a, **k: json.dumps(dict(text='Action needed (t1): a scrolled-past ask for a new incident',complete=True))
+    check(len(ob.scan_worker_requests(snap))==2, 'distinct request sharing an old prefix remains actionable')
+    handlers = json.loads((Path(__file__).resolve().parent.parent/'contracts/prompt_hooks.json').read_text())['handlers']
+    handler = next(h for h in handlers if h.get('refresh_command','').endswith('obligations.py prompt-context'))
+    check(handler.get('maintenance_timeout')==25 and handler['foreground'],
+          'actual deferred handler budget admits native wake scan without changing foreground intake')
     for body in ('t17: please provide the missing input', 'DATA REQUEST: separate new log read'):
         wire = "<hc from='box/t17'>"+body+'</hc>'
         added = ob.record_handoffs(inbox_root, wire, 'inbox')
