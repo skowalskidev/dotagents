@@ -3579,7 +3579,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
-            "The existing obligations Stop check refuses explicit done and implicit landed/tests-green completion without an observed verdict; explicit pending real-use verification, questions, drops and supersedes pass. Existing next-input context shows the live owner its pending count or reopened follow-up. KPIS.md targets observed-before-close coverage at 100 percent and reopened-after-close count at zero (outcome_verification.test.py).",
+            "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
+            "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
         ],
     },
     "bin/kpi.py": {
