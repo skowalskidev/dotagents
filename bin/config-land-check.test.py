@@ -1000,7 +1000,7 @@ def test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass():
     with patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'0 pass / 0 fail\n','')) as again:
         result = mod.rerun_failed_once(HERE.parent,sample,'test',5)
     check(result.returncode != 0, 'a retry selecting zero criteria passed without the actual failure reporting PASS')
-    check(again.call_args.args[1:] == ('--only',real), 'retry selected a nested test diagnostic')
+    check(again.call_args.args[1:] == ('--only-id', real), 'retry must select only the exact failed criterion')
 
 
 def test_load_timeout_criteria_are_retried_alone():
