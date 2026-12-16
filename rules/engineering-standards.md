@@ -53,6 +53,16 @@ hits** (usage data, a reported bug, platform docs) or to prevent money or data l
 real cost; security and payments keep their sections. TEST: each new guard names the usage or cost it
 protects. How: `references/code-best-practices.md` § Build for realistic use.
 
+## Non-essential work runs in the background
+
+**DO run non-essential side work (telemetry, logging, analytics, prefetch, monitoring, sync and
+non-essential reads) in the background by default, fire-and-forget from the user's path:** zero
+awaited dependencies or added render/step waits. Start it before the step that needs it when inputs
+are ready. Catch every failure; fall back, retry quietly or log without crashing or stopping progression.
+Required payment, access and data checks keep their guarantees.
+TEST: base versus head load/step timing is unchanged, and an injected side-work failure leaves the
+flow working. How: `references/code-best-practices.md` § Background side work.
+
 ## Payment paths let people pay and recover
 
 **DO refuse a payment only for a double charge, a wrong price, a wrong payer or selling what they
@@ -80,30 +90,6 @@ authoritative owner with a single responsibility; rewire every site to draw from
 copies. The shared owner takes the STATEFUL logic too, not just the presentational shell — a partial
 extraction that leaves each call site re-wiring its own state has not done the job.
 
-- **Derive over store.** Don't persist state you can compute from an existing source. Store a
-  value only when it genuinely must be recorded (can't be recomputed, or recomputing is too
-  costly) — a stored copy is one more thing that drifts.
-- **One source per fact.** A number shown in several surfaces (an SMS, a landing page, a call
-  script) must all read the SAME source.
-- **Single responsibility.** Each module/function/document owns one concern; put a piece of state
-  where that concern lives, under a name that says what it is.
-- **Share BEHAVIOUR, not just values.** A convenience — debounced autosave, optimistic update,
-  retry, undo, a keyboard handler — is extracted to one shared owner the moment it appears a SECOND
-  time. When extracting, port the most COMPLETE existing implementation's edge cases into that owner,
-  never the newest copy's: a reimplementation silently drops the details that made the original
-  correct, and nothing fails loudly.
-- **A new guard belongs on every path that needs it, in the same change.** SSOT governs ADDITIONS,
-  not just extractions: after adding a rule, check, constraint or validation to one path, grep for the
-  sibling paths doing the same job and either fix them too or say why they're exempt — better still,
-  put it in the shared owner both paths already read. A guard living on one path only is a defect the
-  other paths keep reproducing.
-- **Read the current setting.** When a setting changes, in-flight and derived behavior must read
-  the UPDATED value, not a snapshot taken earlier — and account for race conditions when the
-  setting can change while work is running.
-- **DO apply a rule many current and future consumers need (test traffic, permissions, prices,
-  eligibility) at one shared boundary the moment a second consumer needs it:** a view, default scope,
-  middleware, write-time trigger or base class, fed at the source event, plus a drift-guard test.
-  TEST: a new consumer gets the rule with zero code of its own; "remember to filter" is never it.
 - Worked examples and detail: `references/code-best-practices.md` § Single source of truth.
 
 ## Legacy support policy
