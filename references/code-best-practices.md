@@ -428,6 +428,33 @@ and so already loaded whenever you are reading this. Not restated here.
 Worked example: `~/.zsh-work-codex.zsh` and the `~/.agents` repo are one live location each,
 symlinked/tracked so `git status` is the whole test. Apply the same discipline in code.
 
+Detail moved from the always-on rule (each still binding):
+
+- **Derive over store.** Don't persist state you can compute from an existing source. Store a
+  value only when it genuinely must be recorded (can't be recomputed, or recomputing is too
+  costly) — a stored copy is one more thing that drifts.
+- **One source per fact.** A number shown in several surfaces (an SMS, a landing page, a call
+  script) must all read the SAME source.
+- **Single responsibility.** Each module/function/document owns one concern; put a piece of state
+  where that concern lives, under a name that says what it is.
+- **Share BEHAVIOUR, not just values.** A convenience — debounced autosave, optimistic update,
+  retry, undo, a keyboard handler — is extracted to one shared owner the moment it appears a SECOND
+  time. When extracting, port the most COMPLETE existing implementation's edge cases into that owner,
+  never the newest copy's: a reimplementation silently drops the details that made the original
+  correct, and nothing fails loudly.
+- **A new guard belongs on every path that needs it, in the same change.** SSOT governs ADDITIONS,
+  not just extractions: after adding a rule, check, constraint or validation to one path, grep for the
+  sibling paths doing the same job and either fix them too or say why they're exempt — better still,
+  put it in the shared owner both paths already read. A guard living on one path only is a defect the
+  other paths keep reproducing.
+- **Read the current setting.** When a setting changes, in-flight and derived behavior must read
+  the UPDATED value, not a snapshot taken earlier — and account for race conditions when the
+  setting can change while work is running.
+- **DO apply a rule many current and future consumers need (test traffic, permissions, prices,
+  eligibility) at one shared boundary the moment a second consumer needs it:** a view, default scope,
+  middleware, write-time trigger or base class, fed at the source event, plus a drift-guard test.
+  TEST: a new consumer gets the rule with zero code of its own; "remember to filter" is never it.
+
 Examples moved here from the rule (each still binding):
 - Derive over store: "is this the last retry attempt?" is inferred from the configured retry count
   vs. the current attempt, not saved as its own flag.
@@ -484,6 +511,36 @@ TEST: a new consumer written with no knowledge of the rule still applies it, and
 fails when one reads around the owner. (the fix for a new analytics readout that counted internal
 test devices because each readout carried its own exclusion copy and the new one missed a tester
 group.)
+
+## Background side work
+
+`rules/engineering-standards.md` § Non-essential work runs in the background owns the default.
+
+**DO use the existing runtime's background facility or shared task owner.** Fire-and-forget means the
+user never waits for non-essential work, not an unowned promise: catch synchronous launch failures
+and asynchronous rejections, including failures in the fallback or logger. Keep the UI thread and
+response free of its CPU or I/O work; `async` alone does not move CPU work off the UI thread.
+Start prefetch or sync ahead of the step once its inputs are ready; reuse its result through the
+existing data owner. Apply § Logging's write-bearing prefetch check before moving a write earlier.
+**DO degrade quietly on every side-work failure:** keep usable state or the existing fallback, log
+through a failure-isolated path, and reuse the existing bounded retry owner when a retry is needed.
+A telemetry exporter failing, for example, never disables Continue or replaces the screen with an error.
+**DO keep required work required:** payment validation, access decisions and durable user writes
+retain their correctness, idempotency and error handling under § Payment paths and § Build for
+realistic use. A sync/read needed to decide the user's result is required work; background the rest.
+Use the platform's existing lifecycle owner or durable job facility for work that must survive a
+response or process exit; never rely on an abandoned promise for a required write.
+TEST: compare base/head load and step timing under the same conditions, including a slow side task;
+zero added waits, unchanged timing within the established measurement noise, and one injected
+side-work failure leaves render, navigation and the next action working with no unhandled error.
+Record the measurement and failure result in the change's verification evidence.
+
+Sources: [Apple responsiveness](https://developer.apple.com/documentation/xcode/improving-app-responsiveness),
+[Android threading](https://developer.android.com/topic/performance/threads),
+[Next.js after](https://nextjs.org/docs/app/api-reference/functions/after),
+[FastAPI background tasks](https://fastapi.tiangolo.com/tutorial/background-tasks/),
+[OpenTelemetry error handling](https://opentelemetry.io/docs/specs/otel/error-handling/),
+[Cloudflare lifecycle](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil).
 
 ## Logging, observability, failure handling
 
