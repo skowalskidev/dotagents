@@ -638,7 +638,7 @@ Research behind the design (checked 2026-12-01):
 
 ## Orchestrate from the top: dispatch, track, place
 
-One session can hold the orchestrator role (`/sk:meta-orchestrator-all-sessions-and-machines`): it sees
+One session can hold the orchestrator role (`/sk:orchestrator-status`): it sees
 every Herdr space, local and remote, dispatches tasks to them and tracks each to done. Workers below it
 build. This is the orchestrator-workers shape ([Anthropic, Building effective agents](https://www.anthropic.com/engineering/building-effective-agents);
 the lead agent of [Anthropic's multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
@@ -770,7 +770,7 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   brief names a deadline and a review-round cap; no priority worker runs a third review round (the fix
   for a merge-ready priority PR missed while the orchestrator walked Simon through low-priority
   credential setup, and a second priority worker that ran open-ended review rounds).
-- **DO answer “what is waiting on me?” and generic status requests with Needs you.** Use the
+- **DO answer “what is waiting on me?” with Needs you and generic status requests with the actionable-first PR inventory.** Use the
   Orchestrator overview for an explicit all-sessions request. Both formats are in `references/tldr-report-formats.md`.
 - **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
   dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
@@ -885,7 +885,7 @@ chezmoi keeps per-machine data in one untracked file
   exit 1 unless exactly one is the orchestrator), `role` (this machine's, from its `local` entry),
   `set-role --name <m> --role orchestrator|worker` (a new orchestrator turns the old one into a worker),
   `register ... --role`. Each machine's registry lists itself `--local`.
-- **DO run `/sk:meta-orchestrator-all-sessions-and-machines` only where `role` says `orchestrator`;** a
+- **DO run `/sk:orchestrator-status` only where `role` says `orchestrator`;** a
   worker takes dispatch. The session-start version line names this machine's role.
 TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
 `show` prints each role; every session start shows `role orchestrator` or `role worker`.
@@ -906,7 +906,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:meta-orchestrator-all-sessions-and-machines` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 

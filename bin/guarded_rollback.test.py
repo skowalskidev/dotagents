@@ -683,11 +683,11 @@ class ScopedWrites(unittest.TestCase):
         def result(stdout):
             return subprocess.CompletedProcess([],0,stdout,'')
         replies = [result('fixture-secret'), result('{"login":"session-account"}'), result('[]'),
-                   result('[{"data":{}}]'), result('{"errors":[{}]}')]
+                   result('[{"data":{}}]'), result('{"errors":[{}]}'), result('{"data":{"viewer":{"login":"outsider"}}}')]
         with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
              patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
              patch.object(cr,"route_windows",return_value=[]), \
-             patch.object(cr,"quiet_block",side_effect=[False,False,True,False,False,False,True,False]), \
+             patch.object(cr,"quiet_block",side_effect=[False,False,True,False,False,False,True,False,False]), \
              patch.object(cr,"record") as records,patch.object(gr.subprocess,"run",side_effect=replies) as native, \
              patch.object(gr,"bounded_job_log",return_value="fixture log") as log:
             route=gr.github("/fixture","github.read")
@@ -705,7 +705,9 @@ class ScopedWrites(unittest.TestCase):
                 route.job_log("o/r",2,time.monotonic()+2)
             log.assert_not_called()
             self.assertEqual(route.job_log("o/r",2,time.monotonic()+2),"fixture log")
-            self.assertEqual([call.args[2] for call in records.call_args_list],["fail","ok","ok","fail","fail","ok"])
+            with self.assertRaisesRegex(RuntimeError,"account changed"):
+                route.graphql("{viewer{login}}",verify_viewer=True)
+            self.assertEqual([call.args[2] for call in records.call_args_list],["fail","ok","ok","fail","fail","ok","fail"])
             self.assertNotIn("fixture-secret",str(records.call_args_list))
 
     def test_read_capability_never_executes_a_mutation(self):

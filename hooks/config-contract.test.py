@@ -1449,7 +1449,7 @@ def check_pr_status_covers_all_authored_open_prs() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
     check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
     rule = read("rules/communication.md")
-    check("PR status asks across ALL" in rule and "for non-PR status" in rule,
+    check("ALL his authored open repo PRs" in rule and "for non-PR status" in rule,
           "communication.md again narrows PR status to session scope.")
     ref = read("references/tldr-report-formats.md")
     for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
@@ -3102,7 +3102,7 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
     for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
                      "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
         check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap",
                      "§ Priority line first while a high-priority item is open"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
@@ -3136,7 +3136,7 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
                      "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
 
@@ -3147,7 +3147,7 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
-    skill = read("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = read("skills/sk/skills/orchestrator-status/SKILL.md")
     check("rebalance --event wake" in skill and "--event dispatch" in skill,
           "orchestrator skill lost automatic wake or owner re-dispatch load checks")
     check("last five completions" in read("KPIS.md"), "measured migration stop lost its KPI")
@@ -3175,7 +3175,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
     check("loadBalancing" in flat("references/session-performance.md"),
           "session-performance.md § End-of-session learning no longer repairs the loadBalancing SLOs")
-    skill = flat("skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md")
+    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     check("machine_allocator.py route --label" in skill, "The orchestrator skill no longer routes live items")
 
 
@@ -4259,7 +4259,7 @@ def check_draft_worker_fix_is_time_boxed() -> None:
     for required in ("10-minute time box", "no full build, static export"):
         check(required in worker, "bin/draft_mode.py worker line lost: " + required)
     for rel in ("references/parallelization.md",
-                "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md"):
+                "skills/sk/skills/orchestrator-status/SKILL.md"):
         text = " ".join((ROOT / rel).read_text().split())
         check("Simon's live preview" in text and "10 minutes" in text,
               rel + " lost the draft-fix live-preview routing or 10-minute nudge")

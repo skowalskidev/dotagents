@@ -2,6 +2,10 @@
 """Repository-wide PR answers retain every authored PR, beyond the session and first page."""
 from datetime import datetime, timezone, timedelta
 import importlib.util
+import hashlib
+import json
+import os
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -52,12 +56,12 @@ class Coverage(unittest.TestCase):
             ps.render(data)
 
     def test_search_paginates_and_checks_server_total(self):
-        pages = [{"data": {"search": {"issueCount": 124, "nodes": [pr(n) for n in ns]}}}
+        pages = [{"data": {"viewer":{"login":"owner"},"search": {"issueCount": 124, "nodes": [pr(n) for n in ns]}}}
                  for ns in (range(1, 101), range(101, 125))]
-        route = Mock()
+        route = Mock(login="owner")
         route.graphql.return_value = pages
         self.assertEqual(len(ps.search(route, "query")), 124)
-        route.graphql.assert_called_once_with(ps.QUERY, search="query", timeout=120)
+        route.graphql.assert_called_once_with(ps.QUERY, search="query", timeout=120, verify_viewer=True)
         route.graphql.return_value = pages[:1]
         with self.assertRaisesRegex(RuntimeError, "100 of 124"):
             ps.search(route, "query")
@@ -83,6 +87,227 @@ class Coverage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"canonical GitHub origin"):
                 ps.collect("gh", Path("."), "other/repo", [], NOW)
             route.assert_not_called()
+
+
+def inventory_48():
+    data = snapshot()
+    data.update(authored_open=list(range(1, 49)), review_requested=[], session_prs=[], prs=[pr(n) for n in range(1, 49)])
+    actions = {str(n): dict(head='abc', kind='merge', at=n, link=data['prs'][n-1]['url'],
+                           detail='Ready for your merge word', replies=[f'merge #{n}']) for n in range(1, 10)}
+    actions['1'].update(kind='feedback', detail='Fixed spacing · Look at the phone preview', replies=['reviewed #1'])
+    actions['2'].update(kind='decision', detail='Keep or remove the label · Recommend keep', replies=['keep #2', 'remove #2'])
+    data['prs'][4]['mergeQueueEntry'] = {'id':'queued'}
+    for n, state in ((6, 'FAILURE'), (7, 'PENDING')):
+        data['prs'][n-1]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = state
+    actions['9']['head'] = 'prior'
+    data['prs'][-2]['updatedAt'] = '2026-12-01T00:00:00Z'
+    data['prs'][-1]['mergeStateStatus'] = 'DIRTY'
+    return data, dict(actions=actions, owners={'8':'worker-8'}, orders={'4'}, unknown=False)
+
+
+class Orchestrator(unittest.TestCase):
+    def test_all_48_authored_open_once_in_priority_order(self):
+        data, facts = inventory_48()
+        answer = ps.render_orchestrator(data, facts)
+        for n in range(1, 49):
+            self.assertEqual(answer.count(f'/pull/{n})'), 1)
+        self.assertEqual([s for s in answer.splitlines() if s.startswith('## ')],
+                         ['## Actionable (3)', '## Merging (2)', '## In progress (41)', '## Stale or conflicting (2)'])
+        actions, rest = answer.split('## Merging')
+        for n in range(4, 49):
+            self.assertNotIn(f'| [#{n} ', actions)
+        for phrase in ('phone preview', 'keep #2', 'remove #2', 'Recommend keep', 'merge #3'):
+            self.assertIn(phrase, actions)
+        self.assertIn('worker-8', rest)
+        self.assertIn('Needs main merge at merge time', rest)
+
+    def test_repository_projection_combines_native_sources_without_plan_filter(self):
+        import obligations, decision_ledger
+        data, facts = inventory_48()
+        ready = [dict(facts['actions']['1'], pr='1'), dict(facts['actions']['2'], pr='2')]
+        observed = dict(prs={'1': {'viewer':'owner'}, '2': {'viewer':'other'},
+                             '3': {'headRefOid':'abc', 'standing_action':'merge','viewer':'owner'}},
+                        workers=[dict(scope='project', pr='8', numbers=['8','2200'], address='worker-8', name='active')])
+        decisions = [dict(action='merge', pr='4', status='queued')]
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(decision_ledger,'policy_roots',return_value=[Path('.')]), \
+                patch.object(obligations, 'needs_projection',
+                             return_value=(ready, False, observed, {'17'}, decisions)) as projection:
+            joined = ps.orchestrator_facts(Path('.'), data)
+        projection.assert_called_once_with(Path('.'), '', refresh=True, roots=[Path('.')], inventory=data)
+        self.assertEqual(set(joined['actions']), {'1'})
+        self.assertEqual(joined['orders'], {'3','4'})
+        self.assertEqual(joined['owners'], {'8':'worker-8', '17':'claimed worker'})
+        self.assertTrue(joined['unknown'])
+        ps.verify_answer(data, ps.render_orchestrator(data, joined))
+
+    def test_source_failure_preserves_all_authored_rows_and_reports_unknown(self):
+        data, facts = inventory_48()
+        answer = ps.render_orchestrator(data, dict(facts, actions={}, unknown=True))
+        self.assertIn('readiness is unverified', answer)
+        ps.verify_answer(data, answer)
+
+    def test_missing_final_page_even_when_reported_total_matches(self):
+        route=Mock(login='owner')
+        route.graphql.return_value=[{'data':{'viewer':{'login':'owner'},'search':{'issueCount':1,'nodes':[pr(1)],'pageInfo':{'hasNextPage':True}}}}]
+        with self.assertRaisesRegex(RuntimeError,'incomplete'):
+            ps.search(route,'query')
+
+    def test_explicit_individual_scope_reads_only_that_pr(self):
+        route=Mock(login='owner')
+        with patch('monitoring_only.origin_slug',return_value='org/repo'),patch('guarded_rollback.github',return_value=route), patch.object(ps,'pull_request',return_value=pr(19)), patch.object(ps,'search') as search:
+            data=ps.collect('gh',Path('.'),None,[],NOW,individual=19)
+        self.assertEqual([row['number'] for row in data['prs']],[19])
+        search.assert_not_called()
+
+    def test_routed_authored_scope_ignores_session_subset_and_ambient_identity(self):
+        rows=inventory_48()[0]['prs']
+        viewer={'login':'owner'}
+        route=Mock(login='owner')
+        route.graphql.side_effect=[dict(data=dict(viewer=viewer,repository=dict(nameWithOwner='org/repo'))),
+            [dict(data=dict(viewer=viewer,search=dict(nodes=r,issueCount=48,pageInfo=dict(hasNextPage=i==0))))
+             for i,r in enumerate((rows[:24],rows[24:]))]]
+        with patch.dict(os.environ,GH_REPO='other/org',GH_TOKEN='wrong-fixture'),patch(
+                'monitoring_only.origin_slug',return_value='org/repo'),patch('guarded_rollback.github',return_value=route) as resolve:
+            data=ps.collect('gh',Path('.'),None,[1],NOW,authored_only=True)
+            with self.assertRaisesRegex(ValueError,'origin'):
+                ps.collect('gh',Path('.'),'other/org',[],NOW,authored_only=True)
+        self.assertEqual(resolve.call_args.args,(Path('.'),'github.read'))
+        self.assertEqual(data['authored_open'],list(range(1,49)))
+        self.assertEqual(route.graphql.call_args_list[1].kwargs['search'],'repo:org/repo is:pr is:open author:owner')
+
+    def test_route_rejects_and_records_wrong_viewer(self):
+        import obligations
+        reader = obligations.GithubReader(Path('.'), time.monotonic()+5)
+        route = {'routes':[dict(kind='cli', provider='github', route='test')]}
+        with patch.object(reader,'read', side_effect=[json.dumps(route), 'owner', 'fixture',
+                          json.dumps({'data':{'viewer':{'login':'outsider'}}}), 'recorded']) as read:
+            self.assertIsNone(reader.github_read('{viewer{login}}','github.read', verify_viewer=True))
+        self.assertIn('fail', read.call_args.args[0])
+
+    def test_equal_pr_numbers_in_other_projects_do_not_claim_the_local_pr(self):
+        import obligations, work_queue, worker_launch
+        project = hashlib.sha256(b'org/repo').hexdigest()
+        remote = dict(address='remote/t1', cwd='/same/path', labels={'queue.pr':'8'})
+        with patch.object(worker_launch, 'registry_machine', return_value={'local':False}), \
+                patch.object(work_queue, 'project_key', side_effect=AssertionError('used remote cwd')):
+            self.assertIsNone(obligations.worker_project(remote, {}))
+            self.assertEqual(obligations.worker_project(remote, {'remote/t1':{project}}), project)
+            remote['labels']['queue.repo'] = 'other/repo'
+            self.assertNotEqual(obligations.worker_project(remote, {}), project)
+            self.assertIsNone(obligations.worker_project(remote, {'remote/t1':{project}}))
+
+
+class QuestionHistory(unittest.TestCase):
+    def test_three_questions_with_individual_answers_and_latest_correction(self):
+        import obligations, tempfile, uuid
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            sid=str(uuid.uuid4())
+            path=root/'fixture.jsonl'
+            qs=['How does #1 retry?', 'Who can approve #1?', 'What changed in #1?']
+            prompt=' '.join(qs)
+            response='1. It retries twice.\n2. The maintainer approves.\n3. The timeout changed.\nReview finding — added: retry metrics — counters emitted'
+            events=[]; ledger=[]
+            for minute,words,answer in [(1,prompt,response),(2,qs[0],'Correction: it retries three times.'),
+                    (3,'Does #2 log failures?','API_KEY=fixture-secret'),(4,'What changed in #22?','Private unrelated answer')]:
+                stamp=f'2026-12-14T10:0{minute}:00Z'
+                ledger.append(f'## {stamp} · ask · session {sid}\n```\n{words}\n```\n')
+                events.extend([dict(type='event_msg',timestamp=stamp,payload=dict(type='user_message',message=words)),
+                     dict(type='response_item',payload=dict(type='message',role='assistant',phase='final_answer',
+                          content=[dict(type='output_text',text=answer)])),
+                     dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=answer))])
+            repeat='2026-12-14T10:05:00Z'
+            ledger.append(f'## {repeat} · ask · session {sid}\n```\n{qs[0]}\n```\n')
+            events.append(dict(type='event_msg',timestamp=repeat,payload=dict(type='user_message',message=qs[0])))
+            path.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid,cwd=str(root))))+'\n'+''.join(json.dumps(e)+'\n' for e in events))
+            (root/'.context').mkdir()
+            ledger.append(f'## 2026-12-14T11:00:00Z · reconcile\n<!-- session: {sid} -->\n'
+                          '- Review finding #1 extra timer -> done: not implemented, previous logic already caps it\n')
+            (root/'.context/intent-ledger.md').write_text(''.join(ledger))
+            import human_record
+            with patch.object(human_record,'_codex_rollout',return_value=str(path)):
+                contexts=ps.pr_context([root],[1,2])
+                result=contexts['1']
+            lines=ps.context_lines(result,True,'Current-head checks pass','abc')
+            self.assertEqual(len(result['questions']),3)
+            self.assertTrue(any(q['q']==qs[0] and q['corrected'] and 'three times' in q['a'] for q in result['questions']))
+            for idx,answer in ((1,'maintainer'),(2,'timeout')):
+                self.assertTrue(any(q['q']==qs[idx] and answer in q['a'] for q in result['questions']))
+            self.assertNotIn('fixture-secret',str(contexts))
+            self.assertNotIn('unrelated answer',str(lines))
+            self.assertEqual(contexts['2']['questions'][0]['a'],'')
+            self.assertIn('Ready to merge: Yes',lines[-1])
+            self.assertTrue(any('Latest repeat awaits an attributable reply' in line and 'three times' in line for line in lines))
+            self.assertIn('counters emitted',lines[-1])
+            self.assertTrue(any(f['title']=='retry metrics' and f['state']=='added' for f in result['findings']))
+            omitted=next(f for f in result['findings'] if 'extra timer' in f['title'])
+            self.assertEqual((omitted['state'],omitted['resolved']),('not added',True))
+            self.assertNotIn('Added: not implemented',lines[-1])
+
+    def test_footer_reads_precomputed_context_and_preserves_ready_only_filter(self):
+        import obligations
+        ready=dict(id='id',pr='3',kind='merge',head='abc',target='#3',detail='Green',replies=['merge #3'],
+                   link='https://github.com/org/repo/pull/3')
+        context=dict(questions=[dict(q='Does it retry?',a='Twice',corrected=True)], findings=[])
+        cache={'pr_context':{'3':context}}
+        with patch.object(obligations,'needs_projection',return_value=([ready],False,cache,set(),[])), \
+                patch.object(ps,'pr_context',side_effect=AssertionError('footer read transcript')):
+            rows,unknown=obligations.needs_view(Path('.'),'sid')
+            footer=obligations.needs_text(rows,unknown)
+            self.assertIn('Corrected answer: Twice',footer)
+            self.assertIn('Ready to merge: Yes',footer)
+            context['findings'].append(dict(title='Research retry timing',state='pending',reason='Measurements running'))
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+
+    def test_explicit_merge_and_review_handbacks_respect_pending_findings(self):
+        import obligations
+        data,facts=inventory_48()
+        row=data['prs'][2]
+        open_finding=dict(title='Timeout tests',state='not added',reason='Worker is adding coverage')
+        history={'findings':[open_finding]}
+        facts['history']={'3':history}
+        answer=ps.render(data,{'3':dict(head='abc',gate='PASS',ready=True)},facts)
+        shown=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: No',shown)
+        self.assertNotIn('merge #3',shown)
+        facts['actions']['3'].update(id='choice',kind='feedback',replies=['reviewed #3'])
+        self.assertNotIn('| [#3 ',ps.render_orchestrator(data,facts).split('## Merging')[0])
+        action=dict(facts['actions']['3'],pr='3')
+        with patch.object(obligations,'needs_projection',return_value=([action],False,{'pr_context':{'3':history}},set(),[])):
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+            action['kind']='decision'
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+            open_finding.update(decision_id='choice',reason='Choose the timeout policy')
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0][0]['id'],'choice')
+        state,resolved=ps.finding_disposition('done','not implemented, previous logic already caps it')
+        self.assertEqual((state,resolved),('not added',True))
+        self.assertEqual(ps.finding_disposition('done','not implemented'),('not added',False))
+        self.assertEqual(ps.finding_disposition('done','already covered by current tests'),('not added',True))
+        open_finding.update(state=state,resolved=resolved,reason='previous logic already caps it')
+        self.assertFalse(ps.pending_findings(history,'abc'))
+        self.assertNotIn('Added: not implemented',str(ps.context_lines(history,True,'Checks pass','abc')))
+
+    def test_findings_and_status_use_same_head_and_worker(self):
+        data,facts=inventory_48()
+        key='3'
+        context=dict(questions=[],findings=[dict(title='Review retry backoff',state='not added',reason='Worker updating tests')])
+        facts['history']={key:context}
+        facts['owners'][key]='worker'
+        answer=ps.render_orchestrator(data,facts)
+        row=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: No',row)
+        self.assertIn('Worker updating tests',row)
+        self.assertNotIn('merge #3',row)
+        del facts['owners'][key]
+        self.assertNotIn('| [#3 ',ps.render_orchestrator(data,facts).split('## Merging')[0])
+        context['findings'][0].update(state='added',reason='Capped retry backoff',head='abc')
+        answer=ps.render_orchestrator(data,facts)
+        row=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: Yes',row)
+        self.assertIn('Added: Capped retry backoff',row)
+        self.assertIn('merge #3',row)
 
 
 class States(unittest.TestCase):

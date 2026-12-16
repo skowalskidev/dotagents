@@ -248,7 +248,7 @@ class PriorityResume(unittest.TestCase):
         for phrase in ('QUOTA RESET TRIAGE', 'park --state paused', 'READY/done', 'every session wake',
                        'work_queue.py check --apply', 'without asking Simon', 'explicit human holds'):
             self.assertIn(phrase, triage)
-        skill = (root / 'skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md').read_text()
+        skill = (root / 'skills/sk/skills/orchestrator-status/SKILL.md').read_text()
         self.assertIn('Priority triage at a reset', skill)
 
 

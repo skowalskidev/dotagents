@@ -41,4 +41,4 @@ PREFIXES: dict[str, str] = {
 
 # Skills allowed to carry no prefix. An exception has to be declared here rather than just happening.
 # Keep this near-empty: every entry is a skill that will not be found by filtering the menu.
-UNPREFIXED: set[str] = set()
+UNPREFIXED: set[str] = {"orchestrator-status"}

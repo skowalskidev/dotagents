@@ -778,7 +778,7 @@ def github(cwd, capability="github.write", *, deadline=None):
             else:
                 cr.record(provider, route_id, "ok", cwd, reason="scoped GitHub operation succeeded")
 
-        def execute(args, timeout=30, require_json=False):
+        def execute(args, timeout=30, require_json=False, verify_viewer=False):
             with operation():
                 got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True,
                                      timeout=budget(timeout))
@@ -793,6 +793,12 @@ def github(cwd, capability="github.write", *, deadline=None):
                 if require_json and any(isinstance(page,dict) and page.get("errors")
                                         for page in (data if isinstance(data,list) else [data])):
                     raise RuntimeError("GitHub returned an incomplete response")
+                if verify_viewer:
+                    pages = data if isinstance(data,list) else [data]
+                    if not pages or any(not isinstance(page,dict) or
+                            str((((page.get('data') or {}).get('viewer') or {}).get('login')) or '').casefold()!=login.casefold()
+                            for page in pages):
+                        raise RuntimeError("Authenticated account changed during the GitHub read")
                 return data
 
         def run(args):
@@ -801,13 +807,13 @@ def github(cwd, capability="github.write", *, deadline=None):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
             return execute(args)
 
-        def graphql(query, *, search=None, timeout=30):
+        def graphql(query, *, search=None, timeout=30, verify_viewer=False):
             if not re.match(r"\s*(?:query\b|\{)", query) or re.search(r"\b(?:mutation|subscription)\b", query):
                 raise ValueError("expected a read-only GraphQL query")
             args = ["api","graphql"]
             if search is not None:
                 args.extend(["--paginate","--slurp","-f","search="+search])
-            return execute([*args,"-f","query="+query], timeout, require_json=True)
+            return execute([*args,"-f","query="+query], timeout, require_json=True, verify_viewer=verify_viewer)
 
         def authored_prs(repo):
             return execute(["pr","list","--repo",repo,"--author",login,"--state","open","--limit","50","--json",

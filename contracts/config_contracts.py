@@ -1015,7 +1015,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
             "Each ask restates every required human step and fact in full in that message, including exact terminals, links and reply words; no reference to an earlier message replaces needed content. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
-            "Default orchestrator status and changed reply endings use Needs you. Explicit full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
+            "Default orchestrator status includes every authored open PR, actionable first. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
             "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
@@ -1673,7 +1673,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The shape of the three human-readable blocks: user journey, system journey, "
                    "changes on this branch.",
         "criteria": [
-            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration uses Needs you; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
+            "Explicit full PR inventory renders every authored open PR, requested review and session-pushed PR once. Default orchestration shows every authored open PR, actionable first; explicit full progress keeps Status table. Routine base refresh remains an ending FYI.",
             "Needs you derives referenced ready actions from existing records, newest-ready first, with links and reply words. Exclude active work, pending/red checks, closed/merged and already-authorized merging; scoped human action removes only its generation.",
             "Sole owner of every block SHAPE. planning-and-tracking.md, pr, end-report and "
             "full-detailed-workflow point here and never restate a format.",
@@ -1952,17 +1952,17 @@ CONTRACTS: dict[str, dict] = {
             "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
         ],
     },
-    "skills/sk/skills/meta-orchestrator-all-sessions-and-machines/SKILL.md": {
+    "skills/sk/skills/orchestrator-status/SKILL.md": {
         "mission": "Simon sees every task across his local and remote sessions in one overview and never has to "
                    "place, dispatch or chase work himself, while the orchestrator stays at the top and never builds.",
         "purpose": "Holds the orchestrator role: reads every Herdr space, places tasks through the machine "
                    "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
-                   "defaults to Needs you and keeps explicit full-session overviews.",
+                   "defaults to actionable-first authored PR inventory and keeps explicit full-session overviews.",
         "criteria": [
             "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
             "Never edits product code or runs a build; every change goes to a worker space or subagent.",
             "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
-            "Default status and changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
+            "Default status uses the authored PR inventory. Changed reply endings follow tldr-report-formats.md Needs you. Explicit all-session requests retain Orchestrator overview; source refresh stays outside Stop.",
             "Points to references/parallelization.md § Orchestrate from the top for the method; does not restate it.",
             "Every turn reads the high-priority workers first, a ready one leads the very next reply, the answer opens with § Priority line even on a side-task step, and a high-priority brief carries its deadline and review-round cap.",
             "Compose priority/reset triage prompts from usage-limits.md Priority triage at a reset; after higher-priority agent work drains, resume the next eligible paused task without another human word, retaining explicit holds and quota/capacity gates (work_queue.test.py PriorityResume).",
@@ -2100,11 +2100,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/pr_status.py": {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
-        "purpose": "Read-only GitHub CLI inventory and exact-once answer validation, separate from session obligations.",
+        "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "Show each PR’s native questions with the latest attributable answer and marked corrections. List finding dispositions and reasons. Ready to merge requires completed findings and current-head proof. Status and Needs you share the format.",
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
-            "Render one linked row per PR with substantive state, reply words, CI and owner; retain drafts and stale PRs. Readiness requires current-head landing evidence and passing CI. DIRTY/BEHIND or base conflicts add an ending FYI only; they never determine grouping or a blocked verdict. Actual merge checks remain required.",
-            "Verify every inventory row occurs exactly once in the final draft, including all authored open PRs. The 24-PR fixture rejects the reported 13-row session subset and duplicate rows.",
+            "Orchestrator status renders verified actions first, then merges, ongoing work with owners, and stale or conflicting PRs. Routine base refresh remains informational until merge preparation. Existing landing checks remain required.",
+            "Verify every inventory row occurs exactly once. The 48-PR fixture covers all four groups. The 24-PR fixture rejects a session subset and duplicate rows.",
         ],
     },
     "bin/obligations.py": {

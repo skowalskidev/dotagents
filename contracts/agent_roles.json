@@ -5,7 +5,7 @@
       "role": "orchestrator",
       "space": "Orchestrator",
       "home": "profile",
-      "skill": "meta-orchestrator-all-sessions-and-machines",
+      "skill": "orchestrator-status",
       "owns": ["config changes", "load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
       "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
                       "should i test": "reviewer", "test something": "reviewer", "ready to test": "reviewer",
