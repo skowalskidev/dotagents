@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_allocator as alloc  # noqa: E402
 import pr_status  # noqa: E402
+import ci_checks  # noqa: E402
 
 IDLE_MIN = 10
 DONE_RE = re.compile(r"done, preserved:|\bdone\b|\bfinished\b|\bcomplete[d]?\b", re.I)
@@ -446,16 +447,22 @@ def check_window(prs):
         if (not re.fullmatch(r'[0-9a-f]{40}', head) or pr.get('checkRollupHead') != head or
                 native not in ('SUCCESS', 'FAILURE', 'ERROR')):
             continue
-        selected = pr_status.latest_checks(pr.get('statusCheckRollup') or [], head)
-        if not selected or not all(c.get('id') and (c.get('createdAt') or c.get('startedAt'))
-                                   and (c.get('state') in ('SUCCESS', 'FAILURE', 'ERROR') or
-                                        (c.get('status') == 'COMPLETED' and c.get('conclusion'))) for c in selected):
+        selected = ci_checks.latest_checks(pr.get('statusCheckRollup') or [], head)
+        attempts = []
+        for check in selected:
+            stamp = ci_checks.check_time(check)
+            terminal = (check.get('state') in ('SUCCESS', 'FAILURE', 'ERROR') or
+                        (check.get('status') == 'COMPLETED' and check.get('conclusion')))
+            if stamp is None or not terminal or not check.get('id'):
+                break
+            attempts.append(dict(id=check['id'], at=stamp.isoformat().replace('+00:00', 'Z')))
+        if not attempts or len(attempts) != len(selected):
             continue
         failures = pr_status.failed_checks(pr)
         mismatch = bool(failures) != (native != 'SUCCESS')
         mismatches += int(mismatch)
         heads.append(dict(pr=pr['number'], head=head, native=native,
-                          selected=[dict(id=c['id'], at=c.get('createdAt') or c['startedAt']) for c in selected],
+                          selected=attempts,
                           failed=[c['id'] for c in failures]))
     if not heads:
         return None
@@ -556,6 +563,11 @@ def needs_refill(rows):
                      or (r.get('boundary') and not r.get('constraints_pending') and not obsolete_refresh(r) and not cached_repair_hold(r))])
 
 
+def refreshable_repair(row):
+    return (row.get('state') == 'queued' and row.get('refilled') and not row.get('source_id')
+            and (obsolete_refresh(row) or cached_repair_hold(row)))
+
+
 def refill(rows, work, ts, boundary=None):
     """Queue each open-work item not already in the queue; returns (rows, added labels)."""
     have = {r.get('label'):r for r in rows}
@@ -563,8 +575,7 @@ def refill(rows, work, ts, boundary=None):
     for label, brief in work:
         if label in have:
             old = have[label]
-            if old.get('state')=='queued' and old.get('refilled') and not old.get('source_id') and (
-                    obsolete_refresh(old) or cached_repair_hold(old)):
+            if refreshable_repair(old):
                 _, marker, original = old['brief'].partition('\nOriginal assignment:')
                 old['brief'] = with_source_brief(brief, original) if marker else brief
             continue
@@ -802,8 +813,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     machines = machines_by_name() if machines is None else machines
     out = []
     if work and needs_refill([r for r in rows if not r.get('stalled_followup')]):
-        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows if not (
-            r.get('state')=='queued' and r.get('refilled') and not r.get('source_id') and obsolete_refresh(r))}]
+        retained = {r.get('label') for r in rows if not refreshable_repair(r)}
+        fresh = [offer for offer in work if offer[0] not in retained]
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
                        'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),

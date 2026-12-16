@@ -43,7 +43,8 @@ SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 # the Actions API stays readable: the checks are then read from each run's jobs.
 ROLLUP_DENIED_RE = re.compile(r"Resource not accessible by (personal access token|integration)")
 
-from ci_checks import latest_checks, metadata_only, PASSED_CONCLUSIONS
+from ci_checks import latest_checks, metadata_only, workflow_name, PASSED_CONCLUSIONS
+from pr_status import HEAD_CHECK_FIELDS, head_check_rollup
 
 
 class GhError(Exception):
@@ -71,9 +72,18 @@ def gh_json(args: list):
 
 
 def read_pr(repo: str, pr: int) -> dict:
+    owner, name = repo.split("/", 1)
+    query = """query HeadChecks($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name){pullRequest(number:$number){
+        mergeable mergeStateStatus headRefOid %s}}}""" % HEAD_CHECK_FIELDS
     try:
-        return gh_json(["pr", "view", str(pr), "--repo", repo,
-                        "--json", "mergeable,mergeStateStatus,headRefOid,statusCheckRollup"]) or {}
+        result = gh_json(["api", "graphql", "-f", "query=" + query, "-f", "owner=" + owner,
+                          "-f", "name=" + name, "-F", "number=" + str(pr)]) or {}
+        found = ((result.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+        observed = head_check_rollup(found)
+        if result.get("errors") or observed is None:
+            raise GhError("incomplete check rollup for the requested PR head")
+        return {**found, "statusCheckRollup": observed[1]}
     except GhError as e:
         if not ROLLUP_DENIED_RE.search(str(e)):
             raise
@@ -148,7 +158,7 @@ def check_state(c: dict) -> str:
 
 
 def check_name(c: dict) -> str:
-    wf = c.get("workflowName") or ""
+    wf = workflow_name(c)
     name = c.get("name") or c.get("context") or "a check"
     return f"{wf} / {name}" if wf else name
 

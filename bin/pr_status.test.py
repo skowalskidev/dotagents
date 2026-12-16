@@ -79,6 +79,7 @@ class Coverage(unittest.TestCase):
             route.graphql.return_value = [dict(data=dict(viewer=dict(login='owner'), search=dict(issueCount=1, nodes=[item])))]
             return ps.authored_check_rollups(route, repo)[0]
         self.assertEqual(collect()['checkRollupHead'], head)
+        self.assertIn('checkSuite{app{id}', route.graphql.call_args.args[0])
         for candidate in (collect(oid='b'*40), collect(count=2)):
             self.assertEqual(candidate['statusCheckRollup'], [])
             self.assertNotIn('checkRollupState', candidate)

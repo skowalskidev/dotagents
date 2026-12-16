@@ -1053,6 +1053,21 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
             self.assertIsNotNone(placed([old_title]))
         self.assertIn('fix it and push',wq.pr_repair(dict(pr,statusCheckRollup=[dict(name='unit',conclusion='FAILURE')])))
 
+    def test_direct_refill_replaces_superseded_failure_with_current_failure(self):
+        repo = 'fixture/project'
+        pr = dict(number=42, title='feature', url='https://github.com/fixture/project/pull/42')
+        def offer(name):
+            fact = dict(pr, statusCheckRollup=[dict(name=name, conclusion='FAILURE')])
+            return fact, wq.pr_assignment(fact, {})[:2]
+        _, (label, old) = offer('title')
+        current, replacement = offer('unit')
+        original = 'Preserve the requested scope.'
+        parked = dict(row(label), refilled=True, cwd='/fixture', brief=wq.with_source_brief(old, original))
+        cache = dict(ok=True, at=__import__('time').time(), prs=[current])
+        with patch('monitoring_only.origin_slug', return_value=repo), patch.object(wq, 'read_pr_cache', return_value=cache):
+            _, rows, _ = wq.findings([parked], {}, ts=100, machines={}, apply=True, work=[replacement])
+        self.assertEqual([r['brief'] for r in rows], [wq.with_source_brief(replacement[1], original)])
+
     def test_queue_diagnostic_passes_verified_repo_profile_and_deadline(self):
         from types import SimpleNamespace
         repo='fixture/project'
@@ -1109,6 +1124,10 @@ class StalledOwnership(unittest.TestCase):
             ([dict(status, state='SUCCESS', createdAt=green['startedAt']), status], False),
             ([dict(old, headSha='b' * 40)], False), ([old, dict(green, head_sha='b' * 40)], True),
         ]
+        queued = dict(old, status='QUEUED', startedAt='0001-01-01T00:00:00Z', completedAt=None, conclusion='')
+        cases.extend([([queued, old], False), ([old, queued], False)])
+        cases.append(([dict(old, checkSuite={'app': {'id': 'red-app'}}),
+                       dict(green, checkSuite={'app': {'id': 'green-app'}})], True))
         for checks, stalls in cases:
             with self.subTest(checks=checks):
                 pr = dict(number=2128, headRefOid=head, statusCheckRollup=checks)
@@ -1129,7 +1148,9 @@ class StalledOwnership(unittest.TestCase):
         self.assertNotIn('private title', json.dumps(observed))
         self.assertEqual(wq.check_window([dict(pr, statusCheckRollup=[old])])['mismatches'], 1)
         for unknown in (dict(pr, checkRollupHead='b'*40), dict(pr, checkRollupState='PENDING'),
-                        dict(pr, statusCheckRollup=[]), dict(number=42, statusCheckRollup=[old])):
+                        dict(pr, statusCheckRollup=[]), dict(number=42, statusCheckRollup=[old]),
+                        dict(pr, statusCheckRollup=[dict(new, startedAt='0001-01-01T00:00:00Z')]),
+                        dict(pr, statusCheckRollup=[dict(new, startedAt='bad-time')])):
             self.assertIsNone(wq.check_window([unknown]))
             self.assertNotIn('mismatches', wq.check_window([pr, unknown]))
         import argparse

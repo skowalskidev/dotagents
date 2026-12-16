@@ -56,11 +56,28 @@ BASE_NOTE = 'needs main merge at merge time'
 BASE_ERROR = re.compile(r'(?:error:\s*)?(?:origin/)?main is not an ancestor(?: of (?:HEAD|the PR head|this (?:branch|commit)|[0-9a-f]{7,40}))?[.!]?', re.I)
 
 
-CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}"
+CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl checkSuite{app{id} workflowRun{event workflow{name}}}"
 STATUS_FIELDS = "id context state createdAt"
-QUEUE_FIELDS = """number title url state isDraft headRefOid mergeStateStatus author{login}
-commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
+HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
 ... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
+QUEUE_FIELDS = "number title url state isDraft headRefOid mergeStateStatus author{login} " + HEAD_CHECK_FIELDS
+
+
+def head_check_rollup(pr):
+    """Return complete contexts bound to this head, including a verified empty rollup."""
+    nodes = (pr.get("commits") or {}).get("nodes") or []
+    commit = (nodes[-1].get("commit") or {}) if nodes else {}
+    if not commit.get("oid") or commit["oid"] != pr.get("headRefOid") or "statusCheckRollup" not in commit:
+        return None
+    rollup = commit["statusCheckRollup"]
+    if rollup is None:
+        return (None, [])
+    contexts = rollup.get("contexts") or {}
+    checks = contexts.get("nodes")
+    if (not isinstance(checks, list) or contexts.get("totalCount") != len(checks) or
+            not all(isinstance(c, dict) for c in checks)):
+        return None
+    return (rollup.get("state"), checks)
 
 
 def authored_check_rollups(route, repo):
@@ -70,16 +87,12 @@ def authored_check_rollups(route, repo):
         if (not matches_repo(pr, repo) or pr.get("state") != "OPEN" or
                 (pr.get("author") or {}).get("login", "").casefold() != route.login.casefold()):
             raise RuntimeError("Queue inventory differs from the verified account or repository")
-        nodes = (pr.pop("commits", None) or {}).get("nodes") or []
-        commit = (nodes[-1].get("commit") or {}) if nodes else {}
-        rollup = commit.get("statusCheckRollup") or {}
-        contexts = rollup.get("contexts") or {}
-        checks = contexts.get("nodes") or []
+        observed = head_check_rollup(pr)
+        pr.pop("commits", None)
         pr["statusCheckRollup"] = []
-        if (not commit.get("oid") or commit["oid"] != pr.get("headRefOid") or
-                contexts.get("totalCount") != len(checks) or not all(isinstance(c,dict) for c in checks)):
-            continue
-        pr.update(statusCheckRollup=checks, checkRollupHead=commit["oid"], checkRollupState=rollup.get("state"))
+        if observed is not None:
+            state, checks = observed
+            pr.update(statusCheckRollup=checks, checkRollupHead=pr["headRefOid"], checkRollupState=state)
     return prs
 
 
