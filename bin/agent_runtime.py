@@ -41,9 +41,18 @@ def ensure_native_python():
                                     'import sys,tomllib;print(sys.version_info >= (3,11))'],
                                    capture_output=True,text=True,timeout=2)
             if probe.returncode == 0 and probe.stdout.strip()=='True':
-                # CPython 3.9 predates sys.orig_argv. Its subprocess helper carries
-                # -B, -I, -O, -W and -X into a new interpreter just as multiprocessing does.
-                flags = subprocess._args_from_interpreter_flags()
+                original = getattr(sys,'orig_argv',None)
+                if original and original[-len(sys.argv):] == sys.argv:
+                    # Native entry points execute a file. Keep its exact interpreter options.
+                    flags = original[1:-len(sys.argv)]
+                else:
+                    flags = subprocess._args_from_interpreter_flags()
+                    # Python 3.9 omits -u and -i from its subprocess flags. The original
+                    # streams expose unbuffered mode even for a GUI hook with piped output.
+                    if any(getattr(stream,'write_through',False) for stream in (sys.__stdout__,sys.__stderr__)):
+                        flags.append('-u')
+                    if sys.flags.interactive:
+                        flags.append('-i')
                 os.execv(executable,[executable,*flags,*sys.argv])
         except (OSError,subprocess.SubprocessError):
             continue

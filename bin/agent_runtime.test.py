@@ -32,17 +32,22 @@ class RuntimeTests(unittest.TestCase):
             script=Path(tmp)/'native-entry.py'
             script.write_text('import sys,os,json\nsys.path.insert(0,'+repr(str(SOURCE.parent))+')\n'
                               'from agent_runtime import ensure_native_python\nensure_native_python()\n'
-                              'print(json.dumps([sys.version_info[:2],sys.dont_write_bytecode,sys.argv[1:],'
+                              'print(json.dumps([sys.version_info[:2],sys.dont_write_bytecode,sys.stdout.write_through,sys.argv[1:],'
                               'os.environ["RUNTIME_MARK"],os.getcwd()]))\n')
             env=dict(os.environ,PATH=os.pathsep.join(['/usr/bin','/bin',str(Path(sys.executable).parent)]),
                      RUNTIME_MARK='preserve')
-            result=subprocess.run([str(system),'-B',str(script),'two words','--literal'],env=env,cwd=tmp,
-                                  text=True,capture_output=True,timeout=15)
-            self.assertEqual(result.returncode,0,result.stderr)
-            version,no_cache,args,marker,cwd=json.loads(result.stdout)
-            self.assertGreaterEqual(version,[3,11])
-            self.assertTrue(no_cache)
-            self.assertEqual((args,marker,Path(cwd).resolve()),(['two words','--literal'],'preserve',Path(tmp).resolve()))
+            env.pop('PYTHONUNBUFFERED',None)
+            for options,environ,unbuffered in (([],env,False),(['-u'],env,True),
+                                               ([],dict(env,PYTHONUNBUFFERED='1'),True)):
+                with self.subTest(options=options,unbuffered=unbuffered):
+                    result=subprocess.run([str(system),'-B',*options,str(script),'two words','--literal'],
+                                          env=environ,cwd=tmp,text=True,capture_output=True,timeout=15)
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    version,no_cache,actual,args,marker,cwd=json.loads(result.stdout)
+                    self.assertGreaterEqual(version,[3,11])
+                    self.assertTrue(no_cache)
+                    self.assertEqual(actual,unbuffered)
+                    self.assertEqual((args,marker,Path(cwd).resolve()),(['two words','--literal'],'preserve',Path(tmp).resolve()))
             help_run=subprocess.run([str(system),'-B',str(SOURCE),'--help'],env=env,cwd=tmp,
                                     text=True,capture_output=True,timeout=15)
             self.assertEqual(help_run.returncode,0,help_run.stderr)
