@@ -712,7 +712,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/ci_checks.py": {
         "mission": "A superseded CI check never determines the head's current status.",
         "purpose": "Shared newest check identity selection and passed conclusions for the CI waiter.",
-        "criteria": ["Selects newest entries by workflow and name, keeps pending reruns pending and preserves status contexts; bin/pr-ci-wait.test.py covers these outcomes."],
+        "criteria": ["Selects newest entries by workflow and name, keeps pending reruns pending and preserves status contexts; bin/pr-ci-wait.test.py covers these outcomes.",
+                     "Recognize explicit PR metadata, title, body and description checks by bounded labels; preserve successful code tests whose names include metadata (bin/pr-ci-wait.test.py)."],
     },
     "bin/ship_evidence.py": {
         "mission": "Readiness reports read recorded ship evidence consistently without a Git command gate.",
@@ -720,16 +721,16 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/ready-claim-guard.test.py covers missing, blocked and passing records."],
     },
     "bin/pr-ci-wait.py": {
-        "mission": "Simon never waits on CI that will not start, because a CI wait after a push names a conflicting PR or a missing run at once instead of reading no checks as done.",
+        "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
         "purpose": "Waits on a pull request's CI for one head sha and exits with a distinct code per outcome.",
         "criteria": [
             "Exit 3 printing CONFLICTING and the merge-the-base-in instruction when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
             "Exit 4 with the merge state when no workflow run and no check exists for the head sha within --start-min (default 10); an empty check list never passes.",
-            "Pass only after every check and every newest run per workflow is terminal on two consecutive polls and each --require check exists; judge checks through latest_checks imported from bin/ci_checks.py.",
-            "Print one line with the sha, counts by state and failing check names; exit 0 when all succeeded, skipped or neutral, 1 on any other conclusion, 5 when the head moved off --sha, 6 on its own --timeout-min (default 50).",
+            "Pass only after every check and newest run is terminal on two polls, each --require check finishes SUCCESS, and successful validation beyond known metadata exists; share newest-check and metadata interpretation through ci_checks.py.",
+            "Print the sha, counts, failing checks and successful validation names. Permit nonapplicable skipped or neutral checks beside executed validation; fail other conclusions, reject moved heads and retain the 50-minute timeout.",
             "Retry a transient gh 5xx or network error up to 4 attempts; any other gh failure exits 2.",
             "Accept --sha as 7-40 hex characters (exit 2 otherwise); an abbreviated --sha that prefixes the PR head is not a move, and every later read uses the full head sha.",
-            "--once reads the PR and its checks a single time through the same helpers: 1 when any check failed or was cancelled (even with others running), else 6 while a check, run or --require check is pending, 4 with no run, 3 conflicting, 5 head moved, 0 all green.",
+            "Use the same execution proof for --once and waiting: metadata-only, all-skipped, neutral-only and skipped required jobs stay pending. Preserve failure precedence, head pinning, no-run detection and no-workflow local-gatelist substitution (bin/pr-ci-wait.test.py).",
             "Exit 7 printing NO WORKFLOWS at once, waiting or --once, when the head sha shows no run and no check and its .github/workflows holds no .yml or .yaml file (a 404 counts as none); any other failure of that lookup exits 2, never 7.",
             "Python 3.9+, standard library only; keep bin/pr-ci-wait.test.py passing under /usr/bin/python3.",
         ],

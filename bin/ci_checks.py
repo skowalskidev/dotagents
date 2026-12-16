@@ -1,4 +1,20 @@
 """Shared interpretation of GitHub check rollups."""
+import re
+
+
+def metadata_only(check: dict) -> bool:
+    """Recognize explicit PR-description checks, not code tests that happen to mention metadata."""
+    def label(value):
+        return re.sub(r'[^a-z0-9]+', ' ', str(value or '').lower()).strip()
+    def known(value):
+        value = label(value)
+        value = re.sub(r'^(?:check|validate|verify|lint) ', '', value)
+        value = re.sub(r' (?:check|checks|validation|lint)$', '', value)
+        return bool(re.fullmatch(r'(?:pr|pull request) (?:metadata|title|body|description)', value))
+    name = check.get('name') or check.get('context') or ''
+    return known(name) or (label(name) in {'check', 'validate', 'verify', 'lint'}
+                           and known(check.get('workflowName')))
+
 def _check_time(c: dict) -> str:
     """completedAt, else startedAt, as an ISO string; "" when neither is set (gh reports an unset
     time as 0001-01-01)."""

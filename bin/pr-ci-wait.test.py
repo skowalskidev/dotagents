@@ -154,6 +154,35 @@ def main() -> int:
     run_case("--once all green exits 0 on a single read",
              {"pr": [pr(green), pr([check("test", conclusion="FAILURE")])], "runs": [runs("completed")]},
              ["--once"], 0, "PASSED")
+    metadata = [check('PR metadata'), check('preflight', conclusion='SKIPPED'), check('tests', conclusion='SKIPPED')]
+    run_case('draft metadata success with skipped validation is not CI proof',
+             {'pr': [pr(metadata)], 'runs': [runs('completed')]}, ['--once'], 6, 'executed validation')
+    run_case('wait mode also rejects metadata-only proof',
+             {'pr': [pr(metadata)], 'runs': [runs('completed')]}, ['--timeout-min', '0'], 6, 'executed validation')
+    run_case('requiring a metadata job cannot turn skipped validation into proof',
+             {'pr': [pr(metadata)], 'runs': [runs('completed')]},
+             ['--once', '--require', 'PR metadata'], 6, 'executed validation')
+    for conclusion in ('SKIPPED', 'NEUTRAL'):
+        run_case('explicit required check must execute: '+conclusion,
+                 {'pr': [pr([check('preflight', conclusion=conclusion), check('other tests')])],
+                  'runs': [runs('completed')]}, ['--once', '--require', 'preflight'], 6, 'preflight')
+    for name in ('PR metadata', 'Validate PR body', 'Pull request title check'):
+        run_case('known metadata boundary: '+name,
+                 {'pr': [pr([check(name)])], 'runs': [runs('completed')]}, ['--once'], 6, 'executed validation')
+    run_case('metadata integration tests remain real executed checks',
+             {'pr': [pr([check('metadata integration tests')])], 'runs': [runs('completed')]}, ['--once'], 0, 'PASSED')
+    run_case('generic metadata workflow validation is not code execution proof',
+             {'pr': [pr([check('validate', wf='PR metadata')])], 'runs': [runs('completed')]},
+             ['--once'], 6, 'executed validation')
+    run_case('only neutral or skipped checks do not prove execution',
+             {'pr': [pr([check('tests', conclusion='NEUTRAL'), check('ios', conclusion='SKIPPED')])],
+              'runs': [runs('completed')]}, ['--once'], 6, 'executed validation')
+    run_case('terminal failed validation exits before waiting for successful proof',
+             {'pr': [pr([check('tests', conclusion='FAILURE')])], 'runs': [runs('completed')]},
+             ['--timeout-min', '0'], 1, 'FAILED')
+    run_case('successful required validation permits nonapplicable skips',
+             {'pr': [pr([check('preflight'), check('ios', conclusion='SKIPPED')])],
+              'runs': [runs('completed')]}, ['--once', '--require', 'ci / preflight'], 0, 'PASSED')
     run_case("--once a failed check exits 1 and names it, even with another still running",
              {"pr": [pr([check("preflight", status="IN_PROGRESS"), check("test", conclusion="FAILURE")])],
               "runs": [runs("in_progress")]}, ["--once"], 1, "failing: ci / test")
