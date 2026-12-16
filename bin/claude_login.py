@@ -132,6 +132,22 @@ def idle_login(row):
     return True
 
 
+def creation(reply):
+    try:
+        receipt = json.loads(reply)
+        if isinstance(receipt,dict) and all(isinstance(receipt.get(k),str) and receipt[k] for k in ('space','tab','terminal')):
+            return receipt
+    except (TypeError,ValueError):
+        pass
+    raise Held('Native space, tab and terminal creation IDs unavailable; unowned contents retained')
+
+
+def matches_tab(tab, receipt, machine):
+    return (receipt and tab[0] == receipt['tab'] and tab[1] == 'claude-login' and
+            len(tab[2]) == 1 and all(tab[2][0]) and
+            address(machine,tab[2][0][0]) == address(machine,receipt['terminal']))
+
+
 def owned(row, save):
     matches = [s for s in spaces() if s.get('id') == row['id']]
     if not matches:
@@ -144,9 +160,24 @@ def owned(row, save):
     if ((s.get('machine') or '') != row['machine'] or s.get('folder') != row['folder'] or
             s.get('name') != row['name']):
         raise Held('Login space identity changed; retained ' + row['name'])
+    if not row.get('creation'):
+        raise Held('Missing original native tab and terminal IDs; retained ' + row['name'])
+    if row.get('retry'):
+        receipt = row['retry']
+        tabs = shape(s)
+        previous_ids = {tab[0] for tab in row['shape']}
+        extra = [tab for tab in tabs if tab[0] not in previous_ids]
+        prior = [tab for tab in tabs if tab[0] in previous_ids]
+        if (receipt['space'] != row['id'] or json.dumps(prior)!=json.dumps(row['shape']) or
+                len(extra)!=1 or not matches_tab(extra[0],receipt,row['machine'])):
+            raise Held('Retry tab does not match native creation receipt; retained ' + row['name'])
+        row['shape'] = tabs
+        record_terminals(row)
+        del row['retry']
+        save()
     if not row.get('shape'):
         tabs = shape(s)
-        if len(tabs) != 1 or tabs[0][1] != 'claude-login' or len(tabs[0][2]) != 1 or not all(tabs[0][2][0]):
+        if len(tabs) != 1 or not matches_tab(tabs[0],row.get('creation'),row['machine']):
             raise Held('Login pane creation unconfirmed: ' + row['name'])
         row['shape'] = tabs
         record_terminals(row)
@@ -157,7 +188,7 @@ def owned(row, save):
 
 
 def do(command, **args):
-    call(['herdr-app','do',command,json.dumps(args)], False)
+    return call(['herdr-app','do',command,json.dumps(args)], False)
 
 
 def open_space(machine, label, folder, focus, remember):
@@ -169,18 +200,11 @@ def open_space(machine, label, folder, focus, remember):
     # Passing each native flag separately preserves spaces in folder and machine names.
     reply = call(['herdr-app','do','space.new','--machine',machine,'--name',name,'--folder',folder,
           '--tab','claude-login','--argv','["claude","/login"]','--focus','true' if focus else 'false'], False)
-    try:
-        result = json.loads(reply)
-        returned = result.get('space') or result.get('id') if isinstance(result, dict) else result
-        returned = returned.get('id') if isinstance(returned, dict) else returned
-    except (TypeError, ValueError):
-        returned = None
-    row = dict(id=None,name=name,machine=machine,folder=folder,shape=None)
-    if isinstance(returned,str) and returned and returned not in ids:
-        row['id'] = returned
-        remember(row)
-    else:
-        raise Held('Creation returned no new space ID; matching spaces remain unowned: ' + label)
+    receipt = creation(reply)
+    if receipt['space'] in ids:
+        raise Held('Native creation returned an existing space; retained ' + label)
+    row = dict(id=receipt['space'],creation=receipt,name=name,machine=machine,folder=folder,shape=None)
+    remember(row)
     for _ in range(8):
         new = [s for s in spaces() if s['id'] not in ids and s.get('name') == name and
                (s.get('machine') or '') == machine and s.get('folder') == folder]
@@ -191,7 +215,7 @@ def open_space(machine, label, folder, focus, remember):
             row['id'] = s['id']
             remember(row)
             tabs = shape(s)
-            if len(tabs)==1 and tabs[0][1]=='claude-login' and len(tabs[0][2])==1 and all(tabs[0][2][0]):
+            if len(tabs)==1 and matches_tab(tabs[0],receipt,machine):
                 row['shape'] = tabs
                 record_terminals(row)
                 remember(row)
@@ -258,12 +282,21 @@ def mismatch(text, target, ident):
 WORKER_VERIFY = """import os, pathlib, sys, json, subprocess
 sys.path.insert(0,str(pathlib.Path.home()/'.agents'/'bin'))
 import boundaries
-cwd,profile,declared,target=sys.argv[1:]
+cwd,profile,declared,launcher,source,target=sys.argv[1:]
 os.chdir(cwd)
 origin=boundaries.origin(cwd)
 ident=boundaries.identity()
 home=boundaries.login_home(profile,'claude',ident)
 env=dict(os.environ)
+accounts={source.casefold(),target.casefold()}
+profiles=boundaries.profiles(ident)
+allowed={x.casefold() for x in ident.get('workClaudeLogins',[]) if isinstance(x,str)}
+canonical=pathlib.Path.home()/'.agents'/'bin'/'claude-launch.py'
+if (len(accounts)!=2 or not accounts<=allowed or ident.get('personalEmail','').casefold() in accounts
+    or any([key for key,p in profiles.items() if account in p['emails']] != [profile] for account in accounts)
+    or not pathlib.Path(launcher).is_absolute() or pathlib.Path(launcher).resolve()!=canonical.resolve()
+    or not canonical.is_file()):
+ print('false');sys.exit()
 if not origin or boundaries.matching(origin,cwd,ident)!=[profile] or home!=declared or boundaries.profiles(ident)[profile]['class']!='work':
  print('false');sys.exit()
 if home: env['CLAUDE_CONFIG_DIR']=home
@@ -302,7 +335,7 @@ def worker_context(d, proof, ident):
     launcher = (re.fullmatch(interpreter, str(fg.get('name','')).casefold()) and
                 re.fullmatch(interpreter, os.path.basename(foreground[0]).casefold()) and
                 os.path.isabs(args[0]) and foreground[1:] == args)
-    return (cwd, profile, home) if native or launcher else None
+    return (cwd, profile, home, args[0]) if native or launcher else None
 
 
 def exact_screen(addr):
@@ -312,8 +345,21 @@ def exact_screen(addr):
     return ''
 
 
-def sweep(target, verified, ident, attempts=None, save=lambda: None):
+def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None):
     attempts = {} if attempts is None else attempts
+    ended = [] if ended is None else ended
+    for addr, previous in list(attempts.items()):
+        try:
+            d = call(['hc','get',addr,'--json'])
+        except (Held,OSError,ValueError,subprocess.TimeoutExpired):
+            continue
+        if (d.get('address') == addr and d.get('state') == 'finished' and d.get('foreground') is None
+                and d.get('created_ms') == previous['birth'][0] and d.get('identity') == previous['birth'][2]
+                and d.get('parent') == previous['parent']):
+            ended.append(dict(address=addr,target=target,at=int(time.time()),outcome='ended; copy unconfirmed',**previous))
+            del attempts[addr]
+            save()
+            print('Worker ended; copy unconfirmed: '+addr)
     moved, pending = [], list(attempts)
     for terminal in call(['hc','ls','--json'])['terminals']:
         addr = terminal.get('address','')
@@ -356,7 +402,7 @@ def sweep(target, verified, ident, attempts=None, save=lambda: None):
                 continue
             for _ in range(4):
                 verify = ['hc','exec'] + (['--on',machine] if machine else [])
-                if call(verify + ['--','python3','-c',WORKER_VERIFY,*context,target]) is not True:
+                if call(verify + ['--','python3','-c',WORKER_VERIFY,*context,proof[0],target]) is not True:
                     break
                 detail = native_identity(addr)
                 if not same_worker(detail) or stamp(detail)!=stamp(baseline) or detail.get('screen')!='exact' or detail.get('reported') is not True:
@@ -407,12 +453,13 @@ def main(argv=None):
         if target not in records:
             print('Choose the target Claude account: '+', '.join(records) if records else 'No recorded Claude account.')
             return 2
-        if state and target!=state['target']:
+        if state.get('target') and target!=state['target']:
             raise Held('An unfinished login flow already owns spaces for '+state['target'])
-        if a.action=='verify' and not state:
+        if a.action=='verify' and not state.get('target'):
             raise Held('Open the login flow first.')
         print('Use Claude account '+target+' on every machine.',flush=True)
-        state=state or dict(target=target,owned={})
+        state.update(target=target)
+        state.setdefault('owned',{})
         def save():
             atomic_file.write_text(path,json.dumps(state),mode=0o600)
         fleet=machine_allocator.herdr_machines()
@@ -464,15 +511,10 @@ def main(argv=None):
                 if live:
                     if a.action=='verify' and idle_login(row) and login_screen(row) in ('finished','unknown'):
                         # Open the login again inside this same owned machine space.
-                        do('tab.new',space=row['id'],name='claude-login',folder=folder,argv=['claude','/login'],focus=not focused)
-                        after=next((s for s in spaces() if s.get('id')==row['id']),{})
-                        tabs=shape(after)
-                        extra=[t for t in tabs if t[0] not in {x[0] for x in row['shape']}]
-                        prior=[t for t in tabs if t not in extra]
-                        if json.dumps(prior)!=json.dumps(row['shape']) or len(extra)!=1 or extra[0][1]!='claude-login' or len(extra[0][2])!=1:
-                            raise Held('new login tab unconfirmed')
-                        row['shape']=tabs
-                        record_terminals(row)
+                        receipt = creation(do('tab.new',space=row['id'],name='claude-login',folder=folder,argv=['claude','/login'],focus=not focused))
+                        row['retry'] = receipt
+                        save()
+                        owned(row,save)
                     elif not focused:
                         do('space.select',id=row['id'])
                 else:
@@ -492,12 +534,16 @@ def main(argv=None):
                     print(label+' | unavailable | UNKNOWN')
                 print(label+' | '+(str(exc) if isinstance(exc,Held) else 'native verification unavailable'))
         if a.action=='verify':
-            moved,pending=sweep(target,verified,boundaries.identity(),state.setdefault('copy_attempts',{}),save)
+            moved,pending=sweep(target,verified,boundaries.identity(),state.setdefault('copy_attempts',{}),save,state.setdefault('ended',[]))
             print('Workers moved: '+(', '.join(moved) or 'none'))
             if pending:
                 print('Unconfirmed: '+', '.join(pending))
             if verified==set(machines) and not state['owned'] and not pending:
-                path.unlink()
+                if state['ended']:
+                    state = {'ended':state['ended']}
+                    save()
+                else:
+                    path.unlink()
                 return 0
         return 0 if a.action=='open' and ready==set(machines) else 1
 

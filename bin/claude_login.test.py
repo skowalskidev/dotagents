@@ -60,7 +60,7 @@ class Flow(unittest.TestCase):
         if cmd[:2]==['hc','exec']:
             m=cmd[3] if '--on' in cmd else ''
             if login.WORKER_VERIFY in cmd:
-                return self.accounts[m] == cmd[-1] and cmd[-4:-1] == ['/project','work','']
+                return self.accounts[m] == cmd[-1] and cmd[-6:-1] == ['/project','work','','/bin/claude-launch.py',A]
             self.assertEqual(cmd[-5:-2],['python3','-c',login.PROBE])
             return {'folder':'/local/.agents' if self.trusted else None,'account':self.accounts[m]}
         if cmd[:2]==['herdr-app','ls']:
@@ -72,7 +72,7 @@ class Flow(unittest.TestCase):
             sid='space-'+opts['--machine']
             self.native.append(dict(id=sid,name=opts['--name'],machine=opts['--machine'],folder=opts['--folder'],
                                     tabs=[dict(id=sid+'t',name='claude-login',terminals=[dict(terminal='t1',pane='p1')])]))
-            return json.dumps({'id':sid})
+            return json.dumps({'space':sid,'tab':sid+'t','terminal':'t1'})
         if cmd[:2]==['herdr-app','do']:
             d=json.loads(cmd[3])
             if cmd[2]=='space.close':
@@ -82,6 +82,7 @@ class Flow(unittest.TestCase):
                 row=next(s for s in self.native if s['id']==d['space'])
                 row['tabs'].append(dict(id='retry',name=d['name'],terminals=[dict(terminal='t2',pane='p2')]))
                 self.waiting=True
+                return json.dumps({'space':d['space'],'tab':'retry','terminal':'t2'})
             return ''
         if cmd[:2]==['hc','read']:
             text = self.screens.get(cmd[2], 'Select login method' if self.waiting else 'Welcome back')
@@ -296,6 +297,91 @@ class Flow(unittest.TestCase):
         self.assertFalse(any(c[:2]==['hc','keys'] for c in self.calls))
         self.screens['box/t8']='normal CLI text'
         self.assertEqual(self.invoke('verify')[0],0)
+
+    def test_mismatched_native_tab_receipt_keeps_independent_pane(self):
+        self.invoke('open','--account',B)
+        self.accounts['']=B
+        self.waiting=False
+        def unrelated(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            if cmd[:3]==['herdr-app','do','tab.new']:
+                return json.dumps({'space':'space-box','tab':'other','terminal':'t2'})
+            return result
+        with patch.object(login,'call',side_effect=unrelated):
+            self.assertEqual(self.invoke('verify')[0],1)
+        self.accounts['box']=B
+        self.assertEqual(self.invoke('verify')[0],1)
+        self.assertEqual(self.native[0]['tabs'][-1]['id'],'retry')
+
+    def test_unconfirmed_copy_retires_only_after_same_birth_is_finished(self):
+        addr='box/t8'
+        self.invoke('open','--account',B)
+        self.accounts=dict.fromkeys(self.accounts,B)
+        self.rows=[dict(address=addr,name='worker',parent='t0',agent='claude-code',state='live')]
+        self.screens[addr]=menu(2)
+        def failed(cmd,json_result=True):
+            if cmd[:2]==['hc','keys']:
+                raise login.Held('delivery unconfirmed')
+            return self.call(cmd,json_result)
+        with patch.object(login,'call',side_effect=failed):
+            self.assertEqual(self.invoke('verify')[0],1)
+        self.rows=[]
+        def finished(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            if cmd[:3]==['hc','get',addr]:
+                result.update(state='finished',pid=None,parent='t0',foreground=None,created_ms=self.birth_ms)
+            return result
+        with patch.object(login,'call',side_effect=finished):
+            self.birth_ms=99
+            self.assertEqual(self.invoke('verify')[0],1)
+            self.birth_ms=50
+            rc,out=self.invoke('verify')
+            self.assertEqual(rc,0)
+            self.assertIn('ended; copy unconfirmed: '+addr,out)
+            self.assertIn('Workers moved: none',out)
+        state=json.loads((self.dir/'claude-login.json').read_text())
+        self.assertEqual(state['ended'][0]['address'],addr)
+        self.assertEqual(self.invoke('open','--account',A)[0],0)
+
+    def test_remote_worker_script_proves_both_memberships_and_launcher(self):
+        import shutil
+        home=self.dir/'remote home'
+        bindir=home/'.agents'/'bin'
+        bindir.mkdir(parents=True)
+        shutil.copyfile(login.boundaries.__file__,bindir/'boundaries.py')
+        launcher=bindir/'claude-launch.py'
+        launcher.touch()
+        checkout=home/'work checkout'
+        checkout.mkdir()
+        subprocess.run(['git','init','-q',str(checkout)],check=True)
+        subprocess.run(['git','-C',str(checkout),'remote','add','origin','git@example.test:team/app.git'],check=True)
+        config=str(home/'work login')
+        profile=dict(emails=[A,B],match=['example.test:team/'],logins={'claude':config},**{'class':'work'})
+        identity=dict(IDENT,profiles={'work':profile})
+        identity_file=home/'.agents'/'identity.local.json'
+        fake=bindir/'claude'
+        fake.write_text("""#!/bin/sh
+[ "$*" = "auth status" ] && [ "$CLAUDE_CONFIG_DIR" = "$EXPECTED" ] || exit 1
+echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
+""")
+        fake.chmod(0o700)
+        env=dict(os.environ,HOME=str(home),PATH=str(bindir)+os.pathsep+os.environ['PATH'],
+                 EXPECTED=config,AGENT_IDENTITY_FILE=str(identity_file))
+        def verify(path=launcher):
+            identity_file.write_text(json.dumps(identity))
+            return json.loads(subprocess.check_output([sys.executable,'-c',login.WORKER_VERIFY,
+                str(checkout),'work',config,str(path),A,B],env=env,text=True))
+        self.assertTrue(verify())
+        for only in (A,B):
+            profile['emails']=[only]
+            self.assertFalse(verify())
+        profile['emails']=[A,B]
+        identity['workClaudeLogins']=[B]
+        self.assertFalse(verify())
+        identity['workClaudeLogins']=[A,B]
+        other=checkout/'claude-launch.py'
+        other.touch()
+        self.assertFalse(verify(other))
 
     def test_remote_probe_redacts_and_requires_trust(self):
         home=self.dir.resolve()
