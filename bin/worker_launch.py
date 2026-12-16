@@ -676,15 +676,18 @@ def registered_origin(name):
     found = []
     for root in roots:
         for project, record in ((root.get('index') or {}).get('projects') or {}).items():
-            slugs = {monitoring_only.repo_slug(value) or value for value in record.get('match',[])
-                     if isinstance(value,str)}
-            slugs = {s for s in slugs if re.fullmatch(r'[\w.-]+/[\w.-]+',s)}
-            matches = [s for s in slugs if s.casefold()==name.casefold() or
-                       ('/' not in name and name.casefold() in (project.casefold(),s.split('/')[1].casefold()))]
+            origins={}
+            for value in record.get('match',[]):
+                if not isinstance(value,str):continue
+                slug=monitoring_only.repo_slug(value) or value
+                if re.fullmatch(r'[\w.-]+/[\w.-]+',slug):
+                    origins.setdefault(slug.casefold(),value if monitoring_only.repo_slug(value) else 'https://github.com/'+slug)
+            matches = [value for slug,value in origins.items() if slug.casefold()==name.casefold() or
+                       ('/' not in name and name.casefold() in (project.casefold(),slug.split('/')[1].casefold()))]
             found.extend(matches)
     if len(found)!=1:
         raise ValueError('repository must identify one exact registered GitHub project')
-    return 'https://github.com/'+found[0]
+    return found[0]
 
 
 def same_origin(left, right):
@@ -790,17 +793,19 @@ def launch_worker(args, run, sleep, placement, before_start):
         actual_origin = checkout_origin(args.cwd,ssh_on,run,strict=True)
         if not same_origin(expected_origin,actual_origin):
             raise ValueError('selected checkout origin differs from the requested project')
-        profile = boundaries.profile_of(actual_origin,args.cwd,ident)
+        # Keep the selected registry identity for routing after proving that the actual
+        # checkout is the same GitHub repository, including SSH/HTTPS origin spellings.
+        profile = boundaries.profile_of(expected_origin,args.cwd,ident)
     except (ValueError,OSError) as exc:
         return 2, {'name': args.name, 'error': str(exc)}
-    problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=actual_origin)
+    problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=expected_origin)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     target_boundary = boundaries.profiles(ident)[profile]['class']
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
-    args.project_origin = actual_origin
+    args.project_origin = expected_origin
     if requested_repo or foreign_home:
         args.project_cwd = args.cwd
     if getattr(args, 'boundary', None) and args.boundary != boundary:

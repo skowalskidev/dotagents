@@ -277,19 +277,24 @@ class ConnectorFirstTests(unittest.TestCase):
             request.brief=self.brief+'\nAll revenuecat API routes failed.\n'+json.dumps({'routes':routes},default=str)
             self.assertIsNotNone(fallback.brief_problem(request.brief,str(self.cwd)))
             self.assertIsNone(fallback.shell_problem('worker_launch.py --repo sample '+shlex.quote(request.brief),str(self.cwd)))
-            for request.on in (None,'remote'):
-                with patch.object(worker_launch,'place_worker',return_value=(0,dict(name='remote',local=False),'fixture')), patch.object(
-                        worker_launch,'targets',return_value=('remote','native')), patch.object(
-                        worker_launch,'registered_checkout',return_value='/srv/product'), patch.object(
-                        worker_launch,'checkout_origin',return_value=target), patch.object(
-                        worker_launch,'sync_worker_catalog',return_value=True) as sync, patch.object(
-                        worker_launch,'login_problem',return_value=''), patch.object(
-                        worker_launch,'remember_launch'), patch.object(worker_launch,'remote_home',return_value='/home/fixture'):
-                    run=unittest.mock.Mock(return_value=subprocess.CompletedProcess([],0,'',''))
-                    rc,result=worker_launch.launch(request,run=run)
-                sync.assert_called_once()
-                self.assertEqual(rc,0,result)
-                self.assertEqual(sum(call.args[0][:2]==['hc','run'] for call in run.call_args_list),1)
+            for declared in (['ExampleWork/product'],['git@github.com:ExampleWork/product.git'],
+                             ['https://github.com/ExampleWork/product.git'],
+                             ['git@github.com:ExampleWork/product.git','https://github.com/examplework/product.git']):
+                (work/'projects/sample.json').write_text(json.dumps({'match':declared}))
+                self.assertIsNone(fallback.shell_problem('worker_launch.py --repo sample '+shlex.quote(request.brief),str(self.cwd)))
+                for request.on in (None,'remote'):
+                    with patch.object(worker_launch,'place_worker',return_value=(0,dict(name='remote',local=False),'fixture')), patch.object(
+                            worker_launch,'targets',return_value=('remote','native')), patch.object(
+                            worker_launch,'registered_checkout',return_value='/srv/product'), patch.object(
+                            worker_launch,'checkout_origin',return_value=target), patch.object(
+                            worker_launch,'sync_worker_catalog',return_value=True) as sync, patch.object(
+                            worker_launch,'login_problem',return_value=''), patch.object(
+                            worker_launch,'remember_launch'), patch.object(worker_launch,'remote_home',return_value='/home/fixture'):
+                        run=unittest.mock.Mock(return_value=subprocess.CompletedProcess([],0,'',''))
+                        rc,result=worker_launch.launch(request,run=run)
+                    sync.assert_called_once()
+                    self.assertEqual(rc,0,result)
+                    self.assertEqual(sum(call.args[0][:2]==['hc','run'] for call in run.call_args_list),1)
 
     def test_browser_context_covers_read_click_and_cli_routes(self):
         for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
