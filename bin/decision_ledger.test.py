@@ -881,6 +881,36 @@ def supersession(dl):
             check(dl.replay(root)['race']['pr']=='101' and reopened == ([] if mode == 'manual_reclose' else ['101']),
                   'wrong recovery or authority transfer after '+mode)
 
+        data, closed = rows(), []
+        default_head = base
+        git('checkout','--detach',head)
+        restored, fault = [], []
+        def two_source_race(cwd, capability):
+            base_route = route(cwd,capability)
+            def call(args):
+                if '/events?' in args[-1]:
+                    return [dict(event='closed',actor={'login':'owner'},created_at=dl.dt.datetime.now(dl.dt.timezone.utc).isoformat())]
+                if args[:2] == ['pr','reopen']:
+                    restored.append(args[2])
+                    data[args[2]]['state'] = 'OPEN'
+                    return ''
+                if '/pulls/101' in args[-1] and data['102']['state'] == 'CLOSED' and not fault:
+                    fault.append(True)
+                    raise subprocess.TimeoutExpired('final source read',3)
+                result = base_route(args)
+                if args[:3] == ['pr','close','102']:
+                    data['201']['headRefOid'] = b
+                return result
+            return call
+        with patch('guarded_rollback.github',side_effect=two_source_race), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'reported success after combined source timeout and destination drift')
+            except RuntimeError:
+                pass
+        check(fault and sorted(restored)==['101','102'] and all(data[n]['state']=='OPEN' for n in restored)
+              and dl.replay(root)['race']['pr']=='101','final read timeout bypassed owned-source restoration')
+
         # The legacy external-close sweep uses the same Git proof, independently of the checkout HEAD.
         (root / dl.STORE).write_text('')
         default_head=base
@@ -912,6 +942,25 @@ def supersession(dl):
                   and not dl.surface_text(approved,root=root) and not dl.order_quote(root,'legacy') and not ordered
                   and not landing['evidence_waiver'](['Screenshots'],'',ordered)[1],
                   'force-pushed replacement retained surfaced order, quote or landing evidence waiver')
+        git('checkout','--detach',a)
+        (root/'one-product-line.py').write_text('revision = 2\n')
+        git('add','one-product-line.py'); git('commit','-F',str(msg))
+        descendant = git('rev-parse','HEAD')
+        order('ordinary','101')
+        shell = (ROOT/'hooks/intent-ledger.sh').read_text()
+        section = lambda first, after: shell[shell.index(first):shell.index(after,shell.index(first))]
+        actual_gate = (section('sha_match() {','push_branch() {') + section("FENCE_AWK='",'# learning_state') +
+                       section('section_lines() {','section_lines_split() {') + section('saved_gate_pairs() {','# The stage skills') +
+                       section('CARRY_MAX_LINES=200','stage_status() {') +
+                       section('waiver_pairs() {','# receipt_record') + section('head_gated() {','# descends DIR') +
+                       '\nGATES_="$(gate_pairs "$LEDGER")"\nWAIVERS_="$(waiver_pairs "$LEDGER")"\nhead_gated topic "$1" "$PWD"\n')
+        log = root/'fixture-gate.md'
+        env = dict(os.environ,CFG_ROOT=str(ROOT),CLAUDE_PROJECT_DIR=str(root),root=str(root),LEDGER=str(log))
+        for ident, revision, tested, allowed in [('legacy',a,a,True),('legacy',a,descendant,False),
+                ('legacy',descendant,descendant,False),('ordinary',a,descendant,True)]:
+            log.write_text(f'## 2026-12-16 · gate\n\ngate: topic {revision} N/A light waived by Simon: merge #101 [order {ident}]\n')
+            ran=real_run(['/bin/bash','-c',actual_gate,'gate',tested],cwd=root,env=env,capture_output=True,text=True)
+            check((ran.returncode==0)==allowed, f'actual saved {ident} waiver at {revision} for {tested}: {ran.stderr}')
         pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
                  for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
         response = subprocess.CompletedProcess([],0,json.dumps(pages),'')

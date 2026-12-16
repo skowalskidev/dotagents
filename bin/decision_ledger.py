@@ -1583,12 +1583,15 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
             closed.add(n)
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         failure = str(exc) or "closure could not be verified"
-    for n in closed:
-        if pull(n)[:5] != ("closed", *old[n][1:5]):
-            failure = f"#{n} changed before order transfer"
-            closed = set()
-            break
-    check_destination()
+    try:
+        for n in closed:
+            if pull(n)[:5] != ("closed", *old[n][1:5]):
+                raise RuntimeError(f"#{n} changed before order transfer")
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        failure = str(exc) or "final source verification unavailable"
+        closed.clear()
+    finally:
+        check_destination()
     if failure and not closed:
         raise RuntimeError(failure)
     if not replacement:
@@ -2314,32 +2317,57 @@ def mark_prompted(root: Path, decisions: list, now_s: float | None = None) -> No
         pass
 
 
-def order_quote(root: Path, decision_id: str) -> str:
-    """Simon's words of merge order `decision_id`: a signed merge decision in this ledger that no hold, cancel or
-    retraction superseded (pending, queued or executed), else the newest verified, unexpired relay token with
-    that id that is a merge; "" otherwise. The gate's waiver reads it (intent-ledger.sh gate ... N/A
-    "waived by Simon: <quote> [order <id>]"), so his merge order is the waiver of evidence-only stages."""
-    d = replay(root).get(decision_id)
-    if d and not current_order(root, d):
-        return ""
-    if d and d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(
-            d.get("quote", "")):
-        return str(d.get("quote", ""))
+def waiver_order(root, decision_id, state=None):
+    """Read the signed local decision or verified relay without consulting a service."""
+    d = (replay(root) if state is None else state).get(decision_id)
+    if d:
+        if d["action"] == "merge" and d["status"] in ("pending", "queued", "executed") and not orders_nothing(d.get("quote","")):
+            return d
+        return {}
     try:
         lines = (_home() / "decision-relays.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
-        return ""
-    found, stamp = "", dt.datetime.now(dt.timezone.utc)
+        return {}
+    found, stamp = {}, dt.datetime.now(dt.timezone.utc)
     for line in lines:
         try:
             t = json.loads(line)
-            if (t.get("id") == decision_id and t.get("action") == "merge" and not class_merge_quote(t.get("quote",""))
-                    and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
-                    and dt.datetime.fromisoformat(t["expires"]) >= stamp and current_order(root,t)):
-                found = str(t.get("quote", ""))
-        except Exception:
+            if (t.get("id") == decision_id and hmac.compare_digest(str(t.get("sig", "")), _relay_sig(t))
+                    and dt.datetime.fromisoformat(t["expires"]) >= stamp):
+                import monitoring_only
+                if not t.get("consolidation_head") or monitoring_only.origin_slug(root).lower() == str(t.get("repo","")).lower():
+                    found = t if t.get("action") == "merge" and not class_merge_quote(t.get("quote","")) else {}
+        except (KeyError, TypeError, ValueError, OSError):
             continue
     return found
+
+
+def order_quote(root: Path, decision_id: str, head=None) -> str:
+    """The gate can verify a signed waiver at a supplied Git head entirely locally."""
+    order = waiver_order(root, decision_id)
+    if order and (order_at_head(order, head) if head is not None else current_order(root, order)):
+        return str(order.get("quote", ""))
+    return ""
+
+
+def saved_gate_pairs(root, mode, lines):
+    """Filter order-backed waiver receipts against their signed scope in one local ledger read."""
+    state, orders = replay(root), {}
+    for line in lines:
+        row = line.split()
+        if len(row) not in (2, 3):
+            continue
+        branch, sha = row[:2]
+        if len(row) == 3:
+            ident = row[2]
+            if ident not in orders:
+                orders[ident] = waiver_order(root, ident, state)
+            order = orders[ident]
+            if not order or not order_at_head(order, sha):
+                continue
+            if mode == "waivers" and order.get("consolidation_head"):
+                continue
+        print(branch, sha)
 
 
 def foreground_intake(payload):
@@ -2599,6 +2627,9 @@ def main(argv: list) -> int:
         finally:
             _HOOK_READS = _HOOK_DEADLINE = None
         return 0
+    if argv[0] == "waiver-pairs" and argv[1:2] in (["gates"], ["waivers"]) and "--root" in argv:
+        saved_gate_pairs(Path(argv[argv.index("--root")+1]),argv[1],sys.stdin)
+        return 0
     root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None)
     if argv[0] == "supersede":
         import argparse
@@ -2635,7 +2666,7 @@ def main(argv: list) -> int:
                   f"{' (from #' + ', #'.join(d['carried_from']) + ')' if d.get('carried_from') else ''}\t{d.get('target_text', '')[:50]}\t{d['quote'][:60]}")
         return 0
     if argv[0] == "quote" and len(argv) > 1:
-        said = order_quote(root, argv[1])
+        said = order_quote(root, argv[1], argv[argv.index("--head")+1] if "--head" in argv else None)
         if not said:
             print(f"no live merge order {argv[1]} in {root / STORE} or the verified relays", file=sys.stderr)
             return 1
