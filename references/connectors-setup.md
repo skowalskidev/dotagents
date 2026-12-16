@@ -604,9 +604,10 @@ a remote session needs a read only a home connector can answer, the home machine
 the result. This is the gatekeeper pattern (a dedicated broker validates each request so the worker
 never touches the data store, [Microsoft, Gatekeeper pattern](https://learn.microsoft.com/azure/architecture/patterns/gatekeeper))
 with least-privilege identities ([Google Cloud, service account best practices](https://docs.cloud.google.com/iam/docs/best-practices-service-accounts):
-narrowest scope, no keys where another option exists). It follows the pull model of
-`references/session-performance.md` § End-of-session learning: the home machine reaches out; the remote
-has no route back. It is the ONE request channel from a worker to the orchestrator: a task whose only Mac
+narrowest scope, no keys where another option exists). The home broker reaches out and owns each read;
+native Herdr replies use `references/parallelization.md` § Reports from a worker on another machine.
+A worker can notify its verified parent about the same `DATA REQUEST:` block; that transport grants
+no permission to execute its query outside this broker. This is the ONE data-request protocol: a task whose only Mac
 need is a one-off read still runs on the worker (`machine_allocator.py place --needs` lists it under
 `broker`). Read kinds: a connector capability, `cli.<tool>.read` (an allowlisted read subcommand through one
 of the home machine's CLI logins) and `browser.read` (look at a signed-in page; a click, submit, payment or sign-in is refused).
