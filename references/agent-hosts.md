@@ -297,7 +297,7 @@ Keep the native runtime's trust/auth steps explicit in the hand-back when human 
 - https://www.conductor.build/docs/troubleshooting/issues
 
 Verified 2026-09-08 with Codex CLI 0.153.2, including native auth/config readback without inference.
-Use Python 3.11+ for the adapter's TOML round-trip tests.
+The native adapter and launchers require Python 3.11+ for TOML. On an older hook interpreter they search the Homebrew bin directories and absolute PATH entries, then replace the process with an installed supported Python. Use Python 3.11+ for the adapter tests.
 
 ## Fleet Claude login
 

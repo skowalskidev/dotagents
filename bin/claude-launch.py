@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 
-from agent_runtime import project, trust_own_claude_project, worker_environment
+from agent_runtime import ensure_native_python, project, trust_own_claude_project, worker_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
@@ -186,4 +186,5 @@ def launch():
 
 
 if __name__ == '__main__':
+    ensure_native_python()
     launch()

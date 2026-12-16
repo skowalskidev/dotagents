@@ -25,28 +25,76 @@ support yet and tell me which and why.
 
 ## Mainstream first: check before you build, add or run
 
-`rules/engineering-standards.md` § Choose mainstream owns the adoption bar; this section is the check
-that applies it at the moment of writing, and `hooks/mainstream-first-guard.py` fires it.
+`rules/engineering-standards.md` § Choose mainstream sets the default. The adoption thresholds and
+decision record below apply at selection time through `hooks/mainstream-first-guard.py`.
+
+When proposing or picking a tool, library, service, or approach, **default to the option with the
+widest adoption and clearest community consensus** — official or large-org backing, high adoption
+(stars / downloads / market share), active maintenance, and abundant docs. **Avoid niche / low-star
+projects unless I explicitly ask for one**; a clever tool with 23 GitHub stars is a maintenance and
+security risk, not a recommendation.
+
+- **Cite the adoption signal** when you recommend: who backs it, rough stars/downloads, that it's
+  actively maintained — from primary sources (the project's own repo/docs), per `process.md`.
+- **Name the mainstream alternative you rejected and why**, so I can judge the call.
+- **DO build on the widest-adopted existing solution before our own code (a utility, a feature, a
+  dependency, a heavy run), and fix a proven package's blocker before replacing it:**
+  `references/code-best-practices.md` § Mainstream first. `hooks/mainstream-first-guard.py` asks.
 
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
-and take the first that fits:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
+and take the first that fits Simon’s requested outcome:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
 MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
 (`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package that covers the job in whole or
 in part, built on, with our code only for the missing part; (4) our own code.
 Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
 official or OS backing, a release this year), primary link, verdict.
 **NUMBER:** one search, at most 5 minutes. Adoption floor: official or OS backing, or about 1,000 stars,
-or about 1M weekly (npm) / monthly (PyPI) downloads; below it, name why in the same line.
-**Where the line goes:** a new script under the config repo's `bin/`, `hooks/` or `scripts/` carries it as
-a `mainstream:` comment with a link (the guard denies the write without one); elsewhere it goes in the
-commit or PR body.
+or about 1M weekly (npm) / monthly (PyPI) downloads. Refuse below-floor or unmaintained selections; a named reason for a departure does not waive this floor.
+**Where the receipt goes:** a new config script carries a `mainstream:` JSON comment; every new
+capability is declared in the acceptance plan and gets the same receipt in its commit or PR body.
+The existing guard owns `validate_capability`, shared by ship and landing gates. Record `capability`,
+`option`, `selected`, `adoption` (kind, value and primary HTTPS source; registry downloads include
+`npm-weekly` or `pypi-monthly`), and `maintenance` (specific release/activity event, its event date within 365 days, and its primary source).
+An official or OS-backed option names the recognized facility, concrete maintainer and official product host; other options bind canonical repository/registry identity and same-owner maintenance. The independent research judges open those primary facts before landing. Actual diff-added dependencies each match a researched selection, including when a plan declares zero new capabilities. When `selected` differs, add `reason` and
+`selected_evidence` meeting the same adoption and maintenance requirements. A URL alone is insufficient.
+These are receipts of the mandatory primary-source research, not proof that the guard fetched a URL.
+Declare every capability in `Capabilities: ["id"]` for config landings; the product acceptance plan
+provides the product denominator. Missing inventories stay unknown in metrics; gates refuse new omissions.
 **Stdlib-only config scripts:** `~/.agents` Python runs with no pip dependencies (`dotfiles/Brewfile`
 is the dependency list), so a package that fits only through pip is cited, not imported: keep the stdlib
 code and name the package whose semantics it copies. A Homebrew CLI that fits goes in the Brewfile.
 **Read the tool's limits before relying on it:** its documented resource needs, rate limits and the
 failure modes on its issue tracker; for a heavy run, `references/testing-strategy.md` § Resource preflight.
-If the honest mainstream choice is genuinely worse for the case, say so and recommend the fit anyway;
-the burden is on justifying the deviation from the popular default.
+**Verify every consequential capability claim before rejecting a package, model, or service.**
+Compare the requested behaviors in a short table. For each one, name the behavior, supported /
+unsupported / unknown, the exact current owner documentation or changelog link, the dated finding,
+and the practical effect. Search the current version again before a rejection. Missing search results
+mean unknown. Run a free read-only probe when feasible and record what it tested. A protocol fixture
+checks message shape. A native performance claim needs observed use. Record the reason when a probe
+requires spend or unavailable access. Preserve existing spend and credential boundaries.
+
+**Keep the mainstream option for minor or unrequested gaps.** Use its native integration or a thin
+extension. A replacement needs the requested criterion, Simon’s source and short quote, the concrete
+outcome it blocks, and evidence that an extension cannot repair it. A miss against acceptance by a
+custom solution reopens the original rejection before further custom work. Recheck the previously
+rejected option after the observed miss, record what changed and use it when it covers the outcome.
+
+**Use the existing receipt for this decision.** Equal `option` and `selected` names describe reuse.
+An explicit `decision.kind` is `reuse`, `extend`, `alternative`, `custom` or `unavailable`. A custom
+implementation names its actual maintained foundation as `selected` and the mainstream product
+considered as `option`. A negative finding belongs in the decision record. Free prose cannot stand
+in for the evidence table. For a rejection:
+
+- Set `decided_at`, `blocking` (the row ID), and `extension_limit` (why a thin integration falls short).
+- In `capabilities`, record each `id`, `status`, `finding`, owner `source` and ISO `checked_at`.
+  Use a page in the project’s own repository, registry or verified official documentation. Reopen
+  sources on the decision day or preceding day. Record their published version or release where available.
+- For `unsupported`, include `probe.kind` (`free`, `unavailable` or `metered`) and `probe.evidence`
+  with the observed result or why a free test could not settle it. A blocking row needs
+  `impact: "blocks-requested-outcome"`, `requirement`, `request_source`, `quote` and `consequence`.
+  Keep sensitive original messages in their authorized store and quote only the relevant criterion.
+- For a reconsidered decision add `underperformance` with the actual `outcome`, evidence `source`,
+  and ISO `observed_at`. Check the current owner source again on or after that date.
 
 **Keep the proven package when it blocks or falls short.** Work it out in this order:
 1. **A build or dependency blocker** (a version clash, a missing platform or build-system release, a
@@ -61,8 +109,7 @@ the burden is on justifying the deviation from the popular default.
 TEST: every package removed in a diff names its blocker and the resolutions tried, and no own code
 replaces a feature the kept package already does (the fix for a health-data package swapped for a
 hand-written native bridge over a version-pin clash a one-line bump would clear, reversed two weeks later).
-TEST: every new config-repo script holds a `mainstream:` line with a link; every new dependency in a PR
-names its signal. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
+TEST: each declared new capability has a valid maintained mainstream receipt; URL-only markers, missing capabilities and low-adoption or unmaintained selected alternatives fail the gate. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
 
 ## Code quality
 

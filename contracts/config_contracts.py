@@ -315,6 +315,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "PostToolUse delivers the Needs you advisory once per native tool, including Bash and Skill aliases. An advisory failure leaves sibling hooks and their decisions intact.",
             "Native context includes the same private boundary catalog; shared connector Stop decisions are preserved, with no fabricated Claude-only failure event support.",
+            "Native hook and launcher entry points select installed Python 3.11+ before reading TOML, preserve caller arguments and environment, and report the prerequisite if unavailable. Importing a shared helper does not replace its caller.",
             "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
@@ -861,6 +862,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
             "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
@@ -2113,6 +2115,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "Keep one existing-ledger observation obligation per merged original PR. Merged status alone cannot close its smoke and real-use checks. Join independent inventory to actual source-offset observations, preserving missing and unknown entries.",
             "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
             "Changed-view presentation fingerprints include the empty state and acknowledge delivery only. Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",
             "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
@@ -2229,11 +2232,12 @@ CONTRACTS: dict[str, dict] = {
     "hooks/mainstream-first-guard.py": {
         "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
         "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: denies creating a config-repo script under bin/, hooks/ "
-                   "or scripts/ until it holds a mainstream: line with a link; notes added dependencies, new utilities "
+                   "or scripts/ until it holds structured mainstream adoption and maintenance evidence; notes added dependencies, new utilities "
                    "in other repos, dropped dependencies and a session's first uncapped heavy test or build run.",
         "criteria": [
+            "Require structured adoption and maintenance receipts for declared capabilities. Niche or unmaintained selections fail even with a departure reason; URL-only markers fail. Ship and landing gates reuse this validator.",
             "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents is denied "
-            "unless a line starting with mainstream: carries an http link; an existing file, a test or a non-code file passes.",
+            "unless a mainstream: JSON receipt validates; an existing file, a test or a non-code file passes.",
             "The same new file in another repo, a dependency added to package.json, deno.json, pubspec.yaml, Brewfile, "
             "requirements*.txt or pyproject.toml, and an install command naming a package get additionalContext, never a "
             "deny; a version bump, npm ci and pip install -r stay silent.",
@@ -3600,8 +3604,9 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names the three KPIs in priority order with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names five KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
+            "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
@@ -3612,6 +3617,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
         "criteria": [
+            "Arm acceptance criteria before landing with named tests, isolated signals and bounded native read-only checks. Consume fresh source-offset events; fixtures, rotation, missing signals and late checks never establish successful real use.",
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
             "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
@@ -3623,6 +3629,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
+            "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
@@ -4314,6 +4322,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A timed resume or follow-up promised to Simon happens even when the session restarts, and a missed one is run once and named late instead of vanishing.",
         "purpose": "Durable copy of every CronCreate task in <project>/.context/scheduled-tasks.json with missed-run catch-up: PostToolUse records and cancels, SessionStart and UserPromptSubmit surface OVERDUE (run now, once) and PENDING-not-armed (re-arm after CronList) tasks.",
         "criteria": [
+            "Observe active fleet and system parts on owner-bound five-minute ticks, including quiet intervals. Preserve unknown hosts and expired coverage; avoid persistent OS registrations and detached unbounded watchers.",
             "Include allocator rebalance --event wake in the durable session wake prompt before dispatch; retain its stable infrastructure marker and delegated-worker exemption (scheduled_tasks.test.py).",
             "PostToolUse CronCreate records cron, prompt, recurring, job id and creating session; re-creating the same cron and prompt in that session re-links its record. A different session cannot rearm, fire, cancel, unarm or list-proof its tasks.",
             "CronList mirrors live job ids and clears missing-job proof; a firing remains an open obligation until its own turn posts a result, recorded with result_at after last_fired.",

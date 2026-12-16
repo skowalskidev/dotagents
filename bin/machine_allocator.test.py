@@ -52,6 +52,67 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
 
 
 class MeasuredCpuPlacement(unittest.TestCase):
+    def test_observer_reports_unknown_hosts_and_measured_overload_without_dispatch(self):
+        import worker_liveness
+        import work_queue
+        data={'machines':[MAC,LINUX]}
+        with tempfile.TemporaryDirectory() as d:
+            parked=Path(d)/'parked.json'
+            parked.write_text('[]')
+            with mock.patch.object(alloc,'read_registry',return_value=data), \
+                 mock.patch.object(alloc,'parked_path',return_value=parked), \
+                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
+                 mock.patch.object(alloc,'probe_load',side_effect=lambda m: None if m['local'] else
+                                   dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)), \
+                 mock.patch.object(alloc,'apply_reservations'), \
+                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
+                 mock.patch.object(alloc,'reserve',side_effect=AssertionError('observer dispatched')):
+                readings={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2))
+                with mock.patch.object(alloc,'probe_load',side_effect=lambda _:dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)):
+                    full={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertTrue(full['fleet']['values']['all_machine_signals'])
+                self.assertEqual(full['balancer/box']['result'],'fail')
+                with mock.patch.object(alloc,'read_registry',return_value={'machines':[]}):
+                    empty={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertIsNone(empty['fleet']['values']['all_machine_signals'])
+        self.assertEqual(readings['balancer/mac']['result'],'unknown')
+        remote=readings['balancer/box']
+        self.assertEqual(remote['result'],'fail')
+        self.assertEqual([remote['values'][k] for k in ('cpu_percent','load_per_vcpu','free_ram_gib','active_tasks')],
+                         [70,1.501,13,0])
+        self.assertEqual(readings['queue']['values']['queued'],0)
+    def test_sampler_counts_only_unassigned_verified_destination_work(self):
+        import boundaries
+        import worker_liveness
+        import work_queue
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            parked = root/'queue.json'
+            queued = dict(label='review',cwd=d,agent='claude',boundary='work',state='queued')
+            active = dict(queued,label='already assigned')
+            parked.write_text(json.dumps([queued,active,dict(active,state='running',worker='t6')]))
+            with mock.patch.object(alloc,'read_registry',return_value={'machines':[LINUX]}), \
+                 mock.patch.object(alloc,'parked_path',return_value=parked), \
+                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
+                 mock.patch.object(alloc,'probe_load',return_value=dict(IDLE_LINUX,cores=4,cpu_idle_percent=90)), \
+                 mock.patch.object(alloc,'fill_reason',return_value=None),mock.patch.object(alloc,'apply_reservations'), \
+                 mock.patch.object(work_queue,'project_key',return_value='local'), \
+                 mock.patch.object(work_queue,'select',side_effect=lambda rows,*a,**k:(rows[0],{},'')), \
+                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
+                 mock.patch.object(boundaries,'origin',return_value='source'), \
+                 mock.patch.object(work_queue,'checkout_candidate',side_effect=ValueError('wrong origin')) as checkout:
+                def values():
+                    return next(r['values'] for r in alloc.observation_readings(root) if r['part']=='balancer/box')
+                self.assertEqual(values()['eligible_ids'],[])
+                checkout.side_effect=None
+                measured=values()
+                self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']),(1,4,0))
+                self.assertEqual(values()['eligible_ids'],measured['eligible_ids'])
+                self.assertEqual([call.args[0]['label'] for call in checkout.call_args_list],['review']*3)
+                parked.unlink()
+                self.assertEqual(values()['eligible'],0)
+
     @staticmethod
     def fleet():
         import copy
@@ -1910,6 +1971,34 @@ class FleetEventHooks(unittest.TestCase):
             self.assertFalse(defer.called)
         with mock.patch('sys.stdin', io.StringIO('{')):
             self.assertEqual(alloc.main(['event']), 0)
+
+    def test_slow_or_broken_observation_cannot_hold_dispatch(self):
+        with mock.patch.object(alloc,'start_event_drainer'):
+            self.enable()
+        key = 'a'*64
+        completed = self.directory/'completed'
+        children = []
+        spawn = subprocess.Popen
+        def slow_notification(argv, **kw):
+            self.assertEqual(argv[2:],['fleet-notify',str(self.root),self.sid,key])
+            # The observer waits for actual dispatch completion, then fails. Any synchronous wait deadlocks.
+            program = ("import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\n"
+                       "for _ in range(200):\n if p.exists(): break\n time.sleep(.01)\n"
+                       "if not p.exists(): sys.exit(42)\nraise RuntimeError('observation unavailable')")
+            child = spawn([sys.executable,'-c',program,str(completed)],**kw)
+            children.append(child)
+            return child
+        with mock.patch.dict(os.environ,HC_TERMINAL_ID='t1',AGENT_FLEET_CLOCK_EVENT='0'), \
+             mock.patch.object(alloc,'run_reconcile',return_value=0) as run:
+            with mock.patch.object(subprocess,'Popen',side_effect=slow_notification):
+                self.assertEqual(alloc.deliver_event(self.root,self.sid,self.directory,key,2),0)
+                self.assertEqual(completed.read_text(),key)
+            self.assertEqual(children[0].wait(timeout=3),1)
+            with mock.patch.object(subprocess,'Popen',side_effect=RuntimeError('launch failure')):
+                second = 'b'*64
+                self.assertEqual(alloc.deliver_event(self.root,self.sid,self.directory,second,2),0)
+                self.assertEqual(completed.read_text(),second)
+            self.assertEqual(run.call_count,2)
 
     def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
         self.payload.update(tool_input={'command': 'work_queue.py report --status done'})

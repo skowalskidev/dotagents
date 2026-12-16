@@ -71,6 +71,7 @@ current, reconcile against it.
   run `workflow-dashboard.py resolve --target`, resume the recorded engine from its `PLAN_PATH`, and
   retain its recorded options without a second interview. Hand off with
   `/sk:work-handoff-prepare-and-pickup` when this session runs low.
+- Before editing a product, include its `product_observation` contract in the accepted feature-criteria capture. Keep the returned plan ID with the work and carry it into the PR. The fields and native evidence requirements are in `references/contracts-and-outcomes.md`.
 - DO apply Continuous request reconciliation on every turn, including mid-run additions and handoff:
   from intake to hand-back the plan keeps the complete source log, the decision log and each ask's
   clause IDs, and every builder or worker brief quotes the clauses it serves.
@@ -129,7 +130,9 @@ current, reconcile against it.
    per item or fix (`references/research.md` § Judge cadence), routing its gaps back here as one batch.
    Before the first push of this work's commits, an adopted PR's branch included, run
    `references/planning-and-tracking.md` § Gap sweep before the first push.
-6. Observability + failure handling; never fail silently, no dead-end states.
+6. Apply `references/contracts-and-outcomes.md` § Evidence from plan through real use to every
+   criterion: upfront criteria, current-head tests, isolated background signals, mainstream receipts
+   and armed real-use checks. Missing evidence fails the work and ship gate; post-deploy proof follows deployment.
 7. Review before the heavy gate: `/sk:ship-review` over the whole diff, with step 8's criterion judges in
    the same fan-out, and fix its confirmed findings.
 8. **Prove the ask with the end report** (`/sk:ship-report-and-ensure-correct-user-system-journey`) — the user journey, the system
