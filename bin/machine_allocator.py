@@ -378,8 +378,18 @@ def codex_sleep_homes():
     return homes
 
 
-def native_sleep_frame(session, path, cwd):
-    """Read the latest interactive user event. A Codex response item alone carries no authority."""
+def submit_matches(frame, reference):
+    import hashlib
+    if reference is None:
+        return True
+    at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
+    return (reference['submitted'] - 10 <= at <= reference['submitted'] + 60
+            and hashlib.sha256(frame['message'].encode()).hexdigest() == reference['digest']
+            and (not reference.get('turn_id') or frame.get('turn_id') == reference['turn_id']))
+
+
+def native_sleep_frame(session, path, cwd, reference=None):
+    """Find the submitted native event in its original turn, including after a later unrelated turn."""
     import hashlib
     import human_record
     if str(uuid.UUID(session)) != session:
@@ -391,6 +401,12 @@ def native_sleep_frame(session, path, cwd):
                 or all(path not in (home / 'sessions').glob('*/*/*/rollout-*' + session + '.jsonl') for home in homes)):
             raise ValueError('unexpected native subscription transcript')
         turn, messages, event, offset, user_count = '', [], None, 0, 0
+        matches = []
+
+        def finish_turn():
+            if (event and turn and messages and messages[-1] == event['message']
+                    and submit_matches(event, reference)):
+                matches.append(event)
         with path.open('rb') as stream:
             meta = json.loads(stream.readline())
             m = meta.get('payload', {})
@@ -407,14 +423,16 @@ def native_sleep_frame(session, path, cwd):
                 if row.get('type') == 'turn_context' or (row.get('type') == 'event_msg' and p.get('type') == 'task_started'):
                     new_turn = p.get('turn_id') or ''
                     if new_turn != turn:
+                        finish_turn()
                         turn, messages, event = new_turn, [], None
                     if p.get('cwd') and p['cwd'] != str(Path(cwd).resolve()):
-                        return None
+                        turn = ''
                 if row.get('type') == 'event_msg' and p.get('type') == 'user_message':
                     text = p.get('message')
                     user_count += 1
                     if (not isinstance(text, str) or p.get('images') or p.get('local_images')
-                            or any(p.get(k) for k in ('isMeta','is_meta','queued','isSidechain'))
+                            or any(p.get(k) for k in ('isMeta','is_meta','queued','isSidechain','via','sender','from','relayed'))
+                            or any(row.get(k) for k in ('via','sender','from','relayed'))
                             or p.get('turnOrigin') not in (None,'human') or p.get('promptSource') not in (None,'typed')
                             or p.get('origin') not in (None,{'kind':'human'}) or p.get('source') not in (None,'user','human')
                             or p.get('turn_id') and p['turn_id'] != turn):
@@ -426,10 +444,15 @@ def native_sleep_frame(session, path, cwd):
                     content = p.get('content') or []
                     text = ''.join(c.get('text','') for c in content if c.get('type') == 'input_text')
                     messages.append(text)
-        if not event or not event.get('turn_id') or not messages or messages[-1] != event['message']:
-            return None
-        return event
+        finish_turn()
+        if reference is None:
+            return event if matches and matches[-1] is event else None
+        return matches[0] if len(matches) == 1 else None
     rows = human_record.standing_events(str(path), session, cwd,native_text=True)
+    if reference is not None:
+        rows = [r for r in rows if submit_matches(r, reference)]
+        if len(rows) != 1:
+            return None
     if not rows or not human_record.verify_standing_event(rows[-1], cwd, allow_first=True,native_text=True):
         return None
     row = rows[-1]
@@ -443,30 +466,17 @@ def native_sleep_frame(session, path, cwd):
 
 
 def sleep_order(session, transcript, cwd, reference=None, zone=None):
-    import hashlib
-    frame = native_sleep_frame(session, transcript, cwd)
+    frame = native_sleep_frame(session, transcript, cwd, reference)
     if not frame:
         return None
     text = frame['message']
     at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
-    if reference:
-        _, directory = event_session(cwd,session)
-        if reference != read_quiet(directory/'sleep-submit.json'):
-            return None
-        terminal = reference.get('terminal')
-        if terminal:
-            import worker_liveness as wl
-            native = wl.hc_json(['get',terminal], subprocess.run)
-            argv = native.get('argv') or []
-            if (not native.get('created_ms') or native.get('state') != 'live' or not argv
-                    or (native.get('labels') or {}).get('launch_id') or 'AGENT_DELEGATED_WORKER=1' in argv
-                    or frame.get('first_frame') and any(text.strip() == str(arg).strip() for arg in argv)):
-                return None
-        # Native persistence can precede or follow the submit hook. Reconciliation
-        # retries the exact input, never an older sleep word or a later same-mode order.
-        if (not reference['submitted'] - 10 <= at <= reference['submitted'] + 60
-                or hashlib.sha256(text.encode()).hexdigest() != reference['digest']
-                or reference.get('turn_id') and reference['turn_id'] != frame.get('turn_id')):
+    if reference is not None:
+        root, directory = event_session(cwd,session)
+        if (reference != read_quiet(directory/'sleep-submit.json') or reference.get('session') != session
+                or reference.get('cwd') != str(root) or not reference.get('terminal')
+                or not reference.get('terminal_birth') or at * 1000 < reference['terminal_birth']
+                or reference.get('transcript') and reference['transcript'] != str(transcript)):
             return None
     elif not 0 <= time.time() - at <= 600:
         return None
@@ -497,10 +507,11 @@ def apply_sleep_order(order, data, aliases, push=None):
         _write_rows(path, record)
         delivered = (push or push_hold)(source, record, quiet=True)
         log_rows([dict(t='sleep-gate-delivery',at=now(),order=order['event_id'],quiet=order['quiet'],
-                       delivered=delivered)])
+                       delivered=delivered, reason=record.get('delivery_reason'))])
         if delivered:
             record['delivery_pending'] = False
-            _write_rows(path, record)
+            record.pop('delivery_reason',None)
+        _write_rows(path, record)
     return record, delivered
 
 
@@ -515,7 +526,9 @@ def retry_quiet_delivery(data):
             return []
         source = machine_alias(data, order['machine'])
         if not source or not push_hold(source, order, quiet=True):
-            return ['sleep admission pending on the source worker; retain its checkpoint owners']
+            _write_rows(path,order)
+            return ['sleep admission pending: '+order.get('delivery_reason','source unavailable')]
+        order.pop('delivery_reason',None)
         order['delivery_pending'] = False
         _write_rows(path, order)
         log_rows([dict(t='sleep-gate-delivery',at=now(),order=order['event_id'],quiet=order['quiet'],delivered=True)])
@@ -573,7 +586,7 @@ def cmd_sleep_order(args):
     record, delivered = apply_sleep_order(order, data, aliases)
     print('Sleep admission %s on %s. Destination %s. Heavy gate %s.' % (
         'closed' if order['quiet'] else 'released', record['machine'], record['destination'],
-        'confirmed' if delivered else 'pending delivery; retry from the orchestrator'))
+        'confirmed' if delivered else record.get('delivery_reason','pending delivery; retry from the orchestrator')))
     if record['quiet'] and record.get('handover_pending'):
         import subscription_switch
         pending = subscription_switch.cmd_sleep_handover(args)
@@ -2122,7 +2135,10 @@ def start_order_guard(name):
     with open(str(path) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
         order = read_quiet(path)
-        yield not (order.get('machine') == name and quiet_active(order))
+        source_order = read_quiet(heavy_hold_file().with_name('sleep-order.json'))
+        orders = [r for r in (order,source_order) if r.get('machine') == name]
+        latest = max(orders,key=lambda r:r['ordered_at']) if orders else {}
+        yield not quiet_active(latest)
 
 
 def receive_quiet():
@@ -2132,6 +2148,7 @@ def receive_quiet():
     record = json.load(sys.stdin)
     signature = record.pop('sig', '')
     if not signature or not hmac.compare_digest(signature, dl._relay_sig(record)):
+        print('quiet signature refused: verify decision_ledger.py relay-key-sync from the home machine', file=sys.stderr)
         return REFUSED
     local = machine_alias(read_registry(), 'here')
     if not local or record['machine'] != local.get('name'):
@@ -2139,14 +2156,22 @@ def receive_quiet():
     path = heavy_hold_file().with_name('sleep-order.json')
     path.parent.mkdir(parents=True, exist_ok=True)
     herdr_update.state_dir().mkdir(parents=True, exist_ok=True)
-    with herdr_update.mutation_guard() as available:
-        if not available:
-            return BUSY
-        prior = read_quiet(path)
-        if prior.get('ordered_at',0) > record['ordered_at']:
-            return REFUSED
-        _write_rows(path, record)
-        print(json.dumps(dict(event_id=record['event_id'], quiet=record['quiet'])))
+    lock_path = quiet_order_path()
+    lock_path.parent.mkdir(parents=True,exist_ok=True)
+    with open(str(lock_path)+'.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        with herdr_update.mutation_guard() as available:
+            if not available:
+                return BUSY
+            return store_quiet_packet(path,record)
+
+
+def store_quiet_packet(path,record):
+    prior = read_quiet(path)
+    if prior.get('ordered_at',0) > record['ordered_at']:
+        return REFUSED
+    _write_rows(path, record)
+    print(json.dumps(dict(event_id=record['event_id'], quiet=record['quiet'])))
     return 0
 
 
@@ -2176,7 +2201,11 @@ def push_hold(machine, plan, run=subprocess.run, *, quiet=False):
         try:
             out = run(ssh_argv(machine) + ['python3 ~/.agents/bin/machine_allocator.py receive-quiet'],
                       input=json.dumps(packet), capture_output=True, text=True, timeout=20)
-            return out.returncode == 0 and json.loads(out.stdout) == dict(event_id=plan['event_id'], quiet=plan['quiet'])
+            if out.returncode:
+                plan['delivery_reason'] = ('source refused the signature; verify decision_ledger.py relay-key-sync on the home machine'
+                                           if 'quiet signature refused' in (out.stderr or '') else 'source transport or admission refused')
+                return False
+            return json.loads(out.stdout) == dict(event_id=plan['event_id'], quiet=plan['quiet'])
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return False
     target = '~/.local/state/agents/' + ('sleep-order.json' if quiet else 'heavy-hold.json')
@@ -3524,9 +3553,28 @@ def capture_sleep_reference(payload):
     except (ValueError, TypeError):
         return ''
     root, directory = event_session(cwd, sid)
+    import worker_liveness
+    native_sessions = {os.environ.get(k) for k in ('CODEX_THREAD_ID','CLAUDE_CODE_SESSION_ID','CODEX_SESSION_ID')} - {None,''}
+    if native_sessions and sid not in native_sessions:
+        return ''
+    terminal = os.environ.get('HC_TERMINAL_ID', '')
+    if (not re.fullmatch(r't[0-9a-z]+', terminal)
+            or any(payload.get(k) for k in ('via','sender','from','relayed','isMeta','queued'))
+            or payload.get('origin') not in (None, {'kind':'human'})
+            or payload.get('promptSource') not in (None,'typed')
+            or payload.get('turnOrigin') not in (None,'human')):
+        return ''
+    native = worker_liveness.hc_json(['get',terminal])
+    argv = native.get('argv') or []
+    checkout = (native.get('foreground') or {}).get('cwd') or native.get('cwd')
+    if (native.get('address') != terminal or native.get('state') != 'live' or not native.get('created_ms')
+            or not checkout or Path(checkout).resolve() != root or not argv
+            or (native.get('labels') or {}).get('launch_id') or 'AGENT_DELEGATED_WORKER=1' in argv
+            or any(text.strip() == str(arg).strip() for arg in argv)):
+        return ''
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     ref = dict(session=sid, cwd=str(root), transcript=payload.get('transcript_path') or '',
-               submitted=time.time(), turn_id=payload.get('turn_id') or '', terminal=os.environ.get('HC_TERMINAL_ID',''),
+               submitted=time.time(), turn_id=payload.get('turn_id') or '', terminal=terminal, terminal_birth=native['created_ms'],
                digest=hashlib.sha256(text.encode()).hexdigest(), expect='sleep' if sleep_intent(text,0)['quiet'] else 'awake')
     _write_rows(directory / 'sleep-submit.json', ref)
     start_event_drainer(root, sid, directory)

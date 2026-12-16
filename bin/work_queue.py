@@ -952,6 +952,26 @@ def cmd_next(args):
     return 0 if row else 1
 
 
+def transfer_owner(move):
+    """Rebind the running claim under the same lock used by reports and launches."""
+    source, successor = move['address'], move['successor']
+    with queue_lock():
+        rows, workers = alloc.read_parked(), read_workers()
+        machine = alloc.machine_alias(alloc.read_registry(),move['destination'])
+        if not machine:
+            raise ValueError('successor queue machine unavailable')
+        for row in rows:
+            if row.get('worker') == source and row.get('state') in ('running','waiting-human','paused'):
+                row.update(worker=successor,to=machine['name'],handover=dict(
+                    order=move['sleep_order'],source=source,source_birth=move['source_birth'],
+                    successor_birth=move['successor_birth'],source_supervisor=move['source_supervisor'],
+                    source_supervisor_birth=move['source_supervisor_birth'],supervisor=move['native_parent'],
+                    supervisor_birth=move['supervisor_birth']))
+        workers.pop(source,None)
+        workers.pop(successor,None)
+        write(rows,workers)
+
+
 def cmd_report(args):
     if args.status in ('ready', 'blocked') and not (args.on or '').strip():
         raise SystemExit('report --status %s needs --on "<the step only Simon can do>"; a block an agent can clear '

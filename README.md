@@ -20,6 +20,8 @@ For sleep handover, set the optional `sleepPlacement` object in the orchestrator
 `identity.local.json`. Its `source` and `destination` are registered worker aliases,
 and `timeZone` is your IANA timezone for an explicitly named morning time. Use the
 three fields in `identity.example.json`. Install the current config on both workers.
+From the home machine, run `python3 ~/.agents/bin/decision_ledger.py relay-key-sync`
+and verify the source reports `synced`. The quiet gate uses this shared signing key.
 A native “Goodnight” closes new work on the source and starts checkpointed transfers.
 “I’m awake” releases placement. A qualified morning time releases it at that instant.
 Inspect pending transfers with `python3 ~/.agents/bin/subscription_switch.py sleep-handover`.

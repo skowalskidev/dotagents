@@ -113,6 +113,21 @@ def run(tmp, *args, pickup='1'):
     return r.stdout, json.loads((tmp / 'state.json').read_text())
 
 
+def test_sleep_move_excludes_only_its_native_owner():
+    tmp=setup()
+    state=tmp/'state.json'
+    data=json.loads(state.read_text())
+    for t in data['terminals']:
+        t['created_ms']=20
+    state.write_text(json.dumps(data))
+    with patch.dict(os.environ,{'AGENT_HOME':str(tmp/'agents')}):
+        m.record(address='vps/t48',source_birth=20,sleep_order='night',step='asked')
+        m.record(address='vps/t4f',source_birth=9,sleep_order='old',step='asked')
+    _, result=run(tmp)
+    sends=[c[1] for c in result['calls'] if c[0]=='send']
+    check(sends==['vps/t4f'],'ordinary migration excludes active sleep birth and admits unrelated incarnation')
+
+
 def test_workers_move_one_at_a_time():
     tmp = setup()
     out, d = run(tmp)
@@ -280,7 +295,7 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
 
 
 if __name__ == '__main__':
-    for fn in (test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
+    for fn in (test_sleep_move_excludes_only_its_native_owner, test_workers_move_one_at_a_time, test_orchestrator_moves_with_flag, test_no_pickup_or_no_ack_keeps_old_agent,
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
                test_pressure_rebalance_without_cost_admission_stays,
                test_remote_checkpoint_preserves_existing_checkout_and_owned_retry):

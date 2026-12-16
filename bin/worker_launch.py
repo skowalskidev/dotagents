@@ -514,6 +514,21 @@ def remember_launch(args, provider, run):
     return receipt['needs']
 
 
+def restore_launch(context,native,run):
+    """Recover an admitted native start that preceded the dispatcher's receipt write."""
+    from types import SimpleNamespace
+    labels = native.get('labels') or {}
+    if (not native.get('created_ms') or native.get('name') != context['name']
+            or native.get('cwd') != context['cwd'] or native.get('parent') != context['native_parent']
+            or native.get('agent') != AGENT_KIND[context['provider']] or native.get('state') != 'live'
+            or labels.get('launch_id') != context['launch_id'] or labels.get('profile') != context['profile']
+            or native['address'].rpartition('/')[0] != context['native_target'][1]):
+        raise ValueError('native terminal differs from the admitted launch context')
+    args = SimpleNamespace(**context,verified_terminal=native)
+    remember_launch(args,context['provider'],run)
+    return json.loads(receipt_path(native['address']).read_text())
+
+
 def capture_cleanup_receipt(args, receipt, run):
     """Capture process identity only on the machine that owns those PIDs."""
     if '/' not in receipt['address']:
@@ -540,7 +555,8 @@ def store_local_receipt(receipt, run=subprocess.run):
         return False
     receipt = dict(receipt, address=address)
     evidence = local_process_evidence(native)
-    if not evidence:
+    if not evidence and (not receipt.get('launch_id') or (native.get('labels') or {}).get('launch_id') != receipt['launch_id']
+                         or native.get('cwd') != receipt.get('cwd') or native.get('parent') != receipt.get('native_parent')):
         return False
     receipt.update(evidence)
     path = receipt_path(address)
@@ -877,6 +893,7 @@ def launch_worker(args, run, sleep, placement, before_start):
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
+    args.boundary = boundary
     args.project_origin = expected_origin
     if requested_repo or foreign_home:
         args.project_cwd = args.cwd
@@ -920,6 +937,12 @@ def launch_worker(args, run, sleep, placement, before_start):
                 return 75, {'name':args.name,'error':'machine quiet before native start'}
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
+            if getattr(args,'persist_start',None):
+                args.persist_start(dict(name=args.name,cwd=args.cwd,parent=args.parent,native_parent=expected_parent,
+                                        parent_birth=parent_birth,on=args.on,provider=provider,profile=profile,
+                                        boundary=boundary,brief=args.brief,needs=platform_need(args),
+                                        queue_constraints=args.queue_constraints,launch_id=args.launch_id,
+                                        native_target=args.native_target,reason=args.reason))
             if before_start:
                 before_start()
             try:
