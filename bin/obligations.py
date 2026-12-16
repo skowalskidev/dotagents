@@ -972,10 +972,10 @@ class ObligationSnapshot:
                     pass
         return self
 
-    def github_read(self, query):
+    def github_read(self, query, capability='github'):
         # Resolve the boundary and exact CLI profile before consuming a token. Values stay in memory.
         registry = Path(__file__).resolve().parent / "connector_registry.py"
-        raw = self.read([sys.executable, str(registry), "resolve", "github", "--cwd", str(self.root), "--json"])
+        raw = self.read([sys.executable, str(registry), "resolve", capability, "--cwd", str(self.root), "--json"])
         try:
             routes = json.loads(raw or "{}").get("routes", [])
         except ValueError:
@@ -2208,9 +2208,41 @@ def bare_option_reason(said, payload):
             "the recommendation and the reply words (references/tldr-report-formats.md § Human-facing messages).")
 
 
+def needs_driver(payload):
+    guard = _sibling('needs_role', '../hooks/foreground-wait-guard.py')
+    return guard.is_orchestrator(payload)
+
+
+def needs_post_tool(payload):
+    import shlex
+    from prompt_hook import deferred_context, take_ready
+    sid, cwd = payload.get('session_id'), payload.get('cwd')
+    if not sid or not cwd or not needs_driver(payload):
+        return ''
+    tool = str(payload.get('tool_name') or '').lower()
+    args = payload.get('tool_input') or {}
+    command = str(args.get('command') or args.get('cmd') or '')
+    if 'needs-you' in command:
+        return ''
+    safe = dict(session_id=sid, cwd=cwd, hook_event_name='PostToolUse')
+    relevant = (bool(re.search(r'''\b(?:git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|[^\s;|&]+))*\s+push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'''
+                               r'obligations\.py (?:handback|close|block)|decision_ledger\.py|pr-landing-gate)', command))
+                or ('github' in tool and any(term in tool for term in ('pull', 'check', 'review', 'comment', 'merge'))))
+    argv = [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--root', cwd, '--session', sid, '--changed']
+    if relevant:
+        invalidate_needs(sid)
+        deferred_context('needs-you-post', safe, argv + ['--refresh', '--observe-only'], budget=25)
+    elif not take_ready('needs-you-post', safe):
+        return ''
+    advice = 'Before your final reply, read the current local footer using ' + shlex.join(argv) + '. Append any changed list.'
+    return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
+
+
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
+    if ev == "PostToolUse":
+        return needs_post_tool(payload)
     if ev == "Stop":
         import outcome_verification
         said = payload.get('last_assistant_message') or ''
@@ -2223,9 +2255,8 @@ def hook(payload):
         bare = bare_option_reason(said, payload)
         if bare:
             return json.dumps({'decision': 'block', 'reason': bare})
-        if isinstance(final := payload.get("last_assistant_message"), str) and final.strip():
-            return ""
-        ident = unanswered_input(payload)
+        final = payload.get("last_assistant_message")
+        ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
             return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
         return ""
@@ -2255,8 +2286,9 @@ def prompt_context(payload):
     if waking:
         snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)
-        if quiet_session_wake(snapshot, payload["prompt"]):
-            return ""
+        quiet_wake = quiet_session_wake(snapshot, payload["prompt"])
+    else:
+        quiet_wake = False
     prior = latest_final(payload.get("transcript_path"), sid)
     if prior:
         at, said = prior
@@ -2279,8 +2311,17 @@ def prompt_context(payload):
         for topic, items in (("Unregistered follow-up", unregistered_promises(root, said, at)),
                              ("Closing question", closing_asks(said))):
             findings.extend((topic + text, topic + ": " + text) for text in items)
+    footer = ''
+    if needs_driver(payload):
+        receipt_after_input(root, sid, payload, prior)
+        rows, unknown = needs_view(root, sid, refresh=None)
+        footer = needs_footer(root, sid, needs_text(rows, unknown))
+        if footer:
+            footer = 'End this orchestrator reply with the following current list:\n' + footer
+    if quiet_wake:
+        return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': footer}}) if footer else ''
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid))))
+    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid), footer)))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
@@ -2837,6 +2878,488 @@ def index(remote=(), now=None):
 
 
 
+NEEDS_OBSERVATION_S = 300
+
+
+def needs_candidates(root, sid):
+    """Join handbacks to typed ask IDs before reading any external PR."""
+    import ship_evidence
+    ledger = _ledger_text(root)
+    asks = list(numbered_asks(ledger_asks(ledger)))
+    items, overrides = store_state(root)
+    guards = _sibling('needs_ready_claim', '../hooks/ready-claim-guard.py')
+    gates = ship_evidence._gate_records(ledger) or []
+    rows = []
+    for item in items.values():
+        if (item.get('state') not in ('open', 'blocked') or
+                (item.get('session') and sid and sid not in (item['session'], item.get('touched_session')))):
+            continue
+        proof = dict(item.get('needs_you') or {})
+        number = str(item.get('pr') or '')
+        if not proof or item.get('since', 0) > proof.get('ready_at', 0):
+            continue
+        ask = next((a for a in asks if a[3] == proof.get('ask_id') and a[1] == item.get('session')), None)
+        if (not ask or ask[0] > proof['ready_at'] or not needs_source_matches(item, ask, root)
+                or (proof.get('comment_url') and not mentions_feedback_url(ask[2], proof['comment_url']))):
+            continue
+        if proof.get('kind') in ('merge', 'close'):
+            verified, _ = guards.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
+            if not verified:
+                continue
+        rows.append(dict(item, root=str(root), needs_you=proof))
+    return rows, asks
+
+
+def mentions_feedback_url(text, url):
+    return bool(re.search(re.escape(url) + r'(?![\w#/?-])', _strip_quoted(text)))
+
+
+def needs_source_matches(row, ask, root):
+    _, session, text, ask_id_ = ask
+    if row.get('pr'):
+        return str(row['pr']) in user_pr_refs(text, root)
+    work_id = 'work-' + ask_id_
+    native_work = (row.get('id') == work_id and row.get('source') == 'request' and
+                   row.get('session') == session and row.get('item') == text)
+    return (native_work or ask_id_ == row['id'] or
+            bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
+
+
+def user_pr_refs(text, root):
+    text = _strip_quoted(text)
+    url_re = r'https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)'
+    urls = re.findall(url_re, text, re.I)
+    repo = _repo_url(root).lower().removeprefix('https://github.com/') if urls else ''
+    local = re.sub(r'https?://\S+|[\w.-]+/[\w.-]+#\d+', ' ', text)
+    return {n for slug, n in urls if slug.lower() == repo} | {
+        a or b for a, b in re.findall(r'(?<!\w)#(\d+)\b|\bPR\s+(\d+)\b', local, re.I)}
+
+
+FEEDBACK_PAGE = 'pageInfo{hasPreviousPage startCursor}'
+FEEDBACK_COMMENT = 'url createdAt updatedAt'
+FEEDBACK_REVIEW = ('id url submittedAt updatedAt comments(last:50){' + FEEDBACK_PAGE +
+                   ' nodes{' + FEEDBACK_COMMENT + '}}')
+
+
+def complete_feedback_pages(snapshot, facts):
+    """Fill truncated feedback connections in batches against their original PR generation."""
+    seen = set()
+    while True:
+        pending = []
+        for pr in facts.values():
+            reviews = (pr.get('reviews') or {}).get('nodes') or []
+            owners = [(pr, 'PullRequest', 'comments'), (pr, 'PullRequest', 'reviews')]
+            owners.extend((review, 'PullRequestReview', 'comments') for review in reviews)
+            for owner, typename, field in owners:
+                connection = owner.get(field) or {}
+                info = connection.get('pageInfo') or {}
+                cursor = info.get('startCursor')
+                key = (owner.get('id'), field, cursor)
+                if info.get('hasPreviousPage') and all(key) and key not in seen:
+                    pending.append((key, typename, connection, pr))
+                    if len(pending) == 12:
+                        break
+            if len(pending) == 12:
+                break
+        if not pending or time.monotonic() >= snapshot.deadline:
+            return
+        queries = []
+        for i, ((node, field, cursor), typename, _, _) in enumerate(pending):
+            seen.add((node, field, cursor))
+            generation = 'headRefOid updatedAt' if typename == 'PullRequest' else 'pullRequest{headRefOid updatedAt}'
+            fields = FEEDBACK_REVIEW if field == 'reviews' else FEEDBACK_COMMENT
+            queries.append('p%d:node(id:%s){... on %s{%s page:%s(last:50,before:%s){%s nodes{%s}}}}' %
+                           (i, json.dumps(node), typename, generation, field, json.dumps(cursor), FEEDBACK_PAGE, fields))
+        raw = snapshot.github_read('{' + ' '.join(queries) + '}', capability='github.read')
+        try:
+            reply = json.loads(raw or '{}')
+            if not reply.get('data') or reply.get('errors'):
+                return
+            for i, (_, typename, connection, pr) in enumerate(pending):
+                node = reply['data']['p' + str(i)] or {}
+                anchor = node if typename == 'PullRequest' else node.get('pullRequest') or {}
+                if any(not pr.get(k) or pr[k] != anchor.get(k) for k in ('headRefOid', 'updatedAt')):
+                    pr['feedback_generation_unknown'] = True
+                    continue
+                page = node['page']
+                if isinstance(page.get('nodes'), list) and isinstance(page.get('pageInfo'), dict):
+                    connection['nodes'].extend(page['nodes'])
+                    connection['pageInfo'] = page['pageInfo']
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return
+
+
+def needs_observations(root, sid, rows):
+    """Refresh only candidate PRs. Persist observations, not a second task inventory."""
+    import decision_ledger
+    import work_queue
+    import atomic_file
+    now = _now()
+    numbers = sorted({str(r['pr']) for r in rows if str(r.get('pr', '')).isdigit()})
+    repo_url = _repo_url(root)
+    repo = repo_url.removeprefix('https://github.com/')
+    facts = {}
+    snapshot = ObligationSnapshot(root, sid, deadline=time.monotonic() + 20)
+    if numbers and repo and len(numbers) <= 100:
+        owner, name = repo.split('/', 1)
+        import pr_status
+        fields = (pr_status.FIELDS + ' id mergeQueueEntry{id} isCrossRepository changedFiles '
+                  'files(first:100){nodes{path changeType}} comments(last:50){' + FEEDBACK_PAGE +
+                  ' nodes{' + FEEDBACK_COMMENT + '}} reviews(last:30){' + FEEDBACK_PAGE +
+                  ' nodes{' + FEEDBACK_REVIEW + '}}')
+        query = '{viewer{login} repository(owner:%s,name:%s){%s}}' % (
+            json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields}}}' for n in numbers))
+        raw = snapshot.github_read(query, capability='github.read')
+        try:
+            reply = json.loads(raw or '{}')
+            data = reply.get('data') or {}
+            viewer = data['viewer']['login'].casefold()
+            if not reply.get('errors'):
+                facts = {n: data['repository']['p' + n] for n in numbers if data['repository'].get('p' + n)}
+                sources = {str(r['pr']) for r in rows if r.get('pr') and r['needs_you'].get('comment_url')}
+                complete_feedback_pages(snapshot, {n: facts[n] for n in sources if n in facts})
+                policy = decision_ledger.policy_states(root, repo)
+                import monitoring_only
+                spec, error = monitoring_only.spec_for(repo)
+                for n, f in facts.items():
+                    f['viewer'] = viewer
+                    f['files'] = (f.get('files') or {}).get('nodes') or []
+                    order = decision_ledger._class_lookup(policy, n, f, repo, f.get('headRefOid'),
+                                      spec if not error else None, viewer)
+                    f['standing'] = bool(order)
+                    if any(d.get('kind') == 'standing' and d.get('status') == 'active' for d in policy.values()):
+                        if error or len(f['files']) != f.get('changedFiles'):
+                            f['policy_unknown'] = True
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+            facts = {}
+    raw = snapshot.read(['hc', 'ls', '--json'], 3)
+    try:
+        inventory = json.loads(raw or '{}')['terminals']
+        if not isinstance(inventory, list):
+            raise ValueError()
+        terms = work_queue.agent_terminals(inventory=inventory, verify_bindings=True)
+        workers = []
+        for t in terms:
+            if t.get('status') in ('done', 'idle'):
+                continue
+            labels = t.get('labels')
+            if not isinstance(labels, dict):
+                raise ValueError()
+            workers.append({'pr': str(labels.get('queue.pr') or ''), 'address': t.get('address'),
+                            'name': t.get('name') or '', 'numbers': work_queue.PR_IN_NAME.findall(t.get('name') or '')})
+    except (ValueError, KeyError, TypeError):
+        workers = None
+    cache = dict(at=now, repo=repo_url, prs=facts, workers=workers)
+    path = context_directory(root, sid) / 'needs-you-observations.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps(cache), mode=0o600)
+    return cache
+
+
+def eligible_needs(rows, asks, cache, decisions, now):
+    import pr_status
+    result, unknown = [], False
+    for row in rows:
+        p, n = row['needs_you'], str(row.get('pr') or '')
+        kind = p['kind']
+        if kind == 'decision' and owner_kind(row.get('owner')) != 'simon':
+            continue
+        if n and any(str(d.get('pr') or '') == n and d.get('action') in ('merge', 'close') and
+                     d.get('status') in ('pending', 'queued') for d in decisions):
+            continue
+        if n and any(ts > p['ready_at'] and n in user_pr_refs(text, row.get('root') or '.') and
+               not question_only(text) and re.search(
+                   r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b'
+                   r'|#(?:issuecomment-|discussion_r|pullrequestreview-)\d+', _strip_quoted(text), re.I)
+               for ts, _, text, _ in asks):
+            continue
+        if (cache.get('at', 0) < p['ready_at'] or not 0 <= now - cache.get('at', 0) <= NEEDS_OBSERVATION_S
+                or cache.get('workers') is None):
+            unknown = True
+            continue
+        if any((n and (w.get('pr') == n or n in w.get('numbers', []))) or
+               (row.get('from') and w.get('address') == row['from']) for w in cache['workers']):
+            continue
+        if n:
+            f = cache.get('prs', {}).get(n)
+            if not f or f.get('policy_unknown') or f.get('feedback_generation_unknown'):
+                unknown = True
+                continue
+            if f.get('state') in ('CLOSED', 'MERGED') or f.get('mergeQueueEntry') or f.get('autoMergeRequest') or f.get('standing'):
+                continue
+            if not f.get('state') or pr_status.ci_state(f).startswith('unknown'):
+                unknown = True
+                continue
+            if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != p.get('head') or
+                    pr_status.ci_state(f) != 'pass'):
+                continue
+            if kind in ('merge', 'close') and (f.get('mergeable') != 'MERGEABLE' or
+                    f.get('mergeStateStatus') not in ('CLEAN', 'HAS_HOOKS') or
+                    f.get('reviewDecision') in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED')):
+                continue
+            source_url = p.get('comment_url')
+            if source_url:
+                groups = [f.get('comments'), f.get('reviews')]
+                reviews = (f.get('reviews') or {}).get('nodes') or []
+                groups.extend(review.get('comments') for review in reviews)
+                stamps = [_stamp(note.get('updatedAt') or note.get('createdAt') or note.get('submittedAt') or '')
+                          for group in groups if isinstance(group, dict) for note in (group.get('nodes') or [])
+                          if note.get('url') == source_url]
+                if not stamps or any(not ts or ts > p['ready_at'] for ts in stamps):
+                    unknown = True
+                    continue
+        link = p.get('link') or (cache['prs'][n].get('url') if n else None)
+        if not link:
+            continue
+        target = '#' + n if n else row['id']
+        if kind == 'decision':
+            choices = p['options']
+            words = list(choices)
+            what = row['item'] + ' · ' + ' / '.join(f'{key}: {description}' for key, description in choices.items())
+            what += ' · Recommend ' + p['recommend']
+        elif kind == 'feedback':
+            what = p['changed'] + ' · Look at ' + p['inspect']
+            words = ['reviewed ' + target]
+        else:
+            what = 'Green and ready for your ' + kind + ' word'
+            words = [kind + ' ' + target]
+        if any(ts > p['ready_at'] and
+               text.strip().casefold() in {w.casefold() for w in words} for ts, session, text, _ in asks):
+            continue
+        result.append(dict(id=row['id'], pr=n, kind=kind, target=target, at=p['ready_at'], link=link,
+                           detail=what, replies=words))
+    # Each PR appears once. A concrete decision/feedback takes precedence over a generic merge-word handback.
+    unique = {}
+    for r in sorted(result, key=lambda x: (x['kind'] in ('feedback','decision'), x['at'], x['id'])):
+        unique[r['pr'] or r['id']] = r
+    return sorted(unique.values(), key=lambda x: (-x['at'], x['id'])), unknown
+
+
+def invalidate_needs(sid):
+    marker = context_directory('/', sid) / 'needs-you-invalidated'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+
+
+def current_claims(root):
+    import work_queue
+    try:
+        rows = json.loads(work_queue.alloc.parked_path().read_text())
+    except FileNotFoundError:
+        return set()
+    except (ValueError, OSError):
+        return None
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        return None
+    active = [r for r in rows if r.get('state') in ('running', 'paused', 'starting')]
+    if not active:
+        return set()
+    project = work_queue.project_key(root)
+    common = work_queue.project_checkout(root)
+    claimed = set()
+    for row in active:
+        if row.get('project_key'):
+            if row['project_key'] != project:
+                continue
+        elif not (row.get('project_root') in (str(root), common) or row.get('cwd') in (str(root), common)):
+            continue
+        claimed.update(re.findall(r'#(\d+)\b', row.get('label') or ''))
+        if row.get('pr'):
+            claimed.add(str(row['pr']))
+        if project and str(row.get('source_id', '')).startswith(project + '/ob/'):
+            claimed.add('ob/' + row['source_id'].split('/')[-1])
+        if project and str(row.get('source_id', '')).startswith(project + '/pr/'):
+            claimed.add(row['source_id'].split('/')[-1])
+    return claimed
+
+
+def needs_view(root, sid, refresh=False):
+    import decision_ledger
+    rows, asks = needs_candidates(root, sid)
+    if not rows:
+        return [], False
+    try:
+        cache = json.loads((context_directory(root, sid) / 'needs-you-observations.json').read_text())
+    except (OSError, ValueError):
+        cache = {}
+    marker = context_directory('/', sid) / 'needs-you-invalidated'
+    def invalidated():
+        try:
+            return marker.stat().st_mtime > cache.get('at', 0)
+        except FileNotFoundError:
+            return False
+    if invalidated() or (cache and cache.get('repo') != _repo_url(root)):
+        cache = {}
+    if refresh or (refresh is None and (_now() - cache.get('at', 0) >= NEEDS_OBSERVATION_S or
+            any(r['needs_you']['ready_at'] > cache.get('at', 0) for r in rows))):
+        cache = needs_observations(root, sid, rows)
+    if invalidated():
+        cache = {}
+    claims = current_claims(root)
+    if claims is None:
+        return [], True
+    rows = [r for r in rows if str(r.get('pr') or '') not in claims and 'ob/' + r['id'] not in claims]
+    return eligible_needs(rows, asks, cache, list(decision_ledger.replay(Path(root)).values()), _now())
+
+
+def needs_text(rows, unknown=False):
+    lines = ['Needs you']
+    for row in rows:
+        lines.append(f"- [{row['target']}]({row['link']}) {row['detail']} · Reply " +
+                     ' or '.join('‘' + w + '’' for w in row['replies']))
+    if unknown:
+        lines.append('Current readiness is unverified for some items.')
+    elif not rows:
+        lines.append('Nothing needs your action.')
+    return '\n'.join(lines)
+
+
+def receipt_after_input(root, sid, payload, prior):
+    """An offered footer is delivered only after a later, matching native human turn."""
+    path = payload.get('transcript_path')
+    prompt = str(payload.get('prompt') or '').strip()
+    if not (context_directory(root, sid) / 'needs-you-offered').is_file():
+        return
+    if (not path or payload.get('hook_event_name') != 'UserPromptSubmit' or not prompt or
+            own_words(prompt) != prompt or not unanswered_input(payload, expected=prompt)):
+        return
+    if prior:
+        if 'Needs you' not in prior[1]:
+            return
+        # A sibling Stop hook can append a correction after a rejected final. Do not
+        # cross that frame or an intervening user turn to acknowledge the rejected text.
+        saw_input = False
+        for raw in native_tail(path):
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                return
+            if row.get('sessionId') != sid or row.get('isSidechain'):
+                continue
+            message = row.get('message') or {}
+            if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
+                if saw_input and _transcript_index().content_text(message.get('content')) == prior[1]:
+                    acknowledge_needs_footer(root, sid, prior[1])
+                return
+            if row.get('type') in ('attachment', 'user', 'system'):
+                if saw_input:
+                    return
+                saw_input = True
+        return
+    # Codex final-answer frames use a session-bound rollout rather than Claude's sessionId.
+    try:
+        with open(path, encoding='utf-8') as stream:
+            meta = json.loads(stream.readline())
+        if meta.get('type') != 'session_meta' or meta['payload'].get('id') != sid:
+            return
+        inputs = set()
+        for raw in native_tail(path):
+            row = json.loads(raw)
+            frame = row.get('payload') or {}
+            if ((frame.get('type') == 'message' and frame.get('role') == 'user') or
+                    frame.get('type') == 'user_message'):
+                content = frame.get('message') or _transcript_index().content_text(frame.get('content'))
+                if content.strip() != prompt or frame['type'] in inputs:
+                    return
+                inputs.add(frame['type'])
+                continue
+            if row.get('type') == 'event_msg' and frame.get('type') == 'task_complete':
+                if inputs:
+                    acknowledge_needs_footer(root, sid, frame.get('last_agent_message') or '')
+                return
+            # Only a native completion proves delivery. Other message, correction, abort or tool
+            # frames separate this input from the candidate completion. Turn metadata may intervene.
+            if row.get('type') != 'turn_context' and not (
+                    row.get('type') == 'event_msg' and frame.get('type') in ('task_started', 'token_count')):
+                return
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
+def acknowledge_needs_footer(root, sid, delivered):
+    """A native final may acknowledge the exact offered footer, without refreshing any facts."""
+    import atomic_file
+    import hashlib
+    match = re.search(r'(?m)^(?:#{1,4} )?Needs you[ \t]*$', delivered)
+    if not match:
+        return
+    path = context_directory(root, sid) / 'needs-you-offered'
+    try:
+        offered = path.read_text().strip()
+        shown = 'Needs you' + delivered[match.end():].rstrip()
+        if hashlib.sha256(shown.encode()).hexdigest() == offered:
+            atomic_file.write_text(path.with_name('needs-you-delivered'), offered, mode=0o600)
+    except OSError:
+        pass
+
+
+def needs_footer(root, sid, rendered):
+    """Delivery receipts contain presentation fingerprints only."""
+    import atomic_file
+    import hashlib
+    path = context_directory(root, sid) / 'needs-you-delivered'
+    digest = hashlib.sha256(rendered.encode()).hexdigest()
+    try:
+        previous = path.read_text().strip()
+    except FileNotFoundError:
+        previous = ''
+    if previous == digest or (not previous and rendered == needs_text([])):
+        return ''
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path.with_name('needs-you-offered'), digest, mode=0o600)
+    return rendered
+
+
+def refresh_needs_in_background(root, sid):
+    from prompt_hook import deferred_context
+    invalidate_needs(sid)
+    deferred_context('needs-you-post', dict(cwd=str(root), session_id=sid, hook_event_name='UserPromptSubmit'),
+                     [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--refresh', '--observe-only',
+                      '--root', str(root), '--session', sid], budget=25)
+
+
+def add_needs_handback(root, args):
+    items, _ = store_state(root)
+    row = items.get(args.id)
+    if not row or row.get('state') not in ('open', 'blocked') or row.get('session') != args.session:
+        raise ValueError('handback requires an existing open item in this session')
+    n = str(row.get('pr') or '')
+    now = _now()
+    asks = list(numbered_asks(ledger_asks(_ledger_text(root), args.session)))
+    if args.comment_url and (not n or not re.fullmatch(re.escape(_repo_url(root)) + r'/pull/' + re.escape(n) +
+                                   r'#(?:issuecomment-|discussion_r|pullrequestreview-)\d+', args.comment_url)):
+        raise ValueError('comment URL must identify feedback on this exact project PR')
+    matches = [a for a in asks if needs_source_matches(row, a, root) and
+               (a[3] == args.ask_id if args.ask_id else mentions_feedback_url(a[2], args.comment_url))]
+    if not matches:
+        raise ValueError('handback requires a typed request referencing this item or feedback URL')
+    source_id = matches[-1][3]
+    if n and not re.fullmatch('[0-9a-f]{40}', args.head or ''):
+        raise ValueError('a PR handback requires its full head SHA')
+    if not re.fullmatch(r'https://[^\s()<>]+', args.link):
+        raise ValueError('provide a direct HTTPS inspection link')
+    p = dict(kind=args.kind, ask_id=source_id, comment_url=args.comment_url, head=args.head, link=args.link)
+    if args.kind == 'feedback':
+        if not n or not args.changed or not args.inspect:
+            raise ValueError('feedback handback needs a PR, --changed and --inspect')
+        p.update(changed=' '.join(args.changed.split()), inspect=' '.join(args.inspect.split()))
+    elif args.kind == 'decision':
+        options = dict(option.split('=', 1) for option in args.option)
+        target = '#' + n if n else row['id']
+        if (owner_kind(row.get('owner')) != 'simon' or len(options) < 2 or args.recommend not in options or
+                any(not k.strip() or not v.strip() or '\n' in k + v or not re.search(r'(?<!\w)' + re.escape(target) + r'(?!\w)', k, re.I) for k, v in options.items())):
+            raise ValueError('decision needs human ownership, two scoped reply=meaning options and a recommended reply')
+        p.update(options=options, recommend=args.recommend)
+    elif not n:
+        raise ValueError('merge and close handbacks require a PR')
+    old = row.get('needs_you') or {}
+    if p == {k:v for k,v in old.items() if k != 'ready_at'}:
+        return
+    p['ready_at'] = now
+    store_add(root, dict(t='update', ts=now, id=args.id, session=args.session, changes={'needs_you':p},
+                         evidence='source-linked human handback'))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2915,7 +3438,28 @@ def main(argv):
     ix = sub.add_parser("index", help="the ledger of ledgers: every registered ledger, plus --remote machines")
     ix.add_argument("--remote", default="", help="comma-separated hc machine names")
     ix.add_argument("--json", action="store_true")
-    ss = sub.add_parser("status", help="the default progress check: one markdown row per pending task by priority")
+    ny = sub.add_parser('needs-you')
+    ny.add_argument('--root')
+    ny.add_argument('--session', required=True)
+    ny.add_argument('--changed', action='store_true')
+    ny.add_argument('--refresh', action='store_true')
+    ny.add_argument('--json', action='store_true')
+    ny.add_argument('--observe-only', action='store_true', help=argparse.SUPPRESS)
+    hand = sub.add_parser('handback', help='annotate an existing obligation with its human action')
+    hand.add_argument('id')
+    hand.add_argument('--root')
+    hand.add_argument('--session', required=True)
+    hand.add_argument('--kind', required=True, choices=('feedback','merge','close','decision'))
+    source = hand.add_mutually_exclusive_group(required=True)
+    source.add_argument('--ask-id')
+    source.add_argument('--comment-url')
+    hand.add_argument('--head')
+    hand.add_argument('--link', required=True)
+    hand.add_argument('--changed')
+    hand.add_argument('--inspect')
+    hand.add_argument('--option', action='append', default=[], metavar='REPLY=MEANING')
+    hand.add_argument('--recommend')
+    ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")
     ss.add_argument("--session", default="")
@@ -3028,6 +3572,25 @@ def main(argv):
                 print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
+    if a.cmd == 'handback':
+        try:
+            root = _root(a.root)
+            add_needs_handback(root, a)
+            refresh_needs_in_background(root, a.session)
+        except ValueError as exc:
+            ap.error(str(exc))
+        return 0
+    if a.cmd == 'needs-you':
+        root = _root(a.root)
+        rows, unknown = needs_view(root, a.session, refresh=a.refresh)
+        if a.observe_only:
+            print('Read the current local Needs you view before replying.')
+            return 0
+        rendered = needs_text(rows, unknown)
+        offered = needs_footer(root, a.session, rendered)
+        if not a.changed or offered:
+            print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
+        return 0
     if a.cmd == "status":
         rows = status(_root(a.root), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))

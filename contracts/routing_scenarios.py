@@ -216,6 +216,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "be the orchestrator and resume the paused queue after the priorities are ready", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
+    {"phrase": "orchestrator show the Needs you list ready after my feedback", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},
     #
     # meta-subscription-load-balance — which AI subscription the workers spend, floors and resets.
@@ -793,3 +794,10 @@ HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-
 for case in HOOK_ROUTING:
     if case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse', 'Stop', 'SessionEnd'):
         case['expect'].append('machine_allocator.py')
+
+
+# Every tool result can deliver a previously refreshed attention footer. Only relevant
+# work/handback transitions schedule enrichment inside the advisory producer.
+for case in HOOK_ROUTING:
+    if case['event'] == 'PostToolUse':
+        case['expect'].append('obligations.py')

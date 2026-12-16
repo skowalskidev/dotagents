@@ -914,6 +914,7 @@ def hook(event, payload):
     if payload.get('hook_event_name', event) != event and payload.get('tool_name') in ('Bash', 'exec_command'):
         adapted_events = [adapted for adapted in adapted_events if adapted.get('tool_name') != 'Skill']
     quota_checked = False
+    attention_checked = False
     for adapted in adapted_events:
         for group in rules:
             matcher = group.get('matcher', '*')
@@ -932,6 +933,23 @@ def hook(event, payload):
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
                 if 'session-connectors.sh' in command or (event == 'SessionEnd' and
                         'retro-trigger-log.sh' in command):
+                    continue
+                if event == 'PostToolUse' and command == '$HOME/.agents/bin/obligations.py hook':
+                    # A native call may yield both Bash and Skill aliases. One advisory
+                    # may supply context; a refresh failure never changes sibling decisions.
+                    if not attention_checked:
+                        attention_checked = True
+                        try:
+                            import obligations
+                            raw = obligations.hook(dict(adapted, hook_event_name=event))
+                            if raw:
+                                notice = json.loads(raw).get('hookSpecificOutput', {}).get('additionalContext')
+                                if isinstance(notice, str) and notice:
+                                    contexts.append(notice)
+                        except Exception as exc:
+                            import syslog
+                            syslog.syslog(syslog.LOG_DEBUG, 'Agent PostToolUse attention notice deferred: ' +
+                                          type(exc).__name__)
                     continue
                 if event == 'PostToolUse' and command == '$HOME/.agents/bin/quota_resume.py hook':
                     if not quota_checked:

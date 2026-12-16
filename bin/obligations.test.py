@@ -1312,5 +1312,238 @@ with tempfile.TemporaryDirectory() as d:
     check(any(r['id']==mixed_request['id'] for r in snap.rows),
           'broker logs never close the separate ticket ask bundled in the same native message')
 
+# One derived inbox, exercising the actual obligation journal, typed ask, observation and CLI paths.
+def needs_you_contract():
+    import argparse
+    import contextlib
+    import datetime
+    import io
+    import json
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / '.context').mkdir()
+        sid, num, head = 'driver', '2116', 'a' * 40
+        source_url = 'https://github.com/test/repo/pull/2116#issuecomment-42'
+        source = 'Please revisit PR #2116 and show me the revised screenshot. ' + source_url
+        at = '2026-12-15T11:00:00Z'
+        ask = ob.ask_id(ob._stamp(at), source)
+        ledger = root / '.context/intent-ledger.md'
+        ledger.write_text(f'## {at} · ask · session {sid}\n```\n{source}\n```\n')
+        ready = ob._stamp(at) + 60
+        opts = dict(id='proof1', session=sid, kind='feedback', ask_id=ask, comment_url=None,
+                    head=head, link='https://example.test/screenshot', changed='The empty state now explains the fix.',
+                    inspect='second screenshot', option=[], recommend=None)
+        ob.store_add(root, dict(t='open', id='proof1', session=sid, source='handoff', ts=ready-2,
+                                owner='t1', pr=num, item='Recheck empty state', next='review screenshots'))
+        with patch.object(ob, '_now', return_value=ready), patch.object(ob, 'refresh_needs_in_background'):
+            ob.add_needs_handback(root, argparse.Namespace(**opts))
+        rows, asks = ob.needs_candidates(root, sid)
+        check(len(rows) == 1 and rows[0]['needs_you']['ask_id'] == ask, 'real handback binds a typed feedback source')
+        f = dict(state='OPEN', isDraft=False, headRefOid=head, mergeable='MERGEABLE', mergeStateStatus='CLEAN',
+                 url='https://github.com/test/repo/pull/2116', viewer='viewer',
+                 commits={'nodes':[{'commit':{'statusCheckRollup':{'state':'SUCCESS'}}}]})
+        group = dict(pageInfo={'hasPreviousPage':False}, nodes=[])
+        f.update(comments=group.copy(), reviews=group.copy())
+        from unittest.mock import Mock
+        import copy
+        import time
+        def historical_page(stamp, timeout=False, moved=False):
+            old = dict(createdAt=at, url='https://example.test/unrelated')
+            pr = dict(copy.deepcopy(f),id='PR',updatedAt=at,
+                      comments=dict(nodes=[old.copy() for _ in range(50)],
+                                    pageInfo=dict(hasPreviousPage=True,startCursor='older')))
+            if moved:
+                pr['comments']['nodes'][0]['url'] = source_url
+            reader = Mock(deadline=time.monotonic()+10)
+            reader.github_read.return_value = None if timeout else json.dumps({'data':{'p0':dict(headRefOid=('b'*40 if moved else head),updatedAt=at,
+                page=dict(nodes=[dict(old,updatedAt=stamp,url=source_url)],pageInfo=dict(hasPreviousPage=False,startCursor='first')))}})
+            ob.complete_feedback_pages(reader,{num:pr})
+            anchored = dict(rows[0], needs_you=dict(rows[0]['needs_you'], comment_url=source_url))
+            return ob.eligible_needs([anchored],asks,dict(workers=[],at=ready+1,prs={num:pr}),[],ready+2),reader
+        check(historical_page(at,moved=True)[0] == ([],True), 'observed generation change invalidates even an already-found source')
+        history, reader=historical_page(at)
+        check(bool(history[0]) and not history[1] and 'before:"older"' in reader.github_read.call_args.args[0],
+              'older feedback page completes a 51-comment handback under the same head')
+        check(historical_page('2026-12-15T11:03:00Z')[0]==([],True), 'new edit on old comment invalidates the feedback handback')
+        check(historical_page(at,timeout=True)[0]==([],True), 'historical feedback timeout preserves unknown readiness')
+        cache = dict(at=ready+1, repo='', prs={num:f}, workers=[])
+        import machine_allocator
+        from unittest.mock import Mock
+        queue_file = root / 'parked.json'
+        path_patch = patch.object(machine_allocator,'parked_path',return_value=queue_file)
+        path_patch.start()
+        def view(pr=None, workers=None, orders=(), inputs=None):
+            return ob.eligible_needs(rows, asks if inputs is None else inputs, dict(cache, workers=workers or [],
+                                     prs={num: f if pr is None else pr}), orders, ready+2)
+        items, incomplete = view()
+        rendered = ob.needs_text(items, incomplete)
+        check(len(items) == 1 and opts['changed'] in rendered and opts['inspect'] in rendered and 'reviewed #2116' in rendered,
+              'feedback handback renders specific change, inspection link and reply')
+        for overrides in ({'state':'CLOSED'}, {'state':'MERGED'}, {'autoMergeRequest':{'enabledAt':'now'}},
+                          {'mergeQueueEntry':{'id':'entry'}}, {'standing':True}, {'headRefOid':'b'*40},
+                          {'commits':{'nodes':[{'commit':{'statusCheckRollup':{'state':'PENDING'}}}]}},
+                          {'commits':{'nodes':[{'commit':{'statusCheckRollup':{'state':'FAILURE'}}}]}}):
+            check(not view(dict(f, **overrides))[0], 'needs-you excludes PR state ' + str(overrides))
+        check(not view(workers=[dict(pr=num)])[0], 'active worker excludes the ready item')
+        check(not view(orders=[dict(pr=num, action='merge', status='pending')])[0], 'signed merge word suppresses prompt')
+        check(view(dict(f, commits={'nodes':[]})) == ([], True), 'unknown CI cannot report an empty verified list')
+        check(view(inputs=asks+[(ready+1,sid,'When is #2116 ready?', 'id')])[0],
+              'a mere human mention leaves the current action')
+        check(not view(inputs=asks+[(ready+1,sid,'reviewed #2116','id')])[0], 'exact later human reply clears this generation')
+        check(ob.eligible_needs(rows, asks, dict(cache, at=ready-1), [], ready+2) == ([], True),
+              'a fresh-TTL observation predating the handback cannot establish readiness')
+        evt = dict(hook_event_name='PostToolUse', session_id=sid, cwd=str(root), tool_name='Bash',
+                   tool_input={'command':'git -C /tmp/project push origin test'})
+        import prompt_hook
+        with patch.dict(os.environ, {'AGENT_ROLE':'orchestrator', 'AGENT_DELEGATED_WORKER':'0'}), patch.object(
+                prompt_hook,'deferred_context',return_value='') as defer, patch.object(prompt_hook,'take_ready',return_value='') as drain:
+            advice = json.loads(ob.hook(evt))['hookSpecificOutput']
+            check(advice['hookEventName']=='PostToolUse' and '--refresh' not in advice['additionalContext']
+                  and defer.call_args.kwargs['budget'] <= 30, 'native tool defers refresh and suggests only a local final read')
+            check(ob.hook(dict(evt,tool_input={'command':'pwd'})) == '' and drain.call_count==1 and
+                  ob.hook(dict(evt,agent_id='worker')) == '' and defer.call_count==1, 'ordinary tool only drains and delegated tools stay quiet')
+            check(ob.hook(dict(evt,tool_input={'command':'obligations.py needs-you --changed'})) == '' and
+                  drain.call_count==1, 'local final footer read does not recurse')
+        from unittest.mock import Mock
+        import monitoring_only, decision_ledger
+        obs = Mock()
+        obs.github_read.return_value=json.dumps({'data':{'viewer':{'login':'Viewer'},'repository':{'p2116':dict(f)}}})
+        obs.read.return_value=json.dumps({'terminals':[]})
+        with patch.object(ob,'ObligationSnapshot',return_value=obs), patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(
+                decision_ledger,'policy_states',return_value={}), patch.object(monitoring_only,'spec_for',return_value=(None,'none')), patch.object(ob,'_now',return_value=ready+1):
+            observed = ob.needs_observations(root,sid,rows)
+            check(ob.eligible_needs(rows,asks,observed,[],ready+2)[0] == items and
+                  obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
+        check(bool(view(inputs=asks+[(ready+1,sid,'Can you show me the status of #2116?', 'q')])[0]),
+              'a native status question preserves the open feedback action')
+        for kind in ('merge','close','feedback','decision'):
+            release = dict(rows[0],needs_you=dict(rows[0]['needs_you'],kind=kind))
+            if kind == 'decision':
+                release.update(owner='Simon')
+                release['needs_you'].update(options={'wait #2116':'defer','ship #2116':'release'},recommend='wait #2116')
+            bot=dict(f,comments=dict(pageInfo=dict(hasPreviousPage=False), nodes=[
+                dict(updatedAt='2026-12-15T11:05:00Z',url='https://example.test/ci',author={'login':'ci-bot'})]))
+            check(bool(ob.eligible_needs([release],asks,dict(cache,prs={num:bot}),[],ready+3)[0]),
+                  'CI bot comment preserves current '+kind+' handback')
+            later = lambda msg: ob.eligible_needs([release],asks+[(ready+1,sid,msg,'new')],cache,[],ready+2)[0]
+            check(not later('Fix the empty state on #2116') and later('Can you show me the status of #2116?'),
+                  'native change invalidates '+kind+' immediately and a status question preserves it')
+        feedback = rows[0]['needs_you']
+        fb = dict(f, mergeStateStatus='DIRTY', mergeable='CONFLICTING')
+        check(bool(view(fb)[0]), 'routine base conflict alone does not invalidate substantive feedback')
+        f['reviews'] = {'nodes':[{'author':{'login':'viewer'}, 'url':'review','submittedAt':'2026-12-15T11:02:00Z',
+                                  'state':'APPROVED', 'commit':{'oid':head}}]}
+        check(view()[0], 'an unrelated later approval leaves native feedback actionable')
+        f['reviews'] = group.copy()
+        check(view(dict(f,comments={'pageInfo':{'hasPreviousPage':True},'nodes':[]}))[0],
+              'unrelated truncated comment history does not hide a native ask handback')
+        check(not view(inputs=asks+[(ready+1,sid,'Fix the text on #2116','id')])[0],
+              'new typed feedback invalidates a same-head handback')
+        nonpr = dict(id='release',parent_ask_id=None)
+        check(not ob.needs_source_matches(nonpr,asks[0],root) and
+              not ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root),
+              'arbitrary human decision fork metadata cannot prove a native source parent')
+        work = dict(id='work-'+ask, item=source, source='request', session=sid)
+        ob.store_add(root,dict(work,t='open',ts=ready-5,owner='orchestrator'))
+        check(ob.needs_source_matches(work,asks[0],root) and
+              not ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root) and
+              not ob.needs_source_matches(work,(ready,sid,'Choose a release date','ask-other'),root),
+              'captured native work matches its exact ask without conferring eligibility on an unrelated child')
+        with patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'):
+            cmd = argparse.Namespace(**dict(opts,ask_id=None,comment_url='https://github.com/test/repo/pull/2116#issuecomment-1'))
+            try:
+                ob.add_needs_handback(root,cmd)
+                accepted = True
+            except ValueError:
+                accepted = False
+            check(not accepted, 'same-account comment without native human reference cannot anchor a handback')
+        check(not ob.needs_candidates(root,sid)[0][0]['needs_you'].get('comment_url'), 'rejected handback preserves previous generation')
+        with patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(ob,'_now',return_value=ready), patch.object(ob,'refresh_needs_in_background'):
+            ob.add_needs_handback(root, argparse.Namespace(**dict(opts,ask_id=None,comment_url=source_url)))
+            bound, bound_asks = ob.needs_candidates(root,sid)
+            reviewed = dict(f,comments=dict(group,nodes=[dict(url=source_url,updatedAt=at),
+                dict(url='ci-report',updatedAt='2026-12-15T11:03:00Z')]), reviews=dict(group,nodes=[
+                dict(url='teammate-approval',submittedAt='2026-12-15T11:04:00Z',state='APPROVED')]))
+            check(ob.eligible_needs(bound,bound_asks,dict(cache,prs={num:reviewed}),[],ready+2)[0],
+                  'actual native-linked feedback survives subsequent CI comment and teammate approval')
+            new_ref = 'https://github.com/test/repo/pull/2116#discussion_r73'
+            check(not ob.eligible_needs(bound,bound_asks+[(ready+1,sid,new_ref,'new')],dict(cache,prs={num:reviewed}),[],ready+2)[0],
+                  'a new native feedback reference withdraws the old handback')
+            ob.add_needs_handback(root,argparse.Namespace(**opts))
+
+        marker=ob.context_directory('/',sid)/'needs-you-invalidated'
+        check(marker.is_file(), 'relevant native event invalidates cached observations synchronously')
+        marker.unlink()
+        cache_path = ob.context_directory(root,sid)/'needs-you-observations.json'
+        cache_path.parent.mkdir(parents=True,exist_ok=True)
+        cache_path.write_text(json.dumps(cache))
+        with patch.object(ob,'_now',return_value=ready+2), patch.object(ob,'_root',return_value=root):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ob.main(['needs-you','--root',str(root),'--session',sid,'--changed'])
+            check(out.getvalue().strip() == rendered, 'real changed CLI reads the existing obligation and cached observations')
+        with patch.object(ob,'_now',return_value=ready+2):
+            queue_file.write_text(json.dumps([dict(state='running',cwd=str(root),label='#2116 repair')]))
+            check(ob.needs_view(root,sid)==([],False),'new local running PR claim immediately suppresses cached readiness')
+            queue_file.unlink()
+            ob.invalidate_needs(sid)
+            check(ob.needs_view(root,sid)==([],True),'last-tool mutation bars a stale local pre-final read')
+            marker.unlink()
+            with patch.object(ob,'_repo_url',return_value='https://github.com/test/other'):
+                check(ob.needs_view(root,sid)==([],True), 'changed origin cannot reuse previous PR facts')
+        check(ob.needs_footer(root,sid,rendered) == rendered, 'queued presentation never consumes actual delivery')
+        import outcome_verification
+        stop=dict(hook_event_name='Stop',session_id=sid,cwd=str(root),last_assistant_message=rendered)
+        with patch.object(outcome_verification,'stop_problem',return_value='blocked'),patch.object(ob,'_root',return_value=root):
+            check('block' in ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)), 'blocked final never acknowledges an offered footer')
+        with patch.object(outcome_verification,'stop_problem',return_value=''),patch.object(ob,'_root',return_value=root):
+            check(not ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)),
+                  'a sibling may still veto an otherwise clean Stop without consuming the footer')
+        native=root/'receipt.jsonl'
+        final=dict(type='assistant',sessionId=sid,timestamp=at,message=dict(stop_reason='end_turn',content=rendered))
+        user=dict(type='user',sessionId=sid,timestamp='2026-12-15T11:04:00Z',uuid='uuid-human',origin={'kind':'human'},
+                  turnOrigin='human',promptSource='typed',message={'role':'user','content':'What next?'})
+        evt=dict(hook_event_name='UserPromptSubmit',session_id=sid,prompt='What next?',transcript_path=str(native))
+        correction=dict(user,origin={'kind':'hook'},message={'role':'user','content':'Stop hook feedback: revise reply'})
+        native.write_text('\n'.join(map(json.dumps,(final,correction,user)))+'\n')
+        ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
+        check(bool(ob.needs_footer(root,sid,rendered)), 'a rejected final preceding native hook correction cannot acknowledge delivery')
+        native.write_text('\n'.join(map(json.dumps,(final,user)))+'\n')
+        ob.receipt_after_input(root,sid,dict(evt,prompt='SESSION WAKE [timer]'),ob.latest_final(native,sid))
+        check(bool(ob.needs_footer(root,sid,rendered)), 'wake or unmatched synthetic prompt cannot receipt a footer')
+        ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
+        check(not ob.needs_footer(root,sid,rendered), 'native delivered footer silences identical list')
+        empty = ob.needs_text([])
+        check(ob.needs_footer(root,sid,empty) == empty, 'removal is surfaced once as a changed empty list')
+        codex = [dict(type='session_meta',payload={'id':sid}),
+                 dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=empty)),
+                 dict(type='event_msg',timestamp=at,payload=dict(type='user_message',message='What next?'))]
+        candidate = dict(type='response_item',payload=dict(type='message',role='assistant',phase='final_answer',
+                         content=[dict(type='output_text',text=empty)]))
+        correction = dict(type='response_item',payload=dict(type='message', role='developer',
+                          content=[dict(type='input_text',text='Stop hook correction: revise final')]))
+        for intervening in ([candidate], [codex[1],candidate], [codex[1],correction]):
+            native.write_text('\n'.join(map(json.dumps,[codex[0],*intervening,codex[-1]]))+'\n')
+            ob.receipt_after_input(root,sid,evt,None)
+            check(ob.needs_footer(root,sid,empty) == empty, 'undelivered or corrected native final cannot receipt a footer')
+        native.write_text('\n'.join(map(json.dumps,codex))+'\n')
+        ob.receipt_after_input(root,sid,evt,None)
+        check(not ob.needs_footer(root,sid,empty), 'verified empty sentinel remains quiet')
+        decision = dict(rows[0], id='release', pr='', owner='Simon', item='Choose release date',
+                        needs_you=dict(kind='decision', ready_at=ready+1, link='https://example.test/plan',
+                                       options={'Monday release':'normal QA','Friday release':'early launch'},recommend='Monday release'))
+        sorted_rows,_ = ob.eligible_needs([rows[0],decision],asks,cache,[],ready+2)
+        check([r['id'] for r in sorted_rows] == ['release','proof1'] and 'Recommend Monday release' in ob.needs_text(sorted_rows),
+              'true decision shows options, recommendation and exact words, newest ready first')
+        ob.store_add(root,dict(t='open',id='genericready',session=sid,ts=ready,source='handoff',pr=num,
+                               owner='t1',item='READY '+head+' preview feedback',report='READY '+head+' preview feedback'))
+        check('genericready' not in [r['id'] for r in ob.needs_candidates(root,sid)[0]], 'generic preview READY never invents a merge-word request')
+        with patch.object(ob,'status',return_value=[]),patch.object(ob,'needs_view',side_effect=AssertionError('unexpected PR call')),patch.object(ob,'_supervisor_line',return_value=''), contextlib.redirect_stdout(io.StringIO()):
+            check(ob.main(['status','--root',str(root),'--session',sid])==0, 'full status retains its existing interface and no readiness probe')
+        path_patch.stop()
+
+needs_you_contract()
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

@@ -771,8 +771,8 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   brief names a deadline and a review-round cap; no priority worker runs a third review round (the fix
   for a merge-ready priority PR missed while the orchestrator walked Simon through low-priority
   credential setup, and a second priority worker that ran open-ended review rounds).
-- **DO answer "what is waiting on me" and "what are all my sessions doing" with the orchestrator
-  overview** (`references/tldr-report-formats.md` § Orchestrator overview).
+- **DO answer “what is waiting on me?” and generic status requests with Needs you.** Use the
+  Orchestrator overview for an explicit all-sessions request. Both formats are in `references/tldr-report-formats.md`.
 - **DO record what the placement cost:** `orchestrator_log.py snapshot` on each status answer and each
   dispatch, and `orchestrator_log.py wait --machine <m> --space <s> --seconds <n> --reason "<why>"`
   whenever a task waited for placement (exit 75) or a lease. In the end-of-session learning, read
@@ -839,8 +839,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A worker at `done` or idle whose PR still has open work is `STALLED`: the Herdr child-finished note
   and the next-input context nudge it once per 30 minutes to continue or arm a background wait
   on CI or review. No cron: the events are the clock.
-- **DO relay every READY or BLOCKED worker report to Simon in the very next reply**: its PR or link, and
-  what he does next. The next-input digest identifies unrelayed findings.
+- **DO surface actionable READY reports and human-only BLOCKED reports in the next reply’s Needs you list**
+  when they meet its inclusion rules. Resolve agent-clearable blocks without interrupting Simon.
 - **DO run `work_queue.py check --apply` when the queue needs work**. Next-input context reports local findings. A worker slot idle `IDLE_MIN` (10) minutes or more while an item fits its machine is a
   finding, and `--apply` hands that item out in the same call; a handed-out row with no worker after 10
   minutes and a wait with no named step are findings too.
@@ -863,7 +863,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   --status ready|blocked` requires `--on "<the step only Simon can do>"`; a block an agent can clear is
   requeued with `park --state queued`, never parked as a wait.
 
-NUMBER: zero READY or BLOCKED reports unrelayed past the reply after they arrive; zero worker slots idle
+NUMBER: zero qualifying READY or human-only BLOCKED reports missing from Needs you in the next reply; zero worker slots idle
 10 minutes beside a fitting item. TEST (`bin/work_queue.test.py`, `bin/obligations.test.py`): a worker
 finishing on the server with a high and a normal item queued launches the high one at once and leaves the
 normal one queued; a Mac-only walk is skipped on the server and taken by the Mac; an unrelayed `#1923

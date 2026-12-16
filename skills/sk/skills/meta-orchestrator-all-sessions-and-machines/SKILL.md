@@ -1,6 +1,6 @@
 ---
 name: meta-orchestrator-all-sessions-and-machines
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and answers status with the grouped overview (waiting on your word, you walk later, being finished, other sessions working, not started, parked). Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:meta-orchestrator-all-sessions-and-machines.
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and defaults status and changed reply endings to one derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:meta-orchestrator-all-sessions-and-machines.
 ---
 
 # Be the orchestrator
@@ -124,9 +124,10 @@ answering a test or review question holds no test steps and issues the hand-off 
    and take a stalled one over that turn (`references/parallelization.md` § Verify a worker is alive
    before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
-   is open, even on a side-task step, then § Orchestrator overview, then § PR status block when PRs moved.
-   A status or progress check ("status?", "are they progressing") gets `python3 ~/.agents/bin/obligations.py
-   status --root .` pasted as it prints (§ Status table), after refreshing each moved plan row.
+   is open, even on a side-task step, then § Needs you for generic status and changed reply endings.
+   Record completed feedback on the existing obligation before rendering; refresh current source facts
+   outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
+   § Status table, § PR inventory and § Orchestrator overview respectively.
    A low-priority walkthrough Simon runs with you goes one short step per reply and waits while a
    priority item needs your action. Simon, 2026-12-09: "i think you're not prioritising the priorities
    since we're still waiting to get those merged".
@@ -136,8 +137,8 @@ answering a test or review question holds no test steps and issues the hand-off 
 DO keep every pending task in the one work queue and hand out the next item the moment a worker finishes
 (`references/parallelization.md` § Keep every machine fed from one queue): `machine_allocator.py park --state
 queued --where mac|any --brief "<brief>"` for each task you cannot start now; act in the same turn on every
-`QUEUE NEXT` line the `work_queue.py hook` injects when a worker reports done, ready or blocked; relay each
-READY or BLOCKED report to Simon in that same reply; run `work_queue.py check --apply` at every turn boundary
+`QUEUE NEXT` line the `work_queue.py hook` injects when a worker reports done, ready or blocked; surface each
+actionable ready item through § Needs you in that same reply; absorb agent-doable blocks; run `work_queue.py check --apply` at every turn boundary
 beside `fill`; event reconciliation also discovers open PRs and agent-owned obligations while other
 work runs or a queue head is held. Preserve source requirements and active ownership. The queue goes empty only when every item is done or waits on a named step
 only Simon can do.
