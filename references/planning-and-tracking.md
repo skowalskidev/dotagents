@@ -855,6 +855,8 @@ DO park an observation that waits only on a human decision, a held merge or a fu
 `park <id> --owner <owner> --trigger '<event>' --next-observation '<check after event>'
 --reason '<actual dependency evidence>'`. Keep its ask open and unobserved. The existing context carries
 that owner, trigger and next check; its observation deadline pauses while the dependency waits.
+Complete pending wait records leave the Stop debt immediately, including the first post-park turn;
+they remain unobserved. Incomplete wait metadata, resumed work and reopened failures stay actionable.
 DO run `resume <id> --evidence '<event receipt>' [--live-log <path>]` after the event actually occurs.
 It establishes a fresh baseline and rearms the existing time bound; it grants neither approval nor
 success. A recorded real failure reopens even during a wait. DON'T park agent-doable work to avoid it,

@@ -303,6 +303,13 @@ def completion_problem(root, session, said):
     pending=re.search(r'\bunverified\b|\b(?:outcomes?|observations?|acceptance|verification)\b[^.\n]{0,70}\b(?:pending|open|remaining|awaiting)\b|\b(?:pending|open|remaining|awaiting)\b[^.\n]{0,40}\b(?:outcomes?|observations?|acceptance|verification)\b',plain,re.I)
     if not explicit and (not implicit or pending):
         return ''
+    records = read()
+    def waiting(ask):
+        row = records.get(record_id(session,ask['id']),{})
+        wait = row.get('waiting') or {}
+        return isinstance(wait,dict) and row.get('state') == 'pending' and all(
+            isinstance(value,str) and value.strip()
+            for value in (row.get('owner'),wait.get('trigger'),wait.get('next'),wait.get('reason')))
     text = obligations._ledger_text(root)
     asks = obligations.ask_verdicts(obligations.ledger_asks(text,session),text)
     if asks:
@@ -312,10 +319,11 @@ def completion_problem(root, session, said):
             return ''
     current_close=max((a.get('closed_at') or 0 for a in asks),default=0)
     missing = [a for a in asks if a['verdict']=='done' and (a.get('closed_at') or 0)==current_close
-               and not verdict(session,a['id'])]
+               and not verdict(session,a['id'],records=records) and not waiting(a)]
     if asks:
         latest=asks[-1]
-        if latest['verdict'] in ('none','open') and not obligations.question_only(latest['ask']) and not verdict(session,latest['id']):
+        if (latest['verdict'] in ('none','open') and not obligations.question_only(latest['ask'])
+                and not verdict(session,latest['id'],records=records) and not waiting(latest)):
             missing.append(latest)
     symptoms=[r for r in obligations.store_state(root)[0].values()
               if r.get('source')=='symptom' and r.get('session')==session and r.get('state') not in ('closed','cancelled')]

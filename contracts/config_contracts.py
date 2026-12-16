@@ -3594,6 +3594,7 @@ CONTRACTS: dict[str, dict] = {
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
             "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
             "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
+            "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
         ],
     },
     "bin/kpi.py": {

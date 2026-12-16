@@ -204,6 +204,53 @@ class Outcomes(unittest.TestCase):
             self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.',True),'')
             self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
 
+    def test_36_parked_records_pass_the_first_stop_even_after_an_earlier_notice(self):
+        for prior_notice in (False,True):
+            sid='parked-session-'+str(prior_notice)
+            asks=[dict(id='ask-'+str(i),session=sid,verdict='done',closed_at=100,
+                       ask='deliver requested change') for i in range(36)]
+            records=[outcome.register(sid,a['id'],'the requested real-use result holds','next real use after deploy',
+                                      live_log=str(self.log),owner='parent',now=100) for a in asks]
+            payload=dict(hook_event_name='Stop',session_id=sid,cwd=str(self.root))
+            with self.subTest(prior_notice=prior_notice), \
+                 mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+                 mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+                 mock.patch.object(obligations,'ask_verdicts',return_value=asks):
+                if prior_notice:
+                    self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='Landed. Tests green.')))['decision'],'block')
+                for row in records:
+                    outcome.park(row['id'],'parent','human merge followed by deploy','inspect first production run',
+                                 'parent confirmed current human merge hold',101)
+                # The real incident mentioned another landed fix while all historical proof was parked.
+                claims=('A preview config fix landed. Its phone-login check waits for the next actual phone test.',
+                        'Landed. Tests green.','Done.')
+                for i in range(120):
+                    self.assertEqual(obligations.hook(dict(payload,last_assistant_message=claims[i%len(claims)])),'')
+                self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],0)
+                for row in records:
+                    self.assertFalse(outcome.verdict(sid,row['ask']))
+                    self.assertEqual(outcome.read()[row['id']]['state'],'pending')
+                outcome.resume(records[0]['id'],'actual merge and deployment receipts',102)
+                problem=json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))['reason']
+                self.assertIn('ask-0',problem)
+                self.assertNotIn('ask-1,',problem)
+                self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.')),'')
+
+    def test_parked_latest_open_ask_is_quiet_but_incomplete_wait_metadata_is_not_exempt(self):
+        row=self.register()
+        ask=dict(id='ask',session='session',verdict='open',ask='deliver requested change')
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
+            outcome.park(row['id'],'parent','merge and deploy','next actual use','actual human hold',101)
+            self.assertEqual(outcome.completion_problem(self.root,'session','Done.'),'')
+            for wait in ({}, {'trigger':'merge','next':'check','reason':''}, ['not valid metadata']):
+                with outcome.transaction() as data:data[row['id']]['waiting']=wait
+                self.assertTrue(outcome.completion_problem(self.root,'session','Done.'))
+            with outcome.transaction() as data:
+                data[row['id']].update(waiting=dict(trigger='merge',next='check',reason='human hold'),state='reopened')
+            self.assertTrue(outcome.completion_problem(self.root,'session','Done.'))
+
     def test_missing_fields_and_changed_registration_refuse(self):
         with self.assertRaises(ValueError):outcome.register('s','a','','later')
         self.register()
