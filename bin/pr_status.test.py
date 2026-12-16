@@ -151,6 +151,25 @@ class Orchestrator(unittest.TestCase):
             self.assertIn('See step #7 at line #3 or ask about #99 (link unavailable).',rendered)
             self.assertEqual(ps.reference_formatter()(rendered)[1],[])
 
+    def test_status_keeps_links_with_code_and_distinguishes_runs_from_prs(self):
+        import obligations
+        data, facts = inventory_48()
+        pr = data['prs'][6]['url']
+        run = 'https://github.com/org/repo/actions/runs/7'
+        question = f'Did [#7 fix `npm test`]({pr}) land?'
+        answer = f'CI run #7, workflow run #7, PR #7 and CI run [#7]({run}).'
+        context = {'questions': [dict(q=question, a=answer, corrected=False)]}
+        facts['history'] = {'3': context}
+        row = dict(facts['actions']['3'], pr='3', target='#3', context=context,
+                   pr_urls={'3': data['prs'][2]['url'], '7': pr})
+        expected = (f'CI run #7 (link unavailable), workflow run #7 (link unavailable), '
+                    f'PR [#7]({pr}) and CI run [#7]({run}).')
+        for rendered in (ps.render(data, projection=facts), ps.render_orchestrator(data, facts),
+                         obligations.needs_text([row])):
+            self.assertIn(question, rendered)
+            self.assertIn(expected, rendered)
+            self.assertEqual(ps.reference_formatter()(rendered)[1], [])
+
     def test_repository_projection_combines_native_sources_without_plan_filter(self):
         import obligations, decision_ledger
         data, facts = inventory_48()

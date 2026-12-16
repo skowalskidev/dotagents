@@ -100,6 +100,27 @@ class AdvisoryTests(unittest.TestCase):
         ]:
             self.assertEqual(guard.bare_references(text),expected)
 
+    def test_outer_markdown_link_and_outer_code_span(self):
+        url = 'https://github.com/org/repo/pull/7'
+        for text in (f'Did [#7 fix `npm test`]({url}) land?',
+                     f'Type ``[#8 fix `npm test`]({url})``.'):
+            with self.subTest(text=text):
+                self.assertEqual(guard.bare_references(text), [])
+                self.assertEqual(guard.transform_references(text, {'7': url}), (text, []))
+
+    def test_ci_and_workflow_run_numbers_do_not_use_pr_destinations(self):
+        pr = 'https://github.com/org/repo/pull/7'
+        run = 'https://github.com/org/repo/actions/runs/7'
+        for label in ('CI run', 'workflow run'):
+            with self.subTest(label=label):
+                text = f'{label} #7 and PR #7'
+                expected = f'{label} #7 (link unavailable) and PR [#7]({pr})'
+                self.assertEqual(guard.transform_references(text, {'7': pr}), (expected, ['#7']))
+                self.assertEqual(guard.bare_references(expected), [])
+                for linked in (f'{label} [#7]({run})', f'[{label} #7]({run})'):
+                    self.assertEqual(guard.transform_references(linked, {'7': pr}), (linked, []))
+                    self.assertEqual(guard.bare_references(linked.replace(run, pr)), ['#7'])
+
     def test_exempt_regions(self):
         for text in (
             "Type `merge #1745`.", "Use ``merge #1745``.",

@@ -18,8 +18,10 @@ from pathlib import Path
 
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.S | re.M)
 OPEN_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*", re.S | re.M)  # an unclosed fence runs to the end
-CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
+CODE_SPAN = re.compile(r"(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)", re.S)
 MD_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\(\s*<?[a-z][a-z0-9+.-]*://[^)\s]*>?(?:\s+\"[^\"]*\")?\s*\)", re.I)
+# A link label may contain code, and a code example may contain a link. The outer opener wins.
+INLINE = re.compile(r'(?P<link>' + MD_LINK.pattern + ')|' + CODE_SPAN.pattern, re.I | re.S)
 AUTOLINK = re.compile(r"<[a-z][a-z0-9+.-]*://[^>\s]+>", re.I)
 BARE_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", re.I)
 BLOCKQUOTE = re.compile(r"^[ \t]*>.*$", re.M)  # a draft for another surface (2026-12-03: 0.80 Stop blocks per request)
@@ -49,15 +51,20 @@ def strip_quoted_code(text: str) -> str:
 
 
 LITERAL_HASH = re.compile(r"\b(?:color\s*[:=]|step|line|rank|position|build number)\s*#\d+\b", re.I)
+RUN_PREFIX = re.compile(r'\b(?:CI|workflow)\s+run\s+', re.I)
 UNAVAILABLE = ' (link unavailable)'
 
 
-def reference_matches(text):
+def reference_matches(text, starts_with_run=False):
     for pattern in (CODE_SPAN, LITERAL_HASH):
         text = pattern.sub(lambda m: ' ' * len(m.group()), text)
     matches = list(PR_REF.finditer(text))
     matches.extend(m for m in TICKET.finditer(text) if m[1] not in NOT_TICKETS)
-    return sorted(matches,key=lambda m:m.start())
+    run_offsets = {m.end() for m in RUN_PREFIX.finditer(text)}
+    if starts_with_run:
+        run_offsets.add(0)
+    return [(m, m.start() in run_offsets and m.group().startswith('#'))
+            for m in sorted(matches, key=lambda m: m.start())]
 
 
 def destination_path(url):
@@ -68,8 +75,11 @@ def destination_path(url):
         return ''
 
 
-def covers(url, ref):
+def covers(url, ref, is_run):
     path = destination_path(url)
+    if is_run:
+        target = re.fullmatch(r'/[^/]+/[^/]+/actions/runs/(\d+)(?:/.*)?', path, re.I)
+        return bool(target and target[1] == ref[1:])
     if '#' in ref:
         repo, number = ref.split('#')
         target = re.fullmatch(r'/([^/]+/[^/]+)/(?:pull|issues)/(\d+)/?',path,re.I)
@@ -80,21 +90,21 @@ def covers(url, ref):
 def transform_references(text, urls=None):
     """Render or diagnose the same token stream. Source Markdown establishes only its own target."""
     missing = []
-    def plain(value, destination=None):
-        refs = reference_matches(value)
+    def plain(value, destination=None, starts_with_run=False):
+        refs = reference_matches(value, starts_with_run)
         pieces = []
         end = 0
-        for m in refs:
+        for m, is_run in refs:
             token = m.group()
             pieces.append(value[end:m.start()])
             end = m.end()
             if value.startswith(UNAVAILABLE,end):
                 pieces.append(token)
                 continue
-            url = destination if destination and covers(destination,token) else None
-            if urls is not None and not url:
+            url = destination if destination and covers(destination,token,is_run) else None
+            if urls is not None and not url and not is_run:
                 candidate = urls.get(token.split('#')[-1] if '#' in token else token)
-                if candidate and covers(candidate,token):
+                if candidate and covers(candidate,token,is_run):
                     url = candidate
             if url:
                 pieces.append('['+token+']('+url+')')
@@ -103,25 +113,26 @@ def transform_references(text, urls=None):
                 pieces.append(token+(UNAVAILABLE if urls is not None else ''))
         return ''.join(pieces)+value[end:]
 
-    def link(value):
+    def link(value, starts_with_run):
         label, _, tail = value.partition('](')
         start = 2 if label.startswith('![') else 1
         label = label[start:]
         dest = tail[:-1].strip().split()[0].strip('<>')
-        refs = reference_matches(label)
-        if not refs or all(covers(dest,m.group()) for m in refs):
+        refs = reference_matches(label, starts_with_run)
+        covered = [covers(dest, m.group(), is_run) for m, is_run in refs]
+        if all(covered):
             return value
         # A single opaque source link already identifies its own label. A label with
         # several distinct IDs cannot use that opaque destination as proof for all of them.
         if len(refs)==1 and not TICKET.search(destination_path(dest).replace('/',' ')) and not re.search(r'/(pull|issues)/\d+',dest):
             return value
-        normalized = plain(label,dest)
-        if urls is not None and not any(covers(dest,m.group()) for m in refs):
+        normalized = plain(label, dest, starts_with_run)
+        if urls is not None and not any(covered):
             normalized += ' [Source]('+dest+')'
         return normalized
 
     spans = [(text or '',False)]
-    for pattern in (QUOTED_TOOL,FENCE,OPEN_FENCE,CODE_SPAN,BLOCKQUOTE,MD_LINK,AUTOLINK,BARE_URL):
+    for pattern in (QUOTED_TOOL,FENCE,OPEN_FENCE,BLOCKQUOTE,INLINE,AUTOLINK,BARE_URL):
         result = []
         for value, done in spans:
             if done:
@@ -130,14 +141,19 @@ def transform_references(text, urls=None):
             end=0
             for m in pattern.finditer(value):
                 result.append((value[end:m.start()],False))
-                result.append((m.group(), pattern))
+                kind = MD_LINK if pattern is INLINE and m['link'] is not None else pattern
+                result.append((m.group(), kind))
                 end=m.end()
             result.append((value[end:],False))
         spans=result
     output = []
+    run_offsets = {m.end() for m in RUN_PREFIX.finditer(text or '')}
+    offset = 0
     for value, kind in spans:
+        start = offset
+        offset += len(value)
         if kind is MD_LINK:
-            value = link(value)
+            value = link(value, start in run_offsets)
         elif not kind:
             value = plain(value)
         output.append(value)
