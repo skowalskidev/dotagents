@@ -1298,9 +1298,8 @@ def observe_due_products(root, deadline):
                 stat=os.fstat(stream.fileno())
                 generation=[stat.st_dev,stat.st_ino]
                 if generation!=initial_generation or stat.st_size<offset:
-                    # Offsets are file-generation local. Only newly authenticated post-deploy
-                    # receipts can supersede a missing deferred record from an older generation.
-                    lost_before=max([lost_before,*pending.values()])
+                    # The old source may have unread records even when no retries were queued.
+                    lost_before=max(lost_before,time.time(),*pending.values())
                     pending.clear()
                     discard=False
                     offset=0
@@ -1375,12 +1374,13 @@ def observe_due_products(root, deadline):
                             # source prefix. Recheck its identity before sealing this disposition.
                             active=Path(data_broker.LOG).stat()
                             eof=generation==[active.st_dev,active.st_ino] and active.st_size==offset
-                        if eof and proof and max([lost_before,*pending.values()])<proof[1]['at']:
+                        if (eof and proof and max(pending.values(),default=0)<proof[1]['at'] and
+                                (not lost_before or lost_before<proof[1].get('window_start',0))):
                             verified=proof[0]['sha256']
                             superseded=list(pending)
                             pending.clear()
                             values['superseded']+=len(superseded)
-                        if not eof:
+                        if not eof or (lost_before and not verified):
                             unknown=True
                         append_locked(root,dict(t='product-scan',id=item['id'],criterion=c['id'],offset=offset,
                                                 generation=generation,pending=list(pending),pending_times=pending,

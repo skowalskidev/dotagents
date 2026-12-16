@@ -33,7 +33,7 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
-def product_observation_contract():
+def product_observation_contract(*, unread_rotation=False):
     import datetime as dt
     import json
     import subprocess
@@ -124,7 +124,7 @@ def product_observation_contract():
                 row=dict(promoted_sha=head,environment='production',signal=c['signal'],sample_count=3,success_count=2,
                          observed_at=at(stamp),window_start=at(stamp-1),state='success',deployment_id=7)
                 row.update(fields)
-                template=dict(templates[kind],parameters=[at(stamp-1),at(stamp),head])
+                template=dict(templates[kind],parameters=[row['window_start'],at(stamp),head])
                 config=dict(task='release',terminal='t7',terminal_birth=1,session_id='sid',project='r',boundary='personal',
                             rollout_scope=dict(repo='o/r',original_pr=7,original_merge_sha=head))
                 receipt=data_broker.result_receipt(config,template,[row],{'provider':'supabase','route':'read'},dt.datetime.fromtimestamp(stamp+0.2,dt.timezone.utc))
@@ -139,6 +139,35 @@ def product_observation_contract():
                     raise RuntimeError('unavailable native provider receipt')
                 return dict(id=7,sha=head,environment='production')
             def observe(pos):return ob.product_observe(root,ident,'render',pos,native=native,route=dep)
+            def tick(clock=now):
+                with patch.object(guarded_rollback,'github',return_value=dep), patch.object(time,'time',return_value=clock):
+                    return ob.observe_due_products(root,time.monotonic()+5)
+            if unread_rotation:
+                observe(emit('smoke',now-395))
+                observe(emit('real-use',now-390))
+                emit('smoke',now-393,success_count=0)
+                log.rename(root/'results.previous')
+                log.touch()
+                empty=tick()
+                item=ob.store_state(root)[0][ident]
+                check(empty['values']['observed']==0 and empty['values']['real_use_verified']==0 and
+                      empty['heartbeat']=='unknown' and item['state']=='open' and item['lost_before']['render']==now,
+                      f"empty replacement sealed an unread prefix: {empty}, state={item['state']}")
+                emit('real-use',now+2)
+                use_only=tick(now+3)
+                check(use_only['values']['observed']==1 and use_only['values']['real_use_verified']==0 and
+                      ob.store_state(root)[0][ident]['state']=='open','a fresh use paired with a pre-rotation smoke closed the obligation')
+                emit('smoke',now+5,window_start=at(now-1))
+                emit('real-use',now+10)
+                overlap=tick(now+301)
+                check(overlap['values']['observed']==2 and overlap['values']['real_use_verified']==0 and
+                      ob.store_state(root)[0][ident]['state']=='open','a smoke window spanning generation loss sealed proof')
+                emit('smoke',now+305)
+                emit('real-use',now+310)
+                fresh=tick(now+311)
+                check(fresh['values']['real_use_verified']==1 and ob.store_state(root)[0][ident]['state']=='closed',
+                      'fresh authenticated smoke and real use did not restore proof after generation loss')
+                return
             unsigned=dict(t='product-check',environment='production',promoted_sha=head,result='pass')
             with log.open('a') as stream:
                 pos=stream.tell()
@@ -151,9 +180,6 @@ def product_observation_contract():
             emit('smoke',now-395)
             emit('smoke',now-393,success_count=0)
             use=emit('real-use',now-390)
-            def tick():
-                with patch.object(guarded_rollback,'github',return_value=dep):
-                    return ob.observe_due_products(root,time.monotonic()+5)
             first=tick()
             check(first['values']['deferred']>0,'transient unavailability did not preserve the original offset')
             check(first['result']=='fail' and len(first['incidents'])==2,'verified source failures were lost')
@@ -181,15 +207,15 @@ def product_observation_contract():
                   out_of_order['values']['real_use_verified']==0,'deferred failure after the next pass was silently discarded')
             units,_=ob.product_units_inputs(root,[merged],now-999,now+1)
             check(not units[0]['checks'],'unsealed real use credited the KPI despite an intervening smoke failure')
-            emit('smoke',now-360)
-            emit('real-use',now-350)
-            resolved=tick()
+            emit('smoke',now+10)
+            emit('real-use',now+20)
+            resolved=tick(now+21)
             result=ob.store_state(root)[0][ident]
             check(resolved['values']['real_use_verified']==1 and result['state']=='closed',
                   'fresh passing smoke and real use on the rotated source did not recover the obligation')
             check(any(r['result']=='fail' for r in result['checks']),'predicate result was not computed from the native measurement')
             check(ob.observe_due_products(root,time.monotonic()+1)['values']['observed']==0,'same evidence received double credit')
-            units,_=ob.product_units_inputs(root,[merged],now-999,now+1)
+            units,_=ob.product_units_inputs(root,[merged],now-999,now+21)
             check(len(units[0]['checks'])==1 and units[0]['registered_at'],'actual real-use window missing')
             external=dict(merged,number=8,url='https://github.com/o/r/pull/8')
             ob.note_product_merges(root,[external,external])
@@ -276,6 +302,7 @@ if sys.argv[1:]==['--product-only']:
     product_rollout_publication_contract()
     product_ci_provenance_contract()
     product_observation_contract()
+    product_observation_contract(unread_rotation=True)
     print("\n".join(FAILS) or f"product-observations: PASS ({CHECKS} checks)")
     sys.exit(bool(FAILS))
 
@@ -1912,6 +1939,7 @@ def needs_you_contract():
 
 needs_you_contract()
 product_observation_contract()
+product_observation_contract(unread_rotation=True)
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
