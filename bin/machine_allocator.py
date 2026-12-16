@@ -2094,15 +2094,92 @@ def live_loads(data):
     return loads, changed
 
 
-def observation_readings(root):
+def observed_task_key(row):
+    import hashlib
+    identity = [row.get('project_key') or row.get('cwd'), row.get('source_id') or row.get('label')]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
+
+
+def observed_eligible(name, pending, machines, loads, ts, project, root, deadline):
+    """Check every unassigned identity with ordinary admission and batch only checkout metadata."""
+    from functools import lru_cache
+    import work_queue
+    import worker_launch
+    machine = machines[name]
+    holds = _held(ts)
+    provider_check = lru_cache(maxsize=None)(work_queue.provider_hold)
+    candidates = []
+    for row in pending:
+        if row.get('discovery_hold') or row.get('constraints_pending') or row.get('machine') not in (None, name):
+            # These ordinary hard holds never need provider, origin or PR-cache I/O.
+            continue
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired('queue selection', 0)
+        if not row.get('label'):
+            raise ValueError('missing queue label')
+        choice, _, _ = work_queue.select([dict(row, machine=name)], machines, loads, ts, record=False,
+                                         require_headroom=True, holds=holds, provider_check=provider_check)
+        if choice is not None:
+            candidates.append(row)
+    if not candidates:
+        return dict(eligible=0, eligible_ids=[], eligible_here=0)
+
+    def bounded(argv, **kwargs):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, 0)
+        kwargs['timeout'] = min(kwargs.get('timeout', remaining), remaining)
+        return subprocess.run(argv, **kwargs)
+
+    def source_root(row):
+        return row.get('project_root') or row.get('cwd')
+
+    sources = work_queue.checkout_origins((source_root(r) for r in candidates if source_root(r)), None, bounded)
+    ssh_on = None
+    if machine.get('local'):
+        translate = lambda cwd: str(Path(cwd).expanduser())
+    else:
+        ssh_on, _ = worker_launch.targets(name, bounded)
+        home = worker_launch.remote_home(ssh_on, bounded)
+        if not home:
+            raise ValueError('destination home unavailable')
+        translate = lambda cwd: worker_launch.home_relative_cwd(cwd, home)
+    paths = [work_queue.checkout_paths(r, machine, machines, translate) for r in candidates]
+    destinations = work_queue.checkout_origins((cwd for group in paths for cwd, _ in group), ssh_on, bounded)
+    keys, here = set(), set()
+    missing = set()
+    for row, group in zip(candidates, paths):
+        expected = sources.get(source_root(row))
+        if not expected:
+            missing.add('source origin')
+            continue
+        if work_queue.verified_checkout(group, expected, destinations.get):
+            key = observed_task_key(row)
+            keys.add(key)
+            if (project and project in (row.get('event_project'), row.get('project_key'))
+                    or row.get('cwd') and Path(row['cwd']).resolve() == root):
+                here.add(key)
+        elif any(destinations[cwd] is None for cwd, _ in group):
+            missing.add('destination origin')
+    values = dict(eligible=None if missing else len(keys), eligible_ids=sorted(keys), eligible_here=len(here))
+    if missing:
+        values['eligibility_reason'] = 'unreadable ' + ', '.join(sorted(missing))
+    return values
+
+
+def observation_readings(root, publish=None):
     """Sample current machines and native queue without reservations, audits, moves or dispatch."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     import work_queue
     import worker_liveness
+    errors = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
     data = read_registry()
     machines = {m['name']:m for m in data['machines']}
-    inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
-    workers = active_worker_counts(data, inventory) if isinstance(inventory, list) else None
+    try:
+        inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+        workers = active_worker_counts(data, inventory) if isinstance(inventory, list) else None
+    except errors:
+        workers = None
     readings = [dict(part='workers', result='unknown' if workers is None else 'pass', source='hc ls',
                      values=dict(active_tasks=sum(map(len, workers.values())) if workers is not None else None))]
     if machines:
@@ -2111,87 +2188,149 @@ def observation_readings(root):
         rows = json.loads(parked_path().read_text())
         if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
             raise ValueError('invalid queue')
-        def task_key(row):
-            import hashlib
-            identity = [row.get('project_key') or row.get('cwd'), row.get('source_id') or row.get('label')]
-            return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
-        assigned = {task_key(r) for r in rows if r.get('state','queued') != 'queued' or
+        if any(r.get('state','queued') == 'queued' and not observed_task_key(r) for r in rows):
+            raise ValueError('queued identity unavailable')
+        assigned = {observed_task_key(r) for r in rows if r.get('state','queued') != 'queued' or
                     any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}
-        pending = [r for r in rows if r.get('state','queued')=='queued' and task_key(r) and task_key(r) not in assigned]
+        pending = [r for r in rows if r.get('state','queued')=='queued' and observed_task_key(r)
+                   and observed_task_key(r) not in assigned]
     except FileNotFoundError:
         rows, pending = [], []
-    except (OSError, ValueError):
-        pending = None
+    except errors:
+        rows, pending = [], None
     readings.append(dict(part='queue',result='unknown' if pending is None else 'pass',source='allocator queue',
                          values=dict(queued=len(pending) if pending is not None else None)))
+    if publish:
+        for row in readings:
+            publish(row)
+
     def probe(machine):
         try:
-            return probe_load(machine)
-        except (OSError,ValueError,subprocess.SubprocessError):
+            load = probe_load(machine)
+            return load if isinstance(load, dict) else None
+        except errors:
             return None
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        loads = dict(zip(machines,pool.map(probe,machines.values())))
+
+    def finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
+    def reading(name, values):
+        missing = [k for k in required if not finite(values.get(k))]
+        overloaded = finite(values['load_per_vcpu']) and values['load_per_vcpu'] > 1.5
+        row = dict(part='balancer/'+name, source='native host load, hc ls, allocator queue',
+                   result='fail' if overloaded else 'unknown' if missing else 'pass', values=values)
+        if missing:
+            row['missing_signals'] = missing
+        if overloaded:
+            row['reason'] = 'load exceeds 1.5 per vCPU'
+        elif missing:
+            row['reason'] = values.get('eligibility_reason') or 'missing ' + ', '.join(missing)
+        return row
+
+    deadline = time.monotonic() + 35  # The existing sampler process has a total 50 second wall clock.
     ts = time.time()
-    project = work_queue.project_key(root)
-    for name, machine in machines.items():
-        load = loads[name] or {}
-        active = len(workers[name]) if workers is not None else None
-        if load and active is not None:
-            load['active_workers'] = active
-    physical = load_snapshot(loads)
-    apply_reservations(data,loads,ts)
-    measured = 0
-    for name, machine in machines.items():
-        live = physical[name] or {}
-        idle = live.get('cpu_idle_percent')
-        values = dict(cores=live.get("cores") or ((machine.get("audit") or {}).get("hardware") or {}).get("cores"), cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
-                      free_ram_gib=live.get('mem_available_gib'),active_tasks=len(workers[name]) if workers is not None else None,eligible=None)
-        if pending is not None and len(pending)<=128 and all(v is not None for k,v in values.items() if k!='eligible'):
-            try:
-                available = machine.get('state')=='ready' and fill_reason(machine,loads[name],list(machines.values())) is None
-                values['available'] = available
+    loads, values_by_name = {}, {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        probes = {pool.submit(probe, m): name for name, m in machines.items()}
+        for future in as_completed(probes):
+            name = probes[future]
+            machine = machines[name]
+            live = future.result() or {}
+            idle = live.get('cpu_idle_percent')
+            active = len(workers[name]) if workers is not None else None
+            if live and active is not None:
+                live['active_workers'] = active
+                live['active_worker_names'] = workers[name]
+            # The sleep-order registry owner supplies the annotation; its ordinary admission
+            # predicate also checks expiration. Setup is independently visible on older registries.
+            quiet = bool(machine.get('_quiet_order') and state_reason(machine, dict(setup=True)))
+            admission = 'quiet' if quiet else machine.get('state') or 'setup'
+            values = dict(cores=live.get('cores') or ((machine.get('audit') or {}).get('hardware') or {}).get('cores'),
+                          cpu_percent=100-idle if finite(idle) else None, load_per_vcpu=live.get('load_per_core'),
+                          free_ram_gib=live.get('mem_available_gib'), active_tasks=active, admission=admission,
+                          available=None, eligible=None)
+            if admission != 'ready':
+                values.update(available=False, eligible=0, eligible_here=0, eligible_ids=[])
+            values_by_name[name] = values
+            # Reserve and admission calculations require a full native load. Sparse values
+            # still reach the clock before any slow checkout or peer, including measured overload.
+            loads[name] = live if all(finite(values[k]) for k in
+                                      ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks')) else None
+            if publish:
+                publish(reading(name, dict(values)))
+
+    try:
+        apply_reservations(data, loads, ts)
+        work_queue.charge_queue_claims(machines, rows, loads, ts)
+        capacity_known = True
+    except errors:
+        capacity_known = False
+    try:
+        quota = work_queue.quota_hold() if pending else False
+    except errors:
+        quota = None
+    root = Path(root).resolve()
+    try:
+        project = work_queue.project_key(root)
+    except errors:
+        project = None
+
+    def measure(name):
+        values = values_by_name[name]
+        stage = 'queue assignment'
+        try:
+            if pending is not None:
                 values['assigned_tasks'] = sum(
-                    r.get('state') in ('running','paused') and
-                    (r.get('to') or r.get('machine') or (work_queue.machine_of(r['worker'],machines)
+                    r.get('state') in ('running', 'paused') and
+                    (r.get('to') or r.get('machine') or (work_queue.machine_of(r['worker'], machines)
                      if r.get('worker') else None)) == name for r in rows)
-                keys = set()
-                local_count = 0
-                if available and not work_queue.quota_hold():
-                    for row in pending:
-                        # A different pin is a hard constraint. Apply the ordinary provider, source,
-                        # platform, capacity and queued-checkout filters to this target.
-                        if row.get('machine') not in (None,name):
-                            continue
-                        choice, _, _ = work_queue.select([dict(row,machine=name)],machines,loads,ts,
-                                                         record=False,require_headroom=True)
-                        if choice is not None:
-                            import boundaries
-                            origin = boundaries.origin(row.get('project_root') or row.get('cwd') or '')
-                            if not origin:
-                                continue
-                            try:
-                                work_queue.checkout_candidate(row,machine,machines,origin)
-                            except (ValueError,OSError,subprocess.SubprocessError):
-                                continue
-                            keys.add(task_key(row))
-                            if (project and project in (row.get('event_project'),row.get('project_key'))
-                                    or row.get('cwd') and Path(row['cwd']).resolve()==Path(root).resolve()):
-                                local_count += 1
-                values['eligible_ids'] = sorted(keys)
-                values['eligible'] = len(keys)
-                values['eligible_here'] = local_count
-            except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
-                pass
-        required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
-        complete = all(type(values[k]) in (int,float) and math.isfinite(values[k]) for k in required)
-        measured += int(complete)
-        overloaded = values['load_per_vcpu'] is not None and values['load_per_vcpu']>1.5
-        readings.append(dict(part='balancer/'+name,source='native host load, hc ls, allocator queue',
-                             result='unknown' if not complete else 'fail' if overloaded else 'pass',values=values))
+            if values['admission'] != 'ready':
+                return reading(name, values)
+            audit = machines[name].get('audit') or {}
+            if not loads[name]:
+                values['eligibility_reason'] = 'native host or worker signals unavailable'
+            elif not capacity_known or not (audit.get('hardware') or {}).get('cores') or not audit.get('os'):
+                values['eligibility_reason'] = 'hardware audit or reservation inventory unavailable'
+            else:
+                stage = 'capacity'
+                values['available'] = fill_reason(machines[name], loads[name], list(machines.values())) is None
+                if pending is None:
+                    values['eligibility_reason'] = 'queue inventory unavailable'
+                elif not pending or values['available'] is False or quota is True:
+                    values.update(eligible=0, eligible_here=0, eligible_ids=[])
+                elif quota is None:
+                    values['eligibility_reason'] = 'quota inventory unavailable'
+                elif not isinstance(audit.get('capabilities'), dict):
+                    values['eligibility_reason'] = 'capability inventory unavailable'
+                else:
+                    stage = 'queue selection or source/destination verification'
+                    values.update(observed_eligible(name, pending, machines, loads, ts, project, root, deadline))
+        except errors as exc:
+            values['eligibility_reason'] = stage + ' unavailable (' + type(exc).__name__ + ')'
+        return reading(name, values)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for future in as_completed([pool.submit(measure, name) for name in machines]):
+            row = future.result()
+            readings.append(row)
+            if publish:
+                publish(row)
+    gaps = {r['part'].split('/',1)[1]:r['missing_signals'] for r in readings
+            if r['part'].startswith('balancer/') and r.get('missing_signals')}
+    measured = len(machines) - len(gaps)
     all_signals = measured == len(machines) if machines else None
-    readings.append(dict(part='fleet',source='registered machines and current native samples',
-                         result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
-                             measured_machines=measured,required_machines=len(machines))))
+    fleet = dict(part='fleet',source='registered machines and current native samples',
+                 result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
+                             measured_machines=measured,required_machines=len(machines),
+                             queue_eligibility_complete=bool(machines) and pending is not None and
+                             all(finite(v.get('eligible')) for v in values_by_name.values())))
+    if gaps or not machines:
+        fleet.update(reason='missing registered host signals' if gaps else 'no registered machines',
+                     missing_signals=gaps, eligibility_reasons={name:v['eligibility_reason']
+                     for name, v in values_by_name.items() if v.get('eligibility_reason')})
+    readings.append(fleet)
+    if publish:
+        publish(fleet)
     return readings
 
 

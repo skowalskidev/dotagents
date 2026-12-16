@@ -99,6 +99,11 @@ def fleet_loads(machines, rows, ts):
     data = {'machines': list(machines.values())}
     loads, _ = alloc.live_loads(dict(alloc.read_registry(), **data))
     alloc.apply_reservations(data, loads, ts)
+    charge_queue_claims(machines, rows, loads, ts)
+    return loads
+
+
+def charge_queue_claims(machines, rows, loads, ts):
     # Awaiting launch is a queue claim. The launcher owns the durable reservation once started.
     launched = {(r.get('name'), r.get('label')) for r in alloc._reserved(ts)}
     for r in rows:
@@ -107,7 +112,6 @@ def fleet_loads(machines, rows, ts):
             name = r.get('to')
             if loads.get(name):
                 alloc.charge(loads[name], machines[name]['audit']['hardware'])
-    return loads
 
 
 def provider_hold(agent):
@@ -177,7 +181,7 @@ def cached_repair_hold(row):
     return not pr or (not pr_work(pr) if row['brief'].startswith('Continue PR ') else not pr_repair(pr))
 
 
-def select(rows, machines, loads, ts, record=False, require_headroom=False):
+def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     import worker_launch
     reasons = []
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
@@ -207,7 +211,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
             reason = 'missing project boundary; set this row’s boundary'
         elif named and worker_launch.AGENT_KIND[named] != agent:
             reason = 'provider in brief conflicts with recorded queue agent'
-        elif not reason and provider_hold(agent):
+        elif not reason and (provider_check or provider_hold)(agent):
             reason = f'{agent} subscription quota holds this row'
         if reason:
             reasons.append(f'{r["label"]}: {reason}')
@@ -232,7 +236,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
                     if busy:
                         excluded[name] = busy
             task['_unavailable_checkouts'] = excluded
-        result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts))
+        result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if result['placements']:
             return r, dict(result, agent=agent, platform=task['platform']), ''
         if record:
@@ -983,28 +987,78 @@ def cmd_started(args):
     return 0 if hit else 1
 
 
-def checkout_candidate(row, machine, machines, expected_origin):
-    import monitoring_only
-    import worker_launch
-    target = None if machine.get('local') else machine['name']
+def checkout_paths(row, machine, machines, translate):
     source = (alloc.machine_alias({'machines': list(machines.values())}, row['source_machine'])
               if row.get('source_machine') else None)
-    ssh_on = worker_launch.targets(target, subprocess.run)[0] if target else None
     exact = row.get('source_cwd') if source == machine else None
-    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run, ssh_on=ssh_on)
+    exact = exact or translate(row.get('cwd') or os.getcwd())
     paths = [(exact, False)]
     if row.get('stalled_followup') and row.get('project_root'):
-        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run, ssh_on=ssh_on)
+        root = translate(row['project_root'])
         if root != exact:
             paths.append((root, True))
+    return paths
+
+
+def verified_checkout(paths, expected, read_origin):
+    import monitoring_only
+    slug = monitoring_only.repo_slug(expected).lower()
     for cwd, use_root in paths:
-        actual = worker_launch.checkout_origin(cwd, ssh_on, subprocess.run)
-        if actual and actual == expected_origin:
+        actual = read_origin(cwd)
+        if actual and (actual == expected or slug and slug == monitoring_only.repo_slug(actual).lower()):
             return cwd, use_root
-        slug = monitoring_only.repo_slug(expected_origin)
-        if slug and slug.lower() == monitoring_only.repo_slug(actual).lower():
-            return cwd, use_root
+    return None
+
+
+def checkout_candidate(row, machine, machines, expected_origin):
+    import worker_launch
+    target = None if machine.get('local') else machine['name']
+    ssh_on = worker_launch.targets(target, subprocess.run)[0] if target else None
+    paths = checkout_paths(row, machine, machines, lambda cwd:
+                           worker_launch.destination_cwd(cwd, target, subprocess.run, ssh_on=ssh_on))
+    checkout = verified_checkout(paths, expected_origin,
+                                 lambda cwd: worker_launch.checkout_origin(cwd, ssh_on, subprocess.run))
+    if checkout:
+        return checkout
     raise ValueError('no verified checkout of the source project at ' + ', '.join(p for p, _ in paths))
+
+
+# A single connection per endpoint reads distinct checkout paths using Git's own URL expansion.
+# Input is JSON over stdin so queue data never becomes shell text or exceeds an argv limit.
+ORIGIN_BATCH = """import json, os, stat, subprocess, sys
+origins = {}
+for path in json.load(sys.stdin):
+    try:
+        if not stat.S_ISDIR(os.stat(path).st_mode):
+            origins[path] = ''
+            continue
+    except (FileNotFoundError, NotADirectoryError):
+        origins[path] = ''
+        continue
+    except OSError:
+        origins[path] = None
+        continue
+    try:
+        result = subprocess.run(['git', '-C', path, 'remote', 'get-url', 'origin'],
+                                capture_output=True, text=True, timeout=3)
+        origins[path] = result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        origins[path] = None
+print(json.dumps(origins))
+"""
+
+
+def checkout_origins(paths, ssh_on, run):
+    argv = ['python3' if ssh_on else sys.executable, '-c', ORIGIN_BATCH]
+    if ssh_on:
+        argv = alloc.ssh_argv(ssh_on) + [shlex.join(argv)]
+    paths = sorted(set(paths))
+    result = run(argv, input=json.dumps(paths), capture_output=True, text=True, timeout=30)
+    origins = json.loads(result.stdout) if result.returncode == 0 else None
+    if (not isinstance(origins, dict) or set(origins) != set(paths)
+            or any(v is not None and not isinstance(v, str) for v in origins.values())):
+        raise ValueError('unavailable checkout origin inventory')
+    return origins
 
 
 def prepare_launch(args):

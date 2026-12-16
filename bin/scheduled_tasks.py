@@ -329,7 +329,6 @@ def fleet_tick(root, sid, state, due, event=None):
 
 def dispatch_subscribed_work(root,sid,state,due,directory,readings):
     """Join the current eligible identities to the existing queue, without re-probing the machines."""
-    import hashlib
     import machine_allocator as alloc
     eligible={key for r in readings.values() for key in (r.get('values') or {}).get('eligible_ids',[]) }
     if not eligible:
@@ -340,8 +339,7 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
         if not isinstance(row,dict) or row.get('state','queued')!='queued' or any(row.get(k) for k in ('worker','to','decision_id','launch_attempted')):
             continue
         # The allocator emits hashes of this immutable project/task pair, never its potentially private label.
-        identity=[row.get('project_key') or row.get('cwd'),row.get('source_id') or row.get('label')]
-        if not all(identity) or hashlib.sha256(json.dumps(identity).encode()).hexdigest() not in eligible:
+        if alloc.observed_task_key(row) not in eligible:
             continue
         projects.update(x for x in (row.get('project_key'),row.get('event_project')) if x)
         paths.update(str(Path(x).resolve()) for x in (row.get('project_root'),row.get('cwd')) if x)
@@ -549,7 +547,12 @@ def fleet_command(cmd, root, sid):
         return 1
     if cmd in ('fleet-sample','fleet-event-sample'):
         import outcome_verification
-        collectors = [('fleet',lambda:alloc.observation_readings(root))]
+        def publish(reading):
+            print(json.dumps(reading), flush=True)
+        def sample_fleet():
+            alloc.observation_readings(root, publish=publish)
+            return ()
+        collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()])])

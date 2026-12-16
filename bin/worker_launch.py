@@ -660,6 +660,10 @@ def destination_cwd(cwd, on, run, *, ssh_on=None):
     home = remote_home(ssh_on, run)
     if not home:
         raise ValueError(f'cannot resolve home on {on}')
+    return home_relative_cwd(cwd, home)
+
+
+def home_relative_cwd(cwd, home):
     if cwd == '~' or cwd.startswith('~/'):
         return str(Path(home) / cwd[2:]) if cwd != '~' else home
     try:

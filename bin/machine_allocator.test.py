@@ -68,7 +68,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch.object(work_queue,'quota_hold',return_value=False), \
                  mock.patch.object(alloc,'reserve',side_effect=AssertionError('observer dispatched')):
                 readings={r['part']:r for r in alloc.observation_readings(Path(d))}
-                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2))
+                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2,queue_eligibility_complete=False))
                 with mock.patch.object(alloc,'probe_load',side_effect=lambda _:dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)):
                     full={r['part']:r for r in alloc.observation_readings(Path(d))}
                 self.assertTrue(full['fleet']['values']['all_machine_signals'])
@@ -83,35 +83,116 @@ class MeasuredCpuPlacement(unittest.TestCase):
                          [70,1.501,13,0])
         self.assertEqual(readings['queue']['values']['queued'],0)
     def test_sampler_counts_only_unassigned_verified_destination_work(self):
-        import boundaries
+        import contextlib
         import worker_liveness
+        import work_queue
+        import worker_launch
+        with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as stack:
+            root = Path(d)
+            dest = root/'destination'
+            dest.mkdir()
+            for path in (root, dest):
+                subprocess.run(['git', 'init', '-q', str(path)], check=True)
+                subprocess.run(['git', '-C', str(path), 'remote', 'add', 'origin', 'fixture-source'], check=True)
+            parked = root/'queue.json'
+            machine = dict(LINUX, local=True)
+            data = {'machines':[machine]}
+            stack.enter_context(mock.patch.object(alloc, 'registry_path', return_value=root/'registry.json'))
+            stack.enter_context(mock.patch.object(alloc, 'read_registry', return_value=data))
+            stack.enter_context(mock.patch.object(alloc, 'parked_path', return_value=parked))
+            hc = stack.enter_context(mock.patch.object(worker_liveness, 'hc_json', return_value={'terminals':[]}))
+            native = stack.enter_context(mock.patch.object(alloc, 'probe_load', side_effect=lambda _: dict(
+                IDLE_LINUX, cores=4, cpu_idle_percent=99, ram_sampled_at=time.time())))
+            stack.enter_context(mock.patch.object(work_queue, 'provider_hold', return_value=False))
+            stack.enter_context(mock.patch.object(work_queue, 'quota_hold', return_value=False))
+            stack.enter_context(mock.patch.object(alloc, 'reserve', side_effect=AssertionError('observation dispatched')))
+            checkout = stack.enter_context(mock.patch.object(work_queue, 'checkout_origins', wraps=work_queue.checkout_origins))
+            queued = dict(label='review', cwd=str(dest), project_root=d, agent='claude', boundary='work', state='queued')
+            active = dict(queued,label='already assigned')
+            # Explicitly held head with diverse labels, eligible work after row 128, duplicate and consumed identities.
+            pending = [dict(queued,label=f'held {i}',discovery_hold='awaiting current source') for i in range(130)]
+            ready = [dict(queued,label=f'candidate {i}') for i in range(150)]
+            refused = [dict(queued,label='wrong pin',machine='elsewhere'), dict(queued,label='other scope',boundary='personal'),
+                       dict(queued,label='wrong platform',platform='macos'), dict(queued,label='no login',agent='codex')]
+            parked.write_text(json.dumps(pending + ready + refused + [ready[0],active,dict(active,state='running',worker='t6')]))
+            def sample(publish=None):
+                return {r['part']:r for r in alloc.observation_readings(root, publish=publish)}
+            measured = sample()['balancer/box']['values']
+            self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']), (150,4,0))
+            self.assertEqual(measured['assigned_tasks'], 1)
+            self.assertEqual(len(measured['eligible_ids']),150)
+            self.assertEqual(checkout.call_count, 2)
+            subprocess.run(['git','-C',str(dest),'remote','set-url','origin','fixture-other'],check=True)
+            self.assertEqual(sample()['balancer/box']['values']['eligible'],0)
+            subprocess.run(['git','-C',str(root),'remote','remove','origin'],check=True)
+            missing_source = sample()['balancer/box']['values']
+            self.assertIsNone(missing_source['eligible'])
+            self.assertEqual(missing_source['eligibility_reason'], 'unreadable source origin')
+            subprocess.run(['git','-C',str(root),'remote','add','origin','fixture-source'],check=True)
+            # Census and target transport failures keep physical evidence, and setup excludes capacity.
+            machine.update(local=False)
+            with mock.patch.object(worker_launch,'targets',side_effect=ValueError('unverified route')):
+                self.assertIsNone(sample()['balancer/box']['values']['eligible'])
+            machine['state'] = 'setup'
+            values = sample()['balancer/box']['values']
+            self.assertEqual((values['admission'],values['available'],values['eligible']),('setup',False,0))
+            machine.update(state='ready',_quiet_order={'quiet':True})
+            with mock.patch.object(alloc, 'state_reason', return_value='machine quiet by verified sleep order'):
+                values = sample()['balancer/box']['values']
+                self.assertEqual((values['admission'],values['available'],values['eligible']),('quiet',False,0))
+            machine.pop('_quiet_order')
+            native.side_effect = lambda _: {'load_per_core':1.9}
+            hc.side_effect = OSError('inventory unavailable')
+            parked.write_text('malformed')
+            streamed = []
+            readings = sample(streamed.append)
+            self.assertEqual(readings['balancer/box']['result'], 'fail')
+            self.assertEqual(readings['balancer/box']['values']['load_per_vcpu'],1.9)
+            self.assertIsNone(readings['balancer/box']['values']['eligible'])
+            self.assertEqual(readings['workers']['result'], 'unknown')
+            self.assertFalse(readings['fleet']['values']['all_machine_signals'])
+            self.assertIn('eligible', readings['fleet']['missing_signals']['box'])
+            self.assertIn('native host', readings['fleet']['eligibility_reasons']['box'])
+            self.assertTrue(any(r['part']=='balancer/box' and r['result']=='fail' for r in streamed))
+            parked.unlink()
+            self.assertEqual(sample()['queue']['values']['queued'],0)
+
+
+    def test_sampler_verifies_distinct_remote_paths_in_one_connection(self):
+        import shlex
+        import worker_launch
         import work_queue
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            parked = root/'queue.json'
-            queued = dict(label='review',cwd=d,agent='claude',boundary='work',state='queued')
-            active = dict(queued,label='already assigned')
-            parked.write_text(json.dumps([queued,active,dict(active,state='running',worker='t6')]))
-            with mock.patch.object(alloc,'read_registry',return_value={'machines':[LINUX]}), \
-                 mock.patch.object(alloc,'parked_path',return_value=parked), \
-                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
-                 mock.patch.object(alloc,'probe_load',return_value=dict(IDLE_LINUX,cores=4,cpu_idle_percent=90)), \
-                 mock.patch.object(alloc,'fill_reason',return_value=None),mock.patch.object(alloc,'apply_reservations'), \
-                 mock.patch.object(work_queue,'project_key',return_value='local'), \
-                 mock.patch.object(work_queue,'select',side_effect=lambda rows,*a,**k:(rows[0],{},'')), \
-                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
-                 mock.patch.object(boundaries,'origin',return_value='source'), \
-                 mock.patch.object(work_queue,'checkout_candidate',side_effect=ValueError('wrong origin')) as checkout:
-                def values():
-                    return next(r['values'] for r in alloc.observation_readings(root) if r['part']=='balancer/box')
-                self.assertEqual(values()['eligible_ids'],[])
-                checkout.side_effect=None
-                measured=values()
-                self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']),(1,4,0))
-                self.assertEqual(values()['eligible_ids'],measured['eligible_ids'])
-                self.assertEqual([call.args[0]['label'] for call in checkout.call_args_list],['review']*3)
-                parked.unlink()
-                self.assertEqual(values()['eligible'],0)
+            subprocess.run(['git','init','-q',d],check=True)
+            subprocess.run(['git','-C',d,'remote','add','origin','fixture:source'],check=True)
+            # Git resolves every existing nested directory to its real checkout. A missing
+            # exact checkout can use the root only for the ordinary stalled follow-up.
+            rows = []
+            for i in range(137):
+                cwd = root / f"directory {i} '"
+                cwd.mkdir()
+                rows.append(dict(label=f'task {i}', cwd=str(cwd), project_root=d, agent='claude', boundary='work'))
+            rows.extend([dict(rows[0],label='missing',cwd=str(root/'absent')),
+                         dict(rows[0],label='root fallback',cwd=str(root/'absent'),stalled_followup=True)])
+            loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
+            remote_batches = []
+            real_run = subprocess.run
+            def transport(argv, **kwargs):
+                if argv[0] == 'ssh':
+                    remote_batches.append(json.loads(kwargs['input']))
+                    return real_run(shlex.split(argv[-1]), **kwargs)
+                return real_run(argv, **kwargs)
+            with mock.patch.object(work_queue,'provider_hold',return_value=False), \
+                 mock.patch.object(alloc, 'registry_path',return_value=root/'registry.json'), \
+                 mock.patch.object(worker_launch,'targets',return_value=('box','box')) as target, \
+                 mock.patch.object(worker_launch,'remote_home',return_value=str(Path.home())) as home, \
+                 mock.patch.object(subprocess,'run',side_effect=transport):
+                result = alloc.observed_eligible('box',rows,{'box':LINUX},loads,time.time(),None,root,time.monotonic()+35)
+            self.assertEqual(result['eligible'], 138)
+            self.assertEqual(len(remote_batches), 1)
+            self.assertEqual(len(remote_batches[0]), 139)
+            self.assertEqual((target.call_count,home.call_count),(1,1))
 
     @staticmethod
     def fleet():
