@@ -54,21 +54,39 @@ unreadable host stays unknown, and registrations without source evidence never c
 
 ### Register and consume the existing evidence
 
-For a product, register the JSON specification with `python3 ~/.agents/bin/obligations.py product-plan --session SID
---file SPEC --root CHECKOUT` on the clean baseline. Keep the returned `Acceptance plan: product-ID`
-in the PR body. The specification names `owner` and `criteria`; each row names `id`, `criterion`,
-`test`, distinct `isolation_test`, `signal`, production JSONL `source`, human-readable `check`,
-`cadence_seconds`, `deadline_seconds` and the planned `capabilities`. Bind the original criterion IDs
-and text. The gate verifies named current-head CI results or `junit:relative-report.xml#case` results
-with a `git.commit` suite property. Registering after implementation never earns upfront coverage.
+For product work, include `product_observation` in the accepted feature note captured by the workflow supervisor.
+The capture returns the durable `product_plan` ID. Put `Acceptance plan: product-<id>` in the PR body.
+The initial checkout must be clean at the canonical remote default branch. The gate accepts a subsequent
+default-branch advance when Git verifies the new first parent. The accepted clause declares its capability
+IDs; a repair with an empty list names its existing implementation as `existing_behavior: path#symbol`.
+The gate also checks new dependencies in the actual PR diff.
 
-After deploy, the authorized smoke and observation owner emits the actual criterion result into its
-existing local production evidence stream. Each record carries timestamp `at`, `environment: production`,
-`repo`, `pr`, `criterion`, `signal`, `promoted_sha`, `kind: smoke|real-use` and `result: pass|fail`.
-The scheduled reader consumes fresh source offsets. `python3 ~/.agents/bin/obligations.py product-observe ID --criterion ID --offset N`
-uses the same owner for an explicit read. A native merged-head receipt and a passing smoke for that
-promoted build precede real use. Missing external plans become existing-ledger obligations;
-`product-plan --recover ID` can arm their remaining checks without rewriting history as upfront proof.
+The observation object has an agent `owner` and one entry per accepted criterion in `criteria`. Each names
+`id`, original `criterion` text, `capabilities`, `workflow` (a trusted GitHub Actions workflow file),
+`test` and `isolation_test` (executed `job#step` names with distinct attributable verdicts), `signal`, `smoke_owner`,
+`cadence_seconds` (at least 300), and `deadline_seconds`. Its `check` is a typed object such as
+`{"field":"successful_requests","op":"ge","value":1}`. Its `producers` maps `smoke` and `real-use`
+to distinct query digests in the home broker's signed, registered, unmetered template set. A new or changing CI workflow can supply `workflow_plan`, a proposed YAML file under the ignored
+`.context/` directory. The plan freezes its Git blob before implementation and the gate checks the
+executed shipping workflow against that generation. A shared job step may serve many criteria with
+distinct `test_case` and `isolation_test_case` IDs. The gate looks up the native Actions job log and
+requires the exact passing runner verdict inside that step's execution times. Individually named
+steps remain available for large logs. The accepted plan binds those definitions. Missing producer setup requires an agent-owned setup action before shipping.
+
+Verified merges make the plan immediately actionable in the existing product work queue. The smoke owner
+follows the PR's Deploy TLDR and retains its ordinary production authorization. The separate real-use
+measurement must cover a later production window on that same deployment. Each signed broker result
+contains one measured row with the deployment ID, production environment, signal, positive sample count,
+window start, observation time and the actual predicate field. The signed rollout scope names the repository,
+PR, original merge SHA and, for batched releases, `production_deployment.sha`. The native project-scoped
+GitHub reader confirms the production deployment ID, exact promoted SHA, success time and containment of
+the merged change. The observer computes the verdict from the measured value. A provider without a verified
+deployment adapter remains outstanding with the smoke owner. `obligations.py product-observe` uses
+the same checks as the background reader. For a PR already open when this requirement first shipped,
+include its number as `existing_pr` in the plan. The reader verifies its creation time, repository, branch,
+base and head against the native provider and the first confirmed config push. It still requires actual CI
+and post-deploy measurements. The KPI marks that generation late and preserves the missing upfront credit.
+Recovery of an external merge also retains its missing upfront history.
 
 For config landings, put `Acceptance:` JSON in the commit body, one criterion per capability, naming
 `id`, `capability`, `catalog`, `test`, `isolation_test`, `signal`, an allowlisted native `source`, a

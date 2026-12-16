@@ -166,14 +166,22 @@ def test_quiet_owner_ticks_without_tool_events():
 
 
 def test_missing_capacity_breaks_continuous_idle_evidence():
-    row=dict(part='balancer/box',result='pass',values=dict(load_per_vcpu=0.2,eligible=1,available=True))
+    row=dict(part='balancer/box',result='pass',values=dict(load_per_vcpu=0.2,eligible=1,eligible_ids=["task-a"],active_tasks=0,assigned_tasks=0,available=True))
     state={}
     for at in [100,400,700,1000,1300]:
         state, alert=wake_engine.fleet_incident(row,state,at)
     check(alert and alert['failed_at']==1000,'idle criterion measured only after continuous eligible work')
     state,_=wake_engine.fleet_incident(dict(row,result='unknown'),state,1350)
     state,alert=wake_engine.fleet_incident(row,state,1600)
-    check(alert is None and state['idle_since']==1600,'unavailable input breaks idle duration')
+    check(alert is None and state['idle_tasks']=={'task-a':1600},'unavailable input breaks idle duration')
+    for busy in (dict(active_tasks=5),dict(assigned_tasks=1),{}):
+        prior={}
+        for i in range(6):
+            fields=dict(row['values'],**busy)
+            if not busy:
+                fields['eligible_ids']=[str(i)]
+            prior,alert=wake_engine.fleet_incident(dict(row,values=fields),prior,100+i*300)
+            check(alert is None,'busy hosts, existing assignments and unrelated task IDs cannot qualify as idle')
     _,alert=wake_engine.fleet_incident(dict(row,values={'load_per_vcpu':1.50001}),state,1650)
     check(alert and alert['failed_at'] is None,'overload alerts without inventing an onset')
 
@@ -187,17 +195,19 @@ def test_quiet_tick_only_wakes_verified_existing_dispatch():
         with mock.patch.object(machine_allocator,'event_session',return_value=(root,root)), \
              mock.patch.object(machine_allocator,'event_leader',return_value=True), \
              mock.patch.object(machine_allocator,'pending_event',return_value=None), \
-             mock.patch.object(machine_allocator,'start_event_drainer') as launch, \
+             mock.patch.object(wake_engine.subprocess,'Popen') as launch, \
              mock.patch.object(wake_engine,'observer_parent',return_value=None) as parent:
             wake_engine.request_queued_placement(root,'sid',state,300)
             check(not launch.called and not (root/'pending').exists(), 'unbound observer cannot wake dispatch')
             parent.return_value='t1'
             wake_engine.request_queued_placement(root,'sid',state,300)
-            key=(root/'pending').read_text()
-            check(len(key)==64 and launch.call_args.kwargs=={'clock_event':True}, 'quiet tick delegates to normal claim path')
-            (root/'completed').write_text(key)
-            wake_engine.request_queued_placement(root,'sid',state,300)
-            check(launch.call_count==1,'completed clock event cannot dispatch twice')
+            args=launch.call_args.args[0]
+            check(len(args[args.index('--event-id')+1])==64 and launch.call_args.kwargs['env']['AGENT_FLEET_CLOCK_EVENT']=='1',
+                  'clock placement uses an isolated event-scoped observer process')
+            (root/'pending').write_text('native-event')
+            wake_engine.request_queued_placement(root,'sid',state,600)
+            check((root/'pending').read_text()=='native-event','timer cannot overwrite a concurrent native event')
+
 
 
 def test_bound_sampler_entry_runs_without_owner_tool_events():
@@ -206,29 +216,142 @@ def test_bound_sampler_entry_runs_without_owner_tool_events():
     import machine_allocator
     import worker_liveness
     with tempfile.TemporaryDirectory() as d:
-        root=Path(d)
-        (root/'subscription').write_text(str(root))
+        root=Path(d).resolve()
+        with mock.patch.object(machine_allocator,'registry_path',return_value=root/'fleet.json'):
+            _,directory=machine_allocator.event_session(root,'sid')
+        directory.mkdir(parents=True)
+        (directory/'subscription').write_text(str(root))
+        (directory.parent/'observation-owner').write_text(directory.name)
         watch='a'*32
         state=dict(watch=watch,epoch=time.time(),interval_s=0.04,grace_s=0.01,parts=['workers'],parent='t1',birth=10)
-        (root/'observation.json').write_text(json.dumps(state))
+        (directory/'observation.json').write_text(json.dumps(state))
         def native(argv,**_):
             if argv[1]=='t1':
                 return dict(address='t1',created_ms=10,state='live')
-            return dict(parent='t1',name='obs-'+watch[:16],die_with_parent=True)
+            return dict(address='t2',state='live',parent='t1',name='obs-'+watch[:16],die_with_parent=True,
+                        argv=[sys.executable,str(ENGINE.resolve()),'fleet-watch',str(root),'sid'])
         reads=[]
         def tick(_root,_sid,_state,due):
             reads.append((due,time.time(),os.getloadavg()[0]))
             if len(reads)==3:
-                (root/'subscription').unlink()
+                (directory/'subscription').unlink()
         with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'), \
-             mock.patch.object(machine_allocator,'event_session',return_value=(root,root)), \
+             mock.patch.object(machine_allocator,'registry_path',return_value=root/'fleet.json'), \
              mock.patch.object(machine_allocator,'event_leader',return_value=True), \
              mock.patch.object(worker_liveness,'hc_json',side_effect=native), \
-             mock.patch.object(wake_engine,'fleet_tick',side_effect=tick):
+             mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick',side_effect=tick):
             rc=wake_engine.fleet_command('fleet-watch',root,'sid')
         check(rc==0 and len(reads)==3 and all(actual>=due and load>=0 for due,actual,load in reads),
               'bound sampler entry reads real local load on three timer ticks and exits when unsubscribed')
 
+
+def test_reader_health_and_native_lifecycle():
+    from unittest import mock
+    import config_events
+    import outcome_verification
+    import machine_allocator
+    import prompt_hook
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        events=root/'config-events'
+        events.mkdir()
+        (events/'status.json').write_text(json.dumps(dict(lastRun=100,lastRunComplete=True)))
+        with mock.patch.object(outcome_verification,'state_path',return_value=root/'outcomes.json'), \
+             mock.patch.object(config_events,'update'), mock.patch.object(config_events,'hook_ok',return_value={}), \
+             mock.patch.object(wake_engine.time,'time',return_value=100):
+            quiet=wake_engine.hook_reading(100)
+            check(quiet['heartbeat']=='pass' and quiet['values']['recent_native_errors']==0,'quiet indexed hooks have a healthy reader')
+        session=root/('a'*64)
+        session.mkdir()
+        with mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1'},clear=True), \
+             mock.patch.object(wake_engine,'native_parent',return_value={'created_ms':10}), \
+             mock.patch.object(machine_allocator,'read_registry',return_value={'machines':[]}), \
+             mock.patch.object(wake_engine.subprocess,'run',return_value=mock.Mock(returncode=1)) as native, \
+             mock.patch.object(wake_engine,'record_fleet') as record:
+            wake_engine.arm_fleet(root,'s',session)
+            check([c.args[0]['t'] for c in record.call_args_list]==['observation-unavailable'],
+                  'failed native launch records unknown coverage without a started watch')
+            held=prompt_hook._locked(root/'observation-run.lock')
+            try:
+                wake_engine.arm_fleet(root,'other',session)
+                check(native.call_count==1,'active fleet leader prevents a second sampler')
+            finally:
+                os.close(held)
+
+def test_shared_clock_routes_eligible_work_to_verified_secondary():
+    import hashlib
+    from unittest import mock
+    import machine_allocator as alloc
+    import worker_liveness
+    import work_queue
+    import prompt_hook
+    with tempfile.TemporaryDirectory() as d:
+        base=Path(d).resolve()
+        primary,secondary=base/'primary',base/'secondary'
+        primary.mkdir()
+        secondary.mkdir()
+        with mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t2','CODEX_THREAD_ID':'two',
+                                         'DECISION_LEDGER_HOME':str(base/'keys')},clear=True), \
+             mock.patch.object(alloc,'registry_path',return_value=base/'fleet.json'), \
+             mock.patch.object(alloc,'event_leader',return_value=True), \
+             mock.patch.object(work_queue,'project_key',side_effect=lambda root: Path(root).name):
+            _,first=alloc.event_session(primary,'one')
+            _,second=alloc.event_session(secondary,'two')
+            for directory,root in [(first,primary),(second,secondary)]:
+                directory.mkdir(parents=True)
+                (directory/'subscription').write_text(str(root))
+            state=dict(parent='t1',birth=1,watch='b'*32)
+            (first/'observation.json').write_text(json.dumps(state))
+            pointer=first.parent/'observation-owner'
+            pointer.write_text(first.name)
+            terms={'t1':dict(address='t1',cwd=str(primary),created_ms=1,state='live'),
+                   't2':dict(address='t2',cwd=str(secondary),created_ms=2,state='live'),
+                   't3':dict(address='t3',parent='t1',name='obs-'+'b'*16,state='live',die_with_parent=True,
+                             argv=[sys.executable,str(ENGINE.resolve()),'fleet-watch',str(primary),'one'])}
+            with mock.patch.object(worker_liveness,'hc_json',side_effect=lambda argv,**_:terms.get(argv[1],{})), \
+                 mock.patch.object(wake_engine.subprocess,'Popen') as launch, \
+                 mock.patch.object(wake_engine.subprocess,'run') as native:
+                lock=prompt_hook._locked(first.parent/'observation-run.lock')
+                try:
+                    wake_engine.arm_fleet(secondary,'two',second)
+                finally:
+                    os.close(lock)
+                receipt=second/'observation-subscription.json'
+                check(receipt.is_file() and not native.called,'a secondary subscription binds while the fleet watcher is running')
+                os.environ['HC_TERMINAL_ID']='t3'
+                row=dict(state='queued',project_key='secondary',source_id='task-b',cwd=str(secondary))
+                key=hashlib.sha256(json.dumps(['secondary','task-b']).encode()).hexdigest()
+                samples={'balancer/box':dict(values=dict(eligible_ids=[key],eligible_here=0))}
+                with mock.patch.object(alloc,'read_parked',return_value=[row]):
+                    wake_engine.dispatch_subscribed_work(primary,'one',state,300,first,samples)
+                    args=launch.call_args.args[0]
+                    check(launch.call_count==1 and args[args.index('--root')+1]==str(secondary)
+                          and args[args.index('--session')+1]=='two' and wake_engine.observer_parent(secondary,'two')=='t2'
+                          and launch.call_args.kwargs['env']['HC_TERMINAL_ID']=='t3',
+                          'one shared tick dispatches the eligible secondary repo with its own verified parent')
+                    for address,field,value in [('t2','state','exited'),('t2','created_ms',99),('t2','cwd',str(primary)),
+                                                ('t3','name','foreign'),('t3','parent','t9'),('t3','argv',['wrong'])]:
+                        before=terms[address][field]
+                        terms[address][field]=value
+                        wake_engine.dispatch_subscribed_work(primary,'one',state,600,first,samples)
+                        check(launch.call_count==1,'dead, reassigned or unrelated native owner cannot authorize placement')
+                        terms[address][field]=before
+                    signed=receipt.read_text()
+                    receipt.write_text(json.dumps(dict(json.loads(signed),parent='t1')))
+                    wake_engine.dispatch_subscribed_work(primary,'one',state,900,first,samples)
+                    receipt.write_text(signed)
+                    (second/'subscription').unlink()
+                    wake_engine.dispatch_subscribed_work(primary,'one',state,1200,first,samples)
+                    check(launch.call_count==1,'altered or unsubscribed target cannot start a clock placement')
+                    os.environ.update(HC_TERMINAL_ID='t1',CODEX_THREAD_ID='one')
+                    pointer.write_text('../foreign')
+                    with mock.patch.object(wake_engine,'stop_fleet') as stop:
+                        wake_engine.arm_fleet(primary,'one',first)
+                        check(not native.called and not stop.called and pointer.read_text()=='../foreign',
+                              'arming refuses an invalid owner pointer without following it')
+
+test_shared_clock_routes_eligible_work_to_verified_secondary()
+test_reader_health_and_native_lifecycle()
 
 test_quiet_owner_ticks_without_tool_events()
 test_missing_capacity_breaks_continuous_idle_evidence()

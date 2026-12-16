@@ -26,7 +26,7 @@ spec.loader.exec_module(guard)
 def receipt(**changes):
     record = dict(capability='retry',option='Python stdlib',selected='Python stdlib',
                   adoption=dict(kind='official',value='Python Software Foundation',source='https://docs.python.org/3/library/'),
-                  maintenance=dict(at=date.today().isoformat(),source='https://www.python.org/downloads/'))
+                  maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://www.python.org/downloads/'))
     record.update(changes)
     return record
 
@@ -69,11 +69,13 @@ def main() -> int:
         expect("niche selected option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(low))),"deny")
         departure=receipt(selected='tiny rewrite',reason='looks faster',selected_evidence=low)
         expect("departure reason cannot permit niche",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(departure))),"deny")
-        old=receipt(maintenance=dict(at=(date.today()-timedelta(days=366)).isoformat(),source='https://example.test/releases'))
+        old=receipt(maintenance=dict(event='maintainer release event',at=(date.today()-timedelta(days=366)).isoformat(),source='https://example.test/releases'))
         expect("unmaintained option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(old))),"deny")
         for value,allowed in ((999,False),(1000,True),(float('inf'),False),(float('nan'),False)):
-            record=receipt(adoption=dict(kind='stars',value=value,source='https://github.com/example/fixture'))
+            record=receipt(option='fixture',selected='fixture',adoption=dict(kind='stars',value=value,source='https://github.com/example/fixture'),maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://github.com/example/fixture/releases'))
             if bool(guard.validate_capability(record))==allowed: FAILS.append('star floor incorrect')
+        forged=receipt(option='unrelated',selected='unrelated',adoption=dict(kind='official',value='somebody',source='https://example.com'),maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://example.com'))
+        if not guard.validate_capability(forged): FAILS.append('unrelated official backing accepted')
         inv='Capabilities: ["retry","queue"]\nmainstream: '+json.dumps(receipt())
         names,records,errors=guard.capability_inventory(inv)
         if len(names)!=2 or len(records)!=1 or not errors: FAILS.append('missing capability escaped denominator')
@@ -81,6 +83,9 @@ def main() -> int:
         with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[OSError('no history')]):
             units=guard.config_feature_units('.', [dict(sha='a'*40)])
             if units!=[dict(key='a'*40+':unknown',mainstream_checked=None)]: FAILS.append('missing history reported checked')
+        with unittest.mock.patch.object(guard.subprocess,'check_output',return_value='package.json\n'), \
+             unittest.mock.patch.object(guard.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'{"dependencies":{"niche-package":"1"}}'),subprocess.CompletedProcess([],0,'{}')]):
+            if not guard.dependency_errors('.', 'base','head',[]): FAILS.append('empty capability inventory hid added dependency')
         native=Path(td)/'metadata';native.mkdir()
         (native/'agent-config-land-history.jsonl').write_text(json.dumps(dict(result='landed',sha='a'*40,landed_at=100))+'\n')
         payload='Capabilities: ["retry"]\nmainstream: '+json.dumps(receipt())

@@ -58,12 +58,14 @@ def record_id(session, ask):
 
 
 def register(session, ask, outcome, observe, live_log='', required=3, within_h=24,
-             placement=None, now=None, sha='', root='', owner='', prepared=None):
+             placement=None, now=None, sha='', root='', owner='', prepared=None, skip_busy=False):
     now = time.time() if now is None else now
     if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
     ident = record_id(session, ask)
-    with transaction() as data:
+    with transaction(skip_busy=skip_busy) as data:
+        if data is None:
+            raise BlockingIOError('required observation declaration store is busy; retry the gate')
         if ident in data:
             row = data[ident]
             if row['outcome'] != outcome or row['observe'] != observe:
@@ -304,6 +306,10 @@ def acceptance_rows(bodies):
     declarations = re.findall(r'^Acceptance:[ \t]*(.+)$', bodies, re.M | re.I)
     if not declarations:
         raise ValueError('missing Acceptance: JSON')
+    replacements = re.findall(r'^Acceptance replaces:[ \t]*(.+)$',bodies,re.M|re.I)
+    replace=json.loads(replacements[0]) if replacements else []
+    if not isinstance(replace,list) or any(not isinstance(x,str) for x in replace):
+        raise ValueError('Acceptance replaces must name criterion IDs')
     by_id = {}
     for line in declarations:
         rows = json.loads(line)
@@ -313,9 +319,68 @@ def acceptance_rows(bodies):
             if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'].strip():
                 raise ValueError('each criterion requires an id')
             if row['id'] in by_id and by_id[row['id']] != row:
-                raise ValueError('conflicting acceptance criterion '+row['id'])
+                if row['id'] not in replace or by_id[row['id']].get('capability')!=row.get('capability'):
+                    raise ValueError('conflicting acceptance criterion '+row['id'])
+                continue  # Explicit correction; native git log gives the newest committed declaration first.
             by_id[row['id']] = row
     return list(by_id.values())
+
+
+def catalog_commands(function):
+    """Resolve only literal command construction in the native catalog, never execute its code."""
+    commands=[]
+    def value(node, env):
+        if isinstance(node,ast.Constant): return node.value
+        if isinstance(node,ast.Name): return env[node.id]
+        if isinstance(node,(ast.List,ast.Tuple)): return [value(n,env) for n in node.elts]
+        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Div): return str(value(node.left,env))+'/'+str(value(node.right,env))
+        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Add): return value(node.left,env)+value(node.right,env)
+        if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='str': return str(value(node.args[0],env))
+        if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id=='sys' and node.attr=='executable': return 'python'
+        raise ValueError('nonliteral catalog command')
+    def bind(node, item, env):
+        if isinstance(node,ast.Name): env[node.id]=item
+        else:
+            for child,v in zip(node.elts,item): bind(child,v,env)
+    def walk(nodes,env):
+        for node in nodes:
+            if isinstance(node,ast.For):
+                try:
+                    for item in value(node.iter,env):
+                        local=dict(env);bind(node.target,item,local);walk(node.body,local)
+                except (ValueError,KeyError,TypeError): pass
+                continue
+            for call in ast.walk(node):
+                if isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='run' and call.args:
+                    try: commands.append(value(call.args[0],env))
+                    except (ValueError,KeyError,TypeError): pass
+    walk(function.body,{'ROOT':'.'})
+    return commands
+
+
+def test_is_executed(tree,symbol,commands,testfile):
+    """Require a defined test reachable by its actual catalog command, not a comment or filename."""
+    definitions=[n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name==symbol]
+    if len(definitions)!=1: return False
+    test=definitions[0]
+    parent=next((n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and test in n.body),None)
+    matching=[c for c in commands if isinstance(c,list) and any(str(v).endswith('/'+testfile) or str(v)==testfile for v in c)]
+    if not matching:return False
+    if parent:
+        if not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='main' and isinstance(n.func.value,ast.Name) and n.func.value.id=='unittest' for n in ast.walk(tree)):
+            return False
+        for command in matching:
+            index=next(i for i,v in enumerate(command) if str(v).endswith('/'+testfile) or str(v)==testfile)
+            args=command[index+1:]
+            if not args or parent.name in args or parent.name+'.'+symbol in args:return True
+        return False
+    # Standalone files invoke tests directly, or list them in a called main().
+    direct={n.func.id for n in tree.body if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call)
+            for n in [n.value] if isinstance(n.func,ast.Name)}
+    if symbol in direct:return True
+    main=next((n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main'),None)
+    return bool(main and (symbol=='main' or any(isinstance(n,ast.Name) and n.id==symbol for n in ast.walk(main))) and
+                any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='main' for n in ast.walk(tree)))
 
 
 def acceptance_errors(bodies, root, capabilities):
@@ -351,6 +416,8 @@ def acceptance_errors(bodies, root, capabilities):
                    for k in ('capability', 'signal', 'source', 'test', 'isolation_test', 'catalog')):
                 raise ValueError('requires capability, signal, source, test, isolation_test and catalog')
             covered.add(row['capability'])
+            if row['test']==row['isolation_test']:
+                raise ValueError('criterion and telemetry isolation require distinct executed tests')
             for test in ('test', 'isolation_test'):
                 catalog = row.get('isolation_catalog',row['catalog']) if test=='isolation_test' else row['catalog']
                 if not isinstance(catalog,str) or not catalog:
@@ -358,24 +425,25 @@ def acceptance_errors(bodies, root, capabilities):
                 name = 'check_'+catalog.replace('-','_')
                 if catalog not in known or name not in functions:
                     raise ValueError('unknown acceptance test catalog criterion '+catalog)
-                sources = {n.value for n in ast.walk(functions[name]) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
                 testfile, sep, symbol = row[test].partition('#')
                 path = (root/testfile).resolve()
                 if (testfile not in tracked or not sep or not symbol or root not in path.parents or Path(testfile).is_absolute()
-                        or not path.is_file() or path.stat().st_size > 4*1024*1024
-                        or not re.search(r'(?<!\w)'+re.escape(symbol)+r'(?!\w)', path.read_text(encoding='utf-8'))):
+                        or not path.is_file() or path.stat().st_size > 4*1024*1024):
                     raise ValueError(test+' file#symbol is missing')
                 if testfile == 'hooks/config-contract.test.py':
                     mapped = name == symbol
                 else:
-                    mapped = testfile in sources or path.name in sources
+                    mapped = test_is_executed(ast.parse(path.read_text()),symbol,catalog_commands(functions[name]),testfile)
                 if not mapped:
                     raise ValueError('catalog '+catalog+' does not map to '+row[test])
             period, deadline = row.get('cadence_seconds'), row.get('deadline_seconds')
             if type(period) is not int or type(deadline) is not int or not 300 <= period <= deadline:
                 raise ValueError('require 300 <= cadence_seconds <= deadline_seconds')
-            if not stat_module.S_ISREG(source_path(row['source']).stat().st_mode):
+            source = source_path(row['source'])
+            if source.exists() and not stat_module.S_ISREG(source.stat().st_mode):
                 raise ValueError('source must be a regular native log')
+            if type(row.get('required_observations',3)) is not int or row.get('required_observations',3)<1:
+                raise ValueError('required_observations must be positive')
             rule = row.get('check')
             if not isinstance(rule, dict) or rule.get('op') not in ('eq', 'ge', 'le') or 'value' not in rule:
                 raise ValueError('check requires field, op and value')
@@ -436,7 +504,10 @@ def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024
             raw, end, stat = fresh_record(criterion, offset, max_bytes=min(remaining,1024*1024))
         except (OSError, ValueError) as exc:
             criterion['read_state'] = str(exc)
+            if isinstance(exc, ValueError) and str(exc)=='expected a complete live record':
+                criterion['reader_healthy'] = True  # A quiet readable source is a successful read, not outcome proof.
             return
+        criterion['reader_healthy'] = True
         remaining -= end-offset
         criterion.update(offset=end, inode=stat.st_ino, device=stat.st_dev)
         try:
@@ -459,9 +530,20 @@ def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024
             passed = actual >= expected if rule['op'] == 'ge' else actual <= expected
         else:
             continue
-        check = dict(result='pass' if passed else 'fail', at=at, event_at=ts,
-                     evidence=criterion['source']+'@'+str(offset))
-        criterion.setdefault('checks', []).append(check)
+        window = int((ts-criterion.get('cycle_at',criterion['registered_at']))//criterion['cadence_seconds'])
+        prior = criterion.setdefault('checks', [])
+        same=next((h for h in prior if h.get('window_id')==window and h.get('cycle_at')==criterion.get('cycle_at')),None)
+        if same and (passed or same['result']=='fail'):
+            continue
+        evidence = criterion['source']+'@'+str(offset)
+        check = dict(result='pass' if passed else 'fail', at=at, checked_at=at, event_at=ts,
+                     cycle_at=criterion.get('cycle_at'), window_id=window,
+                     due_at=criterion.get('cycle_at',criterion['registered_at'])+(window+1)*criterion['cadence_seconds'],
+                     evidence=evidence,evidence_id=evidence)
+        if same:
+            prior[prior.index(same)]=check  # A later failure in a sampled window must replace its success.
+        else:
+            prior.append(check)
         criterion['read_state'] = check['result']
         return
     criterion['read_state'] = 'scan record budget exhausted'
@@ -470,8 +552,9 @@ def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024
 def scan_acceptance(now=None, budget_s=1):
     """Run due checks fairly under a time budget. Retry unknown reads at the declared cadence."""
     now = time.time() if now is None else now
+    recover_config_landings(now)
     stop = time.monotonic()+budget_s
-    observed, failed = 0, []
+    observed, failed, incidents = 0, [], []
     with transaction(skip_busy=True) as data:
         if data is None:
             return dict(part='config-outcomes',result='unknown',source='outcomes',reason='outcome store busy')
@@ -479,38 +562,48 @@ def scan_acceptance(now=None, budget_s=1):
             return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
                       if not r.get('staged') and not r.get('waiting')
-                      for c in r.get('criteria', []) if r['state'] != 'observed' and
-                      len(current(c)) < r['required'] and c.get('next_read_at',0)<=now),
+                      for c in r.get('criteria', []) if c.get('next_read_at',0)<=now),
                      key=lambda x:x[:3])
         for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
             tick = time.monotonic()
             if tick >= stop:
                 break
-            count = len(criterion.get('checks',[]))
+            previous = [h.get('evidence_id') for h in criterion.get('checks',[])]
+            criterion['reader_healthy'] = False
             scan_criterion(criterion, now, deadline=tick+(stop-tick)/(len(due)-index))
-            if len(criterion.get('checks', [])) > count:
+            if [h.get('evidence_id') for h in criterion.get('checks',[])] != previous:
                 observed += 1
                 if criterion['checks'][-1]['result']=='fail':
                     failed.append(criterion['checks'][-1]['event_at'])
+                    h=criterion['checks'][-1]
+                    incidents.append(dict(id=h['evidence_id'],failed_at=h['event_at'],detected_at=now))
             period = criterion['cadence_seconds']
             criterion['next_read_at'] = scheduled_at + (int((now-scheduled_at)//period)+1)*period
             checks = current(criterion)
             if checks and checks[-1]['result'] == 'fail':
                 reopen(row, 'criterion failed: '+criterion['id'], now, checks[-1]['evidence'])
             elif (now >= criterion.get('cycle_due_at',criterion['due_at']) and
-                  sum(h['at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<row['required']):
+                  sum(h['at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
+                deadline = criterion.get('cycle_due_at',criterion['due_at'])
+                incident = 'deadline:'+row['id']+':'+criterion['id']+':'+str(deadline)
+                if not any(i.get('evidence_id')==incident for i in criterion.get('incidents',[])):
+                    criterion.setdefault('incidents',[]).append(dict(result='fail',event_at=deadline,at=now,
+                        checked_at=now,evidence_id=incident,evidence=incident))
+                failed.append(deadline)
+                incidents.append(dict(id=incident,failed_at=deadline,detected_at=now))
                 reopen(row, 'criterion observation deadline missed: '+criterion['id'], now)
-            elif row['state']=='pending' and all(len(current(c)) >= row['required'] and
+            elif row['state']=='pending' and all(len(current(c)) >= c.get('required_observations',row['required']) and
                                                   all(h['result']=='pass' for h in current(c))
                                                   for c in row['criteria']):
                 row.update(state='observed', observed_at=now, successes=row['required'])
                 row['history'].append(dict(result='observed',at=now))
-    return dict(part='config-outcomes',result='fail' if failed else 'pass' if due and observed==len(due) else 'unknown',
+        healthy = all(c.get('reader_healthy') for _,_,_,_,c in due)
+    return dict(part='config-outcomes',result='fail' if failed else 'pass' if healthy else 'unknown',
                 source='outcomes',values=dict(due=len(due),observed=observed,missing=len(due)-observed),
-                failed_at=min(failed,default=None))
+                failed_at=min(failed,default=None),incidents=incidents)
 
 
-def arm_config_observation(root, sha, bodies, now=None):
+def arm_config_observation(root, sha, bodies, now=None, base=None):
     fields = metadata(bodies)
     if set(fields) != {'outcome','observe'}:
         raise ValueError('config changes require Outcome: and Observe: fields')
@@ -519,16 +612,17 @@ def arm_config_observation(root, sha, bodies, now=None):
                  re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b',
                             fields['observe'], re.I)]
     now = time.time() if now is None else now
-    prepared = dict(staged=True,armed_at=now)
+    prepared = dict(staged=True,armed_at=now,range_base=base)
     if re.search(r'^Acceptance:', bodies, re.I|re.M):
         prepared['criteria'] = []
         for declaration in acceptance_rows(bodies):
             path = source_path(declaration['source'])
-            stat = path.stat()
-            prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size,inode=stat.st_ino,
-                                             device=stat.st_dev,registered_at=now,checks=[]))
+            stat = path.stat() if path.exists() else None
+            prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size if stat else 0,
+                                             inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
+                                             registered_at=now,checks=[]))
     return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
-                    within_h=min(deadlines, default=24),prepared=prepared)
+                    within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True)
 
 
 def config_landed(root, sha, bodies, now=None):
@@ -536,13 +630,49 @@ def config_landed(root, sha, bodies, now=None):
     ident = record_id('config',sha)
     if ident not in read():
         arm_config_observation(root,sha,bodies,at)
-    with transaction() as data:
+    with transaction(skip_busy=True) as data:
+        if data is None:
+            raise BlockingIOError('observation activation busy; native landing recovery will retry')
         row = data[ident]
         if row.get('staged'):
             row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
             for c in row.get('criteria',[]):
                 c.update(cycle_at=at, due_at=at+c['deadline_seconds'],next_read_at=at)
         return dict(row)
+
+
+def recover_config_landings(now=None):
+    """Native successful push history activates durable prearms after a lost background attempt."""
+    import kpi
+    pending = [r for r in read().values() if r.get('session')=='config' and r.get('root') and r.get('armed_at')
+               and (r.get('staged') or r.get('range_base') and not r.get('mainstream_published'))]
+    for root in {r['root'] for r in pending}:
+        # Worktree deletion is normal after landing. Use its registered common repository when alive,
+        # otherwise the canonical config checkout; only native matching SHAs can activate anything.
+        repo = Path(root) if Path(root).is_dir() else Path.home()/'.agents'
+        history = kpi.config_landing_history(repo,min(r['armed_at'] for r in pending if r['root']==root)-1)
+        witnessed = {e['sha']:e['landed_at'] for e in history if e.get('result')=='landed'}
+        with transaction(skip_busy=True) as data:
+            if data is None:
+                return
+            for r in pending:
+                at = witnessed.get(r['sha'])
+                row = data.get(r['id'],{})
+                if row.get('staged') and at is not None and at >= row['armed_at']-1:
+                    row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
+                    for c in row.get('criteria',[]):
+                        c.update(cycle_at=at,due_at=at+c['deadline_seconds'],next_read_at=at)
+        for row in pending:
+            if row['root']!=root or row['sha'] not in witnessed or not row.get('range_base') or row.get('mainstream_published'):
+                continue
+            try:
+                import importlib.util
+                spec=importlib.util.spec_from_file_location('config_land_observation_owner',Path(__file__).with_name('config-land-check.py'))
+                owner=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner)
+                body=subprocess.check_output(['git','-C',str(repo),'log','--no-merges','--format=%B',row['range_base']+'..'+row['sha']],text=True,timeout=2)
+                owner.record_mainstream_landing(str(repo),row['sha'],body)
+            except Exception:
+                pass  # Independent native landing history retains missing evidence for the next bounded attempt.
 
 
 def config_observations(landings, records, since, now):
@@ -563,7 +693,7 @@ def config_observations(landings, records, since, now):
         registered = row.get('first_registered_at', row.get('registered_at'))
         start = row.get('landed_at') or (min(at, registered) if registered is not None else at)
         due = row.get('first_due_at', start + row.get('within_h', 24) * 3600)
-        joined.append(dict(key=sha, sha=sha, landed_at=start, due_at=due, registered_at=registered, criteria=row.get('criteria'),
+        joined.append(dict(key=sha, sha=sha, landed_at=start, due_at=due, registered_at=registered, criteria=row.get('criteria'),required=row.get('required',3),
                            checks=[h for h in row.get('history', []) if h.get('evidence') and
                                    h.get('result') in ('pass', 'fail')]))
     return joined
@@ -711,8 +841,10 @@ def main():
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
     sub.add_parser('scan');sub.add_parser('status')
+    arm=sub.add_parser('config-arm');arm.add_argument('root');arm.add_argument('sha');arm.add_argument('base')
     a=p.parse_args()
-    if a.cmd=='register':
+    if a.cmd=='config-arm':result=arm_config_observation(a.root,a.sha,sys.stdin.read(1024*1024),base=a.base)
+    elif a.cmd=='register':
         policy=None
         if a.placement_events:
             if a.placement_events<1 or not a.machine or not 0<a.min_share<=1:p.error('placement window needs events, machine and share (0,1]')

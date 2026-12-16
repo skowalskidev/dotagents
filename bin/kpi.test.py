@@ -204,6 +204,11 @@ def test_observation_denominator_and_failed_native_reads():
     check(result['landed']==4 and result['onTime']==1 and result['late']==1 and
           result['missing']==1 and result['notYetDue']==1 and result['onTimeRatio']==1/3,
           'every due landed change needs each criterion read, including failures, in its original window')
+    multi=dict(rows[0],required=3,checks=[dict(real,window_id=0),dict(real,window_id=0),dict(real,window_id=1)])
+    check(kpi.observation_coverage([multi],300)['missing']==1,'duplicate windows cannot satisfy a three-read contract')
+    multi['checks'].append(dict(real,window_id=2))
+    check(kpi.observation_coverage([multi],300)['onTime']==1,'all three distinct windows satisfy coverage')
+    check(kpi.observation_coverage([multi],170)['onTimeRatio'] is None,'early reads do not advance denominator')
     check(kpi.adoption_coverage([{'mainstream_checked':True},{'mainstream_checked':False}])['recordedRatio']==0.5
           and kpi.adoption_coverage([{'mainstream_checked':None}])['recordedRatio'] is None,
           'feature inventory preserves missing checks and unknown legacy coverage')
@@ -217,11 +222,21 @@ def test_observation_frequency_and_native_failure_latency():
     unknown=dict(sample,result='unknown',due_at=700,epoch=730)
     alert=dict(t='observation-alert',incident='i',epoch=120,failed_at=105)
     data=kpi.part_observations([start,sample,sample,event,unknown,alert,dict(alert,incident='j',failed_at=None)],100,800)
+    ghost=kpi.part_observations([start],100,4000)
+    check(ghost['unknownWatchEnds']==1 and ghost['byPart']['queue']['expected']<=3,'missing native end has bounded unknown coverage')
     stats=data['byPart']['queue']
     check(stats['expected']==3 and stats['onTime']==1 and stats['missing']==1 and stats['unknown']==1,
           'duplicate and event-triggered reads do not cover missing scheduled slots')
     check(data['detection']['medianSeconds']==15 and data['detection']['unknown']==1,
           'detection latency uses actual onset and explicit unknowns')
+
+    incident=dict(id='receipt-id',failed_at=110,detected_at=120)
+    deploy=dict(sample,part='deploys',incidents=[incident])
+    alert=dict(alert,part='deploys',source_incidents=[incident])
+    checkrow=dict(at=120,event_at=110,result='fail',evidence='broker:receipt-id',sha256='receipt-id')
+    signal=kpi.part_observations([start,deploy,alert],100,200,[dict(key='https://example.org/pr',checks=[checkrow])])
+    check(signal['detection']['incidents']==1 and signal['detection']['medianSeconds']==10,
+          'source incident shared by sample, alert and product check is counted once')
 
 
 def test_partial_product_merge_inventory_and_owned_repair():
@@ -236,7 +251,7 @@ def test_partial_product_merge_inventory_and_owned_repair():
              mock.patch.object(obligations,'REGISTRY',root/'registry'):
             obligations.retain_product_inventory(root,'ex/repo','owner',100,200,[merged],state=state)
             import scheduled_tasks
-            with mock.patch.object(obligations,'registered_product_roots',return_value=[]), \
+            with mock.patch.object(obligations,'refresh_product_inventories',create=True,return_value={'unknown':0}), mock.patch.object(obligations,'registered_product_roots',return_value=[]), \
                  mock.patch('outcome_verification.state_path',return_value=state/'outcomes.json'):
                 check(not obligations.product_known_merges(root),'status request waited on the project ledger')
                 sampled=scheduled_tasks.deployed_reading()

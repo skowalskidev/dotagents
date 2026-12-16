@@ -475,15 +475,21 @@ def observation_coverage(landings, now):
                       c.get('evidence') and c.get('result') in ('pass', 'fail') and
                       isinstance(c.get('at'),(int,float)) and max(start, registered) <= c['at'] <= now]
             counts['failedChecks'] += sum(c['result'] == 'fail' for c in checks)
-            if any(c['at'] <= due for c in checks):
+            required = criterion.get('required_observations',criterion.get('required',row.get('required',1)))
+            def windows(rows):
+                return {c.get('window_id', c.get('evidence_id',c['evidence']) if required==1 else None)
+                        for c in rows} - {None}
+            if now < due:
+                statuses.add('notYetDue')
+            elif len(windows(c for c in checks if c['at']<=due)) >= required:
                 statuses.add('onTime')
+            elif len(windows(checks)) >= required:
+                statuses.add('late')
             elif criterion.get('unknown_checks'):
                 statuses.add('unknown')
-            elif checks:
-                statuses.add('late')
             else:
-                statuses.add('notYetDue' if now < due else 'missing')
-        counts[next(s for s in ('missing','late','unknown','notYetDue','onTime') if s in statuses)] += 1
+                statuses.add('missing')
+        counts[next(s for s in ('notYetDue','missing','late','unknown','onTime') if s in statuses)] += 1
     eligible = counts['landed'] - counts['notYetDue']
     counts['onTimeRatio'] = counts['onTime']/eligible if eligible else None
     return counts
@@ -492,31 +498,52 @@ def observation_coverage(landings, now):
 def part_observations(events, since, now, landings=()):
     """Count scheduled slots, including quiet intervals and time after a missing heartbeat."""
     watches, samples, failures = {}, {}, {}
+    launch_unknown = 0
     for event in events:
         kind = event.get('t')
         watch = event.get('watch')
+        if kind == 'observation-unavailable' and since <= event['epoch'] <= now:
+            launch_unknown += 1
         if kind == 'observation-start':
             watches.setdefault(watch, {}).update(start=event['epoch'], parts=event['parts'],
-                                                 interval=event['interval_s'], grace=event['grace_s'])
+                                                 interval=event['interval_s'], grace=event['grace_s'], lease=event.get('lease_s'),last=event['epoch'])
         elif kind == 'observation-stop':
-            watches.setdefault(watch, {})['end'] = event['epoch']
+            watches.setdefault(watch, {}).update(end=event['epoch'],end_unknown=event.get('end_unknown',False))
         elif kind == 'observation-sample':
+            window = watches.setdefault(watch,{})
+            window['last'] = max(window.get('last',0),event['epoch'])
             samples.setdefault((watch, event['part'], event['due_at']), []).append(event)
-        elif kind == 'observation-alert' and since <= event['epoch'] <= now:
-            failures.setdefault(event['incident'], event)
+        if kind in ('observation-sample','observation-alert') and since <= event['epoch'] <= now:
+            evidence = event.get('incidents') or event.get('source_incidents') or []
+            if not evidence and kind=='observation-alert' and event.get('part') not in ('config-outcomes','deploys'):
+                evidence = [event['incident']]
+            for incident in evidence:
+                if isinstance(incident,dict):
+                    key = incident.get('id') or incident.get('evidence_id')
+                    row = dict(event, epoch=incident.get('detected_at') or event['epoch'],
+                               failed_at=incident.get('failed_at'))
+                else:
+                    key,row = incident,event
+                if key:
+                    failures.setdefault(key,row)
     for change in landings:
         for criterion in change.get('criteria') or [change]:
-            for check in [*criterion.get('checks',[]),*criterion.get('smoke_checks',[])]:
+            for check in [*criterion.get('checks',[]),*criterion.get('smoke_checks',[]),*criterion.get('incidents',[])]:
                 if check.get('result')=='fail' and check.get('evidence') and since<=check.get('at',0)<=now:
-                    failures.setdefault((change['key'],check['evidence']),dict(epoch=check['at'],failed_at=check.get('event_at'),
+                    failures.setdefault(check.get('sha256') or check.get('incident_id') or check.get('evidence_id') or check['evidence'],dict(epoch=check['at'],failed_at=check.get('event_at'),
                             part='deploys' if change['key'].startswith('https:') else 'config'))
     parts = {}
+    unknown_ends = 0
     for watch, window in watches.items():
         if 'start' not in window:
             continue
         start, period, grace = window['start'], window['interval'], window['grace']
         if period <= 0 or window.get('end',now)<since or start>now:
             continue
+        lease_end = window['last'] + (window.get('lease') or 2*period+grace)
+        if window.get('end_unknown') or ('end' not in window and now > lease_end):
+            window['end'] = min(lease_end,window.get('end',now))
+            unknown_ends += 1
         first = max(0, math.ceil((since-start)/period))
         end = min(now-grace, window.get('end', now))
         last = math.floor((end-start)/period)
@@ -527,7 +554,7 @@ def part_observations(events, since, now, landings=()):
             for slot in range(first, last+1):
                 due = start + slot*period
                 checks = [r for r in samples.get((watch, name, due), []) if due <= r['epoch'] <= now]
-                usable = [r for r in checks if r.get('result') in ('pass', 'fail') and r.get('source')]
+                usable = [r for r in checks if r.get('heartbeat',r.get('result')) in ('pass', 'fail') and r.get('source')]
                 stamps.extend(r['epoch'] for r in usable)
                 if any(r['epoch'] <= due+grace for r in usable):
                     key = 'onTime'
@@ -552,12 +579,14 @@ def part_observations(events, since, now, landings=()):
     def detection(rows):
         delays = [r['epoch']-r['failed_at'] for r in rows if
                   isinstance(r.get('failed_at'),(int,float)) and r['failed_at']<=r['epoch']]
-        return dict(incidents=len(rows),known=len(delays),unknown=len(rows)-len(delays),
+        bounds = [r['epoch']-r['last_good_at'] for r in rows if r.get('failed_at') is None and
+                  isinstance(r.get('last_good_at'),(int,float)) and r['last_good_at']<=r['epoch']]
+        return dict(boundedOnset=len(bounds),maxBoundSeconds=max(bounds,default=None),incidents=len(rows),known=len(delays),unknown=len(rows)-len(delays),
                     medianSeconds=statistics.median(delays) if delays else None,maxSeconds=max(delays,default=None))
     groups = {}
     for row in failures.values():
         groups.setdefault(row.get('part','unattributed'),[]).append(row)
-    return dict(byPart=parts,watchInventory='observed windows only' if established else 'unknown',
+    return dict(byPart=parts,unknownWatchEnds=unknown_ends,unconfirmedLaunches=launch_unknown,watchInventory='observed windows only' if established else 'unknown',
                 detection=dict(detection(failures.values()),byPart={p:detection(rs) for p,rs in groups.items()}))
 
 

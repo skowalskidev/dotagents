@@ -71,6 +71,7 @@ current, reconcile against it.
   run `workflow-dashboard.py resolve --target`, resume the recorded engine from its `PLAN_PATH`, and
   retain its recorded options without a second interview. Hand off with
   `/sk:work-handoff-prepare-and-pickup` when this session runs low.
+- Before editing a product, include its `product_observation` contract in the accepted feature-criteria capture. Keep the returned plan ID with the work and carry it into the PR. The fields and native evidence requirements are in `references/contracts-and-outcomes.md`.
 - DO apply Continuous request reconciliation on every turn, including mid-run additions and handoff:
   from intake to hand-back the plan keeps the complete source log, the decision log and each ask's
   clause IDs, and every builder or worker brief quotes the clauses it serves.

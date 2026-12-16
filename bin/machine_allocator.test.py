@@ -82,6 +82,37 @@ class MeasuredCpuPlacement(unittest.TestCase):
         self.assertEqual([remote['values'][k] for k in ('cpu_percent','load_per_vcpu','free_ram_gib','active_tasks')],
                          [70,1.501,13,0])
         self.assertEqual(readings['queue']['values']['queued'],0)
+    def test_sampler_counts_only_unassigned_verified_destination_work(self):
+        import boundaries
+        import worker_liveness
+        import work_queue
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            parked = root/'queue.json'
+            queued = dict(label='review',cwd=d,agent='claude',boundary='work',state='queued')
+            active = dict(queued,label='already assigned')
+            parked.write_text(json.dumps([queued,active,dict(active,state='running',worker='t6')]))
+            with mock.patch.object(alloc,'read_registry',return_value={'machines':[LINUX]}), \
+                 mock.patch.object(alloc,'parked_path',return_value=parked), \
+                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
+                 mock.patch.object(alloc,'probe_load',return_value=dict(IDLE_LINUX,cores=4,cpu_idle_percent=90)), \
+                 mock.patch.object(alloc,'fill_reason',return_value=None),mock.patch.object(alloc,'apply_reservations'), \
+                 mock.patch.object(work_queue,'project_key',return_value='local'), \
+                 mock.patch.object(work_queue,'select',side_effect=lambda rows,*a,**k:(rows[0],{},'')), \
+                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
+                 mock.patch.object(boundaries,'origin',return_value='source'), \
+                 mock.patch.object(work_queue,'checkout_candidate',side_effect=ValueError('wrong origin')) as checkout:
+                def values():
+                    return next(r['values'] for r in alloc.observation_readings(root) if r['part']=='balancer/box')
+                self.assertEqual(values()['eligible_ids'],[])
+                checkout.side_effect=None
+                measured=values()
+                self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']),(1,4,0))
+                self.assertEqual(values()['eligible_ids'],measured['eligible_ids'])
+                self.assertEqual([call.args[0]['label'] for call in checkout.call_args_list],['review']*3)
+                parked.unlink()
+                self.assertEqual(values()['eligible'],0)
+
     @staticmethod
     def fleet():
         import copy

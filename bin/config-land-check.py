@@ -869,14 +869,17 @@ def evidence_missing(bodies):
     return " and ".join(wants)
 
 
-def mainstream_errors(bodies):
+def mainstream_errors(bodies, root=None, base=None, head=None):
     """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location('mainstream_first_guard',Path(__file__).resolve().parents[1]/'hooks'/'mainstream-first-guard.py')
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
-    return owner.capability_inventory(bodies)
+    names,records,errors=owner.capability_inventory(bodies)
+    if root is not None:
+        errors+=owner.dependency_errors(root,base,head,list(records.values()))
+    return names,records,errors
 
 
 def record_mainstream_landing(root, head, bodies):
@@ -890,11 +893,53 @@ def record_mainstream_landing(root, head, bodies):
         names, records, errors = mainstream_errors(bodies)
         if names and not errors:
             event = dict(t='mainstream-check', phase='config-landed', head=head, epoch=time.time(),
-                         capability_count=len(names), validated_count=sum(n in records for n in names))
+                         capability_count=len(names), validated_count=sum(n in records for n in names),
+                         inventory_digest=hashlib.sha256(json.dumps(sorted(names),separators=(',',':')).encode()).hexdigest())
             orchestrator_log._append([event], str(outcome_verification.source_path('orchestrator-log.jsonl')))
+            ident=outcome_verification.record_id('config',head)
+            if ident in outcome_verification.read():
+                with outcome_verification.transaction(skip_busy=True) as data:
+                    if data is not None and ident in data:
+                        data[ident]['mainstream_published']=True
+            return True
     except Exception:
         # Observability can fail independently of the landing and its required private outcome state.
         return
+
+
+def arm_observation(root, head, bodies, before):
+    """Required declaration gate is bounded; telemetry availability is observation debt."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'outcome_verification.py')
+    try:
+        result = subprocess.run([sys.executable,script,'config-arm',root,head,before],input=bodies,
+                                capture_output=True,text=True,timeout=3)
+    except subprocess.TimeoutExpired:
+        fail('required observation declaration could not be preserved within 3 seconds; retry the gate')
+    if result.returncode:
+        fail('required observation declaration unavailable: '+result.stderr[-1000:])
+
+
+def post_observation(root, head, before, at):
+    """One bounded background attempt; native landing history recovers missed activation."""
+    import signal
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
+    signal.alarm(5)
+    import outcome_verification
+    subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),'obligations.py'),
+                    'event','landed','--text',head],capture_output=True,timeout=2)
+    bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
+    outcome_verification.config_landed(root,head,bodies,now=at)
+    record_mainstream_landing(root,head,bodies)
+    outcome_verification.scan_acceptance()
+
+
+def start_observation(root, head, before, at):
+    try:
+        subprocess.Popen([sys.executable,os.path.abspath(__file__),'--post-observe',root,head,before,str(at)],
+                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except Exception:
+        note('landing confirmed; background observation unavailable, native-history recovery remains pending')
 
 
 def validate(root, remote, reviewed, base):
@@ -917,7 +962,7 @@ def validate(root, remote, reviewed, base):
     import outcome_verification
     if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
         fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
-    capabilities, _, errors = mainstream_errors(bodies)
+    capabilities, _, errors = mainstream_errors(bodies,root,base,head)
     if errors:
         fail('mainstream evidence: '+ '; '.join(errors))
     acceptance = outcome_verification.acceptance_errors(bodies, root, capabilities)
@@ -983,7 +1028,7 @@ def land(root, remote, head, digest, base):
     before = git(root, "rev-parse", base)
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
-    outcome_verification.arm_config_observation(root,head,bodies)
+    arm_observation(root,head,bodies,before)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:
@@ -994,16 +1039,8 @@ def land(root, remote, head, digest, base):
     if git(root, "rev-parse", base) != head:
         fail(f"{remote}/main does not point at {head[:12]} after the push")
     print(f"landed {head} on {remote}/main")
-    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "obligations.py"),
-                    "event", "landed", "--text",
-                    f"{git(root, 'rev-parse', '--abbrev-ref', 'HEAD', check=False)} {head[:12]} {paths}"],
-                   capture_output=True, text=True)  # an open "once X lands" ask resurfaces (bin/obligations.py)
     activate_live(root)
-    import outcome_verification
-    bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
-    outcome_verification.config_landed(root,head,bodies,now=confirmed_at)
-    record_mainstream_landing(root,head,bodies)
-    outcome_verification.scan()
+    start_observation(root,head,before,confirmed_at)
     return before
 
 
@@ -1456,4 +1493,10 @@ def run():
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    if len(sys.argv)==6 and sys.argv[1]=='--post-observe':
+        try:
+            post_observation(sys.argv[2],sys.argv[3],sys.argv[4],float(sys.argv[5]))
+        except Exception:
+            sys.exit(1)  # Independent KPI history retains the confirmed landing and missing observation.
+    else:
+        sys.exit(run())

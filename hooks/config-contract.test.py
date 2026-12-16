@@ -4600,6 +4600,8 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
 def check_observable_builds_and_maintained_mainstream_evidence():
     result = run([sys.executable,str(ROOT/'hooks/mainstream-first-guard.test.py')])
     check(result.returncode==0,'mainstream receipt regression: '+result.stdout+result.stderr)
+    result = run([sys.executable,str(ROOT/'bin/machine_allocator.test.py'),'FleetEventHooks'])
+    check(result.returncode==0,'background observation isolation regression: '+result.stdout+result.stderr)
     for path, words in (
         ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy')),
         ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),

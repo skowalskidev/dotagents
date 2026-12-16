@@ -2031,7 +2031,15 @@ def observation_readings(root):
         rows = json.loads(parked_path().read_text())
         if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
             raise ValueError('invalid queue')
-        pending = [r for r in rows if r.get('state','queued') in FILLABLE]
+        def task_key(row):
+            import hashlib
+            identity = [row.get('project_key') or row.get('cwd'), row.get('source_id') or row.get('label')]
+            return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
+        assigned = {task_key(r) for r in rows if r.get('state','queued') != 'queued' or
+                    any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}
+        pending = [r for r in rows if r.get('state','queued')=='queued' and task_key(r) and task_key(r) not in assigned]
+    except FileNotFoundError:
+        rows, pending = [], []
     except (OSError, ValueError):
         pending = None
     readings.append(dict(part='queue',result='unknown' if pending is None else 'pass',source='allocator queue',
@@ -2056,13 +2064,18 @@ def observation_readings(root):
     for name, machine in machines.items():
         live = physical[name] or {}
         idle = live.get('cpu_idle_percent')
-        values = dict(cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
+        values = dict(cores=live.get("cores") or ((machine.get("audit") or {}).get("hardware") or {}).get("cores"), cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
                       free_ram_gib=live.get('mem_available_gib'),active_tasks=len(workers[name]) if workers is not None else None,eligible=None)
         if pending is not None and len(pending)<=128 and all(v is not None for k,v in values.items() if k!='eligible'):
             try:
                 available = machine.get('state')=='ready' and fill_reason(machine,loads[name],list(machines.values())) is None
                 values['available'] = available
-                count = local_count = 0
+                values['assigned_tasks'] = sum(
+                    r.get('state') in ('running','paused') and
+                    (r.get('to') or r.get('machine') or (work_queue.machine_of(r['worker'],machines)
+                     if r.get('worker') else None)) == name for r in rows)
+                keys = set()
+                local_count = 0
                 if available and not work_queue.quota_hold():
                     for row in pending:
                         # A different pin is a hard constraint. Apply the ordinary provider, source,
@@ -2072,15 +2085,24 @@ def observation_readings(root):
                         choice, _, _ = work_queue.select([dict(row,machine=name)],machines,loads,ts,
                                                          record=False,require_headroom=True)
                         if choice is not None:
-                            count += 1
+                            import boundaries
+                            origin = boundaries.origin(row.get('project_root') or row.get('cwd') or '')
+                            if not origin:
+                                continue
+                            try:
+                                work_queue.checkout_candidate(row,machine,machines,origin)
+                            except (ValueError,OSError,subprocess.SubprocessError):
+                                continue
+                            keys.add(task_key(row))
                             if (project and project in (row.get('event_project'),row.get('project_key'))
                                     or row.get('cwd') and Path(row['cwd']).resolve()==Path(root).resolve()):
                                 local_count += 1
-                values['eligible'] = count
+                values['eligible_ids'] = sorted(keys)
+                values['eligible'] = len(keys)
                 values['eligible_here'] = local_count
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
                 pass
-        required = ('cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
+        required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
         complete = all(type(values[k]) in (int,float) and math.isfinite(values[k]) for k in required)
         measured += int(complete)
         overloaded = values['load_per_vcpu'] is not None and values['load_per_vcpu']>1.5
@@ -2858,7 +2880,7 @@ def migration_log():
 
 
 def load_snapshot(loads):
-    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'reserved_workers',
+    fields = ('cores','load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'reserved_workers',
               'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
               'swap_used_percent')
     return {name: {k: reading[k] for k in fields if k in reading} if reading else None
@@ -3066,7 +3088,7 @@ def trigger_event(payload):
 EVENT_DRAIN_SECONDS = 15 * 60
 
 
-def start_event_drainer(root, sid, directory, clock_event=False):
+def start_event_drainer(root, sid, directory):
     import prompt_hook
     fd = prompt_hook._locked(directory / 'drain.lock')
     if fd is None:
@@ -3077,7 +3099,7 @@ def start_event_drainer(root, sid, directory, clock_event=False):
         subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
                          env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1',
-                                  AGENT_FLEET_CLOCK_EVENT='1' if clock_event else os.environ.get('AGENT_FLEET_CLOCK_EVENT','0')))
+                                  AGENT_FLEET_CLOCK_EVENT='0'))
     except OSError as exc:
         _write_rows(directory / 'last-result.json', dict(at=int(time.time()), state='spawn-failed',
                                                          error=type(exc).__name__))
@@ -3111,7 +3133,7 @@ def run_reconcile(argv, root, timeout):
 
 def deliver_event(root, sid, directory, key, timeout):
     try:
-        if os.environ.get('HC_TERMINAL_ID') and os.environ.get('AGENT_FLEET_CLOCK_EVENT') != '1':
+        if os.environ.get('HC_TERMINAL_ID'):
             notify = [sys.executable, str(Path(__file__).with_name('scheduled_tasks.py')),
                       'fleet-notify', str(root), sid, key]
             subprocess.Popen(notify, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

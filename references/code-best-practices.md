@@ -41,8 +41,8 @@ or about 1M weekly (npm) / monthly (PyPI) downloads. Refuse below-floor or unmai
 capability is declared in the acceptance plan and gets the same receipt in its commit or PR body.
 The existing guard owns `validate_capability`, shared by ship and landing gates. Record `capability`,
 `option`, `selected`, `adoption` (kind, value and primary HTTPS source; registry downloads include
-`npm-weekly` or `pypi-monthly`), and `maintenance` (release/activity date within 365 days and primary source).
-An official or OS-backed option names its backer. When `selected` differs, add `reason` and
+`npm-weekly` or `pypi-monthly`), and `maintenance` (specific release/activity event, its event date within 365 days, and its primary source).
+An official or OS-backed option names the recognized facility, concrete maintainer and official product host; other options bind canonical repository/registry identity and same-owner maintenance. The independent research judges open those primary facts before landing. Actual diff-added dependencies each match a researched selection, including when a plan declares zero new capabilities. When `selected` differs, add `reason` and
 `selected_evidence` meeting the same adoption and maintenance requirements. A URL alone is insufficient.
 These are receipts of the mandatory primary-source research, not proof that the guard fetched a URL.
 Declare every capability in `Capabilities: ["id"]` for config landings; the product acceptance plan

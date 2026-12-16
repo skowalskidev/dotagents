@@ -40,6 +40,14 @@ import tempfile
 from pathlib import Path
 
 GUIDE = "references/code-best-practices.md § Mainstream first"
+# Official backing is an identity claim, not an arbitrary nonempty string. Other packages use
+# source-linked repository/registry adoption research; this is not a network attestation service.
+OFFICIAL = {
+    'python': ({'python stdlib','python standard library','python standard library and existing native ci'},
+               {'python software foundation','python software foundation and platform owners'}, {'python.org','www.python.org','docs.python.org'}),
+    'git': ({'git'}, {'git project'}, {'git-scm.com','www.git-scm.com'}),
+    'github': ({'github actions','github checks'}, {'github'}, {'docs.github.com','github.com'}),
+}
 UTILITY = re.compile(r"/(?:bin|hooks|scripts)/[^/]+$")
 CODE_EXT = {"", ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb"}
 CONFIG_REPO = re.compile(r"/\.agents/")
@@ -56,10 +64,12 @@ def primary_link(value):
         return False
 
 
-def option_errors(proof, today):
+def option_errors(proof, today, option=''):
     if not isinstance(proof, dict):
         return ['selected option needs adoption and maintenance evidence']
     errors = []
+    if not isinstance(option,str) or not option.strip():
+        return ['selected option needs a concrete identity']
     adoption, maintenance = proof.get('adoption'), proof.get('maintenance')
     if not isinstance(adoption, dict) or not primary_link(adoption.get('source')):
         errors.append('adoption needs a primary HTTPS source')
@@ -67,15 +77,35 @@ def option_errors(proof, today):
         kind, value = adoption.get('kind'), adoption.get('value')
         eligible = False
         if kind == 'official':
-            eligible = isinstance(value, str) and bool(value.strip())
+            eligible = any(option.lower() in names and isinstance(value,str) and value.lower() in owners
+                           and urlsplit(adoption['source']).hostname in hosts
+                           and isinstance(maintenance,dict) and primary_link(maintenance.get('source'))
+                           and urlsplit(maintenance['source']).hostname in hosts
+                           for names,owners,hosts in OFFICIAL.values())
         elif isinstance(value, (int,float)) and not isinstance(value,bool) and math.isfinite(value):
+            link=urlsplit(adoption['source'])
+            repo=link.path.strip('/').split('/')
+            identity=(len(repo)>=2 and link.hostname in ('github.com','api.github.com') and
+                      (option.lower()==repo[-1].lower() or option.lower().removeprefix('github.com/').removeprefix('@')=='/'.join(repo[-2:]).lower()))
+            package_link=urlsplit(proof.get('package_source',''))
+            package_identity=(package_link.hostname in ('www.npmjs.com','npmjs.com','pypi.org','pkg.go.dev','crates.io','rubygems.org') and
+                              package_link.path.rstrip('/').endswith('/'+option))
+            # Package/repository aliases require both primary identities in the research receipt;
+            # the independent source review verifies the registry's repository binding.
+            identity=identity or (len(repo)>=2 and link.hostname in ('github.com','api.github.com') and package_identity)
+            registry=(link.hostname in ('www.npmjs.com','npmjs.com','pypi.org') and
+                      link.path.rstrip('/').endswith('/'+option))
+            maintenance_link=urlsplit(maintenance.get('source','')) if isinstance(maintenance,dict) else urlsplit('')
+            linked=(maintenance_link.hostname==link.hostname and
+                    maintenance_link.path.startswith(link.path.rstrip('/')))
             eligible = (kind == 'stars' and value >= 1000 or kind == 'downloads' and value >= 1000000 and
-                        adoption.get('period') in ('npm-weekly','pypi-monthly'))
+                        adoption.get('period') in ('npm-weekly','pypi-monthly')) and (identity if kind=='stars' else registry) and linked
         if not eligible:
             errors.append('niche option refused: require official/OS backing, 1000 stars or 1M registry downloads')
     try:
         checked = date.fromisoformat(maintenance.get('at', ''))
         maintained = today-timedelta(days=365) <= checked <= today and primary_link(maintenance.get('source'))
+        maintained = maintained and isinstance(maintenance.get('event'),str) and bool(maintenance['event'].strip())
     except (AttributeError, TypeError, ValueError):
         maintained = False
     if not maintained:
@@ -96,22 +126,47 @@ def validate_capability(record, today=None):
     for field in ('capability','option','selected'):
         if not isinstance(record.get(field),str) or not record[field].strip():
             errors.append(field+' is required')
-    errors += option_errors(record, today)
+    errors += option_errors(record, today,record.get('option',''))
     if record.get('selected') != record.get('option'):
         if not isinstance(record.get('reason'), str) or not record['reason'].strip():
             errors.append('departure from the mainstream option needs a named reason')
-        errors += option_errors(record.get('selected_evidence'), today)
+        errors += option_errors(record.get('selected_evidence'), today,record.get('selected',''))
     return errors
 
 
+def dependency_errors(root, base, head, records):
+    """Compare actual added manifest identities with researched selections, including empty inventories."""
+    try:
+        paths=subprocess.check_output(['git','-C',str(root),'diff','--name-only',base,head],text=True,timeout=5).splitlines()
+        added=set()
+        for path in paths:
+            name=Path(path).name
+            if not is_manifest(name):continue
+            def content(rev):
+                result=subprocess.run(['git','-C',str(root),'show',rev+':'+path],capture_output=True,text=True,timeout=5)
+                return result.stdout if result.returncode==0 else ''
+            added.update(dep_names(name,content(head))-dep_names(name,content(base)))
+    except (OSError,subprocess.SubprocessError):
+        return ['cannot compare actual dependency changes with mainstream selections']
+    normalize=lambda x:re.sub(r'[-_.]+','-',x.lower())
+    selected={normalize(r['selected']) for r in records}
+    return ['added dependency lacks a matching maintained mainstream selection: '+name
+            for name in sorted(added) if normalize(name) not in selected]
+
+
 def capability_records(text, today=None):
-    records, errors = [], []
+    records, errors, seen = [], [], set()
     for match in MARKER.finditer(text or ''):
         try:
             record = json.loads(match[1])
         except ValueError:
             errors.append('mainstream: needs a structured JSON receipt')
             continue
+        # Native commit ranges are newest first. A corrected research receipt supersedes the old
+        # receipt for the same capability; unrelated capabilities retain their own denominator.
+        capability=record.get('capability') if isinstance(record,dict) else None
+        if capability and capability in seen:continue
+        if capability:seen.add(capability)
         failures = validate_capability(record,today)
         errors.extend(failures)
         if not failures:
@@ -250,13 +305,26 @@ def dep_names(name: str, text: str) -> set[str]:
             deps = list(proj.get("dependencies") or [])
             deps += [d for group in (proj.get("optional-dependencies") or {}).values() for d in group]
             return {re.split(r"[\s<>=!~;\[]", d, 1)[0].lower() for d in deps if d}
+        if name == 'Cargo.toml':
+            import tomllib
+            data=tomllib.loads(text or '')
+            names=set()
+            for obj in [data]+list(data.get('target',{}).values()):
+                for section in ('dependencies','dev-dependencies','build-dependencies'):
+                    names.update(obj.get(section,{}) if isinstance(obj,dict) else {})
+            names.update(data.get('workspace',{}).get('dependencies',{}))
+            return names
+        if name == 'go.mod':
+            return set(re.findall(r'(?m)^\s*(?:require\s+)?([\w.-]+(?:/[\w./-]+)+)\s+v\S+',text or ''))
+        if name == 'Gemfile':
+            return set(re.findall(r'''(?m)^\s*gem\s+["']([^"']+)["']''',text or ''))
     except Exception:
         return set()
     return set()
 
 
 def is_manifest(name: str) -> bool:
-    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml") or (
+    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml",'Cargo.toml','go.mod','Gemfile') or (
         name.startswith("requirements") and name.endswith(".txt"))
 
 

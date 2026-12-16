@@ -38,85 +38,212 @@ def product_observation_contract():
     import json
     import subprocess
     import time
+    import connector_registry
+    import data_broker
+    import feature_criteria as fc
     import guarded_rollback
     from unittest.mock import patch
-    with tempfile.TemporaryDirectory() as temp, patch.object(ob,'register'):
+    with tempfile.TemporaryDirectory() as temp,patch.object(ob,'register'),patch.dict(sys.modules,obligations=ob):
         root=Path(temp)
         def git(*args):
             return subprocess.check_output(['git','-C',temp,'-c','user.name=Test','-c','user.email=t@example.test',*args],text=True).strip()
         git('init','-q','-b','feature')
         git('remote','add','origin','https://github.com/o/r.git')
-        git('commit','-q','--allow-empty','-m','baseline')
+        workflow='.github/workflows/ci.yml'
+        wf=root/workflow
+        wf.parent.mkdir(parents=True)
+        wf.write_text('name: accepted behavior tests\n')
+        git('add',workflow)
+        git('commit','-qm','baseline')
         base=git('rev-parse','HEAD')
-        source=root/'observations.jsonl'
-        source.touch()
-        c=dict(id='render',criterion='Rendering completes while telemetry fails',test='render acceptance',
-               isolation_test='render exporter outage',signal='render.completed',source=str(source),
-               check='verify rendered surface',cadence_seconds=60,deadline_seconds=900,capabilities=[])
-        ident=ob.product_plan(root,dict(owner='t1',criteria=[c]),'session')
-        git('commit','-q','--allow-empty','-m','implemented')
-        head=git('rev-parse','HEAD')
-        body='Acceptance plan: '+ident
-        checks=dict(headRefOid=head,first_committed_at=int(time.time()),first_parents=[base],statusCheckRollup=[
-            dict(name=name,conclusion='SUCCESS') for name in (c['test'],c['isolation_test'])])
-        check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(checks,first_parents=[head]))),'late product plan could pass')
-        check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(checks,statusCheckRollup=checks['statusCheckRollup'][:1]))),
-              'shipping gate passed without per-behavior isolation evidence')
-        check(not ob.product_gate(root,'o/r',7,head,body,lambda _:checks),'current-head checks did not arm product plan')
-        now=time.time()
-        at=lambda n: dt.datetime.fromtimestamp(n,dt.timezone.utc).isoformat()
-        merged=dict(number=7,headRefOid=head,mergedAt=at(now-1),url='https://github.com/o/r/pull/7')
-        ob.note_product_merges(root,[merged])
-        ob.store_add(root,dict(t='close',id='#7',evidence='merged'))
-        item=lambda:ob.store_state(root)[0][ident]
-        check(item()['state']=='open','merged PR prematurely closed postdeploy obligation')
-        git('commit','-q','--allow-empty','-m','merge')
-        merged_sha=git('rev-parse','HEAD')
-        git('commit','-q','--allow-empty','-m','batched deployment')
-        promoted=git('rev-parse','HEAD')
-        native=dict(number=7,head=dict(sha=head),base=dict(repo=dict(full_name='o/r')),merged_at=at(now-1),merge_commit_sha=merged_sha)
-        def emit(kind,**changes):
-            fact=dict(environment='production',repo='o/r',pr=7,promoted_sha=promoted,signal='render.completed',
-                      criterion='render',result='pass',kind=kind,at=at(time.time()))
-            with source.open('a') as out:
-                offset=out.tell()
-                out.write(json.dumps(dict(fact,**changes))+'\n')
-            return offset
-        def rejected(kind,**changes):
-            try: ob.product_observe(root,ident,'render',emit(kind,**changes))
-            except ValueError: return True
-            return False
-        with patch.object(guarded_rollback,'github',return_value=lambda argv:native):
-            check(rejected('real-use'),'real use closed product before smoke')
-            check(rejected('smoke',promoted_sha=head),'PR head was accepted as deployed merge SHA')
-            ob.product_observe(root,ident,'render',emit('smoke'))
-            check(item()['state']=='open','smoke alone closed real use')
-            ob.product_observe(root,ident,'render',emit('real-use'))
-            check(item()['state']=='closed','matching source-backed real-use observation did not close')
-            ob.product_observe(root,ident,'render',emit('real-use',result='fail'))
-            check(item()['state']=='open','subsequent failed live criterion did not reopen product')
-        ob.note_product_merges(root,[dict(merged,mergeCommit={'oid':merged_sha})])
-        emit('smoke')
-        emit('real-use')
-        # Tick after the cadence, using only the already-observed native merge receipt.
-        with patch.object(guarded_rollback,'github',side_effect=AssertionError('timer made a service call')), patch.object(
-                ob.time,'time',return_value=now+120):
-            tick=ob.observe_due_products(root,time.monotonic()+3)
-        check(tick['result']=='pass' and tick['values']['observed']==2 and tick['values']['real_use_verified']==1 and item()['state']=='closed',
-              'background tick failed to consume actual source records for batched promotion')
-        units,_=ob.product_units_inputs(root,[merged],now-20,time.time())
-        check(len(units)==1 and units[0]['feature_inventory_known'] and len(units[0]['checks'])==3,'actual outcome checks missing from denominator')
-        external=dict(merged,number=8,url='https://github.com/o/r/pull/8')
-        ob.note_product_merges(root,[external,external])
-        external_rows=[r for r in ob.store_rows(root) if r.get('pr')=='8']
-        check(len(external_rows)==1 and external_rows[0]['source']=='product','unknown external merge was dropped or duplicated')
-        units,_=ob.product_units_inputs(root,[external],now-20,time.time())
-        check(units[0]['feature_inventory_known'] is False and units[0]['registered_at'] is None,'unknown external coverage counted')
-        ob.product_plan(root,dict(owner='t1',criteria=[c]),'session',external_rows[0]['id'])
-        units,_=ob.product_units_inputs(root,[external],now-20,time.time())
-        check(units[0]['registered_at'] is None and not units[0]['feature_inventory_known'],'postmerge recovery minted upfront coverage')
+        git('update-ref','refs/remotes/origin/main',base)
+        log=root/'results.jsonl'
+        log.touch()
+        kinds=('smoke','real-use')
+        queries={k:'select observed_value from metrics_'+k.replace('-','_')+' where deployed_sha=$3' for k in kinds}
+        columns=['environment','signal','sample_count','success_count','observed_at','window_start','state','deployment_id']
+        templates={k:dict(id=k,query=q,columns=columns,adapter='supabase-sql',capability='supabase.read',cost='unmetered',bindings='rollout-checkpoint') for k,q in queries.items()}
+        c=dict(id='render',criterion='Render the requested change',signal='render.completed',test='test#render',isolation_test='test#outage',
+               smoke_owner='deploy-tldr',workflow=workflow,producers={k:data_broker.digest(q) for k,q in queries.items()},
+               check=dict(field='success_count',op='ge',value=2),cadence_seconds=300,deadline_seconds=900,capabilities=[])
+        spec=dict(owner='t1',criteria=[c])
+        with patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',DECISION_LEDGER_HOME=temp),patch.object(data_broker,'LOG',str(log)), \
+             patch.object(connector_registry,'select',return_value=(None,{'project':'r'},'personal')):
+            import decision_ledger
+            bundle=list(templates.values())
+            registered=dict(t='data-broker-templates',templates=bundle,template_set_sha256=data_broker.digest(bundle))
+            registered['sig']=decision_ledger._sig(registered)
+            log.write_text(json.dumps(registered)+'\n')
+            def refused(fn):
+                try: fn()
+                except (ValueError,ob.ProductEvidencePending): return True
+                return False
+            check(refused(lambda:ob.product_plan(root,spec,'sid')),'unaccepted feature was frozen')
+            capture=dict(feature='renders',pr='source',criteria=[dict(id='render',text=c['criterion'],source='user',capabilities=[],existing_behavior=workflow+'#accepted behavior tests')],session='sid',product_observation=spec)
+            check(refused(lambda:fc.capture(root,{k:v for k,v in capture.items() if k!='product_observation'})),
+                  'normal product acceptance capture silently continued without an observation plan')
+            draft=root/'.context/new-workflow.yml'
+            draft.parent.mkdir(exist_ok=True)
+            draft.write_text('name: first CI for this product\n')
+            planned='.github/workflows/new.yml'
+            c.update(workflow=planned,workflow_plan='.context/new-workflow.yml')
+            ident=fc.capture(root,capture)['product_plan']
+            check(ob.product_plan(root,spec,'sid')==ident,'same generation not reusable')
+            check(refused(lambda:ob.product_plan(root,dict(owner='t1',criteria=[dict(c,check='pass')]),'sid')),'freeform criterion accepted')
+            git('commit','-q','--allow-empty','-m','upstream advance')
+            advanced=git('rev-parse','HEAD')
+            git('update-ref','refs/remotes/origin/main',advanced)
+            (root/planned).write_bytes(draft.read_bytes())
+            git('add',planned)
+            git('commit','-q','--allow-empty','-m','implementation')
+            head=git('rev-parse','HEAD')
+            check(refused(lambda:ob.product_plan(root,spec,'sid')),'already implemented branch accepted a fresh upfront plan')
+            body='Acceptance plan: '+ident
+            proofs={(planned,c[k],''):{'run_id':17,'job_id':20,'head':head} for k in ('test','isolation_test')}
+            facts=dict(headRefOid=head,first_parent=advanced,proofs=proofs)
+            check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(facts,proofs={}))), 'missing test evidence passed')
+            with ob.store_lock(root):
+                begin=time.monotonic()
+                try: ob.product_gate(root,'o/r',7,head,body,lambda _:facts)
+                except ob.StoreContention: pass
+                else: check(False,'contended prearm claimed success')
+                check(time.monotonic()-begin<1,'required product prearm blocked waiting for telemetry storage')
+            check(not ob.product_gate(root,'o/r',7,head,body,lambda _:facts),'legitimate default branch advance rejected')
+            now=time.time()
+            at=lambda v: dt.datetime.fromtimestamp(v,dt.timezone.utc).isoformat()
+            native=dict(number=7,head={'sha':head},base={'repo':{'full_name':'o/r'}},merged_at=at(now-600),merge_commit_sha=head)
+            merged=dict(number=7,headRefOid=head,mergeCommit={'oid':head},url='https://github.com/o/r/pull/7',mergedAt=at(now-600))
+            ob.note_product_merges(root,[merged])
+            import work_queue
+            with patch.object(ob,'_decisions',return_value=[]):
+                obligations,_=ob.collect(root,facts={'7':{'state':'MERGED'}},now=now)
+            tasks=work_queue.open_work(root,prs=[],obligation_rows=obligations)
+            check(any(ident in label and 'Deploy TLDR smoke' in brief for label,brief in tasks),
+                  'an externally confirmed merge failed to create actionable existing smoke-owner work')
+            def emit(kind,stamp,**fields):
+                row=dict(promoted_sha=head,environment='production',signal=c['signal'],sample_count=3,success_count=2,
+                         observed_at=at(stamp),window_start=at(stamp-1),state='success',deployment_id=7)
+                row.update(fields)
+                template=dict(templates[kind],parameters=[at(stamp-1),at(stamp),head])
+                config=dict(task='release',terminal='t7',terminal_birth=1,session_id='sid',project='r',boundary='personal',
+                            rollout_scope=dict(repo='o/r',original_pr=7,original_merge_sha=head))
+                receipt=data_broker.result_receipt(config,template,[row],{'provider':'supabase','route':'read'},dt.datetime.fromtimestamp(stamp+0.2,dt.timezone.utc))
+                with log.open('a') as out:
+                    pos=out.tell()
+                    out.write(json.dumps(receipt)+'\n')
+                return pos
+            def dep(args):
+                if '/statuses?' in args[-1]:
+                    return [dict(state='success',created_at=at(now-500))]
+                if args[-1].endswith('/777'):
+                    raise RuntimeError('unavailable native provider receipt')
+                return dict(id=7,sha=head,environment='production')
+            def observe(pos):return ob.product_observe(root,ident,'render',pos,native=native,route=dep)
+            unsigned=dict(t='product-check',environment='production',promoted_sha=head,result='pass')
+            with log.open('a') as stream:
+                pos=stream.tell()
+                stream.write(json.dumps(unsigned)+'\n')
+            check(refused(lambda:observe(pos)),'arbitrary local PASS counted')
+            check(refused(lambda:observe(emit('smoke',now-590))),'predeploy metric counted as a production observation')
+            emit('smoke',now-410,deployment_id=777)
+            emit('smoke',now-405,success_count=0)
+            emit('smoke',now-401,sample_count=0)
+            emit('smoke',now-395)
+            emit('real-use',now-390)
+            with patch.object(guarded_rollback,'github',return_value=dep):
+                tick=ob.observe_due_products(root,time.monotonic()+5)
+            check(tick['values']['deferred']>0,'transient unavailability did not preserve the original offset')
+            result=ob.store_state(root)[0][ident]
+            check(tick['values']['real_use_verified']==1 and result['state']=='closed','invalid candidate stranded a valid subsequent smoke/real-use')
+            check(tick['result']=='fail' and len(tick['incidents'])==1 and tick['incidents'][0]['id'],'measured failure or source incident identity lost')
+            check(any(r['result']=='fail' for r in result['checks']),'predicate result was not computed from the native measurement')
+            check(ob.observe_due_products(root,time.monotonic()+1)['values']['observed']==0,'same evidence received double credit')
+            units,_=ob.product_units_inputs(root,[merged],now-999,now+1)
+            check(len(units[0]['checks'])==1 and units[0]['registered_at'],'actual real-use window missing')
+            external=dict(merged,number=8,url='https://github.com/o/r/pull/8')
+            ob.note_product_merges(root,[external,external])
+            missing=[r for r in ob.store_rows(root) if r.get('pr')=='8']
+            check(len(missing)==1,'externally merged product was lost or duplicated')
+            ob.product_plan(root,spec,'sid',missing[0]['id'])
+            units,_=ob.product_units_inputs(root,[external],now-999,now+1)
+            check(units[0]['registered_at'] is None,'postmerge recovery earned premerge credit')
+            git('switch','-qc','old-pr')
+            old=dict(capture,feature='old-render',pr='9',product_observation=dict(spec,existing_pr=9))
+            legacy=dict(number=9,state='open',created_at=at(now-86400),base=dict(repo={'full_name':'o/r'},ref='main'),
+                        head=dict(repo={'full_name':'o/r'},ref='old-pr',sha=head))
+            with patch.object(ob,'product_rollout_epoch',return_value=int(now)),patch.object(guarded_rollback,'github',return_value=lambda _:legacy):
+                late=fc.capture(root,old)['product_plan']
+                check(not ob.product_gate(root,'o/r',9,head,'Acceptance plan: '+late,lambda _:facts),'pre-existing PR failed its current-head plan migration')
+                late_pr=dict(merged,number=9,url='https://github.com/o/r/pull/9')
+                late_units,_=ob.product_units_inputs(root,[late_pr],now-999,now+1)
+                check(late_units[0]['late_registration'] and late_units[0]['registered_at'] is None,'legacy PR earned upfront credit')
+                legacy['created_at']=at(now+1)
+                check(refused(lambda:ob.product_plan(root,old['product_observation'],'sid')),'new PR used the migration hint as a bypass')
+
+
+
+def product_rollout_publication_contract():
+    import subprocess
+    import time
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)/'config'
+        remote=Path(d)/'origin.git'
+        subprocess.run(['git','init','--bare','-q',str(remote)],check=True)
+        subprocess.run(['git','init','-q','-b','main',str(root)],check=True)
+        def git(*args):
+            subprocess.run(['git','-C',str(root),'-c','user.email=test@example.invalid','-c','user.name=Test',*args],
+                           check=True,capture_output=True)
+        path=root/'bin/obligations.py'
+        path.parent.mkdir()
+        path.write_text('# Initial version\n')
+        git('add','.')
+        git('commit','-qm','before')
+        git('remote','add','origin',str(remote))
+        git('push','origin','main')
+        path.write_text('PRODUCT_GENERATION_SCHEMA = 2\n')
+        git('commit','-qam','after')
+        try: ob.product_rollout_epoch(root)
+        except ValueError: pass
+        else: check(False,'an unshipped authored timestamp activated migration')
+        before=time.time()
+        git('push','origin','main')
+        check(abs(ob.product_rollout_epoch(root)-before)<5,'native first release transition did not establish migration cutoff')
+
+
+def product_ci_provenance_contract():
+    head='a'*40
+    workflow='.github/workflows/ci.yml'
+    criteria=[dict(workflow=workflow,test='ci#behavior',isolation_test='ci#exporter outage')]
+    checkrun=dict(id=81,name='ci',head_sha=head,status='completed',conclusion='success',app={'id':15368,'slug':'github-actions'},
+                  details_url='https://github.com/o/r/actions/runs/17/job/81')
+    job=dict(id=81,run_id=17,head_sha=head,name='ci',conclusion='success',steps=[
+        dict(name=s,number=n,status='completed',conclusion='success',completed_at='2026-12-15T12:00:00Z') for n,s in enumerate(('behavior','exporter outage'),1)])
+    run=dict(head_sha=head,path=workflow,event='pull_request',repository={'full_name':'o/r'},head_repository={'full_name':'o/r'})
+    def fetch(r=checkrun,j=job,w=run):
+        def route(args):
+            endpoint=args[-1]
+            if 'check-runs?' in endpoint:return dict(total_count=1,check_runs=[r])
+            if '/actions/jobs/' in endpoint:return j
+            return w
+        return ob.product_ci_receipts(route,'o/r',head,criteria)['proofs']
+    stamp='2026-12-15T12:00:01Z'
+    shared=dict(started_at='2026-12-15T12:00:00Z',completed_at='2026-12-15T12:00:02Z')
+    cases=stamp+' test_render.py::test_ok PASSED [ 50%]\n'+stamp+' test_render.py::test_exporter_down PASSED [100%]'
+    check(ob.native_case_pass(cases,shared,'test_render.py::test_ok') and ob.native_case_pass(cases,shared,'test_render.py::test_exporter_down'),
+          'distinct native runner cases in a shared step were not attributable')
+    check(not ob.native_case_pass(cases.replace('PASSED','SKIPPED'),shared,'test_render.py::test_ok') and
+          not ob.native_case_pass(cases,dict(shared,started_at='2026-12-15T12:01:00Z'),'test_render.py::test_ok'),
+          'skipped or other step case output counted')
+    check(len(fetch())==2,'actual recorded test and isolation steps were not recognized')
+    check(not fetch(r=dict(checkrun,app={'id':1,'slug':'unverified'})),'untrusted app could assert a test name')
+    check(not fetch(w=dict(run,head_repository={'full_name':'o/other'})),'foreign repository workflow counted')
+    check(len(fetch(j=dict(job,steps=[job['steps'][0],dict(job['steps'][1],conclusion='skipped')])))==1,
+          'a skipped telemetry-failure isolation step counted')
+
 
 if sys.argv[1:]==['--product-only']:
+    product_rollout_publication_contract()
+    product_ci_provenance_contract()
     product_observation_contract()
     print("\n".join(FAILS) or f"product-observations: PASS ({CHECKS} checks)")
     sys.exit(bool(FAILS))

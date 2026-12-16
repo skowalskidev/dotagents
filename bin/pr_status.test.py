@@ -96,6 +96,26 @@ class Coverage(unittest.TestCase):
         self.assertEqual(capture.call_args.args[-2:],([], [extra]))
         self.assertEqual([r['number'] for r in rows['prs']],[1,8])
 
+    def test_quiet_merge_read_preserves_external_and_scoped_ownership(self):
+        import obligations
+        route=Mock(login='owner')
+        route.graphql.return_value={'data':{'viewer':{'login':'owner'},'repository':{'nameWithOwner':'org/repo'}}}
+        external=dict(pr(7),state='MERGED',author={'login':'another-user'})
+        merged=dict(pr(6),state='MERGED')
+        with patch('monitoring_only.origin_slug',return_value='org/repo'),patch('guarded_rollback.github',return_value=route) as provider, \
+             patch.object(ps,'search',return_value=[merged]) as search,patch.object(ps,'pull_request',return_value=external), \
+             patch.object(obligations,'retain_product_inventory') as retain:
+            deadline=time.monotonic()+3
+            got=ps.refresh_merged(Path('.'),1000,2000,deadline,[7])
+            self.assertEqual(got,[merged,external])
+            self.assertIn('author:owner merged:',search.call_args.args[1])
+            self.assertEqual(retain.call_args.args[-2:],([merged],[external]))
+            provider.assert_called_with(Path('.'),'github.read',deadline=deadline)
+            route.graphql.return_value['data']['repository']=None
+            with self.assertRaisesRegex(ValueError,'scope'):
+                ps.refresh_merged(Path('.'),1000,2000,deadline)
+            self.assertEqual(retain.call_count,1)
+
     def test_foreign_repository_is_refused_before_resolving_credentials(self):
         with patch("monitoring_only.origin_slug",return_value="org/repo"),patch("guarded_rollback.github") as route:
             with self.assertRaisesRegex(ValueError,"canonical GitHub origin"):

@@ -33,7 +33,7 @@ FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: 
 from datetime import date
 FIXTURE_MAINSTREAM = dict(capability='fixture',option='Git',selected='Git',
                          adoption=dict(kind='official',value='Git project',source='https://git-scm.com/docs'),
-                         maintenance=dict(at=date.today().isoformat(),source='https://git-scm.com/downloads'))
+                         maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://git-scm.com/downloads'))
 FIXTURE_BODY += '\nCapabilities: ["fixture"]\nmainstream: '+json.dumps(FIXTURE_MAINSTREAM)
 FIXTURE_ACCEPTANCE = [dict(id='fixture',capability='fixture',catalog='stub-criterion',test='hooks/fixture-acceptance.test.py#test_fixture',
                           isolation_test='hooks/fixture-acceptance.test.py#test_isolation',signal='fixture real use',
@@ -41,10 +41,13 @@ FIXTURE_ACCEPTANCE = [dict(id='fixture',capability='fixture',catalog='stub-crite
                           cadence_seconds=300,deadline_seconds=86400)]
 FIXTURE_BODY += '\nAcceptance: '+json.dumps(FIXTURE_ACCEPTANCE)
 
-STUB_SUITE = """import os, sys, time
+STUB_SUITE = """import os, sys, time, subprocess
 CRITERIA = [('stub-criterion','fixture acceptance')]
+def run(argv):
+    return subprocess.run(argv,check=True)
 def check_stub_criterion():
-    return 'hooks/fixture-acceptance.test.py'
+    return run([sys.executable,'hooks/fixture-acceptance.test.py'])
+check_stub_criterion()
 
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
@@ -102,7 +105,7 @@ class Repo:
             git(self.config, "config", key, value)
         (self.config / "hooks").mkdir()
         (self.config / "hooks" / "config-contract.test.py").write_text(STUB_SUITE)
-        (self.config / 'hooks' / 'fixture-acceptance.test.py').write_text('def test_fixture(): pass\ndef test_isolation(): pass\n')
+        (self.config / 'hooks' / 'fixture-acceptance.test.py').write_text('def test_fixture(): pass\ndef test_isolation(): pass\ntest_fixture()\ntest_isolation()\n')
         (self.config / "dotfiles").mkdir()
         (self.config / "dotfiles" / "secret-scan.sh").write_text("exit 0\n")
         git(self.config, "add", "-A")
@@ -1171,6 +1174,23 @@ def test_mainstream_landing_logging_failure_is_isolated():
             check(not write.called,'fixture checkout wrote native production telemetry')
 
 
+def test_confirmed_landing_survives_unavailable_telemetry():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp,'.git').mkdir()
+        reads=iter(['before','before','head'])
+        def git(_root,*args,**_):
+            if args[:1]==('rev-parse',):return next(reads)
+            if args[:1]==('log',):return FIXTURE_BODY
+            return 'example.py'
+        with patch.object(mod,'common_dir',return_value=str(Path(tmp,'.git'))), \
+             patch.object(mod,'git',side_effect=git),patch.object(mod,'arm_observation'), \
+             patch.object(mod,'activate_live'),patch.object(mod.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'')), \
+             patch.object(mod.subprocess,'Popen',side_effect=RuntimeError('telemetry unavailable')):
+            check(mod.land(tmp,'origin','head','digest','origin/main')=='before',
+                  'confirmed successful push was lost because background telemetry failed')
+
+
 def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
     from unittest import mock
     with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
@@ -1188,7 +1208,7 @@ def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
 
 
 def main():
-    tests = [test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

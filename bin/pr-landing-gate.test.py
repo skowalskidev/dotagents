@@ -61,6 +61,7 @@ def hook_fixture_env(base, session_id):
            "AGENT_SESSION_ROOT_DIR": str(base / "session-roots")}
     for name in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED"):
         env.pop(name, None)
+    env["PYTHONPATH"]=str(base/"stub")+os.pathsep+env.get("PYTHONPATH","")
     return env
 
 
@@ -1091,6 +1092,9 @@ case "$1 $2" in
   "api "*/pulls/*/comments) f=inline.txt ;;
   "api "*/issues/*/comments) f=people.txt ;;
   "api "*/contents) f=contents.txt ;;
+  "api "*check-runs*) f=acceptance-checks.json ;;
+  "api "*/actions/runs/17) f=acceptance-run.json ;;
+  "api "*/actions/jobs/20) f=acceptance-job.json ;;
   api*) f=pull.json ;;
   *) exit 1 ;;
 esac
@@ -1101,25 +1105,52 @@ cat "$GH_STUB/$f"
 
 def fixture_product_plan(repo, stub, git):
     import obligations
-    source = stub/'production.jsonl'
-    source.touch()
-    criterion = dict(id='render',criterion='Render the requested change',test='junit:.context/result.xml#renders',
-                     isolation_test='junit:.context/result.xml#exporter-offline',signal='render.ready',source=str(source),
-                     check='render works',cadence_seconds=60,deadline_seconds=900,capabilities=[])
-    with patch.object(obligations,'register'):
-        ident=obligations.product_plan(repo,dict(owner='t1',criteria=[criterion]),'landing-gate-test')
+    import feature_criteria
+    workflow=repo/'.github/workflows/ci.yml'
+    workflow.parent.mkdir(parents=True,exist_ok=True)
+    workflow.write_text('name: Test accepted behavior\n')
+    git('add','.github/workflows/ci.yml')
+    git('commit','-q','-m','trusted test producer')
+    git('update-ref','refs/remotes/origin/main',git('rev-parse','HEAD'))
+    criterion=dict(id='render',criterion='Render the requested change',test='acceptance#renders',
+                   isolation_test='acceptance#exporter-offline',signal='render.ready',workflow='.github/workflows/ci.yml',
+                   smoke_owner='deploy-tldr',producers={'smoke':'1'*64,'real-use':'2'*64},
+                   check={'field':'completed','op':'ge','value':1},cadence_seconds=300,deadline_seconds=900,capabilities=[])
+    with patch.object(obligations,'register'),patch.object(obligations,'product_producers'),patch.dict(os.environ,AGENT_DELEGATED_WORKER='0'):
+        result=feature_criteria.capture(repo,dict(feature='render',pr='feature/x',session='landing-gate-test',
+            product_observation=dict(owner='t1',criteria=[criterion]),criteria=[dict(id='render',text=criterion['criterion'],
+            source='accepted request',capabilities=[],existing_behavior='.github/workflows/ci.yml#Test accepted behavior')]))
+        ident=result['product_plan']
     (stub/'plan').write_text(ident)
+    (stub/'sitecustomize.py').write_text(
+        'import sys,json,subprocess\nsys.path.insert(0,'+repr(str(ROOT/'bin'))+')\nimport guarded_rollback\n'
+        'def fixture(cwd,capability,**options):\n assert capability=="github.read"\n'
+        ' return lambda args: json.loads(subprocess.check_output(["gh",*args],cwd=cwd))\n'
+        'guarded_rollback.github=fixture\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
+    import hashlib
+    ctx=repo/'.context'
+    ctx.mkdir(exist_ok=True)
+    artifact=ctx/'render-acceptance.txt'
+    artifact.write_text('render behavior exercised in this shipping fixture')
+    (ctx/'feature-criteria-proof.json').write_text(json.dumps(dict(head=git('rev-parse','HEAD'),feature='render',
+        criteria=[dict(id='render',method='test',verdict='met',evidence=dict(path='.context/render-acceptance.txt',
+          sha256=hashlib.sha256(artifact.read_bytes()).hexdigest()))])))
 
 
 def product_fixture_body(stub,body,head):
     repo=stub.parent/'repo'
     actual=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
-    (repo/'.context').mkdir(exist_ok=True)
-    (repo/'.context/result.xml').write_text(
-        f'<testsuite><properties><property name="git.commit" value="{actual}"/></properties>'
-        '<testcase name="renders"/><testcase name="exporter-offline"/></testsuite>')
+    slug='example-org/example-repo'
+    link='https://github.com/'+slug+'/actions/runs/17/job/20'
+    checks=dict(total_count=1,check_runs=[dict(head_sha=actual,name='acceptance',conclusion='success',status='completed',
+                details_url=link,app=dict(id=15368,slug='github-actions'))])
+    run=dict(path='.github/workflows/ci.yml',head_sha=actual,event='pull_request',repository=dict(full_name=slug),head_repository=dict(full_name=slug))
+    job=dict(name='acceptance',head_sha=actual,id=20,run_id=17,conclusion='success',steps=[dict(name=n,number=i,status='completed',
+             conclusion='success',completed_at='2026-12-01T00:00:00Z') for i,n in enumerate(('renders','exporter-offline'),1)])
+    for name,value in [('checks',checks),('run',run),('job',job)]:
+        (stub/('acceptance-'+name+'.json')).write_text(json.dumps(value))
     body=body.replace('head abc1234','head '+head[:9]).replace(
         '## Test matrix\n','## Test matrix (head '+head[:9]+')\n',1)
     return body+'\nAcceptance plan: '+(stub/'plan').read_text()+'\n'
@@ -1277,7 +1308,7 @@ with tempfile.TemporaryDirectory() as tmp:
           f"gate PASS recorded over a pending CI check: {r.returncode} {r.stderr}")
     serve(stub, PASSING, head="b" * 40)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and ("HEAD MOVED" in r.stderr or "baseline must precede the shipping commit" in r.stderr) and len(gate_lines()) == 1,
+    check(r.returncode == 1 and ("HEAD MOVED" in r.stderr or "native test head and checkout must match" in r.stderr) and len(gate_lines()) == 1,
           f"gate PASS recorded for a sha that is not the PR head: {r.returncode} {r.stderr}")
     serve(stub, PASSING)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
@@ -1325,6 +1356,12 @@ with tempfile.TemporaryDirectory() as tmp:
     serve(stub, None, prs=())
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gate_lines()) == 4, f"gate PASS with no open PR changed behaviour: {r.stderr}")
+    # Simulate a distinct non-GitHub repository. Its native feature store and evidence
+    # cannot belong to the previous origin.
+    prior_store=repo/'.git/agent-feature-criteria.json'
+    prior_proof=repo/'.context/feature-criteria-proof.json'
+    prior_store.rename(stub/'original-feature-store')
+    prior_proof.rename(stub/'original-feature-proof')
     git("remote", "set-url", "origin", "https://example.test/o/r.git")
     serve(stub, None, prs=None)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
@@ -1334,6 +1371,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Screenshots section) and, with no review or comment, for the feedback stage. A fresh head behind a
     # Deep path, so no earlier receipt carries to it.
     git("remote", "set-url", "origin", "https://github.com/example-org/example-repo.git")
+    (stub/'original-feature-store').rename(prior_store)
+    (stub/'original-feature-proof').rename(prior_proof)
     (repo / "ios").mkdir()
     (repo / "ios" / "a.swift").write_text("a")
     git("add", "ios/a.swift")

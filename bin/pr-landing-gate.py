@@ -1697,22 +1697,15 @@ def main():
         try:
             sys.path.insert(0,str(Path(__file__).resolve().parent))
             import obligations
-            def acceptance_checks(remote):
-                facts = dict(headRefOid=head,statusCheckRollup=[])
-                if remote:
-                    import guarded_rollback
-                    route=guarded_rollback.github(os.getcwd(),'github.read')
-                    runs=route(['api',f'repos/{args.repo}/commits/{head}/check-runs?per_page=100'])
-                    if runs.get('total_count') != len(runs.get('check_runs',[])):
-                        raise ValueError('incomplete criterion check inventory; use the head-stamped test report')
-                    facts['statusCheckRollup']=[dict(name=r['name'],conclusion=str(r.get('conclusion')).upper(),
-                        detailsUrl=r.get('details_url')) for r in runs['check_runs'] if r.get('head_sha')==head]
-
-                first = pr_commits[0] if pr_commits else ''
+            def acceptance_checks(criteria):
+                import guarded_rollback
+                import time
+                route = guarded_rollback.github(os.getcwd(),'github.read',deadline=time.monotonic()+30)
+                facts = obligations.product_ci_receipts(route,args.repo,head,criteria)
+                first=pr_commits[0] if pr_commits else ''
                 if re.fullmatch(r'[0-9a-f]{40}',first):
-                    first_time, *parents = subprocess.check_output(
-                        ['git','--no-replace-objects','show','-s','--format=%ct %P',first],text=True,timeout=5).split()
-                    facts.update(first_committed_at=int(first_time),first_parents=parents)
+                    facts['first_parent']=subprocess.check_output(['git','--no-replace-objects','rev-parse',first+'^1'],
+                                                                  text=True,timeout=3).strip()
                 return facts
             missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

@@ -1349,7 +1349,9 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    criterion tests, failure-isolated background signals and an armed real-use check with owner,
    source, cadence and deadline. After deploy, join the promoted SHA to its smoke and separate
    real-use evidence; report both. A merged GitHub state or deploy success alone cannot close it.
-   Reuse the existing obligation ledger; `references/contracts-and-outcomes.md` owns the evidence contract.
+   The verified merge immediately makes the existing post-deploy obligation actionable for the smoke owner.
+   The background merged-PR reader also checks authorized repository scopes during quiet periods.
+   Read the signed measurements and native production deployment status documented in `references/contracts-and-outcomes.md`.
 4. **Observe the intended outcome,** not only the smoke: write one row per merged PR in the plan's live
    acceptance list (`references/planning-and-tracking.md` § Runtime asks), whether or not Simon's ask
    named a runtime clause: the outcome the PR exists for, the next real production event that shows it
