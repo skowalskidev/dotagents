@@ -255,9 +255,10 @@ BLOCK_RE = re.compile(r"<(hc|agent-message|cross-session-message|task-notificati
 READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship)|queue-ready|\bPASS\b|"
                       r"done, preserved:|REPORT TO ORCHESTRATOR:|DATA REQUEST:|needs? (?:a |your |simon'?s )?(?:decision|merge word)")
 FROM_RE = re.compile(r'''\bfrom=["']([^"']+)["']''', re.I)
-WORKER_REQUEST = re.compile(r"Action needed\s*\([^)]*\)|DATA REQUEST\s*:|\bticket\b|"
-                            r"\bplease\s+(?:re[- ]?)?dispatch\b|(?:^|\n)\s*t1\s*:", re.I)
-SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)|DATA REQUEST\s*:|t1\s*:)", re.I | re.M)
+WORKER_REQUEST = re.compile(r"Action needed\s*\([^)]*\)|DATA REQUEST\s*:|\btickets?\b|"
+                            r"\bplease\s+(?:re[- ]?)?dispatch\b|(?:^|\n)\s*(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:", re.I)
+SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)|DATA REQUEST\s*:|"
+                            r"(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:)", re.I | re.M)
 # A worker report Simon must hear in the very next reply: ready for his look, or blocked on him (a plain done or a
 # data request is absorbed silently, per the orchestrator skill's step 6).
 RELAY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)|\bBLOCKED\b|"
@@ -1827,25 +1828,53 @@ def scan_worker_requests(snapshot):
     workers = [t for t in snapshot.terms if t.get('parent') == me and t.get('state') == 'live'
                and t.get('agent') in ('claude-code', 'codex')]
     def read(t):
-        raw = snapshot.read(['hc', 'read', t['address'], '--lines', '2000', '--json'], 1.0)
+        raw = snapshot.read(['hc', 'read', t['address'], '--lines', '2000', '--json'], 5.0)
         try:
             data = json.loads(raw or '{}')
             return t['address'], data.get('text', ''), bool(raw), data.get('complete', True)
         except (ValueError, AttributeError):
             return t['address'], '', False, False
     missed, made = [], []
+    known = [r for r in store_rows(snapshot.root) if r.get('t') == 'open'
+             and r.get('source') == 'handoff' and r.get('worker_request') and r.get('session') == snapshot.sid]
     # Parallel bounded native reads prevent a slow first worker starving the remaining inboxes.
     with ThreadPoolExecutor(max_workers=8) as pool:
         for sender, text, available, complete in pool.map(read, workers):
             if not available or not complete:
                 missed.append(sender)
-            for paragraph in re.split(r'\n\s*\n', _strip_quoted(text)):
-                if SCREEN_REQUEST.search(paragraph):
-                    made.extend(record_handoffs(snapshot.root, '', snapshot.sid, [(sender, paragraph.strip())]))
+            clean = _strip_quoted(text)
+            markers = list(SCREEN_REQUEST.finditer(clean))
+            for number, marker in enumerate(markers):
+                end = markers[number + 1].start() if number + 1 < len(markers) else len(clean)
+                paragraph = clean[marker.start():end].split('\n\n', 1)[0].strip()
+                if paragraph:
+                    # A screen paragraph gains status lines and changes wrapping. Reuse its first
+                    # recorded request anchor, including closed receipts, rather than hashing the tail.
+                    normalized = ' '.join(paragraph.split())
+                    if any(r.get('from') == sender and request_anchor(r.get('report', '')) in normalized
+                           for r in known if request_anchor(r.get('report', ''))):
+                        continue
+                    added = record_handoffs(snapshot.root, '', snapshot.sid, [(sender, paragraph.strip())])
+                    made.extend(added)
+                    known.extend(added)
     snapshot.inbox_missed = missed
     if made:
         snapshot.refresh()
     return made
+
+
+def request_anchor(text):
+    """The original request's leading line, independent of later screen output and line wrapping."""
+    marker = SCREEN_REQUEST.search(text)
+    if marker:
+        text = text[marker.start():]
+    lines = text.strip().splitlines()
+    if not lines:
+        return ''
+    first = lines[0].strip()
+    if first.endswith(':') and len(lines) > 1:
+        first += ' ' + lines[1].strip()
+    return ' '.join(first.split())
 
 
 SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`
@@ -2191,8 +2220,12 @@ def prompt_context(payload):
     if ledger.exists():
         register(ledger.resolve())
     reconcile_replies(root, _ledger_text(root), payload)
-    snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
-    if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
+    waking = str(payload.get("prompt") or "").startswith("SESSION WAKE [")
+    # Native history stitching measured >3 seconds on a real remote. This runs only in the
+    # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
+    snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""),
+                                  deadline=time.monotonic() + 26 if waking else None)
+    if waking:
         snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)
         if quiet_session_wake(snapshot, payload["prompt"]):

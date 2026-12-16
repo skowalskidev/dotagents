@@ -1265,6 +1265,12 @@ with tempfile.TemporaryDirectory() as d:
     check(not ob.scan_worker_requests(snap), 'repeated wakes do not duplicate requests')
     ob.store_add(inbox_root, dict(t='close',id=first[0]['id'],session='inbox',evidence='hc reply receipt'))
     check(not ob.scan_worker_requests(snap), 'acknowledged scrollback does not reopen the request')
+    snap.read = lambda *a, **k: json.dumps(dict(text='Action needed (t1): a scrolled-past\nask\nnew status',complete=True))
+    check(not ob.scan_worker_requests(snap), 'status appended without a blank and rewrapped request retain closure')
+    for body in ('t17: please provide the missing input', 'DATA REQUEST: separate new log read'):
+        wire = "<hc from='box/t17'>"+body+'</hc>'
+        added = ob.record_handoffs(inbox_root, wire, 'inbox')
+        check(bool(added) and added[0]['from']=='box/t17', 'generic parent and native single-quoted sender retained')
     snap.read = lambda *a, **k: json.dumps(dict(text='partial',complete=False))
     ob.scan_worker_requests(snap)
     check(snap.inbox_missed==['box/t0','box/t1'], 'incomplete history remains visible for manual recovery')
