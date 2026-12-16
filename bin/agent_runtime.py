@@ -14,7 +14,53 @@ import socket
 import stat
 import subprocess
 import sys
-import tomllib
+
+
+def installed_pythons():
+    """Find installed interpreters even when a GUI hook inherited only Apple's system PATH."""
+    dirs = ['/opt/homebrew/bin','/usr/local/bin',*os.get_exec_path(),'/usr/bin']
+    seen = {os.path.realpath(sys.executable)}
+    for dirname in dict.fromkeys(dirs):
+        directory = Path(dirname)
+        if not directory.is_absolute():
+            continue
+        versioned = [p for p in directory.glob('python3.*') if re.fullmatch(r'python3\.\d+',p.name)]
+        for path in [directory/'python3',*sorted(versioned,reverse=True)]:
+            real = os.path.realpath(path)
+            if real not in seen and path.is_file() and os.access(path,os.X_OK):
+                seen.add(real)
+                yield str(path)
+
+
+def ensure_native_python():
+    if sys.version_info >= (3,11):
+        return
+    for executable in installed_pythons():
+        try:
+            probe = subprocess.run([executable,'-I','-S','-c',
+                                    'import sys,tomllib;print(sys.version_info >= (3,11))'],
+                                   capture_output=True,text=True,timeout=2)
+            if probe.returncode == 0 and probe.stdout.strip()=='True':
+                original = getattr(sys,'orig_argv',None)
+                if original and original[-len(sys.argv):] == sys.argv:
+                    # Native entry points execute a file. Keep its exact interpreter options.
+                    flags = original[1:-len(sys.argv)]
+                else:
+                    flags = subprocess._args_from_interpreter_flags()
+                    # Python 3.9 omits -u and -i from its subprocess flags. The original
+                    # streams expose unbuffered mode even for a GUI hook with piped output.
+                    if any(getattr(stream,'write_through',False) for stream in (sys.__stdout__,sys.__stderr__)):
+                        flags.append('-u')
+                    if sys.flags.interactive:
+                        flags.append('-i')
+                os.execv(executable,[executable,*flags,*sys.argv])
+        except (OSError,subprocess.SubprocessError):
+            continue
+    raise SystemExit('Native agent hooks require Python 3.11+ with tomllib. Install a supported python3 or expose its bin directory on the hook PATH.')
+
+
+if __name__ == '__main__':
+    ensure_native_python()
 
 import atomic_file
 from agent_setup import check_models, require_provider
@@ -602,6 +648,7 @@ def feature_overrides(binary, home, env):
     and, only when it rejects the table form, override each table-valued key for this launch. A newer
     Codex that reads the table is left untouched. Never blocks a launch.
     """
+    import tomllib
     try:
         features = tomllib.loads((home / 'config.toml').read_text()).get('features')
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
