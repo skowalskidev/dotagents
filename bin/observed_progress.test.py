@@ -399,7 +399,8 @@ class Progress(unittest.TestCase):
         def run(cmd, **kw):
             calls.append((cmd, kw))
             return subprocess.CompletedProcess(cmd, 0, '{}', '')
-        args = argparse.Namespace(name='walk', parent='dispatcher/t1', on='allocator', cwd='/task', brief='finish task')
+        args = argparse.Namespace(name='walk', parent='dispatcher/t1', on='allocator', cwd='/task', brief='finish task',
+                                  verified_terminal=dict(native,address='box/t7',parent='dispatcher/t1'))
         with patch.object(launch, 'receipt_path', return_value=path), \
                 patch.object(launch, 'find_terminal', return_value={'address': 'box/t7'}), \
                 patch.object(wl, 'hc_json', return_value=native), \
@@ -605,17 +606,49 @@ class Progress(unittest.TestCase):
         self.assertNotIn('AGENT_DELEGATED_WORKER', worker_environment(['exec'], {'AGENT_SESSION_RESUMED':'1'}))
 
     def test_worker_launch_marks_local_remote_and_both_providers(self):
+        from contextlib import nullcontext, ExitStack
         for remote in (None, 'box'):
             for provider in ('openai', 'anthropic'):
                 calls = []
                 def run(cmd, **kw):
                     calls.append(cmd)
-                    return subprocess.CompletedProcess(cmd, 0, '{}', '')
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({'created_ms':1}), '')
+                native=dict(address='box/t7' if remote else 't7',created_ms=42,parent='dispatcher/t1',
+                            agent=launch.AGENT_KIND[provider],state='live')
                 args = argparse.Namespace(on=remote, cwd='/tmp', brief='task', name='w', parent='t1', boundary=None, wait=1)
-                with patch.object(launch.connector_fallback, 'brief_problem', return_value=''), patch.object(launch, 'identity', return_value={}), patch.object(launch, 'targets', return_value=(remote,remote)), patch.object(launch, 'repo_profile', return_value='personal'), patch.object(launch, 'place_worker', return_value=(0, {'local': True, 'name': 'here'}, 'fixture')), patch.object(launch, 'order', return_value=[provider]), patch.object(launch, 'login_problem', return_value=''), patch.object(launch, 'started', return_value=(True,'')), patch.object(launch, 'record_priority', return_value=None), patch.object(launch, 'launcher_path', return_value='/launcher'):
-                    launch.launch(args, run=run)
+                # This case proves delegated-marker propagation after all required target/start
+                # evidence. The launcher's own suite exercises the evidence refusals.
+                with ExitStack() as stack:
+                    managers=(
+    patch.object(launch.connector_fallback,'brief_problem',return_value=''),
+                            patch.object(launch,'identity',return_value={}),
+                            patch.object(launch,'targets',return_value=(remote,remote)),
+                            patch.object(launch,'checkout_origin',return_value='https://github.com/example/project'),
+                            patch.object(launch,'destination_cwd',return_value='/tmp'),
+                            patch.object(launch,'place_worker',return_value=(0,{'local':not remote,'name':remote or 'here'},'fixture')),
+                            patch.object(launch,'order',return_value=[provider]),
+                            patch.object(launch,'sync_worker_catalog',return_value=True),
+                            patch.object(launch,'connector_brief',side_effect=lambda args,*_:args.brief),
+                            patch.object(launch,'profile_env',return_value=[]),
+                            patch.object(launch,'provider_available',return_value=True),
+                            patch.object(launch,'login_problem',return_value=''),
+                            patch.object(launch,'remote_parent',return_value=('dispatcher/t1',1,'t1')),
+                            patch.object(launch,'started',return_value=(True,'')),
+                            patch.object(launch,'bound_terminal',return_value=native),
+                            patch.object(launch,'update_admission',return_value=nullcontext(True)),
+                                patch.object(launch,'record_priority',return_value=None),
+                            patch.object(launch,'launcher_path',return_value='/launcher'),
+                            patch.object(launch.machine_allocator,'log_rows'),
+                            patch.object(launch.machine_allocator,'schedule_outcome_scan')
+                    )
+                    entered=[stack.enter_context(manager) for manager in managers]
+                    receipt=stack.enter_context(patch.object(launch,'remember_launch'))
+                    rc,result=launch.launch(args,run=run)
+                self.assertEqual(rc,0,result)
                 command = next(c for c in calls if c[:2] == ['hc','run'])
                 self.assertIn('AGENT_DELEGATED_WORKER=1', command)
+                receipt.assert_called_once()
+                self.assertEqual(receipt.call_args.args[0].verified_terminal,native)
 
 
 if __name__ == '__main__':
