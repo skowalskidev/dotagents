@@ -20,7 +20,7 @@ import transcript_index
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
-    "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
+    "machine_allocator.py", "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
     "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
     "foreground-wait-guard.py", "orchestrator-walk-guard.py", "quota_resume.py",
     "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py",
@@ -229,8 +229,8 @@ class PromptBudget(unittest.TestCase):
                     times.append((after - before) / 1e9)
         p99 = sorted(times)[math.ceil(.99 * len(times)) - 1]
         self.assertLess(p99, 2)
-        print("16 synthetic handlers, n=%d p99=%.3fs; Codex aggregate n=%d max=%.3fs" %
-              (len(times), p99, len(walls), max(walls)))
+        print("%d synthetic handlers, n=%d p99=%.3fs; Codex aggregate n=%d max=%.3fs" %
+              (len(EXPECTED), len(times), p99, len(walls), max(walls)))
 
     def test_large_index_cold_warm_append_and_lock(self):
         trace = self.home / "large.jsonl"

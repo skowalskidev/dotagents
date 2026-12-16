@@ -3076,8 +3076,9 @@ def check_outbound_message_guard_caps_messages_to_others() -> None:
 def check_bare_reference_guard_links_every_id() -> None:
     groups = settings().get("hooks", {}).get("Stop", [])
     commands = [h["command"] for group in groups for h in group["hooks"]]
-    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", "$HOME/.agents/hooks/connector-first-guard.py"},
-          "Stop permits only current-turn human-answer and unexhausted connector-ladder checks.")
+    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", "$HOME/.agents/hooks/connector-first-guard.py",
+                            "$HOME/.agents/bin/machine_allocator.py event"},
+          "Stop keeps human-answer and connector-ladder checks plus silent, nonblocking fleet events.")
     links = (ROOT / "references" / "tldr-report-formats.md").read_text()
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
@@ -3513,7 +3514,7 @@ def check_config_repair_timing_has_one_owner() -> None:
     stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
     check(set(stop_commands) == {"$HOME/.agents/bin/obligations.py hook",
                                  "$HOME/.agents/hooks/connector-first-guard.py",
-                                 'python3 "$HOME/.agents/bin/machine_allocator.py" event'},
+                                 "$HOME/.agents/bin/machine_allocator.py event"},
           "Stop permits human-answer, connector-ladder and silent fleet event hooks; repair bookkeeping stays outside Stop.")
 
 

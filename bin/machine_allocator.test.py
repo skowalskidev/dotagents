@@ -1854,11 +1854,12 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(defer.call_count, 2)
             self.assertFalse((self.directory / 'subscription').exists())
 
-    def test_installed_shell_hooks_execute_nonexecutable_allocator_and_defer_the_real_cli_route(self):
+    def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil
         install = self.root / '.agents' / 'bin'
         install.mkdir(parents=True)
-        shutil.copyfile(SOURCE, install / SOURCE.name)  # distributed mode 0644: launcher must use Python
+        shutil.copy2(SOURCE, install / SOURCE.name)
+        self.assertTrue(os.access(install / SOURCE.name, os.X_OK))
         for module in SOURCE.parent.glob('*.py'):
             if module.name not in (SOURCE.name, 'work_queue.py'):
                 (install / module.name).symlink_to(module.resolve())

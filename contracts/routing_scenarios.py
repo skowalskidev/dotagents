@@ -792,4 +792,4 @@ HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-
 # subscription sees all tool results and returns immediately for unrelated sessions.
 for case in HOOK_ROUTING:
     if case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse', 'Stop', 'SessionEnd'):
-        case['expect'].append('python3')
+        case['expect'].append('machine_allocator.py')

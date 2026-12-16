@@ -2,7 +2,7 @@
   "handlers": [
     {
       "type": "command",
-      "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+      "command": "$HOME/.agents/bin/machine_allocator.py event",
       "timeout": 5,
       "foreground": true
     },
