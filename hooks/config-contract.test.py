@@ -172,7 +172,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("outbound-message-guard-caps-messages-to-others",
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
     ("bare-reference-guard-links-every-id",
-     "Final-message link advice is silent by default, opt-in only, accepts message-wide links and code/quote exemptions, and never blocks Stop or requests a rewrite."),
+     "Orchestrator final replies flag each unlinked PR or ticket mention through the existing advisory path. Links, code and quoted tool output stay exempt. Delivery continues."),
     ("orchestrator-priority-items-lead-every-reply",
      "While a high-priority item is open, every reply to Simon opens with its Priority: line above the Action needed line; the "
      "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
