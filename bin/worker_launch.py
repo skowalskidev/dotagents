@@ -275,8 +275,8 @@ def targets(on, run):
         return None, None
     machine = registry_machine(on)
     listing = machine_allocator.herdr_machines(run)
-    machine = machine or {'name':on,'herdr':on,'ssh':on}
-    name, _ = machine_allocator.herdr_name(machine, listing)
+    machine = dict(machine or {'name':on,'herdr':on}, ssh=(machine or {}).get('ssh') or on)
+    name, _ = machine_allocator.herdr_name(machine, listing, run=run)
     if not name or sum(m.get('name')==name for m in (listing or []))!=1:
         raise ValueError(f'no verified Herdr machine for registered target {on}')
     return machine.get('ssh') or on, name or on
@@ -327,6 +327,38 @@ def launcher_path(provider, on, run=subprocess.run):
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
 
 
+def provider_available(provider, launcher, machine, environment, run):
+    """Test the actual wrapper and its existing binary resolver in the native execution environment."""
+    probe = """import os,runpy,stat,sys
+from pathlib import Path
+wrapper=Path(sys.argv[1])
+try:
+    mode=wrapper.stat().st_mode
+except FileNotFoundError:
+    print('missing')
+else:
+    if not stat.S_ISREG(mode) or not os.access(wrapper,os.X_OK):
+        print('missing')
+    else:
+        sys.path.insert(0,str(wrapper.parent))
+        resolver=wrapper if sys.argv[2]=='anthropic' else wrapper.with_name('agent_runtime.py')
+        executable=runpy.run_path(str(resolver))['executable']
+        try:
+            executable()
+        except ValueError:
+            print('missing')
+        else:
+            print('available')"""
+    cmd = ['hc','exec'] + (['--on',machine] if machine else []) + [
+        '--timeout','8','--','env',*environment,'python3','-B','-c',probe,launcher,provider]
+    try:
+        result = run(cmd,capture_output=True,text=True,timeout=12)
+    except (OSError,subprocess.TimeoutExpired):
+        return None
+    status = result.stdout.strip() if result.returncode == 0 else ''
+    return {'available':True,'missing':False}.get(status)
+
+
 def remote_parent(parent, run, *, scope=None):
     """Authorize native reverse parenting through the caller's verified local ancestry."""
     import worker_liveness as wl
@@ -366,12 +398,28 @@ def find_terminal(name, run):
     return next((t for t in terminals if t.get('name') == name), None)
 
 
-def started(name, provider, wait, run, sleep=time.sleep):
+def bound_terminal(name, machine, launch_id, run):
+    """Return the exact birth on the selected native machine, using its core-qualified inventory address."""
+    import worker_liveness as wl
+    entries = wl.hc_json(['ls'], run).get('terminals', [])
+    for entry in entries:
+        address = entry.get('address', '')
+        host, _, local = address.rpartition('/')
+        if entry.get('name') != name or host != (machine or '') or not re.fullmatch(r't[0-9a-z]+',local):
+            continue
+        native = wl.hc_json(['get', address], run)
+        if (native.get('address') in (local,address) and native.get('name') == name and native.get('created_ms')
+                and (native.get('labels') or {}).get('launch_id') == launch_id):
+            return dict(native, address=address, agent=entry.get('agent'))
+    return {}
+
+
+def started(name, provider, wait, run, sleep=time.sleep, lookup=None):
     """(ok, reason): the terminal shows provider's agent kind within wait seconds."""
     deadline = time.monotonic() + wait
     seen = None
     while True:
-        seen = find_terminal(name, run)
+        seen = lookup() if lookup else find_terminal(name, run)
         agent = (seen or {}).get('agent') or ''
         if agent.startswith(AGENT_KIND[provider]):
             return True, ''
@@ -422,11 +470,8 @@ def remember_launch(args, provider, run):
     """Private recovery context, bound to a native terminal birth and the actual dispatcher's address."""
     import worker_liveness as wl
     import atomic_file
-    terminal = find_terminal(args.name, run) or {}
-    address = terminal.get('address')
-    if not address:
-        return
-    native = wl.hc_json(['get', address], run)
+    native = args.verified_terminal
+    address = native['address']
     receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
                    caller=os.environ.get('HC_TERMINAL_ID'), native_parent=native.get('parent'),
                    launch_id=getattr(args,'launch_id',None),
@@ -548,13 +593,6 @@ def recover_dispatch(address, message, run=subprocess.run):
     return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
 
 
-def connector_problem(args):
-    """Check the final destination's brief using a locally resolvable project context."""
-    # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
-    connector_cwd = str(Path.cwd()) if args.on else args.cwd
-    return connector_fallback.brief_problem(args.brief, connector_cwd)
-
-
 def sync_worker_catalog(on, boundary, run):
     if not on or boundary != 'work':
         return True
@@ -634,6 +672,12 @@ def destination_cwd(cwd, on, run, *, ssh_on=None):
     return str(Path(home) / relative)
 
 
+def foreign_checkout(cwd):
+    if Path(cwd).exists():
+        return None
+    return re.fullmatch(r'/home/[^/]+/(dev/(?:[^/]+/)?([^/]+))/?',cwd)
+
+
 def registered_origin(name):
     """Resolve only exact project names or origin slugs from the private connector registry."""
     import monitoring_only
@@ -641,15 +685,18 @@ def registered_origin(name):
     found = []
     for root in roots:
         for project, record in ((root.get('index') or {}).get('projects') or {}).items():
-            slugs = {monitoring_only.repo_slug(value) or value for value in record.get('match',[])
-                     if isinstance(value,str)}
-            slugs = {s for s in slugs if re.fullmatch(r'[\w.-]+/[\w.-]+',s)}
-            matches = [s for s in slugs if s.casefold()==name.casefold() or
-                       ('/' not in name and name.casefold() in (project.casefold(),s.split('/')[1].casefold()))]
+            origins={}
+            for value in record.get('match',[]):
+                if not isinstance(value,str):continue
+                slug=monitoring_only.repo_slug(value) or value
+                if re.fullmatch(r'[\w.-]+/[\w.-]+',slug):
+                    origins.setdefault(slug.casefold(),value if monitoring_only.repo_slug(value) else 'https://github.com/'+slug)
+            matches = [value for slug,value in origins.items() if slug.casefold()==name.casefold() or
+                       ('/' not in name and name.casefold() in (project.casefold(),slug.split('/')[1].casefold()))]
             found.extend(matches)
     if len(found)!=1:
         raise ValueError('repository must identify one exact registered GitHub project')
-    return 'https://github.com/'+found[0]
+    return found[0]
 
 
 def same_origin(left, right):
@@ -706,20 +753,23 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.placement_on = args.on
     if args.on == 'here':
         args.on = None
-    problem = connector_problem(args)
-    if problem:
-        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
     try:
         requested_dest = placement is not None or (explicit and args.on and Path(cwd).is_absolute())
         # A destination-only Linux path identifies a registered checkout without a local Git probe.
-        remote_layout = re.fullmatch(r'/home/[^/]+/(dev/(?:[^/]+/)?([^/]+))/?',cwd)
-        foreign_home = remote_layout and not Path(cwd).exists() and not requested_dest
+        remote_layout = None if requested_dest else foreign_checkout(cwd)
+        foreign_home = remote_layout is not None
         if requested_repo or foreign_home:
             expected_origin = registered_origin(requested_repo or remote_layout[2])
+            problem = connector_fallback.brief_problem(args.brief, '', remote=expected_origin)
+            if problem:
+                return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
             boundary = boundaries.profiles(ident)[boundaries.profile_of(expected_origin,'',ident)]['class']
         else:
             if not requested_dest:
+                problem = connector_fallback.brief_problem(args.brief, cwd)
+                if problem:
+                    return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
                 args.cwd = os.path.abspath(cwd)
             initial_ssh = ((registry_machine(args.on) or {}).get('ssh') or args.on) if requested_dest and args.on else None
             if requested_dest and args.on and placement is None:
@@ -753,18 +803,19 @@ def launch_worker(args, run, sleep, placement, before_start):
         actual_origin = checkout_origin(args.cwd,ssh_on,run,strict=True)
         if not same_origin(expected_origin,actual_origin):
             raise ValueError('selected checkout origin differs from the requested project')
-        profile = boundaries.profile_of(actual_origin,args.cwd,ident)
+        # Keep the selected registry identity for routing after proving that the actual
+        # checkout is the same GitHub repository, including SSH/HTTPS origin spellings.
+        profile = boundaries.profile_of(expected_origin,args.cwd,ident)
     except (ValueError,OSError) as exc:
         return 2, {'name': args.name, 'error': str(exc)}
-    if not explicit:
-        problem = connector_problem(args)
-        if problem:
-            return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
+    problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=expected_origin)
+    if problem:
+        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     target_boundary = boundaries.profiles(ident)[profile]['class']
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
-    args.project_origin = actual_origin
+    args.project_origin = expected_origin
     if requested_repo or foreign_home:
         args.project_cwd = args.cwd
     if getattr(args, 'boundary', None) and args.boundary != boundary:
@@ -774,7 +825,13 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in order(args.brief):
-        problem = login_problem(provider, boundary, ssh_on, ident, run, profile)
+        launcher = launcher_path(provider, ssh_on, run)
+        environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
+        available = provider_available(provider, launcher, herdr_on, environment, run)
+        if available is None:
+            return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
+        problem = (login_problem(provider, boundary, ssh_on, ident, run, profile) if available
+                   else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
@@ -793,30 +850,43 @@ def launch_worker(args, run, sleep, placement, before_start):
                 client_env['env'] = dict(os.environ, HC_TERMINAL_ID=parent_id)
         elif args.parent:
             cmd += ['--parent', args.parent]
-        launcher = launcher_path(provider, ssh_on, run)
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
-                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher,
+                *environment, launcher,
                 args.brief]
         with update_admission(ssh_on, launcher) as admitted:
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
             if before_start:
                 before_start()
-            r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
+            try:
+                r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
+            except (OSError, subprocess.TimeoutExpired):
+                return 1, {'name':args.name,'error':'native start outcome unavailable; reconcile existing claim'}
             if r.returncode != 0:
                 ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
             else:
-                ok, reason = started(args.name, provider, args.wait, run, sleep)
-        if ok and expected_parent:
-            import worker_liveness as wl
-            address = (find_terminal(args.name, run) or {}).get('address', '')
-            native = wl.hc_json(['get', address], run) if address.startswith(herdr_on + '/') else {}
-            labels = native.get('labels') or {}
-            if (native.get('parent') != expected_parent or labels.get('launch_id') != args.launch_id
-                    or not native.get('created_ms')
-                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth):
-                return 1, {'name': args.name, 'error': 'native worker parent or birth unverified after start; reconcile existing claim'}
+                ok, reason = started(args.name, provider, args.wait, run, sleep,
+                                     lambda: bound_terminal(args.name, herdr_on if ssh_on else None, args.launch_id, run))
+        native = bound_terminal(args.name, herdr_on if ssh_on else None, args.launch_id, run)
+        if r.returncode or not ok:
+            # A native spawn rejection proves the process did not start. Any ambiguous response
+            # keeps this claim outstanding and cannot authorize closing a same-name terminal.
+            try:
+                error = json.loads(r.stderr or r.stdout or '{}').get('error', {})
+            except (ValueError, AttributeError):
+                error = {}
+            if not isinstance(error,dict):
+                error = {}
+            if error.get('kind') != 'spawn_failed' or native:
+                return 1, {'name':args.name,'error':reason or 'native start unverified; reconcile existing claim'}
         if ok:
+            import worker_liveness as wl
+            if (not native or not str(native.get('agent') or '').startswith(AGENT_KIND[provider])
+                    or native.get('state') != 'live'
+                    or expected_parent and (native.get('parent') != expected_parent
+                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth)):
+                return 1, {'name': args.name, 'error': 'native worker birth, machine, launch or parent unverified; reconcile existing claim'}
+            args.verified_terminal = native
             try:
                 remember_launch(args, provider, run)
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
@@ -824,8 +894,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
                       'profile': profile,
                       'fallback_from': tried}
-            terminal = find_terminal(args.name, run) or {}
-            result['address'] = terminal.get('address')
+            result['address'] = native['address']
             if result['address']:
                 print('worker address: ' + result['address'], file=sys.stderr)
             level = record_priority(args, boundary)
@@ -842,7 +911,6 @@ def launch_worker(args, run, sleep, placement, before_start):
             except Exception as exc:
                 print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
             return 0, result
-        run(['hc', 'close', args.name], capture_output=True, text=True, timeout=30)
         tried.append({'provider': provider, 'reason': reason})
         print(f'worker_launch: {provider} did not start {args.name}: {reason}; trying the next provider',
               file=sys.stderr)

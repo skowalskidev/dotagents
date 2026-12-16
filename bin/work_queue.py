@@ -989,12 +989,12 @@ def checkout_candidate(row, machine, machines, expected_origin):
     target = None if machine.get('local') else machine['name']
     source = (alloc.machine_alias({'machines': list(machines.values())}, row['source_machine'])
               if row.get('source_machine') else None)
-    exact = row.get('source_cwd') if source == machine else None
-    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run)
     ssh_on = worker_launch.targets(target, subprocess.run)[0] if target else None
+    exact = row.get('source_cwd') if source == machine else None
+    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run, ssh_on=ssh_on)
     paths = [(exact, False)]
     if row.get('stalled_followup') and row.get('project_root'):
-        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run)
+        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run, ssh_on=ssh_on)
         if root != exact:
             paths.append((root, True))
     for cwd, use_root in paths:

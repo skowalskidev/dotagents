@@ -489,24 +489,65 @@ def herdr_machines(run=subprocess.run):
         return None
 
 
-def herdr_name(machine, listing):
-    """(name, problem): the name Herdr knows this machine by, and why the registry's `herdr` is wrong (or None).
-    Herdr's name wins; a registry name missing from Herdr resolves through the ssh host when exactly one Herdr
-    machine has it (the fix for a box registered as its ssh alias while Herdr named it otherwise, so every
-    `worker_launch --on` failed machine_unknown). The local machine and an unreadable listing resolve to itself."""
+# Fixed argv on each endpoint. Herdr executes its registered transport itself.
+# Only the nonsecret server identity and effective user are returned to this caller.
+ROUTE_PROBE = ['python3','-c', (
+    "import json,os,shutil,subprocess; "
+    "hc=shutil.which('hc') or os.path.expanduser('~/.local/bin/hc'); "
+    "core=json.loads(subprocess.check_output([hc,'server','status','--json'],timeout=3))['core']['id']; "
+    "uid=int(subprocess.check_output(['id','-u'],timeout=1)); print(json.dumps([core,uid]))"
+)]
+
+
+def route_identity(machine, native, run, deadline):
+    """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
+    import shlex
+    remaining = deadline-time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        if native is None:
+            argv = ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
+        else:
+            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
+        result = run(argv,capture_output=True,text=True,timeout=min(remaining,6))
+        pair = json.loads(result.stdout) if result.returncode==0 else None
+        if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
+                and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
+            return tuple(pair)
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError):
+        pass
+    return None
+
+
+def herdr_name(machine, listing, run=None, identities=None):
+    """Match the selected SSH endpoint to one native transport by server identity and effective UID."""
+    from concurrent.futures import ThreadPoolExecutor
     want = machine.get('herdr')
-    if machine.get('local') or listing is None:
-        return want, None
-    names = [m.get('name') for m in listing]
-    if want in names:
-        return want, None
-    keys = {k for k in (want, machine.get('ssh'), machine.get('name')) if k}
-    hits = [m.get('name') for m in listing if m.get('host') in keys]
-    if len(hits) == 1:
-        return hits[0], 'herdr name %s is not in Herdr\'s machine list; Herdr calls host %s %s' % (
-            want, machine.get('ssh') or want, hits[0])
-    return want, 'herdr name %s is not in Herdr\'s machine list (%s); run hc machine ls and register --herdr <name>' % (
-        want, ', '.join(n for n in names if n) or 'empty')
+    if machine.get('local'):
+        return want,None
+    failure = 'no unique verified Herdr server and user for selected SSH route; run hc machine ls'
+    if not isinstance(listing,list) or not listing:
+        return None,failure
+    names = [row.get('name') if isinstance(row,dict) else None for row in listing]
+    if any(not isinstance(n,str) or not n for n in names) or len(set(names))!=len(names):
+        return None,failure
+    # One invocation (or registry sync transaction) owns this cache. A later placement
+    # must observe fresh identity, including registered --via transports with opaque labels.
+    cache = {} if identities is None else identities
+    deadline = time.monotonic()+7
+    missing = [n for n in names if n not in cache]
+    with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
+        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        ssh = pool.submit(read,None)
+        cache.update(zip(missing,pool.map(read,missing)))
+        expected = ssh.result()
+    if expected is None:
+        return None,failure
+    hits = [n for n in names if cache[n]==expected]
+    if len(hits)!=1:
+        return None,failure
+    return hits[0],None if hits[0]==want else 'native server and user verified as '+hits[0]
 
 
 def sync_herdr_names(data, listing=None):
@@ -514,11 +555,12 @@ def sync_herdr_names(data, listing=None):
     Runs at status, place and register, so a renamed or mis-registered Herdr machine never fails a dispatch."""
     listing = herdr_machines() if listing is None else listing
     lines, changed = [], False
+    identities = {}
     for machine in data.get('machines', []):
-        name, problem = herdr_name(machine, listing)
+        name, problem = herdr_name(machine, listing, identities=identities)
         if not problem:
             continue
-        if name != machine.get('herdr'):
+        if name is not None and name != machine.get('herdr'):
             machine['herdr'], changed = name, True
             lines.append('%s: %s; registry corrected' % (machine['name'], problem))
         else:
@@ -2171,7 +2213,7 @@ def cmd_register(args):
     if args.dedicated:
         machine['dedicated'] = True
     name, problem = herdr_name(machine, herdr_machines())
-    if problem and name == machine['herdr']:
+    if problem and name is None:
         raise SystemExit('register: ' + problem)
     if problem:
         print('register: %s; using %s' % (problem, name))
