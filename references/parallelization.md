@@ -1016,6 +1016,18 @@ line.
 
 ### Reports from a worker on another machine
 
+DO recover unanswered worker asks at every session wake with `obligations.py prompt-context`.
+Its inbox scan reads up to 2,000 available history lines from every owned live agent, eight bounded
+reads at a time. It records explicit `Action needed (<parent>)`, `DATA REQUEST:` and parent-addressed
+asks above the last line. Native hc ticket and re-dispatch messages enter the same durable store without
+a READY marker. Serve each request, reply to its verified sender, then close its item with the reply
+receipt. A later status, PR merge or mention to Simon never acknowledges the request. Incomplete
+history reads remain visible for recovery; inspect those terminals rather than claiming a clean inbox.
+Keep the normal PR handoff alongside the requested broad ticket inbox entry. A broker `DATA RESULT`
+following its request supplies the existing data-read reply receipt, so answered history stays closed.
+TEST: repeated wakes retain each unanswered ask once; an explicitly closed ask stays closed when its
+old screen returns (the fix for a worker request left unanswered for hours).
+
 DO reply through the native Herdr reverse channel, independent of Claude Remote Control. Use the
 parent's exact `reach="hc send <address> ..."` envelope or the fully qualified `parent` from `hc get`
 on the worker's machine. Verify that address/task before sending; a bare local terminal id can name

@@ -95,8 +95,11 @@ answering a test or review question holds no test steps and issues the hand-off 
    --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0; `hooks/check-cache-guard.py`
    refuses the loops, `hooks/foreground-wait-guard.py` a foreground wait). Simon, 2026-12-10: "the whole
    puprose of the orchestrator agent is to delegate to agnetss not be blocked".
-5. **Serve data requests.** While a remote task you dispatched runs, keep `hc wait <machine>/<tN>`
-   in the background and `hc read` it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
+5. **Serve data requests.** At every wake, serve the durable worker inbox and inspect incomplete history reads
+   (`references/parallelization.md` § Reports from a worker on another machine). Close each request
+   only after replying to its sender; a last-line status never clears an older ask.
+   While a remote task you dispatched runs, keep `hc wait <machine>/<tN>` in the background and `hc read`
+   it for a `DATA REQUEST:` or `REPORT TO ORCHESTRATOR:` line when it ends (the worker's
    report path, `references/parallelization.md` § Reports from a worker on another machine); on a data
    request hit, run `references/connectors-setup.md` § Remote
    data requests (gate, run on this machine, redact, `hc send` back).

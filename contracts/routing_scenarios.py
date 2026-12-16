@@ -629,7 +629,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
-    # Only current-turn human-answer and unexhausted connector-ladder checks may interrupt Stop.
+    # Only current-turn human-answer and unexhausted native connector-ladder checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.

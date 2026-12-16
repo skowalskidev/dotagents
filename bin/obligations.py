@@ -254,7 +254,11 @@ STORE = Path(".context") / "obligations.jsonl"
 BLOCK_RE = re.compile(r"<(hc|agent-message|cross-session-message|task-notification)\b([^>]*)>([\s\S]*?)</\1>", re.I)
 READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship)|queue-ready|\bPASS\b|"
                       r"done, preserved:|REPORT TO ORCHESTRATOR:|DATA REQUEST:|needs? (?:a |your |simon'?s )?(?:decision|merge word)")
-FROM_RE = re.compile(r'\bfrom="([^"]+)"', re.I)
+FROM_RE = re.compile(r'''\bfrom=["']([^"']+)["']''', re.I)
+WORKER_REQUEST = re.compile(r"Action needed\s*\([^)]*\)|DATA REQUEST\s*:|\btickets?\b|"
+                            r"\bplease\s+(?:re[- ]?)?dispatch\b|(?:^|\n)\s*(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:", re.I)
+SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)|DATA REQUEST\s*:|"
+                            r"(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:)", re.I | re.M)
 # A worker report Simon must hear in the very next reply: ready for his look, or blocked on him (a plain done or a
 # data request is absorbed silently, per the orchestrator skill's step 6).
 RELAY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)|\bBLOCKED\b|"
@@ -939,7 +943,7 @@ class ObligationSnapshot:
         except (OSError, subprocess.TimeoutExpired):
             return None
 
-    def observe(self):
+    def observe(self, inbox=False):
         self.refused = refused_config(self)  # local ownership evidence before any remote probe spends the budget
         stub = os.environ.get("OBLIGATIONS_LIVE")
         raw = stub if stub is not None else self.read(["hc", "ls", "--json"])
@@ -948,6 +952,8 @@ class ObligationSnapshot:
             self.terms = data.get("terminals") if isinstance(data, dict) else data
         except (ValueError, AttributeError):
             self.terms = None
+        if inbox:
+            scan_worker_requests(self)
         numbers = sorted({str(r["pr"]) for r in self.rows if session_item(r, self.sid) and r.get("pr") and str(r["pr"]).isdigit()})
         stub = os.environ.get("OBLIGATIONS_PR_STATES")
         if stub is not None:
@@ -1067,7 +1073,8 @@ def reconcile_obligations(snapshot, prompt=""):
             matches = (named and named[1].strip() == r["id"]) or (r.get("pr") and
                        str(r["pr"]) in PR_RE.findall(body))
             if matches and "REPORT TO ORCHESTRATOR:" in body:
-                changes.update(next=next_for(body, sender, {}), report=body[:1000], owner=snapshot.terminal or "orchestrator")
+                changes.update(next=next_for(body, sender, {}, request_mode=bool(r.get('worker_request')) or not r.get('pr')),
+                               report=body[:1000], owner=snapshot.terminal or "orchestrator")
                 evidence = f"worker report from {sender}"
         # Replayed reports and unchanged heads produce no extra progress rows.
         if changes and any(r.get(k) != v for k, v in changes.items()):
@@ -1256,6 +1263,8 @@ def quiet_session_wake(snapshot, prompt):
     """Drop only a proven infrastructure wake with no changed facts and no uncovered agent work."""
     import hashlib
     import scheduled_tasks
+    if getattr(snapshot, 'inbox_missed', None):
+        return False
     if not any(t.get('session') == snapshot.sid and t.get('status') == 'pending'
                and t.get('job_id') and t.get('recurring') and t.get('prompt', '').startswith('SESSION WAKE [')
                and scheduled_tasks.norm(t['prompt']) == scheduled_tasks.norm(prompt or '')
@@ -1357,6 +1366,7 @@ def settle_report_deliveries(snapshot, said):
     closed = set()
     for row in snapshot.rows:
         if (not session_item(row, snapshot.sid) or row.get("source") != "handoff" or row.get("pr")
+                or row.get('worker_request')
                 or not row.get("next", "").startswith("act on ")):
             continue
         if REPORT_ACTION.search(row.get("report") or row.get("item", "")):
@@ -1731,7 +1741,7 @@ def handoffs(prompt):
         return out
     for m in BLOCK_RE.finditer(report_prompt(prompt)):
         body = m.group(3).strip()
-        if READY_RE.search(body):
+        if READY_RE.search(body) or WORKER_REQUEST.search(body):
             sender = FROM_RE.search(m.group(2) or "")
             out.append((sender.group(1) if sender else m.group(1).lower(), body))
     return out
@@ -1744,9 +1754,11 @@ REPORT_ACTION = re.compile(
 )
 
 
-def next_for(text, sender, orders):
-    if "DATA REQUEST:" in text.upper():
+def next_for(text, sender, orders, request_mode=True):
+    if request_mode and "DATA REQUEST:" in text.upper():
         return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
+    if request_mode and WORKER_REQUEST.search(text):
+        return f"answer {sender}'s request through its verified hc address, then close this item with the reply receipt"
     pr, sha = PR_RE.search(text), SHA_RE.search(text)
     if "done, preserved:" in text.lower():
         return f"check {sha.group(0) if sha else 'its sha or PR'} is on the remote and its learning is recorded, then hc kill {sender}"
@@ -1759,14 +1771,19 @@ def next_for(text, sender, orders):
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
 
-def record_handoffs(root, prompt, session="", reports=None):
+def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
     if reports is None:
         reports = handoffs(prompt)
     if not reports:return []
     orders = None
     made, existing = [], None
     for sender, text in reports:
-        pr = PR_RE.search(text)
+        request = bool(WORKER_REQUEST.search(text)) if _request_mode is None else _request_mode
+        if request and _request_mode is None and READY_RE.search(text) and PR_RE.search(text):
+            # The requested broad ticket inbox must not replace an existing PR/report lifecycle.
+            made.extend(record_handoffs(root, '', session, [(sender, text)], _request_mode=False))
+        # A ticket/data/re-dispatch request has its own lifecycle, even beside a PR report.
+        pr = None if request else PR_RE.search(text)
         if pr and orders is None:
             orders={d['pr'] for d in _decisions(root) if d['status']=='pending' and d['pr']}
         named = re.search(r"\bitem:\s*([^|\n]+)", text, re.I)
@@ -1774,9 +1791,9 @@ def record_handoffs(root, prompt, session="", reports=None):
             existing,_=collect(root,_ledger_text(root),session,include_old=True,complete=True,facts={})
         matched = [r for r in existing or () if (session_item(r, session) or not r.get('session') and named) and (
                    (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
-        if "REPORT TO ORCHESTRATOR:" in text and matched and "DATA REQUEST:" not in text.upper():
+        if "REPORT TO ORCHESTRATOR:" in text and matched and not request:
             for row in matched:
-                changes = {"next": next_for(text, sender, orders or set()), "report": text[:1000],
+                changes = {"next": next_for(text, sender, orders or set(), request_mode=request), "report": text[:1000],
                            "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
                 if any(row.get(key) != value for key, value in changes.items()):
                     store_add(root, {"t": "update", "id": row["id"], "changes": changes,
@@ -1784,17 +1801,19 @@ def record_handoffs(root, prompt, session="", reports=None):
                     row.update(changes)
             event("ready", f"{sender} {text[:400]}")
             continue
-        if not REPORT_ACTION.search(text) and not RELAY_RE.search(text):
+        if not request and not REPORT_ACTION.search(text) and not RELAY_RE.search(text):
             event('ready',f'{sender} status recorded')
             continue
         import hashlib
-        report_key = hashlib.sha256(' '.join(text.split()).encode()).hexdigest()
+        report_key = hashlib.sha256((('request:' if request else '') + ' '.join(text.split())).encode()).hexdigest()
         url = URL_RE.search(text)
         row = store_add(root, {"t": "open", "id": "h" + uuid.uuid4().hex[:6], "relay": bool(RELAY_RE.search(text)),
                                "url": url.group(0).rstrip(").,>") if url else "",
-                               "source": "handoff", "owner": "t1", "from": sender, "pr": pr.group(1) if pr else "",
+                               "source": "handoff", "owner": os.environ.get("HC_TERMINAL_ID") or "t1",
+                               "worker_request": request, "from": sender, "pr": pr.group(1) if pr else "",
                                "report_key": report_key, "report":text[:1000],
-                               "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders or set()),
+                               "item": f"{sender}: {' '.join(text.split())[:140]}",
+                               "next": next_for(text, sender, orders or set(), request_mode=request),
                                "session": session}, blocking=False)
         if row is None:
             continue
@@ -1803,6 +1822,86 @@ def record_handoffs(root, prompt, session="", reports=None):
         if existing is not None:
             existing.append(row)
     return made
+
+
+def scan_worker_requests(snapshot):
+    """Recover scrolled-past requests at each wake; the existing store keeps explicit acknowledgements."""
+    from concurrent.futures import ThreadPoolExecutor
+    me = snapshot.terminal
+    if not me or snapshot.terms is None:
+        return []
+    workers = [t for t in snapshot.terms if t.get('parent') == me and t.get('state') == 'live'
+               and t.get('agent') in ('claude-code', 'codex')]
+    def read(t):
+        raw = snapshot.read(['hc', 'read', t['address'], '--lines', '2000', '--json'], 5.0)
+        try:
+            data = json.loads(raw or '{}')
+            return t['address'], data.get('text', ''), bool(raw), data.get('complete', True)
+        except (ValueError, AttributeError):
+            return t['address'], '', False, False
+    missed, made = [], []
+    known = [r for r in store_rows(snapshot.root) if r.get('t') == 'open'
+             and r.get('source') == 'handoff' and r.get('worker_request') and r.get('session') == snapshot.sid]
+    active = store_state(snapshot.root)[0]
+    # Parallel bounded native reads prevent a slow first worker starving the remaining inboxes.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for sender, text, available, complete in pool.map(read, workers):
+            if not available or not complete:
+                missed.append(sender)
+            clean = _strip_quoted(text)
+            markers = list(SCREEN_REQUEST.finditer(clean))
+            result_at = clean.rfind('DATA RESULT')
+            answered = max((m.start() for m in markers if m.start() < result_at
+                            and clean[m.start():].lstrip().startswith('DATA REQUEST:')), default=-1)
+            for number, marker in enumerate(markers):
+                end = markers[number + 1].start() if number + 1 < len(markers) else len(clean)
+                paragraph = clean[marker.start():end].split('\n\n', 1)[0].strip()
+                if paragraph:
+                    if marker.start() == answered:
+                        # Reuse the broker's own screen acknowledgement rule, so its delivered result
+                        # does not become a fresh parent request on every history scan.
+                        for row in known:
+                            if (row.get('from') == sender and 'DATA REQUEST:' in row.get('report', '')
+                                    and broker_request_only(row['report'])
+                                    and active.get(row['id'], {}).get('state') == 'open'
+                                    and same_screen_request(row['report'], paragraph)):
+                                store_add(snapshot.root, dict(t='close', id=row['id'], session=snapshot.sid,
+                                    evidence='native worker history: broker DATA RESULT follows this request'), blocking=False)
+                                active[row['id']]['state'] = 'done'
+                        continue
+                    # A screen paragraph gains status lines and changes wrapping. Reuse the complete
+                    # recorded request, including closed receipts, rather than hashing the tail.
+                    if any(r.get('from') == sender and same_screen_request(r.get('report', ''), paragraph)
+                           for r in known):
+                        continue
+                    added = record_handoffs(snapshot.root, '', snapshot.sid, [(sender, paragraph.strip())])
+                    made.extend(added)
+                    known.extend(added)
+    snapshot.inbox_missed = missed
+    if made or known:
+        snapshot.refresh()
+    return made
+
+
+def same_screen_request(recorded, current):
+    """Match the complete recorded request, allowing wrapping and later lines, never a word prefix."""
+    markers = list(SCREEN_REQUEST.finditer(recorded))
+    parts = [recorded[m.start():markers[i+1].start() if i+1<len(markers) else len(recorded)].split('\n\n',1)[0]
+             for i,m in enumerate(markers)] if markers else [recorded]
+    for part in parts:
+        tokens = part.split()
+        if tokens:
+            pattern = r'^\s*' + r'\s+'.join(re.escape(token) for token in tokens) + r'(?=[^\S\n]*\n|[^\S\n]*$)'
+            if re.match(pattern, current):
+                return True
+    return False
+
+
+def broker_request_only(text):
+    """A broker result cannot acknowledge a ticket or other parent ask in the same envelope."""
+    markers = list(SCREEN_REQUEST.finditer(text))
+    return bool(markers and not WORKER_REQUEST.search(text[:markers[0].start()])
+                and all(text[m.start():].lstrip().startswith('DATA REQUEST:') for m in markers))
 
 
 SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`
@@ -2148,9 +2247,13 @@ def prompt_context(payload):
     if ledger.exists():
         register(ledger.resolve())
     reconcile_replies(root, _ledger_text(root), payload)
-    snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""))
-    if str(payload.get("prompt") or "").startswith("SESSION WAKE ["):
-        snapshot.observe()
+    waking = str(payload.get("prompt") or "").startswith("SESSION WAKE [")
+    # Native history stitching measured >3 seconds on a real remote. This runs only in the
+    # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
+    snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""),
+                                  deadline=time.monotonic() + 23 if waking else None)
+    if waking:
+        snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)
         if quiet_session_wake(snapshot, payload["prompt"]):
             return ""
@@ -2165,6 +2268,8 @@ def prompt_context(payload):
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
     findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
+    inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
+                  + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
         for row in snapshot.rows:
@@ -2175,7 +2280,7 @@ def prompt_context(payload):
                              ("Closing question", closing_asks(said))):
             findings.extend((topic + text, topic + ": " + text) for text in items)
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, pending_context(root, sid))))
+    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid))))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
