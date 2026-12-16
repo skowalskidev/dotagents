@@ -189,6 +189,21 @@ class Outcomes(unittest.TestCase):
             self.assertTrue(outcome.completion_problem(self.root,'session','Nothing held us up and all work is done.'))
             self.assertTrue(outcome.completion_problem(self.root,'session','Nothing merged; all work is done.'))
 
+    def test_same_symptom_recurring_after_closure_gets_its_own_correction(self):
+        rows={'s-example':dict(id='s-example',source='symptom',session='session',state='open',since=100,successes=0)}
+        with mock.patch.object(obligations,'_ledger_text',return_value=''), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[]), \
+             mock.patch.object(obligations,'store_state',side_effect=lambda root:(rows,{})):
+            self.assertTrue(outcome.stop_problem(self.root,'session','Fixed.'))
+            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
+            rows['s-example'].update(state='closed',since=110,successes=3)
+            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
+            rows['s-example'].update(state='open',since=120,recurrence=120,successes=0)
+            self.assertTrue(outcome.stop_problem(self.root,'session','Fixed.'))
+            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.',True),'')
+            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
+
     def test_missing_fields_and_changed_registration_refuse(self):
         with self.assertRaises(ValueError):outcome.register('s','a','','later')
         self.register()

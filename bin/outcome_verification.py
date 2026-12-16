@@ -343,7 +343,13 @@ def stop_problem(root, session, said, stop_hook_active=False):
     key = hashlib.sha256((str(Path(root).resolve())+'\0'+session).encode()).hexdigest()
     states = [(r['id'], r['state'], r.get('reopened',0), r.get('registered_at'), r.get('waiting'))
               for r in read().values() if r.get('session') == session and r.get('ask','') in problem]
-    fingerprint = hashlib.sha256((problem+json.dumps(sorted(states),sort_keys=True)).encode()).hexdigest()
+    symptoms = []
+    if problem.startswith('Keep the reported symptom open'):
+        import obligations
+        symptoms = [(r['id'],r['state'],r.get('recurrence'),r.get('since'),r.get('successes',0))
+                    for r in obligations.store_state(root)[0].values()
+                    if r.get('source')=='symptom' and r.get('session')==session and r['id'] in problem]
+    fingerprint = hashlib.sha256((problem+json.dumps([sorted(states),sorted(symptoms)],sort_keys=True)).encode()).hexdigest()
     with path.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
