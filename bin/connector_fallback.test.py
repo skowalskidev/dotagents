@@ -27,6 +27,9 @@ class ConnectorFirstTests(unittest.TestCase):
         scan = patch.object(worker_launch.machine_allocator, "schedule_outcome_scan")
         scan.start()
         self.addCleanup(scan.stop)
+        receipt = patch.object(worker_launch, 'bound_terminal', return_value={'address':'t7','agent':'codex','state':'live','created_ms':7})
+        receipt.start()
+        self.addCleanup(receipt.stop)
         admission = patch.object(worker_launch, 'update_admission', return_value=contextlib.nullcontext(True))
         admission.start()
         self.addCleanup(admission.stop)  # transport/lock behavior is covered by herdr_update.test.py
@@ -233,6 +236,37 @@ class ConnectorFirstTests(unittest.TestCase):
         self.assertFalse(self.auth(entries))
         self.assertTrue(self.auth(entries[-1:]))
 
+    def test_portable_work_project_requires_its_own_api_failure_receipts(self):
+        target = 'https://github.com/ExampleWork/product'
+        other = 'https://github.com/ExampleWork/another'
+        work = self.base/'work-registry'
+        self.root.rename(work)
+        (work/'index.json').write_text(json.dumps({'boundary':'work','match':['ExampleWork/']}))
+        for name, slug in [('sample','ExampleWork/product'),('another','ExampleWork/another')]:
+            (work/'projects'/(name+'.json')).write_text(json.dumps({'match':[slug]}))
+        self.ident.write_text(json.dumps({'workOrgMatch':'ExampleWork','connectorRoots':{'work':str(work)}}))
+        request = argparse.Namespace(repo='sample',cwd=None,brief=self.brief,name='fixture',wait=0,parent=None)
+        with patch.dict(os.environ,AGENT_CONNECTOR_ROOTS='work='+str(work)), patch.object(
+                registry,'origin',return_value='https://github.com/ExamplePersonal/dispatcher'):
+            self.assertIsNone(fallback.brief_problem(self.brief,str(self.cwd)))
+            for route in ('local','vault'):
+                registry.record('revenuecat',route,'fail',str(self.cwd),remote=other,reason='fixture API unavailable')
+            self.assertIn('failures for this project',fallback.brief_problem(self.brief,'',remote=target))
+            self.assertIn('failures for this project',fallback.shell_problem(
+                'worker_launch.py --repo sample '+shlex.quote(self.brief),str(self.cwd)))
+            for on in (None,'remote'):
+                request.on=on
+                with patch.object(worker_launch,'place_worker',return_value=(0,dict(name='remote',local=False),'fixture')), patch.object(
+                        worker_launch,'targets',return_value=('remote','native')), patch.object(
+                        worker_launch,'registered_checkout',return_value='/srv/product'), patch.object(
+                        worker_launch,'checkout_origin',return_value=target), patch.object(
+                        worker_launch,'login_problem') as login, patch.object(worker_launch,'sync_worker_catalog') as sync:
+                    rc,result=worker_launch.launch(request,run=unittest.mock.Mock())
+                self.assertEqual(rc,2)
+                self.assertIn('failures for this project',result['error'])
+                login.assert_not_called()
+                sync.assert_not_called()
+
     def test_browser_context_covers_read_click_and_cli_routes(self):
         for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
                      'mcp__playwright__browser_click', 'mcp__cua_repl__js'):
@@ -410,7 +444,7 @@ class ConnectorFirstTests(unittest.TestCase):
                 fallback, 'brief_problem', return_value=None) as checked:
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
-        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(self.cwd), str(self.cwd)])
+        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(self.cwd), str(self.cwd), str(self.cwd)])
         login.assert_called_once()
         self.assertNotIn('--on', run.call_args.args[0])
 

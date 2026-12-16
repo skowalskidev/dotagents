@@ -489,24 +489,49 @@ def herdr_machines(run=subprocess.run):
         return None
 
 
-def herdr_name(machine, listing):
-    """(name, problem): the name Herdr knows this machine by, and why the registry's `herdr` is wrong (or None).
-    Herdr's name wins; a registry name missing from Herdr resolves through the ssh host when exactly one Herdr
-    machine has it (the fix for a box registered as its ssh alias while Herdr named it otherwise, so every
-    `worker_launch --on` failed machine_unknown). The local machine and an unreadable listing resolve to itself."""
+def herdr_name(machine, listing, run=None):
+    """Resolve the native name from its SSH destination; a registry nickname alone proves no host."""
     want = machine.get('herdr')
-    if machine.get('local') or listing is None:
+    if machine.get('local'):
         return want, None
-    names = [m.get('name') for m in listing]
-    if want in names:
-        return want, None
-    keys = {k for k in (want, machine.get('ssh'), machine.get('name')) if k}
-    hits = [m.get('name') for m in listing if m.get('host') in keys]
-    if len(hits) == 1:
-        return hits[0], 'herdr name %s is not in Herdr\'s machine list; Herdr calls host %s %s' % (
-            want, machine.get('ssh') or want, hits[0])
-    return want, 'herdr name %s is not in Herdr\'s machine list (%s); run hc machine ls and register --herdr <name>' % (
-        want, ', '.join(n for n in names if n) or 'empty')
+    if not isinstance(listing,list):
+        return None, 'Herdr inventory unavailable; run hc machine ls before dispatch'
+    ssh = machine.get('ssh')
+    rows = [r for r in listing if isinstance(r,dict) and r.get('name') and r.get('host')]
+    port = (machine.get('ssh_options') or {}).get('Port')
+    hits = [r for r in rows if r['host']==ssh and not port and not r.get('port')]
+    if not hits and ssh:
+        # Native host and SSH alias may differ. Compare local OpenSSH's effective
+        # endpoint and route; -G only expands configuration, without a connection.
+        profiles = {}
+        def endpoint(target,port=None):
+            if not isinstance(target,str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*',target):
+                return None
+            if port is not None and (not str(port).isdecimal() or not 0<int(port)<65536):
+                return None
+            key = (target,port)
+            if key not in profiles:
+                profiles[key] = None
+                try:
+                    cmd = ['ssh','-G'] + (['-p',str(port)] if port is not None else []) + [target]
+                    result = (run or subprocess.run)(cmd,capture_output=True,text=True,timeout=2)
+                    fields = dict(line.split(' ',1) for line in (result.stdout or '').splitlines() if ' ' in line)
+                    if result.returncode==0 and all(fields.get(k) for k in ('hostname','user','port')):
+                        profiles[key] = (fields['hostname'].lower().rstrip('.'),fields['user'],fields['port'],
+                                            fields.get('proxyjump'),fields.get('proxycommand'))
+                except (OSError,subprocess.SubprocessError):
+                    pass
+            return profiles[key]
+        host = endpoint(ssh,port)
+        if host:
+            hits = [r for r in rows if endpoint(r['host'],r.get('port'))==host]
+    if len(hits)==1:
+        name=hits[0]['name']
+        if sum(isinstance(r,dict) and r.get('name')==name for r in listing)==1:
+            if name==want:
+                return name,None
+            return name, f'configured name {want} is not verified for this host; Herdr calls it {name}'
+    return None, 'no unique native name matches the selected SSH host; run hc machine ls and verify --herdr'
 
 
 def sync_herdr_names(data, listing=None):
@@ -518,7 +543,7 @@ def sync_herdr_names(data, listing=None):
         name, problem = herdr_name(machine, listing)
         if not problem:
             continue
-        if name != machine.get('herdr'):
+        if name is not None and name != machine.get('herdr'):
             machine['herdr'], changed = name, True
             lines.append('%s: %s; registry corrected' % (machine['name'], problem))
         else:
@@ -2070,7 +2095,7 @@ def cmd_register(args):
     if args.dedicated:
         machine['dedicated'] = True
     name, problem = herdr_name(machine, herdr_machines())
-    if problem and name == machine['herdr']:
+    if problem and name is None:
         raise SystemExit('register: ' + problem)
     if problem:
         print('register: %s; using %s' % (problem, name))

@@ -275,8 +275,8 @@ def targets(on, run):
         return None, None
     machine = registry_machine(on)
     listing = machine_allocator.herdr_machines(run)
-    machine = machine or {'name':on,'herdr':on,'ssh':on}
-    name, _ = machine_allocator.herdr_name(machine, listing)
+    machine = dict(machine or {'name':on,'herdr':on}, ssh=(machine or {}).get('ssh') or on)
+    name, _ = machine_allocator.herdr_name(machine, listing, run=run)
     if not name or sum(m.get('name')==name for m in (listing or []))!=1:
         raise ValueError(f'no verified Herdr machine for registered target {on}')
     return machine.get('ssh') or on, name or on
@@ -357,12 +357,28 @@ def find_terminal(name, run):
     return next((t for t in terminals if t.get('name') == name), None)
 
 
-def started(name, provider, wait, run, sleep=time.sleep):
+def bound_terminal(name, machine, launch_id, run):
+    """Return the exact birth on the selected native machine, using its core-qualified inventory address."""
+    import worker_liveness as wl
+    entries = wl.hc_json(['ls'], run).get('terminals', [])
+    for entry in entries:
+        address = entry.get('address', '')
+        host, _, local = address.rpartition('/')
+        if entry.get('name') != name or host != (machine or '') or not re.fullmatch(r't[0-9a-z]+',local):
+            continue
+        native = wl.hc_json(['get', address], run)
+        if (native.get('address') in (local,address) and native.get('name') == name and native.get('created_ms')
+                and (native.get('labels') or {}).get('launch_id') == launch_id):
+            return dict(native, address=address, agent=entry.get('agent'))
+    return {}
+
+
+def started(name, provider, wait, run, sleep=time.sleep, lookup=None):
     """(ok, reason): the terminal shows provider's agent kind within wait seconds."""
     deadline = time.monotonic() + wait
     seen = None
     while True:
-        seen = find_terminal(name, run)
+        seen = lookup() if lookup else find_terminal(name, run)
         agent = (seen or {}).get('agent') or ''
         if agent.startswith(AGENT_KIND[provider]):
             return True, ''
@@ -413,11 +429,8 @@ def remember_launch(args, provider, run):
     """Private recovery context, bound to a native terminal birth and the actual dispatcher's address."""
     import worker_liveness as wl
     import atomic_file
-    terminal = find_terminal(args.name, run) or {}
-    address = terminal.get('address')
-    if not address:
-        return
-    native = wl.hc_json(['get', address], run)
+    native = args.verified_terminal
+    address = native['address']
     receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
                    caller=os.environ.get('HC_TERMINAL_ID'), native_parent=native.get('parent'),
                    launch_id=getattr(args,'launch_id',None),
@@ -750,6 +763,9 @@ def launch_worker(args, run, sleep, placement, before_start):
         problem = connector_problem(args)
         if problem:
             return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
+    problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=actual_origin)
+    if problem:
+        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     target_boundary = boundaries.profiles(ident)[profile]['class']
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
@@ -792,21 +808,35 @@ def launch_worker(args, run, sleep, placement, before_start):
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
             if before_start:
                 before_start()
-            r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
+            try:
+                r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
+            except (OSError, subprocess.TimeoutExpired):
+                return 1, {'name':args.name,'error':'native start outcome unavailable; reconcile existing claim'}
             if r.returncode != 0:
                 ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
             else:
-                ok, reason = started(args.name, provider, args.wait, run, sleep)
-        if ok and expected_parent:
-            import worker_liveness as wl
-            address = (find_terminal(args.name, run) or {}).get('address', '')
-            native = wl.hc_json(['get', address], run) if address.startswith(herdr_on + '/') else {}
-            labels = native.get('labels') or {}
-            if (native.get('parent') != expected_parent or labels.get('launch_id') != args.launch_id
-                    or not native.get('created_ms')
-                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth):
-                return 1, {'name': args.name, 'error': 'native worker parent or birth unverified after start; reconcile existing claim'}
+                ok, reason = started(args.name, provider, args.wait, run, sleep,
+                                     lambda: bound_terminal(args.name, herdr_on if ssh_on else None, args.launch_id, run))
+        native = bound_terminal(args.name, herdr_on if ssh_on else None, args.launch_id, run)
+        if r.returncode or not ok:
+            # A native spawn rejection proves the process did not start. Any ambiguous response
+            # keeps this claim outstanding and cannot authorize closing a same-name terminal.
+            try:
+                error = json.loads(r.stderr or r.stdout or '{}').get('error', {})
+            except (ValueError, AttributeError):
+                error = {}
+            if not isinstance(error,dict):
+                error = {}
+            if error.get('kind') != 'spawn_failed' or native:
+                return 1, {'name':args.name,'error':reason or 'native start unverified; reconcile existing claim'}
         if ok:
+            import worker_liveness as wl
+            if (not native or not str(native.get('agent') or '').startswith(AGENT_KIND[provider])
+                    or native.get('state') != 'live'
+                    or expected_parent and (native.get('parent') != expected_parent
+                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth)):
+                return 1, {'name': args.name, 'error': 'native worker birth, machine, launch or parent unverified; reconcile existing claim'}
+            args.verified_terminal = native
             try:
                 remember_launch(args, provider, run)
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
@@ -814,8 +844,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
                       'profile': profile,
                       'fallback_from': tried}
-            terminal = find_terminal(args.name, run) or {}
-            result['address'] = terminal.get('address')
+            result['address'] = native['address']
             if result['address']:
                 print('worker address: ' + result['address'], file=sys.stderr)
             level = record_priority(args, boundary)
@@ -832,7 +861,6 @@ def launch_worker(args, run, sleep, placement, before_start):
             except Exception as exc:
                 print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
             return 0, result
-        run(['hc', 'close', args.name], capture_output=True, text=True, timeout=30)
         tried.append({'provider': provider, 'reason': reason})
         print(f'worker_launch: {provider} did not start {args.name}: {reason}; trying the next provider',
               file=sys.stderr)

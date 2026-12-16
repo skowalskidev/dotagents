@@ -56,6 +56,25 @@ class CpuHardwareTests(unittest.TestCase):
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_slow_cpu_probe_cannot_refresh_earlier_linux_memory_sample(self):
+        import time
+        import host_platform as hp
+        from contextlib import ExitStack
+        clock=[1000]
+        def cpu():
+            clock[0]+=61
+            return 0,75,0
+        with ExitStack() as stack:
+            for obj,name,value in ((hp.Path,'exists',True),(hp,'_meminfo',{}),(hp,'memory_capacity',{}),
+                    (hp,'linux_cpu_average',{'cpu_average_steal_percent':0}),(hp,'smoothed_idle',75),
+                    (hp,'_psi_some10',0),(hp,'_agent_count',0)):
+                stack.enter_context(patch.object(obj,name,return_value=value))
+            stack.enter_context(patch.object(hp,'_linux_cpu',side_effect=cpu))
+            stack.enter_context(patch.object(time,'time',side_effect=lambda:clock[0]))
+            sample=hp.load()
+        self.assertEqual(sample['ram_sampled_at'],1000)
+        self.assertEqual(clock[0]-sample['ram_sampled_at'],61)
+
     def test_admission_preserves_fractional_backlog_on_linux_and_mac(self):
         import contextlib
         import host_platform as hp

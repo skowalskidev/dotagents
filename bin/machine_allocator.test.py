@@ -1517,10 +1517,29 @@ class HerdrNames(unittest.TestCase):
         box = dict(LINUX, herdr='box-ssh', ssh='box-ssh')
         name, problem = alloc.herdr_name(box, self.LISTING)
         self.assertEqual(name, 'box-vps')
-        self.assertIn('not in Herdr', problem)
+        self.assertIn('not verified', problem)
         self.assertEqual(alloc.herdr_name(dict(box, herdr='box-vps'), self.LISTING), ('box-vps', None))
         self.assertEqual(alloc.herdr_name(MAC, self.LISTING), (None, None))
-        self.assertEqual(alloc.herdr_name(box, None), ('box-ssh', None))  # Herdr unreadable: no claim either way
+        self.assertIsNone(alloc.herdr_name(box,None)[0])
+
+    def test_reused_native_name_cannot_redirect_the_verified_ssh_target(self):
+        machine=dict(name='node-a',ssh='ssh-a',herdr='old-native')
+        wrong=dict(name='old-native',host='ssh-b')
+        right=dict(name='new-native',host='ssh-a')
+        unavailable=mock.Mock(return_value=subprocess.CompletedProcess([],1,'',''))
+        self.assertEqual(alloc.herdr_name(machine,[wrong,right],unavailable)[0],'new-native')
+        for listing in ([wrong],[dict(name='old-native')],[wrong,right,dict(right,name='other')],
+                        [right,dict(right,host='ssh-b')]):
+            self.assertIsNone(alloc.herdr_name(machine,listing,unavailable)[0])
+        def config(argv,**kwargs):
+            self.assertEqual(argv[:2],['ssh','-G'])
+            port=argv[argv.index('-p')+1] if '-p' in argv else ('2222' if argv[-1]=='different' else '22')
+            return subprocess.CompletedProcess(argv,0,'hostname node.example\nuser worker\nport '+port+'\n','')
+        self.assertEqual(alloc.herdr_name(machine,[dict(right,host='equivalent')],config)[0],'new-native')
+        self.assertIsNone(alloc.herdr_name(machine,[dict(right,host='different')],config)[0])
+        routed=dict(machine,ssh_options={'Port':'2222'})
+        self.assertIsNone(alloc.herdr_name(routed,[right],config)[0])
+        self.assertEqual(alloc.herdr_name(routed,[dict(right,port=2222)],config)[0],'new-native')
 
     def test_status_corrects_the_registry_and_an_unknown_name_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
