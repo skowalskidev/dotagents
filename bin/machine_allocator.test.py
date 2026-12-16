@@ -180,7 +180,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
             real_run = subprocess.run
             def transport(argv, **kwargs):
                 if argv[0] == 'ssh':
-                    remote_batches.append(json.loads(kwargs['input']))
+                    remote_batches.append(json.loads(kwargs['input'])['paths'])
                     return real_run(shlex.split(argv[-1]), **kwargs)
                 return real_run(argv, **kwargs)
             with mock.patch.object(work_queue,'provider_hold',return_value=False), \
@@ -193,6 +193,84 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual(len(remote_batches), 1)
             self.assertEqual(len(remote_batches[0]), 139)
             self.assertEqual((target.call_count,home.call_count),(1,1))
+
+    def test_checkout_batch_bounds_remote_git_after_reader_loss(self):
+        import shlex
+        import worker_launch
+        import work_queue
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            paths = [str(root/f'{i:03}') for i in range(40)]
+            for path in paths:
+                Path(path).mkdir()
+            log = root/'calls'
+            gate = root/'release'
+            git = root/'git'
+            git.write_text('#!' + sys.executable + '\n' + (
+                'import os, sys, time\n'
+                'from pathlib import Path\n'
+                'p = Path(sys.argv[2])\n'
+                'with open(os.environ["FIXTURE_CALLS"], "a") as f:\n'
+                '    print(p.name, os.getpid(), file=f, flush=True)\n'
+                'if p.name == os.environ["FIXTURE_SLOW"]:\n'
+                '    end = time.monotonic() + 8\n'
+                '    while not Path(os.environ["FIXTURE_GATE"]).exists() and time.monotonic() < end:\n'
+                '        time.sleep(.01)\n'
+                'print("fixture-source")\n'))
+            git.chmod(0o700)
+            env = dict(os.environ, PATH=d+os.pathsep+os.environ['PATH'], FIXTURE_CALLS=str(log),
+                       FIXTURE_SLOW='000', FIXTURE_GATE=str(gate))
+            with subprocess.Popen([sys.executable,'-c',work_queue.ORIGIN_BATCH], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True) as endpoint:
+                try:
+                    endpoint.stdin.write(json.dumps(dict(paths=paths,budget_seconds=5)))
+                    endpoint.stdin.close()
+                    end = time.monotonic()+4
+                    while not log.exists() and time.monotonic() < end:
+                        time.sleep(.01)
+                    self.assertTrue(log.exists(), 'first Git read must be in flight')
+                    endpoint.stdout.close()
+                    gate.touch()
+                    self.assertEqual(endpoint.wait(timeout=4), 0)
+                    self.assertEqual([line.split()[0] for line in log.read_text().splitlines()], ['000'])
+                finally:
+                    if endpoint.poll() is None:
+                        endpoint.kill()
+                        endpoint.wait()
+
+            # The caller deadline also applies inside a remote endpoint that survives disconnection.
+            # Let the simulated transport run past its own requested timeout, as a detached peer can.
+            log.unlink()
+            gate.unlink()
+            env['FIXTURE_SLOW'] = '001'
+            rows = [dict(label=Path(path).name, cwd=path, project_root=d, boundary='work', agent='claude')
+                    for path in paths]
+            loads = {'box':dict(IDLE_LINUX,cores=4,cpu_idle_percent=99,active_workers=0,ram_sampled_at=time.time())}
+            run = subprocess.run
+            def detached(argv, **kwargs):
+                if argv[0] == 'ssh':
+                    argv = shlex.split(argv[-1])
+                    kwargs['timeout'] = 6
+                return run(argv, env=env, **kwargs)
+            with mock.patch.object(work_queue,'provider_hold',return_value=False), \
+                 mock.patch.object(alloc,'registry_path',return_value=root/'registry.json'), \
+                 mock.patch.object(worker_launch,'targets',return_value=('box','box')), \
+                 mock.patch.object(worker_launch,'remote_home',return_value=str(Path.home())), \
+                 mock.patch.object(subprocess,'run',side_effect=detached):
+                start = time.monotonic()
+                result = alloc.observed_eligible('box', rows, {'box':LINUX}, loads, time.time(), None, root, start+2)
+            self.assertLess(time.monotonic()-start, 4)
+            self.assertIsNone(result['eligible'])
+            self.assertEqual(result['eligible_ids'],[alloc.observed_task_key(rows[0])])
+            self.assertEqual(result['eligibility_reason'],'unreadable destination origin')
+            calls = [line.split() for line in log.read_text().splitlines()]
+            self.assertEqual([name for name, pid in calls], [root.name,'000','001'])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(calls[-1][1]), 0)
+            # A client timeout may bring back a partial final line. Retain the completed reply only.
+            lost = subprocess.TimeoutExpired('fixture', 1, output=b'[0,"fixture-source"]\n[1,')
+            response = work_queue.checkout_origins(paths, None, mock.Mock(side_effect=lost), time.monotonic()+1)
+            self.assertEqual(response, dict.fromkeys(paths, None) | {paths[0]:'fixture-source'})
 
     @staticmethod
     def fleet():

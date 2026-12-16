@@ -1025,39 +1025,87 @@ def checkout_candidate(row, machine, machines, expected_origin):
 
 # A single connection per endpoint reads distinct checkout paths using Git's own URL expansion.
 # Input is JSON over stdin so queue data never becomes shell text or exceeds an argv limit.
-ORIGIN_BATCH = """import json, os, stat, subprocess, sys
-origins = {}
-for path in json.load(sys.stdin):
+ORIGIN_BATCH = """import json, os, signal, stat, subprocess, sys, time
+
+class BatchExpired(BaseException):
+    pass
+
+def expired(signum, frame):
+    raise BatchExpired
+
+def read_origin(path, deadline):
     try:
         if not stat.S_ISDIR(os.stat(path).st_mode):
-            origins[path] = ''
-            continue
+            return ''
     except (FileNotFoundError, NotADirectoryError):
-        origins[path] = ''
-        continue
+        return ''
     except OSError:
-        origins[path] = None
-        continue
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BatchExpired
+    # Let subprocess.run own the Git timeout, kill and wait without an alarm interrupting spawn.
+    signal.setitimer(signal.ITIMER_REAL, 0)
     try:
         result = subprocess.run(['git', '-C', path, 'remote', 'get-url', 'origin'],
-                                capture_output=True, text=True, timeout=3)
-        origins[path] = result.stdout.strip() if result.returncode == 0 else None
+                                capture_output=True, text=True, timeout=min(3, remaining))
+        return result.stdout.strip() if result.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        origins[path] = None
-print(json.dumps(origins))
+        return None
+    finally:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BatchExpired
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+
+signal.signal(signal.SIGALRM, expired)
+start = time.monotonic()
+signal.setitimer(signal.ITIMER_REAL, 30)
+try:
+    request = json.load(sys.stdin)
+    deadline = start + min(30, request['budget_seconds'])
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+        for index, path in enumerate(request['paths']):
+            if time.monotonic() >= deadline:
+                break
+            print(json.dumps([index, read_origin(path, deadline)]), flush=True)
+except BatchExpired:
+    pass
+except BrokenPipeError:
+    os._exit(0)
+finally:
+    signal.setitimer(signal.ITIMER_REAL, 0)
 """
 
 
-def checkout_origins(paths, ssh_on, run):
+def checkout_origins(paths, ssh_on, run, deadline):
     argv = ['python3' if ssh_on else sys.executable, '-c', ORIGIN_BATCH]
     if ssh_on:
         argv = alloc.ssh_argv(ssh_on) + [shlex.join(argv)]
     paths = sorted(set(paths))
-    result = run(argv, input=json.dumps(paths), capture_output=True, text=True, timeout=30)
-    origins = json.loads(result.stdout) if result.returncode == 0 else None
-    if (not isinstance(origins, dict) or set(origins) != set(paths)
-            or any(v is not None and not isinstance(v, str) for v in origins.values())):
-        raise ValueError('unavailable checkout origin inventory')
+    origins = dict.fromkeys(paths)
+    budget = min(30, deadline - time.monotonic())
+    if budget <= 0 or not paths:
+        return origins
+    request = json.dumps(dict(paths=paths, budget_seconds=budget))
+    try:
+        result = run(argv, input=request, capture_output=True, text=True, timeout=budget)
+        output = result.stdout or ''
+    except subprocess.TimeoutExpired as exc:
+        # communicate() retains complete output emitted before the caller lost its transport.
+        output = exc.stdout or b''
+        if isinstance(output, bytes):
+            output = output.decode('ascii')
+    for index, line in enumerate(output.splitlines(keepends=True)):
+        if not line.endswith('\n'):
+            break
+        position, value = json.loads(line)
+        if (type(position) is not int or position != index or index >= len(paths)
+                or value is not None and not isinstance(value, str)):
+            raise ValueError('invalid checkout origin response')
+        origins[paths[index]] = value
     return origins
 
 

@@ -2134,7 +2134,7 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     def source_root(row):
         return row.get('project_root') or row.get('cwd')
 
-    sources = work_queue.checkout_origins((source_root(r) for r in candidates if source_root(r)), None, bounded)
+    sources = work_queue.checkout_origins((source_root(r) for r in candidates if source_root(r)), None, bounded, deadline)
     ssh_on = None
     if machine.get('local'):
         translate = lambda cwd: str(Path(cwd).expanduser())
@@ -2145,7 +2145,7 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
             raise ValueError('destination home unavailable')
         translate = lambda cwd: worker_launch.home_relative_cwd(cwd, home)
     paths = [work_queue.checkout_paths(r, machine, machines, translate) for r in candidates]
-    destinations = work_queue.checkout_origins((cwd for group in paths for cwd, _ in group), ssh_on, bounded)
+    destinations = work_queue.checkout_origins((cwd for group in paths for cwd, _ in group), ssh_on, bounded, deadline)
     keys, here = set(), set()
     missing = set()
     for row, group in zip(candidates, paths):
