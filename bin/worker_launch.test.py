@@ -251,7 +251,8 @@ for on, needs, brief, want in (
     request = args(on)
     request.needs, request.brief = needs, brief
     output = io.StringIO()
-    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(loads)), [])), \
+    tested_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.5, cpu_idle_percent=80)) if want == 'here' else loads
+    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(tested_loads)), [])), \
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
             mock.patch.object(alloc, 'reserve') as reserved, contextlib.redirect_stderr(output):
         rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
@@ -261,6 +262,17 @@ for on, needs, brief, want in (
     check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
     lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
     check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
+
+# The same platform requirements queue while the only capable host exceeds its backlog ceiling.
+state, run = fake_hc(True)
+request = args(None)
+request.needs, request.brief = 'macos', 'Run native checks.'
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve') as reserved:
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+check(rc == alloc.BUSY and 'overloaded' in result.get('error', '') and not state['runs'] and not reserved.called,
+      f'overloaded native host must queue without dispatch or reservation: {result}')
 
 # Registry/SSH/Herdr aliases accept either the caller's home path or a remote path.
 for remote in ('server', 'second-server'):

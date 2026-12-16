@@ -13,6 +13,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.
 
+Server placement follows this priority order when comparing throughput and idle capacity. [Placement policy](references/parallelization.md#place-tasks-across-machines)
+
 ## Format
 
 Each KPI is a set of indicators with a target, as Google SRE writes them: an SLI, "a carefully

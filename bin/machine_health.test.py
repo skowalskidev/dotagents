@@ -22,7 +22,10 @@ class Health(unittest.TestCase):
         row = {'cpu_percent': 100, 'herdr_available': True, 'logs': {}, 'auth': {},
                'memory': {'ram_gib': 16, 'mem_available_gib': 8}}
         self.assertEqual(h.findings({'box': row}), [])
-        row.update(swap_percent=99, stale_candidates=2)
+        row.update(swap_percent=99)
+        self.assertEqual(h.findings({'box': row}), [])
+        row['memory']['mem_available_gib'] = 0.5
+        row.update(stale_candidates=2)
         row['memory']['memory_pressure_level'] = 2
         row['logs'] = {'new_oom_events': 1, 'unknown': ['denied'], 'failed_units': {'system': ['x.service']}}
         kinds = {x['kind'] for x in h.findings({'box': row})}
