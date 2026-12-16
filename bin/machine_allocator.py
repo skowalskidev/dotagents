@@ -272,7 +272,7 @@ def charge(load, hw):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
     and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
-    load['load_per_core'] = load['load_per_core'] + SLOT_CORES / hw['cores']
+    load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 12)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
     if load.get('mem_available_gib') is not None:
@@ -1514,15 +1514,26 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         ready.append(name)
     queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
+    import worker_launch
     used = set()
     for row in queue:
-        if row.get('state', 'queued') not in FILLABLE or not row.get('agent') or not row.get('boundary'):
+        if row.get('state', 'queued') not in FILLABLE:
             continue
         task = dict(row)
-        if row.get('state') == 'paused' and row.get('worker'):
-            # Resuming an existing worker cannot transfer its process to another host.
-            if not row.get('machine'):
-                continue
+        named = worker_launch.AGENT_KIND.get(worker_launch.named_provider(row.get('brief')))
+        task['agent'] = row.get('agent') or named
+        problem = None
+        if not task['agent'] or (named and named != task['agent']):
+            problem = 'provider missing or conflicting'
+        elif not row.get('boundary'):
+            problem = 'project boundary missing'
+        elif row.get('state') == 'paused' and row.get('worker') and not row.get('machine'):
+            problem = 'paused worker machine missing'
+        if problem:
+            for name in ready:
+                if row.get('machine') in (None, name):
+                    notes.setdefault(name, row['label'] + ': ' + problem)
+            continue
         excluded = dict(row.get('_unavailable_checkouts') or {})
         for machine in machines:
             name = machine['name']
@@ -1537,11 +1548,11 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
         if result['placements']:
             name = result['placements'][0]['name']
             used.add(name)
-            picks.append(dict(row, to=name))
+            picks.append(dict(row, agent=task['agent'], to=name))
             window.pop(name, None)
     for name in ready:
         if name not in used:
-            notes[name] = 'free, nothing parked for it'
+            notes.setdefault(name, 'free, nothing parked for it')
     return picks, notes, window
 
 

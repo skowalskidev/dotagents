@@ -1234,6 +1234,26 @@ class FillFreeCapacity(unittest.TestCase):
                 _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
                 self.assertEqual(self.decide(self.FREE_BOX, parked, window, 1130)[0], [])
 
+    def test_legacy_paused_worker_uses_recorded_provider_or_reports_hold(self):
+        row = self.row('legacy', 'high')
+        del row['agent']
+        row.update(worker='box/t1', brief='Provider: Claude')
+        _, _, window = self.decide(self.FREE_BOX, [row], {}, 1000)
+        picks, _, _ = self.decide(self.FREE_BOX, [row], window, 1130)
+        self.assertEqual([(p['to'],p['worker'],p['agent']) for p in picks], [('box','box/t1','claude')])
+        row['brief'] = 'Resume the verification'
+        picks, notes, _ = self.decide(self.FREE_BOX, [row], window, 1130)
+        self.assertEqual(picks, [])
+        self.assertIn('provider missing', notes['box'])
+
+    def test_reservation_arithmetic_keeps_exact_backlog_ceiling(self):
+        for load, allowed in ((7, True), (7.001, False)):
+            reading = {'load_per_core':load/6}
+            for _ in range(2):
+                alloc.charge(reading, {'cores':6})
+            self.assertEqual(alloc.cpu_backlog_reason({}, reading) is None, allowed)
+        self.assertIsNotNone(alloc.cpu_backlog_reason({}, {'load_per_core':6.01/4}))
+
     def test_a_dip_or_a_long_gap_never_starts_work(self):
         parked = [self.row('t62', 'normal')]
         _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
