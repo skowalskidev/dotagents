@@ -148,12 +148,24 @@ class Repo:
         return path
 
     def run(self, root, *extra, **env):
-        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), *extra],
+        return subprocess.run(self.command(root, *extra),
                               capture_output=True, text=True, env=self.env(**env))
 
     def popen(self, root, *extra, **env):
-        return subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(root), *extra],
+        return subprocess.Popen(self.command(root, *extra),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env(**env))
+
+    def command(self, root, *extra):
+        # These fixtures exercise Git, locks and gates. Their temporary HOME can
+        # close immediately after the lander returns, before optional detached
+        # telemetry finishes. Isolate only that producer; its failure isolation
+        # and receipt publication have dedicated tests below and in the outcome suite.
+        code = ("import importlib.util,sys\nfrom unittest.mock import patch\n"
+                "path=sys.argv.pop(1)\nsys.argv[0]=path\n"
+                "spec=importlib.util.spec_from_file_location('fixture_lander',path)\n"
+                "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\n"
+                "with patch.object(m,'start_observation'):\n    raise SystemExit(m.run())\n")
+        return [sys.executable, '-c', code, str(SCRIPT), '--root', str(root), *extra]
 
     def digest(self, root):
         shown = self.run(root, "--diff")

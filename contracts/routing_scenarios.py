@@ -28,6 +28,9 @@ Coverage is ratcheted: every skill must appear as `expect` in at least one scena
 cannot land without someone stating how it gets reached.
 """
 
+import json
+from datetime import date
+
 SCENARIOS: list[dict] = [
     {"phrase": "periodic machine health", "expect": "monitor-machines-health-periodic"},
     {"phrase": "check machine logs", "expect": "monitor-machines-health-periodic"},
@@ -715,7 +718,7 @@ HOOK_ROUTING += [
     for tool in ('Agent', 'Task')
 ]
 # The mainstream-first guard reads every Bash call and every Edit/Write/MultiEdit: a new config-repo utility
-# under bin/, hooks/ or scripts/ without a `mainstream:` line naming the option, signal and link is denied;
+# under bin/, hooks/ or scripts/ without a structured `mainstream:` receipt is denied;
 # an added dependency, an install command or a session's first uncapped heavy run gets a note only
 # (hooks/mainstream-first-guard.py, references/code-best-practices.md § Mainstream first).
 for case in HOOK_ROUTING:
@@ -728,7 +731,15 @@ HOOK_ROUTING += [
      'decides': {'mainstream-first-guard.py': decision}}
     for name, content, decision in (
         ('retry_helper.py', 'import time\n', 'deny'),
-        ('retry_helper.py', '# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity\n', 'allow'),
+        ('retry_helper.py', '# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity\n', 'deny'),
+        ('retry_helper.py', '# mainstream: ' + json.dumps({
+            'capability': 'routing fixture', 'option': 'Python stdlib', 'selected': 'Python stdlib',
+            'adoption': {'kind': 'official', 'value': 'Python Software Foundation',
+                         'source': 'https://docs.python.org/3/library/'},
+            'maintenance': {'event': 'fixture maintainer release',
+                            'at': date.today().isoformat(),
+                            'source': 'https://www.python.org/downloads/'},
+        }) + '\n', 'allow'),
         ('retry_helper.test.py', 'x', 'allow'),
     )
 ]
