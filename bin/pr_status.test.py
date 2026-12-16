@@ -2,6 +2,10 @@
 """Repository-wide PR answers retain every authored PR, beyond the session and first page."""
 from datetime import datetime, timezone, timedelta
 import importlib.util
+import hashlib
+import json
+import os
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -80,6 +84,132 @@ class Coverage(unittest.TestCase):
             data = ps.collect("gh", Path("."), None, [24, 26], NOW)
         self.assertEqual(data["authored_open"], list(range(1, 25)))
         self.assertEqual([r["number"] for r in data["prs"]], list(range(1, 28)))
+
+
+def inventory_48():
+    data = snapshot()
+    data.update(authored_open=list(range(1, 49)), review_requested=[], session_prs=[], prs=[pr(n) for n in range(1, 49)])
+    actions = {str(n): dict(head='abc', kind='merge', at=n, link=data['prs'][n-1]['url'],
+                           detail='Ready for your merge word', replies=[f'merge #{n}']) for n in range(1, 10)}
+    actions['1'].update(kind='feedback', detail='Fixed spacing · Look at the phone preview', replies=['reviewed #1'])
+    actions['2'].update(kind='decision', detail='Keep or remove the label · Recommend keep', replies=['keep #2', 'remove #2'])
+    data['prs'][4]['mergeQueueEntry'] = {'id':'queued'}
+    for n, state in ((6, 'FAILURE'), (7, 'PENDING')):
+        data['prs'][n-1]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = state
+    actions['9']['head'] = 'prior'
+    data['prs'][-2]['updatedAt'] = '2026-12-01T00:00:00Z'
+    data['prs'][-1]['mergeStateStatus'] = 'DIRTY'
+    return data, dict(actions=actions, owners={'8':'worker-8'}, orders={'4'}, unknown=False)
+
+
+class Orchestrator(unittest.TestCase):
+    def test_all_48_authored_open_once_in_priority_order(self):
+        data, facts = inventory_48()
+        answer = ps.render_orchestrator(data, facts)
+        for n in range(1, 49):
+            self.assertEqual(answer.count(f'/pull/{n})'), 1)
+        self.assertEqual([s for s in answer.splitlines() if s.startswith('## ')],
+                         ['## Actionable (3)', '## Merging (2)', '## In progress (41)', '## Stale or conflicting (2)'])
+        actions, rest = answer.split('## Merging')
+        for n in range(4, 49):
+            self.assertNotIn(f'| [#{n} ', actions)
+        for phrase in ('phone preview', 'keep #2', 'remove #2', 'Recommend keep', 'merge #3'):
+            self.assertIn(phrase, actions)
+        self.assertIn('worker-8', rest)
+        self.assertIn('Needs main merge at merge time', rest)
+
+    def test_repository_projection_combines_native_sources_without_plan_filter(self):
+        import obligations
+        data, facts = inventory_48()
+        ready = [dict(facts['actions']['1'], pr='1'), dict(facts['actions']['2'], pr='2')]
+        observed = dict(prs={'1': {'viewer':'owner'}, '2': {'viewer':'other'},
+                             '3': {'headRefOid':'abc', 'standing_action':'merge'}},
+                        workers=[dict(scope='project', pr='8', numbers=[], address='worker-8', name='active')])
+        decisions = [dict(action='merge', pr='4', status='queued')]
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(obligations, 'needs_projection',
+                             return_value=(ready, False, observed, {'17'}, decisions)) as projection:
+            joined = ps.orchestrator_facts(Path('.'), data)
+        projection.assert_called_once_with(Path('.'), '', refresh=True)
+        self.assertEqual(set(joined['actions']), {'1'})
+        self.assertEqual(joined['orders'], {'3','4'})
+        self.assertEqual(joined['owners'], {'8':'worker-8', '17':'claimed worker'})
+        self.assertTrue(joined['unknown'])
+        ps.verify_answer(data, ps.render_orchestrator(data, joined))
+
+    def test_source_failure_preserves_all_authored_rows_and_reports_unknown(self):
+        data, facts = inventory_48()
+        answer = ps.render_orchestrator(data, dict(facts, actions={}, unknown=True))
+        self.assertIn('readiness is unverified', answer)
+        ps.verify_answer(data, answer)
+
+    def test_missing_final_page_even_when_reported_total_matches(self):
+        page = {'data': {'search': {'issueCount': 1, 'nodes': [pr(1)], 'pageInfo': {'hasNextPage': True}}}}
+        with patch.object(ps, 'gh_json', return_value=[page]), self.assertRaisesRegex(RuntimeError,'incomplete'):
+            ps.search('resolved-gh', Path('.'), 'query')
+
+    def test_explicit_individual_scope_reads_only_that_pr(self):
+        with patch.object(ps, 'gh_json', side_effect=[{'nameWithOwner':'org/repo'}, {'login':'owner'}]), \
+                patch.object(ps, 'pull_request', return_value=pr(19)), patch.object(ps, 'search') as search:
+            data = ps.collect('resolved-gh', Path('.'), None, [], NOW, individual=19)
+        self.assertEqual([row['number'] for row in data['prs']], [19])
+        search.assert_not_called()
+
+    def test_routed_authored_scope_ignores_session_subset_and_ambient_identity(self):
+        import obligations
+        rows = inventory_48()[0]['prs']
+        calls = []
+        def read(command, limit=1.0, env=None):
+            calls.append(command)
+            if 'resolve' in command:
+                self.assertIn('github.read', command)
+                return json.dumps({'routes':[dict(kind='cli', provider='github', route='test')]})
+            if '-c' in command:
+                return 'owner'
+            if 'auth' in command:
+                self.assertNotIn('GH_TOKEN', env)
+                self.assertIn('owner', command)
+                return 'fixture'
+            if 'record' in command:
+                return 'recorded'
+            self.assertNotIn('GH_REPO', env)
+            self.assertEqual(env['GH_TOKEN'], 'fixture')
+            viewer = {'login':'owner'}
+            if '--paginate' in command:
+                self.assertIn('search=repo:org/repo is:pr is:open author:owner', command)
+                return json.dumps([dict(data=dict(viewer=viewer, search=dict(nodes=r, issueCount=48,
+                                 pageInfo=dict(hasNextPage=i==0)))) for i,r in enumerate((rows[:24],rows[24:]))])
+            return json.dumps({'data':{'viewer':viewer, 'repository':{'nameWithOwner':'org/repo'}}})
+        with patch.dict(os.environ, GH_REPO='other/org', GH_TOKEN='wrong-fixture'), \
+                patch.object(obligations, '_repo_url',return_value='https://github.com/org/repo'), \
+                patch.object(obligations.GithubReader, 'read', side_effect=read), \
+                patch.object(ps, 'gh_json', side_effect=AssertionError('used ambient CLI')):
+            data = ps.collect('unused', Path('.'), None, [1], NOW, authored_only=True)
+            with self.assertRaisesRegex(ValueError, 'origin'):
+                ps.collect('unused', Path('.'), 'other/org', [], NOW, authored_only=True)
+        self.assertEqual(data['authored_open'], list(range(1,49)))
+        self.assertEqual(sum('record' in c and 'ok' in c for c in calls), 2)
+
+    def test_route_rejects_and_records_wrong_viewer(self):
+        import obligations
+        reader = obligations.GithubReader(Path('.'), time.monotonic()+5)
+        route = {'routes':[dict(kind='cli', provider='github', route='test')]}
+        with patch.object(reader,'read', side_effect=[json.dumps(route), 'owner', 'fixture',
+                          json.dumps({'data':{'viewer':{'login':'outsider'}}}), 'recorded']) as read:
+            self.assertIsNone(reader.github_read('{viewer{login}}','github.read', verify_viewer=True))
+        self.assertIn('fail', read.call_args.args[0])
+
+    def test_equal_pr_numbers_in_other_projects_do_not_claim_the_local_pr(self):
+        import obligations, work_queue, worker_launch
+        project = hashlib.sha256(b'org/repo').hexdigest()
+        remote = dict(address='remote/t1', cwd='/same/path', labels={'queue.pr':'8'})
+        with patch.object(worker_launch, 'registry_machine', return_value={'local':False}), \
+                patch.object(work_queue, 'project_key', side_effect=AssertionError('used remote cwd')):
+            self.assertIsNone(obligations.worker_project(remote, {}))
+            self.assertEqual(obligations.worker_project(remote, {'remote/t1':{project}}), project)
+            remote['labels']['queue.repo'] = 'other/repo'
+            self.assertNotEqual(obligations.worker_project(remote, {}), project)
+            self.assertIsNone(obligations.worker_project(remote, {'remote/t1':{project}}))
 
 
 class States(unittest.TestCase):

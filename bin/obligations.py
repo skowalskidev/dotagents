@@ -911,7 +911,74 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
 RECONCILE_BUDGET_S = 6.0  # leaves 4 s for local replay/output inside the installed 10 s hook
 
 
-class ObligationSnapshot:
+class GithubReader:
+    """Bounded reads through the checkout's resolved GitHub profile."""
+    def __init__(self, root, deadline):
+        self.root, self.deadline = Path(root), deadline
+
+    def read(self, command, limit=1.0, env=None):
+        left = min(limit, self.deadline - time.monotonic())
+        if left <= 0:
+            return None
+        try:
+            p = subprocess.run(command, capture_output=True, text=True, timeout=left,
+                               stdin=subprocess.DEVNULL, env=env)
+            return p.stdout if p.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def github_read(self, query, capability='github', *, variables=None, paginate=False, verify_viewer=False):
+        # Resolve the boundary and exact CLI profile before consuming a token. Values stay in memory.
+        registry = Path(__file__).resolve().parent / "connector_registry.py"
+        raw = self.read([sys.executable, str(registry), "resolve", capability, "--cwd", str(self.root), "--json"])
+        try:
+            routes = json.loads(raw or "{}").get("routes", [])
+        except ValueError:
+            return None
+        for route in routes:
+            if route.get("kind") != "cli" or route.get("blocker"):
+                continue
+            code = ("import sys; sys.path.insert(0,sys.argv[1]); import connector_registry as c; "
+                    "r=c.locate(sys.argv[2],sys.argv[3],sys.argv[4])[1]; "
+                    "print((r.get('cli') or {}).get('profile',''))")
+            profile = self.read([sys.executable, "-c", code, str(registry.parent), route["provider"], route["route"], str(self.root)])
+            if not profile or not profile.strip():
+                self.read([sys.executable, str(registry), "record", route["provider"], route["route"],
+                           "fail", "--cwd", str(self.root), "--reason", "GitHub route profile unavailable"])
+                continue
+            clean = {k: v for k, v in os.environ.items()
+                     if k not in ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                                  "GITHUB_ENTERPRISE_TOKEN")}
+            clean['GH_HOST'] = 'github.com'
+            token = self.read(["gh", "auth", "token", "--hostname", "github.com", "--user", profile.strip()], env=clean)
+            answer = None
+            if token:
+                args = ["gh", "api", "graphql", "-f", f"query={query}"]
+                for key, value in (variables or {}).items():
+                    args.extend(["-f", f"{key}={value}"])
+                if paginate:
+                    args.extend(["--paginate", "--slurp"])
+                answer = self.read(args, 120 if paginate else 2.0, env=dict(clean, GH_TOKEN=token.strip()))
+                if verify_viewer:
+                    try:
+                        pages = json.loads(answer or "null")
+                        if not paginate:
+                            pages = [pages]
+                        if not pages or not all(not page.get('errors') and
+                                page['data']['viewer']['login'].casefold() == profile.strip().casefold()
+                                for page in pages):
+                            answer = None
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        answer = None
+            self.read([sys.executable, str(registry), "record", route["provider"], route["route"],
+                       "ok" if answer else "fail", "--cwd", str(self.root), "--reason",
+                       "bounded obligation PR snapshot" if answer else "PR snapshot unavailable on this profile"])
+            if answer:
+                return answer
+        return None
+
+
+class ObligationSnapshot(GithubReader):
     def __init__(self, root, sid, terminal="", transcript="", now=None, deadline=None):
         self.root, self.sid, self.terminal, self.transcript = Path(root), sid, terminal, transcript
         self.now, self.deadline = _now(now), deadline if deadline is not None else time.monotonic() + RECONCILE_BUDGET_S
@@ -931,17 +998,6 @@ class ObligationSnapshot:
             self.rows.append({"id": thread(line), "source": "ledger", "owner": owner[1].strip() if owner else "",
                               "item": line.split("->")[0].strip("- "), "next": why, "since": self.now,
                               "status": "waiting", "pr": ""})
-
-    def read(self, command, limit=1.0, env=None):
-        left = min(limit, self.deadline - time.monotonic())
-        if left <= 0:
-            return None
-        try:
-            p = subprocess.run(command, capture_output=True, text=True, timeout=left,
-                               stdin=subprocess.DEVNULL, env=env)
-            return p.stdout if p.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            return None
 
     def observe(self, inbox=False):
         self.refused = refused_config(self)  # local ownership evidence before any remote probe spends the budget
@@ -971,36 +1027,6 @@ class ObligationSnapshot:
                 except (ValueError, AttributeError):
                     pass
         return self
-
-    def github_read(self, query, capability='github'):
-        # Resolve the boundary and exact CLI profile before consuming a token. Values stay in memory.
-        registry = Path(__file__).resolve().parent / "connector_registry.py"
-        raw = self.read([sys.executable, str(registry), "resolve", capability, "--cwd", str(self.root), "--json"])
-        try:
-            routes = json.loads(raw or "{}").get("routes", [])
-        except ValueError:
-            return None
-        for route in routes:
-            if route.get("kind") != "cli" or route.get("blocker"):
-                continue
-            code = ("import sys; sys.path.insert(0,sys.argv[1]); import connector_registry as c; "
-                    "r=c.locate(sys.argv[2],sys.argv[3],sys.argv[4])[1]; "
-                    "print((r.get('cli') or {}).get('profile',''))")
-            profile = self.read([sys.executable, "-c", code, str(registry.parent), route["provider"], route["route"], str(self.root)])
-            if not profile or not profile.strip():
-                continue  # no profile means no identity proof, never use whichever gh login happens to be active
-            token = self.read(["gh", "auth", "token", "--user", profile.strip()])
-            answer = None
-            if token:
-                env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "GH_HOST", "GITHUB_TOKEN")}
-                env.update(GH_TOKEN=token.strip(), GH_HOST="github.com")
-                answer = self.read(["gh", "api", "graphql", "-f", f"query={query}"], 2.0, env=env)
-            self.read([sys.executable, str(registry), "record", route["provider"], route["route"],
-                       "ok" if answer else "fail", "--cwd", str(self.root), "--reason",
-                       "bounded obligation PR snapshot" if answer else "PR snapshot unavailable on this profile"])
-            if answer:
-                return answer
-        return None
 
     def worker_status(self, owner, eta_seconds=None):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2989,6 +3015,27 @@ def complete_feedback_pages(snapshot, facts):
             return
 
 
+def worker_project(term, assignments):
+    """Use native repository labels, a bound queue assignment, or a verified local checkout."""
+    import hashlib
+    import work_queue
+    import worker_launch
+    labels = term.get('labels') or {}
+    address = str(term.get('address') or '')
+    keys = set(assignments.get(address, ()))
+    slug = str(labels.get('queue.repo') or '').casefold()
+    if re.fullmatch(r'[a-z0-9_.-]+/[a-z0-9_.-]+', slug):
+        keys.add(hashlib.sha256(slug.encode()).hexdigest())
+    if labels.get('queue.project_key'):
+        keys.add(labels['queue.project_key'])
+    machine = term.get('machine') or (address.split('/', 1)[0] if '/' in address else '')
+    if term.get('cwd') and address and (not machine or (worker_launch.registry_machine(machine) or {}).get('local')):
+        key = work_queue.project_key(term['cwd'])
+        if key:
+            keys.add(key)
+    return keys.pop() if len(keys) == 1 else None
+
+
 def needs_observations(root, sid, rows):
     """Refresh only candidate PRs. Persist observations, not a second task inventory."""
     import decision_ledger
@@ -3000,38 +3047,42 @@ def needs_observations(root, sid, rows):
     repo = repo_url.removeprefix('https://github.com/')
     facts = {}
     snapshot = ObligationSnapshot(root, sid, deadline=time.monotonic() + 20)
-    if numbers and repo and len(numbers) <= 100:
+    if numbers and repo:
         owner, name = repo.split('/', 1)
         import pr_status
-        fields = (pr_status.FIELDS + ' id mergeQueueEntry{id} isCrossRepository changedFiles '
+        fields = (pr_status.FIELDS + ' id isCrossRepository changedFiles '
                   'files(first:100){nodes{path changeType}} comments(last:50){' + FEEDBACK_PAGE +
                   ' nodes{' + FEEDBACK_COMMENT + '}} reviews(last:30){' + FEEDBACK_PAGE +
                   ' nodes{' + FEEDBACK_REVIEW + '}}')
-        query = '{viewer{login} repository(owner:%s,name:%s){%s}}' % (
-            json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields}}}' for n in numbers))
-        raw = snapshot.github_read(query, capability='github.read')
-        try:
-            reply = json.loads(raw or '{}')
-            data = reply.get('data') or {}
-            viewer = data['viewer']['login'].casefold()
-            if not reply.get('errors'):
-                facts = {n: data['repository']['p' + n] for n in numbers if data['repository'].get('p' + n)}
-                sources = {str(r['pr']) for r in rows if r.get('pr') and r['needs_you'].get('comment_url')}
-                complete_feedback_pages(snapshot, {n: facts[n] for n in sources if n in facts})
-                policy = decision_ledger.policy_states(root, repo)
-                import monitoring_only
-                spec, error = monitoring_only.spec_for(repo)
-                for n, f in facts.items():
-                    f['viewer'] = viewer
-                    f['files'] = (f.get('files') or {}).get('nodes') or []
-                    order = decision_ledger._class_lookup(policy, n, f, repo, f.get('headRefOid'),
-                                      spec if not error else None, viewer)
-                    f['standing'] = bool(order)
-                    if any(d.get('kind') == 'standing' and d.get('status') == 'active' for d in policy.values()):
-                        if error or len(f['files']) != f.get('changedFiles'):
-                            f['policy_unknown'] = True
-        except (ValueError, KeyError, TypeError, OSError, RuntimeError):
-            facts = {}
+        for offset in range(0, len(numbers), 100):
+            batch = numbers[offset:offset + 100]
+            query = '{viewer{login} repository(owner:%s,name:%s){%s}}' % (
+                json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields}}}' for n in batch))
+            raw = snapshot.github_read(query, capability='github.read')
+            try:
+                reply = json.loads(raw or '{}')
+                data = reply.get('data') or {}
+                viewer = data['viewer']['login'].casefold()
+                if not reply.get('errors'):
+                    page_facts = {n: data['repository']['p' + n] for n in batch if data['repository'].get('p' + n)}
+                    sources = {str(r['pr']) for r in rows if r.get('pr') and r['needs_you'].get('comment_url')}
+                    complete_feedback_pages(snapshot, {n: page_facts[n] for n in sources if n in page_facts})
+                    policy = decision_ledger.policy_states(root, repo)
+                    import monitoring_only
+                    spec, error = monitoring_only.spec_for(repo)
+                    for n, f in page_facts.items():
+                        f['viewer'] = viewer
+                        f['files'] = (f.get('files') or {}).get('nodes') or []
+                        order = decision_ledger._class_lookup(policy, n, f, repo, f.get('headRefOid'),
+                                          spec if not error else None, viewer)
+                        f['standing'] = bool(order)
+                        f['standing_action'] = order.get('action') if order else None
+                        if any(d.get('kind') == 'standing' and d.get('status') == 'active' for d in policy.values()):
+                            if error or len(f['files']) != f.get('changedFiles'):
+                                f['policy_unknown'] = True
+                    facts.update(page_facts)
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+                continue
     raw = snapshot.read(['hc', 'ls', '--json'], 3)
     try:
         inventory = json.loads(raw or '{}')['terminals']
@@ -3039,15 +3090,27 @@ def needs_observations(root, sid, rows):
             raise ValueError()
         terms = work_queue.agent_terminals(inventory=inventory, verify_bindings=True)
         workers = []
+        assignments = {}
+        try:
+            parked = json.loads(work_queue.alloc.parked_path().read_text())
+        except FileNotFoundError:
+            parked = []
+        for row in parked:
+            if row.get('state') in ('starting', 'running', 'paused') and row.get('project_key') and row.get('worker'):
+                assignments.setdefault(row['worker'], set()).add(row['project_key'])
+        project = work_queue.project_key(root)
         for t in terms:
             if t.get('status') in ('done', 'idle'):
                 continue
             labels = t.get('labels')
             if not isinstance(labels, dict):
                 raise ValueError()
-            workers.append({'pr': str(labels.get('queue.pr') or ''), 'address': t.get('address'),
+            key = worker_project(t, assignments)
+            if key and key != project:
+                continue
+            workers.append({'scope': 'project' if key else 'unknown', 'pr': str(labels.get('queue.pr') or ''), 'address': t.get('address'),
                             'name': t.get('name') or '', 'numbers': work_queue.PR_IN_NAME.findall(t.get('name') or '')})
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OSError, AttributeError):
         workers = None
     cache = dict(at=now, repo=repo_url, prs=facts, workers=workers)
     path = context_directory(root, sid) / 'needs-you-observations.json'
@@ -3077,8 +3140,12 @@ def eligible_needs(rows, asks, cache, decisions, now):
                 or cache.get('workers') is None):
             unknown = True
             continue
-        if any((n and (w.get('pr') == n or n in w.get('numbers', []))) or
-               (row.get('from') and w.get('address') == row['from']) for w in cache['workers']):
+        matching = [w for w in cache['workers']
+                    if (n and (w.get('pr') == n or n in w.get('numbers', [])))
+                    or (row.get('from') and w.get('address') == row['from'])]
+        if matching:
+            if not any(w.get('scope') == 'project' for w in matching):
+                unknown = True
             continue
         if n:
             f = cache.get('prs', {}).get(n)
@@ -3141,7 +3208,7 @@ def invalidate_needs(sid):
     marker.touch()
 
 
-def current_claims(root):
+def current_claims(root, uncertain=None):
     import work_queue
     try:
         rows = json.loads(work_queue.alloc.parked_path().read_text())
@@ -3158,26 +3225,39 @@ def current_claims(root):
     common = work_queue.project_checkout(root)
     claimed = set()
     for row in active:
-        if row.get('project_key'):
-            if row['project_key'] != project:
+        project_id = row.get('project_key')
+        source = str(row.get('source_id') or '')
+        if not project_id and re.match(r'^[a-f0-9]{64}/(?:pr|ob)/', source):
+            project_id = source.split('/')[0]
+        target = claimed
+        if project_id:
+            if project_id != project:
                 continue
-        elif not (row.get('project_root') in (str(root), common) or row.get('cwd') in (str(root), common)):
-            continue
-        claimed.update(re.findall(r'#(\d+)\b', row.get('label') or ''))
+        else:
+            import worker_launch
+            worker = str(row.get('worker') or '')
+            machine = row.get('machine') or (worker.split('/', 1)[0] if '/' in worker else '')
+            if machine and not (worker_launch.registry_machine(machine) or {}).get('local'):
+                if uncertain is None:
+                    continue
+                target = uncertain
+            elif (row.get('project_root') or row.get('cwd')) not in (str(root), common):
+                continue
+        target.update(re.findall(r'#(\d+)\b', row.get('label') or ''))
         if row.get('pr'):
-            claimed.add(str(row['pr']))
-        if project and str(row.get('source_id', '')).startswith(project + '/ob/'):
-            claimed.add('ob/' + row['source_id'].split('/')[-1])
-        if project and str(row.get('source_id', '')).startswith(project + '/pr/'):
-            claimed.add(row['source_id'].split('/')[-1])
+            target.add(str(row['pr']))
+        if project and source.startswith(project + '/ob/'):
+            target.add('ob/' + source.split('/')[-1])
+        if project and source.startswith(project + '/pr/'):
+            target.add(source.split('/')[-1])
     return claimed
 
 
-def needs_view(root, sid, refresh=False):
+def needs_projection(root, sid, refresh=False):
     import decision_ledger
     rows, asks = needs_candidates(root, sid)
-    if not rows:
-        return [], False
+    if not rows and sid:
+        return [], False, {}, set(), []
     try:
         cache = json.loads((context_directory(root, sid) / 'needs-you-observations.json').read_text())
     except (OSError, ValueError):
@@ -3195,11 +3275,35 @@ def needs_view(root, sid, refresh=False):
         cache = needs_observations(root, sid, rows)
     if invalidated():
         cache = {}
-    claims = current_claims(root)
+    uncertain = set()
+    claims = current_claims(root, uncertain)
+    decisions = list(decision_ledger.replay(Path(root)).values())
     if claims is None:
-        return [], True
-    rows = [r for r in rows if str(r.get('pr') or '') not in claims and 'ob/' + r['id'] not in claims]
-    return eligible_needs(rows, asks, cache, list(decision_ledger.replay(Path(root)).values()), _now())
+        return [], True, cache, set(), decisions
+    safe_rows = []
+    unknown = cache.get('workers') is None
+    for row in rows:
+        if str(row.get('pr') or '') in uncertain or 'ob/' + row['id'] in uncertain:
+            unknown = True
+            continue
+        if str(row.get('pr') or '') in claims or 'ob/' + row['id'] in claims:
+            continue
+        source_marker = context_directory('/', row.get('session', sid)) / 'needs-you-invalidated'
+        try:
+            if source_marker.stat().st_mtime > cache.get('at', 0):
+                unknown = True
+                continue
+        except FileNotFoundError:
+            pass
+        safe_rows.append(row)
+    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now())
+    heads = {r['id']: r['needs_you'].get('head') for r in safe_rows}
+    return [dict(r, head=heads[r['id']]) for r in ready], unknown or incomplete, cache, claims, decisions
+
+
+def needs_view(root, sid, refresh=False):
+    ready, unknown, _, _, _ = needs_projection(root, sid, refresh)
+    return [{k: v for k, v in row.items() if k != 'head'} for row in ready], unknown
 
 
 def needs_text(rows, unknown=False):

@@ -1,6 +1,6 @@
 ---
-name: meta-orchestrator-all-sessions-and-machines
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and defaults status and changed reply endings to one derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:meta-orchestrator-all-sessions-and-machines.
+name: orchestrator-status
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and reports every authored open PR on status, actionable first, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status.
 ---
 
 # Be the orchestrator
@@ -124,7 +124,7 @@ answering a test or review question holds no test steps and issues the hand-off 
    and take a stalled one over that turn (`references/parallelization.md` § Verify a worker is alive
    before you call it running).
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
-   is open, even on a side-task step, then § Needs you for generic status and changed reply endings.
+   is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
    Record completed feedback on the existing obligation before rendering; refresh current source facts
    outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
    § Status table, § PR inventory and § Orchestrator overview respectively.

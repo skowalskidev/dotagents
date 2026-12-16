@@ -97,7 +97,7 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
    the same pass, never at a lower KPI's expense. When the session gave finish-line verdicts, run `python3 ~/.agents/bin/finish_line_ledger.py outcomes`
    and repair each WRONG one per `/sk:ship-finish-line-merge-or-close` § Self-improving. When the session held the orchestrator role, run
-   `python3 ~/.agents/bin/orchestrator_log.py summary` and repair its placement defect per `/sk:meta-orchestrator-all-sessions-and-machines`
+   `python3 ~/.agents/bin/orchestrator_log.py summary` and repair its placement defect per `/sk:orchestrator-status`
    § Self-improving. The `kpi.py session` output carries `loadBalancing` (this session's live-item queued
    seconds, idle-capacity minutes while work was parked, overload minutes, each with its SLO); repair the
    one furthest from target in `bin/machine_allocator.py` (a threshold only through `orchestrator_log.py

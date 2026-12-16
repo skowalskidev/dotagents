@@ -1415,6 +1415,31 @@ def needs_you_contract():
             observed = ob.needs_observations(root,sid,rows)
             check(ob.eligible_needs(rows,asks,observed,[],ready+2)[0] == items and
                   obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
+        import hashlib, work_queue, worker_launch
+        local_key = hashlib.sha256(b'test/repo').hexdigest()
+        remote = dict(agent='codex', address='remote/t1', name='fix #2116', status='working',
+                      cwd=str(root), labels={'queue.pr':num, 'queue.repo':'other/repo'})
+        with patch.object(ob,'ObligationSnapshot',return_value=obs), patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(
+                decision_ledger,'policy_states',return_value={}), patch.object(monitoring_only,'spec_for',return_value=(None,'none')), patch.object(
+                worker_launch,'registry_machine',return_value={'local':False}), patch.object(work_queue,'project_key',return_value=local_key), patch.object(ob,'_now',return_value=ready+1):
+            def with_worker():
+                obs.read.return_value=json.dumps({'terminals':[remote]})
+                return ob.needs_observations(root,sid,rows)
+            other = with_worker()
+            check(other['workers']==[] and bool(ob.eligible_needs(rows,asks,other,[],ready+2)[0]),
+                  'another repository worker on the same PR number preserves local readiness')
+            remote['labels'].pop('queue.repo')
+            unclear = with_worker()
+            check(unclear['workers'][0]['scope']=='unknown' and ob.eligible_needs(rows,asks,unclear,[],ready+2)==([],True),
+                  'a remote worker without project binding gives unknown readiness, never a numbered owner claim')
+            remote['labels']['queue.repo']='test/repo'
+            own = with_worker()
+            check(own['workers'][0]['scope']=='project' and ob.eligible_needs(rows,asks,own,[],ready+2)==([],False),
+                  'a verified same-project worker suppresses its ready item')
+            queue_file.write_text(json.dumps([dict(state='running',machine='remote',cwd=str(root),label='#2116 repair')]))
+            unsure = set()
+            check(ob.current_claims(root,unsure)==set() and unsure=={num}, 'remote queue path equality supplies no project proof')
+            queue_file.unlink()
         check(bool(view(inputs=asks+[(ready+1,sid,'Can you show me the status of #2116?', 'q')])[0]),
               'a native status question preserves the open feedback action')
         for kind in ('merge','close','feedback','decision'):

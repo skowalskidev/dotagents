@@ -10,12 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid
 author { login } mergeable mergeStateStatus reviewDecision
-autoMergeRequest { enabledAt }
+mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"""
 QUERY = """query($search: String!, $endCursor: String) {
+  viewer { login }
   search(query: $search, type: ISSUE, first: 100, after: $endCursor) {
     issueCount nodes { ... on PullRequest { %s } }
     pageInfo { hasNextPage endCursor }
@@ -34,15 +36,27 @@ def gh_json(cli, root, *args):
     return data
 
 
-def search(cli, root, query):
-    pages = gh_json(cli, root, "api", "graphql", "--paginate", "--slurp",
+def search(cli, root, query, reader=None, expected_viewer=None):
+    if reader:
+        raw = reader.github_read(QUERY, 'github.read', variables={'search': query}, paginate=True, verify_viewer=True)
+        if not raw:
+            raise RuntimeError('Authenticated authored PR inventory is unavailable')
+        pages = json.loads(raw)
+    else:
+        pages = gh_json(cli, root, "api", "graphql", "--paginate", "--slurp",
                     "-f", "query=" + QUERY, "-f", "search=" + query)
     rows, expected = {}, None
-    for page in pages:
+    for index, page in enumerate(pages):
         if page.get("errors"):
             raise RuntimeError("GitHub returned GraphQL errors; inventory is incomplete")
+        if expected_viewer and page['data']['viewer']['login'].casefold() != expected_viewer.casefold():
+            raise RuntimeError('Authenticated account changed during pagination')
         found = page["data"]["search"]
         expected = found["issueCount"] if expected is None else expected
+        if expected != found["issueCount"]:
+            raise RuntimeError("GitHub total changed during pagination; inventory is incomplete")
+        if found.get('pageInfo', {}).get('hasNextPage') is True and index == len(pages) - 1:
+            raise RuntimeError("Missing continuation page; inventory is incomplete")
         for pr in found["nodes"]:
             rows[pr["number"]] = pr
     if expected is None or len(rows) != expected:
@@ -50,10 +64,47 @@ def search(cli, root, query):
     return list(rows.values())
 
 
-def collect(cli, root, repo, session_prs, now):
+def pull_request(cli, root, repo, number):
+    owner, name = repo.split("/", 1)
+    query = 'query { repository(owner: %s, name: %s) { pullRequest(number: %d) { %s } } }' % (
+        json.dumps(owner), json.dumps(name), number, FIELDS)
+    data = gh_json(cli, root, "api", "graphql", "-f", "query=" + query)
+    pr = data["data"]["repository"]["pullRequest"]
+    if not pr:
+        raise RuntimeError(f"PR #{number} could not be read")
+    return pr
+
+
+def collect(cli, root, repo, session_prs, now, *, authored_only=False, individual=None):
+    if authored_only:
+        import obligations
+        origin = obligations._repo_url(root).removeprefix('https://github.com/')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', origin) or (repo and origin.casefold() != repo.casefold()):
+            raise ValueError('inventory requires the checkout GitHub origin')
+        owner, name = origin.split('/')
+        reader = obligations.GithubReader(root, time.monotonic() + 120)
+        identity = reader.github_read('query {viewer{login} repository(owner:%s,name:%s){nameWithOwner}}' %
+                                      (json.dumps(owner), json.dumps(name)), 'github.read', verify_viewer=True)
+        if not identity:
+            raise RuntimeError('Authenticated repository identity is unavailable')
+        data = json.loads(identity)['data']
+        if data['repository']['nameWithOwner'].casefold() != origin.casefold():
+            raise RuntimeError('Authenticated repository differs from the checkout origin')
+        login = data['viewer']['login']
+        authored = search(None, root, f"repo:{origin} is:pr is:open author:{login}", reader, login)
+        if any(pr['state'] != 'OPEN' or pr['author']['login'].casefold() != login.casefold()
+               or pr['url'].casefold() != f"https://github.com/{origin}/pull/{pr['number']}".casefold() for pr in authored):
+            raise RuntimeError('Authored inventory differs from the verified account or repository')
+        return {"repo": origin, "viewer": login, "at": now.isoformat(), "prs": authored,
+                "authored_open": sorted(pr["number"] for pr in authored), "review_requested": [], "session_prs": []}
     repo = gh_json(cli, root, "repo", "view", *([repo] if repo else []),
                    "--json", "nameWithOwner")["nameWithOwner"]
     login = gh_json(cli, root, "api", "user")["login"]
+    if individual is not None:
+        pr = pull_request(cli, root, repo, individual)
+        authored = [individual] if pr['state'] == 'OPEN' and pr['author']['login'].casefold() == login.casefold() else []
+        return {"repo": repo, "viewer": login, "at": now.isoformat(), "prs": [pr],
+                "authored_open": authored, "review_requested": [], "session_prs": [individual]}
     authored = search(cli, root, f"repo:{repo} is:pr is:open author:{login}")
     reviewing = search(cli, root, f"repo:{repo} is:pr is:open review-requested:{login}")
     merged = search(cli, root, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}")
@@ -62,15 +113,7 @@ def collect(cli, root, repo, session_prs, now):
     rows = {pr["number"]: pr for pr in authored + reviewing + merged}
     for number in session_prs:
         if number not in rows:
-            # pr view uses the same fields, except commits rollups need the GraphQL shape above.
-            owner, name = repo.split("/", 1)
-            query = 'query { repository(owner: %s, name: %s) { pullRequest(number: %d) { %s } } }' % (
-                json.dumps(owner), json.dumps(name), number, FIELDS)
-            data = gh_json(cli, root, "api", "graphql", "-f", "query=" + query)
-            pr = data["data"]["repository"]["pullRequest"]
-            if not pr:
-                raise RuntimeError(f"Session PR #{number} could not be read")
-            rows[number] = pr
+            rows[number] = pull_request(cli, root, repo, number)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
             "review_requested": sorted(pr["number"] for pr in reviewing),
@@ -151,6 +194,94 @@ def render(snapshot, evidence=None):
     return answer
 
 
+def orchestrator_facts(root, snapshot):
+    """Join native handbacks and signed orders to the inventory without filtering its rows."""
+    import obligations
+    if obligations._repo_url(root).casefold() != ('https://github.com/' + snapshot['repo']).casefold():
+        raise ValueError('checkout and inventory repository differ')
+    ready, unknown, observations, claims, decisions = obligations.needs_projection(root, '', refresh=True)
+    owners = {}
+    for worker in observations.get('workers') or []:
+        if worker.get('scope') != 'project':
+            continue
+        for number in [worker['pr'], *worker['numbers']]:
+            if number:
+                owners[str(number)] = worker.get('address') or worker.get('name') or 'worker'
+    for number in claims or ():
+        if number.isdigit():
+            owners.setdefault(number, 'claimed worker')
+    orders = {str(d['pr']) for d in decisions if d.get('action') == 'merge' and
+              d.get('status') in ('pending', 'queued') and d.get('pr')}
+    observed = observations.get('prs', {})
+    for pr in snapshot['prs']:
+        number = str(pr['number'])
+        fact = observed.get(number, {})
+        if (fact.get('headRefOid') == pr.get('headRefOid') and fact.get('standing_action') == 'merge'
+                and not fact.get('policy_unknown')):
+            orders.add(number)
+    verified = []
+    for row in ready:
+        if row['pr'] and observed.get(row['pr'], {}).get('viewer') != snapshot['viewer'].casefold():
+            unknown = True
+        else:
+            verified.append(row)
+    return dict(actions={r['pr']: r for r in verified if r['pr']},
+                other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders, unknown=unknown)
+
+
+def render_orchestrator(snapshot, facts):
+    now = datetime.fromisoformat(snapshot['at'])
+    groups = {name: [] for name in ('Actionable', 'Merging', 'In progress', 'Stale or conflicting')}
+    for pr in snapshot['prs']:
+        n = str(pr['number'])
+        action = facts['actions'].get(n)
+        owner = facts['owners'].get(n)
+        ci = ci_state(pr)
+        stale = now - datetime.fromisoformat(pr['updatedAt'].replace('Z', '+00:00')) > timedelta(days=7)
+        refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
+        if pr['state'] != 'OPEN':
+            raise ValueError('Authored open inventory changed during collection')
+        if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry') or n in facts['orders']:
+            group, detail = 'Merging', 'Merge ordered or queued'
+        elif owner:
+            group, detail = 'In progress', 'Worker owns this PR'
+        elif (action and action['head'] == pr['headRefOid'] and ci == 'pass' and not pr['isDraft']
+              and (action['kind'] not in ('merge', 'close') or
+                   (pr.get('mergeable') == 'MERGEABLE' and pr.get('mergeStateStatus') in ('CLEAN', 'HAS_HOOKS')
+                    and pr.get('reviewDecision') not in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED')))):
+            group = 'Actionable'
+            link = action['link']
+            detail = action['detail'] + (' [Inspect](' + link + ')' if link != pr['url'] else '')
+            detail += ' · Reply ' + ' or '.join('‘' + word + '’' for word in action['replies'])
+            owner = 'Simon'
+        elif stale or refresh:
+            group = 'Stale or conflicting'
+            detail = 'Stale over 7 days' if stale else 'Base refresh pending'
+        else:
+            group = 'In progress'
+            detail = ('Draft' if pr['isDraft'] else 'Fix failing checks' if ci == 'fail' else
+                      'Waiting for checks' if ci == 'pending' else 'Current readiness unverified')
+        if refresh:
+            detail += ' · Needs main merge at merge time'
+        row = f"| [#{n} {cell(pr['title'])}]({pr['url']}) | {cell(detail)} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
+        groups[group].append((-(action['at'] if group == 'Actionable' else 0), pr['number'], row))
+    lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
+    for group, rows in groups.items():
+        lines.extend(['', f"## {group} ({len(rows) + (len(facts.get('other_actions', [])) if group == 'Actionable' else 0)})", ''])
+        if rows:
+            lines.extend(['| PR | State / reply words | CI | Owner |', '|---|---|---|---|'])
+            lines.extend(row for _, _, row in sorted(rows))
+        if group == 'Actionable':
+            for action in facts.get('other_actions', []):
+                replies = ' or '.join('‘' + word + '’' for word in action['replies'])
+                lines.append(f"- [{action['target']}]({action['link']}) {action['detail']} · Reply {replies}")
+        if group == 'Actionable' and facts['unknown']:
+            lines.append('Current readiness is unverified for some items.')
+    answer = '\n'.join(lines)
+    verify_answer(snapshot, answer)
+    return answer
+
+
 def verify_answer(snapshot, answer):
     """Reject the reported failure: a session subset substituted for the full inventory."""
     expected = {pr["url"] for pr in snapshot["prs"]}
@@ -174,6 +305,9 @@ def main():
     parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason, decision, remaining")
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
     parser.add_argument("--verify-answer", type=Path, help="Verify a final draft against the saved --snapshot; no service calls")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--pr", type=int, help="Read one explicitly requested PR")
+    scope.add_argument("--orchestrator", action="store_true", help="Show all authored open PRs with verified actions first")
     args = parser.parse_args()
     try:
         if args.verify_answer:
@@ -182,11 +316,15 @@ def main():
             verify_answer(json.loads(args.snapshot.read_text()), args.verify_answer.read_text())
             print("PASS: every inventory PR appears exactly once")
             return 0
-        snapshot = collect(args.gh, args.root, args.repo, args.session_pr, datetime.now().astimezone())
+        snapshot = collect(args.gh, args.root, args.repo, args.session_pr, datetime.now().astimezone(),
+                           authored_only=args.orchestrator, individual=args.pr)
         evidence = json.loads(args.evidence.read_text()) if args.evidence else {}
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
-        print(render(snapshot, evidence))
+        if args.orchestrator:
+            print(render_orchestrator(snapshot, orchestrator_facts(args.root.resolve(), snapshot)))
+        else:
+            print(render(snapshot, evidence))
         return 0
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"PR status unavailable: {exc}", file=sys.stderr)

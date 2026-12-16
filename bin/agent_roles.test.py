@@ -35,6 +35,7 @@ check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
       "the repoint message must name the new address to hc send to and the old one to stop using")
 check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
       "a failed send must be reported, not dropped")
+check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
 check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")

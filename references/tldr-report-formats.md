@@ -738,9 +738,9 @@ and "open the pdf for me").
 
 ## Needs you
 
-**DO default generic orchestrator status and “what is waiting on me” to one derived `Needs you`
+**DO answer “what is waiting on me” with one derived `Needs you`
 list.** Append the current list at the end of every orchestrator reply that changes it, including
-removing the last item. Render it on every direct status ask even when unchanged. Keep explicit
+removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
 “all PRs”, “full inventory”, “all workers” and an individual PR request on their existing routes below.
 For routine replies this replaces the broad overview and duplicate PR status block; substantive outcomes
 can precede it. A removal to zero renders `Needs you: nothing ready for your action` only with complete
@@ -798,7 +798,7 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
-**DO use § Needs you for generic orchestrator status; use § PR inventory for an explicit all-PR inventory.**
+**DO use § PR inventory for generic orchestrator status and explicit all-PR inventories.**
 **DO answer an explicit full progress request or a non-PR status or progress check outside orchestration by running
 `obligations.py status` yourself and rendering its table,
 below the § Priority line and the `Action needed` line:**
@@ -840,6 +840,11 @@ obligation exactly once, highest priority first (the fix for status answers writ
 unordered, with no sense of how far along each task was).
 
 ## PR inventory
+
+**DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
+Show every authored open PR once. Lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
+Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
+Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
 
 **DO answer an explicit all-PR inventory request with every open PR authored by Simon in the current repo, plus PRs
 requesting his review and PRs this session pushed, deduplicated by repo and number.** An explicit
@@ -904,7 +909,7 @@ Keep the merge-time base refresh and all required checks; the status wording ski
 TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready with the ending FYI,
 while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
-**DO use § Needs you for default orchestrator replies and § PR inventory for explicit all-PR requests.
+**DO use § Needs you for changed reply endings and § PR inventory for generic status and explicit all-PR requests.
 For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
 `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
 short title.** Simon then never has to ask which PRs are merged, merging or waiting on him. Groups, in
@@ -936,7 +941,7 @@ lines are those merge asks' numbered steps, so DON'T repeat them under `Your cal
 line of at most 20 words besides the URL; block lines do not count toward the 5-bullet cap. Group a
 PR by its state at send time (`gh pr view <N> --json state,mergeStateStatus,autoMergeRequest,url,title`),
 never from memory. It replaces the old `Merge list:` line: DON'T write one.
-TEST: outside the default orchestrator Needs you route, every PR this session opened, pushed, reviewed or merged appears exactly once in the block, as a
+TEST: outside the orchestrator inventory and Needs you routes, every PR this session opened, pushed, reviewed or merged appears exactly once in the block, as a
 link; each `Needs your ok` line holds `merge #N`; the message holds no `Merge list:` line (the fix for a
 long session whose hand-backs mixed merged, queued and waiting PRs on one `Merge list:` line until
 Simon asked "which prs are approved and to be merged and which ones need my ok").
