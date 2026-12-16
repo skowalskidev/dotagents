@@ -31,6 +31,15 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/task_refs.py": {
+        "mission": "A task retires its temporary Git refs without deleting another session's review or recovery state.",
+        "purpose": "Create exact local temporary refs with private ownership receipts and expected-old cleanup.",
+        "criteria": [
+            "Create only absent exact refs, record successful creation separately from pending writes, enable reflogs and share receipts across linked worktrees.",
+            "Cleanup touches only the requested owner's successful receipts at unchanged OIDs; retain foreign, unrecorded, moved, symbolic, locked and pending refs. Protect branch, tag, remote and replace namespaces.",
+            "Exercise fifteen foreign owners, changed and racing tips, absent refs and workspace preservation in bin/task_refs.test.py; no remote operation or namespace-wide deletion.",
+        ],
+    },
     "hooks/prompt-intake.sh": {
         "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
         "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
@@ -1335,6 +1344,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Create local temporary refs with exact owner/OID receipts and reflogs through bin/task_refs.py. Retire only successfully created unchanged refs; namespace discovery and tip equality alone never establish ownership.",
             "Guarded rollout owns five durable checkpoints, read-only observations outside the SRE quiet window, hard/soft regression evidence, SRM failure, false-positive checks, scoped switch-first rollback and the morning per-arm summary.",
             "After one completed migration-batch remerge pass, hand back merge in order now; another main migration never relaunches the batch without Simon merging or explicitly requesting a pass. Report changed mergeability honestly.",
             "Every merge runs as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha>` (plus the repo's method flag) alone in its own Bash call; reads of the head, CI and gate run in earlier calls, never chained with &&, ;, |, cd or a second merge.",
@@ -1838,6 +1848,7 @@ CONTRACTS: dict[str, dict] = {
                    "master, verify criteria + journeys with a test per verdict, multi-model + security "
                    "review, resolve threads, screenshot, meet the Deploy-TLDR standard, reconcile.",
         "criteria": [
+            "Route review and train temporary-ref creation and cleanup to the shared Git catalog; retire only this run's receipts, never a shared namespace.",
             "Composes git-pr-deploy.md Guarded rollout for user-facing switches or experiment arms without duplicating its decision policy.",
             "Runs the testing-strategy merge-prep local gate list on the final head before any ready-flip, enqueue or merge it performs.",
             "Defer automated verification until the whole authorized batch and review fixes converge; compose the shared timing, evidence-reuse and failure-rerun policy.",
@@ -2476,6 +2487,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every changed surface and journey before and after, across states and sizes, in a review and current PR description, with a verified comment fallback.",
         "purpose": "The one screenshot skill: advanced scenario matrix, before/after capture, journey videos, offline report and the default PR post through the shared evidence template.",
         "criteria": [
+            "Record successfully created image-storage remote refs and their OIDs; retire only those exact refs with existing remote-write authority and expected-tip deletion, never a namespace listing.",
             "Each posted state's captions follow references/tldr-report-formats.md § Before/after unit and its layout the reference's PR evidence template; the skill restates none of it.",
             "Screenshots each CHANGED surface and journey (from git diff) across the reference's case "
             "matrix: empty and full states, conditional scenarios and responsive sizes, seeded with "
@@ -3082,6 +3094,7 @@ CONTRACTS: dict[str, dict] = {
             "Canonicalizes paths without following outside symlinks; removes only confirmed owned aliases after their target decision. Preserves main clones/shared state and, by default, unique archived materials/history; explicit archive deletion follows its separate scope.",
             "Limits branch/worktree cleanup to this repo unless cross-repository scope is explicit; never deletes ~/conductor wholesale or enumerates remote-only branches for a purge.",
             "Routes task-owned ref-only closure in any repository to references/git-pr-deploy.md; preserving a current workspace is distinct from archiving it or reclaiming storage.",
+            "Routes temporary refs to the shared creation-receipt and exact-owner cleanup; a namespace prefix never establishes task ownership.",
             "Reconcile separate local-ref, remote-counterpart and workspace outcomes within task or requested repository scope, including branch-only leftovers and absent remotes; remote auto-deletion alone never proves local cleanup complete.",
             "Surfaces remote counterparts separately, reuses explicit remote-deletion authority or asks before writing, and proves each actual remote tip merged. Limits deletion to owned counterparts of local branches being removed.",
             "Verifies exact workspace trees, node_modules, build caches, dashboards, owned aliases and removed refs are absent; measures after-sizes and names pending/blocked paths. Ref deletion or an archive request alone never counts as reclaimed storage.",

@@ -295,8 +295,10 @@ Apply `rules/connectors.md` before an auth question or an unsupported-capability
    its output or the URL** — a rejected push still transfers the objects, so the blob is fetchable while the
    ref was never created. If the custom ref is 403'd (some git proxies allow only `refs/heads/*`), retry as
    `refs/heads/claude/screenshot-changes-pr-<n>-<sha>`. This leaves blobs in the repo forever — cap at ≤ 8
-   images and prune closed PRs' refs later (`git ls-remote origin 'refs/screenshot-changes/*'` →
-   `git push origin --delete <ref>`).
+   images. Record each successfully created exact remote ref and its pinned OID in this task's
+   evidence. Retire only those recorded refs after the PR closes, under the remote-deletion
+   authority and expected-tip condition in `references/git-pr-deploy.md`; never prune a namespace
+   listing or another task's image refs.
 
 DO use MP4/H.264 for published clips by default, retaining the original recording; use another
 supported format only after playback passes in the target browser. Check current
