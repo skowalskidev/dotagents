@@ -484,11 +484,15 @@ def supersession(dl):
             return real_run(['git', *args], cwd=root, env=env, text=True, capture_output=True, check=True).stdout.strip()
         git('init', '-q')
         git('remote', 'add', 'origin', 'https://github.com/org/repo.git')
-        git('commit', '--allow-empty', '-F', str(msg))
+        content = ''.join(f'line {i}\n' for i in range(50))
+        (root/'shared').write_text(content)
+        git('add','shared')
+        git('commit', '-F', str(msg))
         base = git('rev-parse', 'HEAD')
         git('checkout', '-b', 'first')
         (root / 'first').write_text('first')
-        git('add', 'first'); git('commit', '-F', str(msg))
+        (root/'shared').write_text(content.replace('line 2\n','improved line 2\n'))
+        git('add','shared','first'); git('commit', '-F', str(msg))
         a = git('rev-parse', 'HEAD')
         git('checkout', '-b', 'second', base)
         (root / 'second').write_text('second')
@@ -509,13 +513,40 @@ def supersession(dl):
             if cmd[:3] == ['gh', 'pr', 'close']:
                 closed.append(cmd)
                 data[cmd[3]]['state'] = 'CLOSED'
+                if '--comment' in cmd:
+                    data[cmd[3]].setdefault('comments', []).append({'body':cmd[-1]})
                 return subprocess.CompletedProcess(cmd, 0, '', '')
             return real_run(cmd, **kwargs)
+        default_head = base
+        def route(cwd, capability):
+            def operation(args):
+                if capability == 'github.write':
+                    if args == ['api','user']:
+                        return {'login':'owner'}
+                    result = subprocess.run(['gh', *args], cwd=cwd)
+                    if result.returncode:
+                        raise RuntimeError('fixture close failed')
+                    return ''
+                endpoint = args[1]
+                if endpoint == 'repos/org/repo':
+                    return {'default_branch': 'main'}
+                if endpoint == 'repos/org/repo/branches/main':
+                    return {'commit': {'sha': default_head}}
+                if '/issues/' in endpoint:
+                    return data[endpoint.split('/')[4]].get('comments', [])
+                n = endpoint.split('/')[-1]
+                row = data[n]
+                slug = dl._repo(row['url'])
+                return dict(number=row['number'], state=row['state'].lower(), merged=False,
+                    user=row['author'], body=row['body'], base={'repo': {'full_name': slug},
+                    'ref': row.get('baseRefName', 'main'), 'sha': row.get('baseRefOid', default_head)},
+                    head={'repo': {'full_name': slug}, 'sha': row['headRefOid']})
+            return operation
         def order(i, n):
             dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
                                  condition='when_ready', quote='merge #' + n))
         order('a', '101'); order('b', '102')
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             result = dl.supersede_prs(root, ['101', '102'], '201')
             again = dl.supersede_prs(root, ['101', '102'], '201')
@@ -536,7 +567,7 @@ def supersession(dl):
         data, closed = rows(), []
         order('a', '101'); order('b', '102')
         dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         state = dl.replay(root)
@@ -551,7 +582,7 @@ def supersession(dl):
             if cmd[:4] == ['gh', 'pr', 'close', '102']:
                 return subprocess.CompletedProcess(cmd, 1, '', 'failed')
             return run(cmd, **kwargs)
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=partial):
             try:
                 dl.supersede_prs(root, ['101', '102'], '201')
@@ -562,12 +593,16 @@ def supersession(dl):
         check(data['101']['state'] == 'CLOSED' and data['102']['state'] == 'OPEN' and state['a']['pr'] == '201'
               and state['a']['status'] == 'superseded' and state['hold-b']['pr'] == '201',
               'a partial close transfers the closed input and retains the remaining input hold')
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101','102'], '201')
+        check(len(closed) == 2 and dl.replay(root)['b']['status'] == 'superseded',
+              'partial-close retry duplicated the first write or released the held order')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
         order('a', '101')
         dl.append(root, dict(t='cancel', id='a', reason='closed'))
         dl.append(root, dict(t='decision', id='global', action='hold', target='', supersedes=['all'], quote='hold all'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(dl.replay(root)['a']['pr'] == '201' and dl.replay(root)['a']['status'] == 'superseded',
@@ -580,7 +615,7 @@ def supersession(dl):
             if flaw == 'ancestry': data['201']['headRefOid'] = base
             if flaw == 'route': git('remote', 'set-url', 'origin', 'https://github.com/other/repo.git')
             if flaw == 'checkout': git('checkout', '--detach', base)
-            with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+            with patch('guarded_rollback.github', side_effect=route), \
                     patch.object(dl.subprocess, 'run', side_effect=run):
                 try:
                     dl.supersede_prs(root, ['101', '102'], '201')
@@ -592,10 +627,143 @@ def supersession(dl):
             git('checkout', 'combined')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(not dl.replay(root), 'a Supersedes marker minted a merge order without a signed native source')
+        git('checkout', '-b', 'squashed', base)
+        git('merge', '--squash', 'combined')
+        git('commit', '-F', str(msg))
+        squash = git('rev-parse', 'HEAD')
+        data, closed = rows(), []
+        data['201']['headRefOid'] = squash
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101','102'], '201')
+            check(len(closed) == 2 and a in closed[0][-1] and squash in closed[0][-1],
+                  'squashed replacement lacks immutable evidence')
+            data, closed = rows(), []
+            shared = root/'shared'
+            shared.write_text(shared.read_text().replace('line 45','later unrelated edit'))
+            git('add','shared'); git('commit','-F',str(msg))
+            default_head = git('rev-parse','HEAD')
+            order('main-order','101')
+            result = dl.supersede_prs(root, ['101'], None)
+            check(result['closed'] == ['101'] and not result['orders_moved']
+                  and not dl.carriable(dl.replay(root)['main-order']), 'main closure minted or left a reusable order')
+            default_head = base
+            git('checkout','combined')
+            git('revert','--no-edit',a)
+            reverted = git('rev-parse','HEAD')
+            for flaw in ('reverted','additional scope','wrong base','collapsed main','moving head'):
+                data, closed = rows(), []
+                target = '201'
+                if flaw == 'reverted':
+                    data['201']['headRefOid'] = reverted
+                elif flaw == 'additional scope':
+                    git('checkout','squashed')
+                    (root/'extra').write_text('extra')
+                    git('add','extra'); git('commit','-F',str(msg))
+                    data['201']['headRefOid'] = git('rev-parse','HEAD')
+                elif flaw == 'collapsed main':
+                    default_head = reverted
+                    target = None
+                else:
+                    git('checkout','--detach',head)
+                    if flaw == 'wrong base':
+                        data['101']['baseRefName'] = 'other'
+                reads = 0
+                def changed_route(cwd, capability):
+                    operation = route(cwd, capability)
+                    def call(args):
+                        nonlocal reads
+                        if flaw == 'moving head' and args[-1].endswith('/pulls/101'):
+                            reads += 1
+                            if reads == 2:
+                                data['101']['headRefOid'] = b
+                        return operation(args)
+                    return call
+                with patch('guarded_rollback.github', side_effect=changed_route):
+                    try:
+                        dl.supersede_prs(root, ['101','102'], target)
+                        check(False, 'accepted ' + flaw)
+                    except (ValueError, RuntimeError):
+                        pass
+                check(not closed, 'closed despite ' + flaw)
+                default_head = base
+        data, closed = rows(), []
+        git('checkout','squashed')
+        larger = git('rev-parse','HEAD')
+        data['201']['headRefOid'] = larger
+        order('source','101')
+        dl.append(root, dict(t='decision', id='approved', action='merge', target='201', head=larger,
+                             session='native', quote='merge #201'))
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            approved = dl.supersede_prs(root, ['101','102'], '201')
+        state = dl.replay(root)
+        check(len(closed) == 2 and not approved['orders_moved'] and state['approved']['status'] == 'pending'
+              and not dl.carriable(state['source']), 'widened an original order across independently approved extra work')
+        data, closed = rows(), []
+        git('checkout','--detach',head)
+        dl.append(root, dict(t='decision', id='keep', action='hold', target='101', quote='keep #101 open'))
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'explicit source closure hold lost')
+            except ValueError:
+                pass
+        check(not closed, 'wrote service before validating hold')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        for row in data.values():
+            row['author'] = {'login':'teammate'}
+        git('checkout','--detach',head)
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            for target in ('201', None):
+                default_head = squash if target is None else base
+                try:
+                    dl.supersede_prs(root,['101','102'],target)
+                    check(False,'foreign PR closed without native permission')
+                except ValueError as exc:
+                    check('another owner' in str(exc),'foreign-author regression did not exercise ownership')
+            check(not closed, 'a body marker or default branch granted permission over teammate originals')
+            default_head = base
+            for number, revision in [('101',a),('102',b)]:
+                dl.append(root,dict(t='decision',id='exact-'+number,action='merge',target=number,
+                          session='native',quote='merge #'+number,head=revision))
+            granted = dl.supersede_prs(root,['101','102'],'201')
+            check(granted['closed'] == ['101','102'], 'exact-head native original approvals not respected')
+            retry = dl.supersede_prs(root,['101','102'],'201')
+            check(retry['closed'] == granted['closed'] and len(closed) == 2 and not retry['orders_moved'],
+                  'retargeting the native order must not block a verified foreign-source retry')
+        data, closed = rows(), []
+        data['101']['state'] = 'CLOSED'
+        repair_writes = []
+        def lost_reply(cwd, capability):
+            operation = route(cwd, capability)
+            def call(args):
+                if args[:2] == ['pr','comment']:
+                    assert args[2:6] == ['101','--repo','org/repo','--body-file']
+                    body = Path(args[6]).read_text()
+                    repair_writes.append(body)
+                    data['101']['comments'] = [{'body':body}]
+                    raise RuntimeError('reply lost after write')
+                if repair_writes and '/issues/101/comments' in args[-1] and len(repair_writes) == 1 and not verification_available:
+                    raise RuntimeError('verification unavailable')
+                return operation(args)
+            return call
+        verification_available = False
+        with patch('guarded_rollback.github',side_effect=lost_reply), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'unverifiable closed-PR comment repair claimed success')
+            except RuntimeError:
+                pass
+            verification_available = True
+            repaired = dl.supersede_prs(root,['101','102'],'201')
+            dl.supersede_prs(root,['101','102'],'201')
+        check(repaired['closed'] == ['101','102'] and len(repair_writes) == 1 and head in repair_writes[0]
+              and a in repair_writes[0] and [cmd[3] for cmd in closed] == ['102'],
+              'closed PR repair failed to verify exactly one evidence comment without reopening or re-closing')
         pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
                  for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
         response = subprocess.CompletedProcess([],0,json.dumps(pages),'')

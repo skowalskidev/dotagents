@@ -92,12 +92,10 @@ resolve, or FLAG (don't delete) a real-but-unwired feature. A suppression carrie
 - **Create the DRAFT PR with a Deploy-TLDR-first body** (`/sk:ship-pr`): the cross-repo order, build
   prerequisites, deploy commands INCLUDING what the deploy REMOVES (a dropped scheduled job/function),
   index-before-functions, and the post-deploy smoke. Link only the tickets this PR actually delivers.
-- **Complete `references/git-pr-deploy.md` § Superseding PRs immediately after the replacement is pushed
-  and opened.** Close every original with `Superseded by #N`, retain its branch and transfer existing
-  merge orders and holds through `decision_ledger.py supersede`. Do not defer closure until Simon's
-  test, review or merge word. Verify the originals are CLOSED and no active order still targets them
-  before hand-back. A bare-branch consolidation records that no replacement PR exists yet; close no
-  original until it does. Leave the replacement DRAFT.
+- **Run `decision_ledger.py supersede` immediately after the replacement is pushed and opened,**
+  or when the default branch already contains the fix, per `references/git-pr-deploy.md` § Superseding PRs.
+  Do not defer closure until Simon's test or merge word. Verify the evidence comment, CLOSED
+  state and retained branch before hand-back. Keep asking limited to unique work or unapproved scope. Leave the replacement DRAFT.
 
 ## Rules
 
