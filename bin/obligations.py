@@ -3036,28 +3036,69 @@ def worker_project(term, assignments):
     return keys.pop() if len(keys) == 1 else None
 
 
-def needs_observations(root, sid, rows):
+def policy_files(reader, pr, viewer):
+    """Continue a truncated file connection only on the same authenticated PR generation."""
+    connection = pr.get('files') or {}
+    files = list(connection.get('nodes') or [])
+    page = connection.get('pageInfo') or {}
+    seen = set()
+    while page.get('hasNextPage') and len(files) < (pr.get('changedFiles') or 0):
+        cursor = page.get('endCursor')
+        if not cursor or cursor in seen or not pr.get('id') or not pr.get('headRefOid'):
+            break
+        seen.add(cursor)
+        query = ('{viewer{login} node(id:%s){... on PullRequest{headRefOid updatedAt changedFiles '
+                 'files(first:100,after:%s){pageInfo{hasNextPage endCursor} nodes{path changeType}}}}}' %
+                 (json.dumps(pr['id']), json.dumps(cursor)))
+        raw = reader.github_read(query, capability='github.read')
+        try:
+            reply = json.loads(raw or '{}')
+            node = reply['data']['node']
+            if (reply.get('errors') or reply['data']['viewer']['login'].casefold() != viewer or
+                    any(node.get(k) != pr.get(k) for k in ('headRefOid','updatedAt','changedFiles'))):
+                break
+            connection = node['files']
+            if not connection['nodes']:
+                break
+            files.extend(connection['nodes'])
+            page = connection['pageInfo']
+        except (ValueError, KeyError, AttributeError, TypeError):
+            break
+    if page.get('hasNextPage') or len({f.get('path') for f in files}) != len(files):
+        return []
+    return files
+
+
+def needs_observations(root, sid, rows, inventory=None):
     """Refresh only candidate PRs. Persist observations, not a second task inventory."""
     import decision_ledger
     import work_queue
     import atomic_file
     now = _now()
-    numbers = sorted({str(r['pr']) for r in rows if str(r.get('pr', '')).isdigit()})
+    candidates = {str(r['pr']) for r in rows if str(r.get('pr', '')).isdigit()}
     repo_url = _repo_url(root)
     repo = repo_url.removeprefix('https://github.com/')
     facts = {}
     snapshot = ObligationSnapshot(root, sid, deadline=time.monotonic() + 20)
+    try:
+        policy = decision_ledger.policy_states(root, repo) if (candidates or inventory) and repo else {}
+    except (RuntimeError, OSError, ValueError):
+        policy = None
+    active_policy = policy is not None and any(d.get('kind') == 'standing' and d.get('status') == 'active'
+                                                for d in policy.values())
+    policy_prs = {str(n) for n in inventory or ()} if active_policy else set()
+    numbers = sorted(candidates | policy_prs)
     if numbers and repo:
         owner, name = repo.split('/', 1)
         import pr_status
-        fields = (pr_status.FIELDS + ' id isCrossRepository changedFiles '
-                  'files(first:100){nodes{path changeType}} comments(last:50){' + FEEDBACK_PAGE +
+        base_fields = pr_status.FIELDS + ' id headRefName author{__typename} isCrossRepository changedFiles files(first:100){pageInfo{hasNextPage endCursor} nodes{path changeType}}'
+        fields = (base_fields + ' comments(last:50){' + FEEDBACK_PAGE +
                   ' nodes{' + FEEDBACK_COMMENT + '}} reviews(last:30){' + FEEDBACK_PAGE +
                   ' nodes{' + FEEDBACK_REVIEW + '}}')
-        for offset in range(0, len(numbers), 100):
-            batch = numbers[offset:offset + 100]
+        for offset in range(0, len(numbers), 20):
+            batch = numbers[offset:offset + 20]
             query = '{viewer{login} repository(owner:%s,name:%s){%s}}' % (
-                json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields}}}' for n in batch))
+                json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields if n in candidates else base_fields}}}' for n in batch))
             raw = snapshot.github_read(query, capability='github.read')
             try:
                 reply = json.loads(raw or '{}')
@@ -3067,19 +3108,17 @@ def needs_observations(root, sid, rows):
                     page_facts = {n: data['repository']['p' + n] for n in batch if data['repository'].get('p' + n)}
                     sources = {str(r['pr']) for r in rows if r.get('pr') and r['needs_you'].get('comment_url')}
                     complete_feedback_pages(snapshot, {n: page_facts[n] for n in sources if n in page_facts})
-                    policy = decision_ledger.policy_states(root, repo)
                     import monitoring_only
                     spec, error = monitoring_only.spec_for(repo)
                     for n, f in page_facts.items():
                         f['viewer'] = viewer
-                        f['files'] = (f.get('files') or {}).get('nodes') or []
-                        order = decision_ledger._class_lookup(policy, n, f, repo, f.get('headRefOid'),
+                        f['files'] = policy_files(snapshot, f, viewer) if active_policy else (f.get('files') or {}).get('nodes') or []
+                        order = decision_ledger._class_lookup(policy or {}, n, f, repo, f.get('headRefOid'),
                                           spec if not error else None, viewer)
                         f['standing'] = bool(order)
                         f['standing_action'] = order.get('action') if order else None
-                        if any(d.get('kind') == 'standing' and d.get('status') == 'active' for d in policy.values()):
-                            if error or len(f['files']) != f.get('changedFiles'):
-                                f['policy_unknown'] = True
+                        if policy is None or (active_policy and (error or not spec or len(f['files']) != f.get('changedFiles'))):
+                            f['policy_unknown'] = True
                     facts.update(page_facts)
             except (ValueError, KeyError, TypeError, OSError, RuntimeError):
                 continue
@@ -3112,14 +3151,26 @@ def needs_observations(root, sid, rows):
                             'name': t.get('name') or '', 'numbers': work_queue.PR_IN_NAME.findall(t.get('name') or '')})
     except (ValueError, KeyError, TypeError, OSError, AttributeError):
         workers = None
-    cache = dict(at=now, repo=repo_url, prs=facts, workers=workers)
+    cache = dict(at=now, repo=repo_url, prs=facts, workers=workers,
+                 policy_prs=sorted(policy_prs), policy_unknown=policy is None or any(
+                     n not in facts or facts[n].get('policy_unknown') for n in policy_prs))
+    if inventory is not None:
+        return cache
     path = context_directory(root, sid) / 'needs-you-observations.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(cache), mode=0o600)
     return cache
 
 
-def eligible_needs(rows, asks, cache, decisions, now):
+def worker_pr_numbers(worker):
+    number = str(worker.get('pr') or '')
+    if number:
+        return {number} if number.isdigit() else set()
+    numbers = set(worker.get('numbers') or [])
+    return numbers if len(numbers) == 1 else set()
+
+
+def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
     import pr_status
     result, unknown = [], False
     for row in rows:
@@ -3141,8 +3192,9 @@ def eligible_needs(rows, asks, cache, decisions, now):
             unknown = True
             continue
         matching = [w for w in cache['workers']
-                    if (n and (w.get('pr') == n or n in w.get('numbers', [])))
-                    or (row.get('from') and w.get('address') == row['from'])]
+                    if (n and n in worker_pr_numbers(w))
+                    or (row.get('from') and w.get('address') == row['from'] and
+                        (not n or not w.get('pr') or w['pr'] == n))]
         if matching:
             if not any(w.get('scope') == 'project' for w in matching):
                 unknown = True
@@ -3194,7 +3246,7 @@ def eligible_needs(rows, asks, cache, decisions, now):
                text.strip().casefold() in {w.casefold() for w in words} for ts, session, text, _ in asks):
             continue
         result.append(dict(id=row['id'], pr=n, kind=kind, target=target, at=p['ready_at'], link=link,
-                           detail=what, replies=words))
+                           detail=what, replies=words, **({'head':p.get('head')} if include_head else {})))
     # Each PR appears once. A concrete decision/feedback takes precedence over a generic merge-word handback.
     unique = {}
     for r in sorted(result, key=lambda x: (x['kind'] in ('feedback','decision'), x['at'], x['id'])):
@@ -3243,9 +3295,8 @@ def current_claims(root, uncertain=None):
                 target = uncertain
             elif (row.get('project_root') or row.get('cwd')) not in (str(root), common):
                 continue
-        target.update(re.findall(r'#(\d+)\b', row.get('label') or ''))
-        if row.get('pr'):
-            target.add(str(row['pr']))
+        bound = source.split('/')[-1] if project and source.startswith(project + '/pr/') else row.get('pr')
+        target.update(worker_pr_numbers({'pr': bound, 'numbers': re.findall(r'#(\d+)\b', row.get('label') or '')}))
         if project and source.startswith(project + '/ob/'):
             target.add('ob/' + source.split('/')[-1])
         if project and source.startswith(project + '/pr/'):
@@ -3253,11 +3304,23 @@ def current_claims(root, uncertain=None):
     return claimed
 
 
-def needs_projection(root, sid, refresh=False):
+def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
     import decision_ledger
-    rows, asks = needs_candidates(root, sid)
+    sources = roots if roots is not None else [root]
+    rows, asks = [], []
+    for source in sources:
+        source_rows, source_asks = needs_candidates(source, sid)
+        rows.extend(source_rows)
+        asks.extend(source_asks)
     if not rows and sid:
         return [], False, {}, set(), []
+    decisions = (decision_ledger.status_decisions(sources) if inventory is not None else
+                 list(decision_ledger.replay(Path(root)).values()))
+    if inventory is not None:
+        heads = {str(pr['number']): pr.get('headRefOid') for pr in inventory['prs']}
+        decisions = [d for d in decisions if not (d.get('consolidation_head') or d.get('carried_from'))
+                     or (hasattr(decision_ledger, 'order_at_head') and
+                         decision_ledger.order_at_head(d, heads.get(str(d.get('pr')))))]
     try:
         cache = json.loads((context_directory(root, sid) / 'needs-you-observations.json').read_text())
     except (OSError, ValueError):
@@ -3272,14 +3335,17 @@ def needs_projection(root, sid, refresh=False):
         cache = {}
     if refresh or (refresh is None and (_now() - cache.get('at', 0) >= NEEDS_OBSERVATION_S or
             any(r['needs_you']['ready_at'] > cache.get('at', 0) for r in rows))):
-        cache = needs_observations(root, sid, rows)
+        cache = (needs_observations(root, sid, rows) if inventory is None else
+                 needs_observations(root, sid, rows, inventory=inventory['authored_open']))
     if invalidated():
         cache = {}
     uncertain = set()
-    claims = current_claims(root, uncertain)
-    decisions = list(decision_ledger.replay(Path(root)).values())
-    if claims is None:
-        return [], True, cache, set(), decisions
+    claims = set()
+    for source in sources:
+        source_claims = current_claims(source, uncertain)
+        if source_claims is None:
+            return [], True, cache, set(), decisions
+        claims.update(source_claims)
     safe_rows = []
     unknown = cache.get('workers') is None
     for row in rows:
@@ -3296,9 +3362,8 @@ def needs_projection(root, sid, refresh=False):
         except FileNotFoundError:
             pass
         safe_rows.append(row)
-    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now())
-    heads = {r['id']: r['needs_you'].get('head') for r in safe_rows}
-    return [dict(r, head=heads[r['id']]) for r in ready], unknown or incomplete, cache, claims, decisions
+    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True)
+    return ready, unknown or incomplete or bool(cache.get('policy_unknown')), cache, claims, decisions
 
 
 def needs_view(root, sid, refresh=False):

@@ -197,14 +197,20 @@ def render(snapshot, evidence=None):
 def orchestrator_facts(root, snapshot):
     """Join native handbacks and signed orders to the inventory without filtering its rows."""
     import obligations
+    import decision_ledger
     if obligations._repo_url(root).casefold() != ('https://github.com/' + snapshot['repo']).casefold():
         raise ValueError('checkout and inventory repository differ')
-    ready, unknown, observations, claims, decisions = obligations.needs_projection(root, '', refresh=True)
+    try:
+        sources = decision_ledger.policy_roots(root, snapshot['repo'])
+    except decision_ledger.PolicyStateUnavailable:
+        return dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True)
+    ready, unknown, observations, claims, decisions = obligations.needs_projection(
+        root, '', refresh=True, roots=sources, inventory=snapshot)
     owners = {}
     for worker in observations.get('workers') or []:
         if worker.get('scope') != 'project':
             continue
-        for number in [worker['pr'], *worker['numbers']]:
+        for number in obligations.worker_pr_numbers(worker):
             if number:
                 owners[str(number)] = worker.get('address') or worker.get('name') or 'worker'
     for number in claims or ():
@@ -216,7 +222,11 @@ def orchestrator_facts(root, snapshot):
     for pr in snapshot['prs']:
         number = str(pr['number'])
         fact = observed.get(number, {})
-        if (fact.get('headRefOid') == pr.get('headRefOid') and fact.get('standing_action') == 'merge'
+        identity_matches = (fact.get('headRefOid') == pr.get('headRefOid') and
+                            fact.get('viewer') == snapshot['viewer'].casefold())
+        if number in observations.get('policy_prs', []) and not identity_matches:
+            unknown = True
+        if (identity_matches and fact.get('standing_action') == 'merge'
                 and not fact.get('policy_unknown')):
             orders.add(number)
     verified = []

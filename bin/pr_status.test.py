@@ -119,18 +119,19 @@ class Orchestrator(unittest.TestCase):
         self.assertIn('Needs main merge at merge time', rest)
 
     def test_repository_projection_combines_native_sources_without_plan_filter(self):
-        import obligations
+        import obligations, decision_ledger
         data, facts = inventory_48()
         ready = [dict(facts['actions']['1'], pr='1'), dict(facts['actions']['2'], pr='2')]
         observed = dict(prs={'1': {'viewer':'owner'}, '2': {'viewer':'other'},
-                             '3': {'headRefOid':'abc', 'standing_action':'merge'}},
-                        workers=[dict(scope='project', pr='8', numbers=[], address='worker-8', name='active')])
+                             '3': {'headRefOid':'abc', 'standing_action':'merge','viewer':'owner'}},
+                        workers=[dict(scope='project', pr='8', numbers=['8','2200'], address='worker-8', name='active')])
         decisions = [dict(action='merge', pr='4', status='queued')]
         with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(decision_ledger,'policy_roots',return_value=[Path('.')]), \
                 patch.object(obligations, 'needs_projection',
                              return_value=(ready, False, observed, {'17'}, decisions)) as projection:
             joined = ps.orchestrator_facts(Path('.'), data)
-        projection.assert_called_once_with(Path('.'), '', refresh=True)
+        projection.assert_called_once_with(Path('.'), '', refresh=True, roots=[Path('.')], inventory=data)
         self.assertEqual(set(joined['actions']), {'1'})
         self.assertEqual(joined['orders'], {'3','4'})
         self.assertEqual(joined['owners'], {'8':'worker-8', '17':'claimed worker'})
