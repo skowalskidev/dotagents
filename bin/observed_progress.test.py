@@ -485,22 +485,34 @@ class Progress(unittest.TestCase):
         self.assertEqual(wl.observe_terminal(term,'›',state,now=200,eta_seconds=10)['verdict'],'STALLED')
 
     def test_relaunch_rechecks_birth_owner_and_preserves_task(self):
-        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box',
+        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box', needs='linux',
                        brief='original task\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload')
         path = self.root / 'receipt.json'
-        path.write_text(json.dumps(receipt))
         calls = []
         def run(cmd, **kw):
             calls.append(cmd)
             value = dict(self.term, created_ms=77, parent='t1') if cmd[1] == 'get' else {'text':'Messages to be submitted after next tool call\n› \n'}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(value), '')
         with patch.dict(os.environ, HC_TERMINAL_ID='t1', CLAUDE_CODE_SESSION_ID='s1'), patch.object(wl,'state_dir',return_value=self.root), patch.object(launch, 'receipt_path', side_effect=lambda name:self.root/'counter.json' if name.startswith('restarts:') else path), patch.object(launch, 'launch', return_value=(0,{'name':'resumed'})) as start:
-            result = launch.recover_dispatch('box/t7', 'finish next step', run=run)
-            self.assertTrue(result['relaunched'])
-            self.assertIn('original task', start.call_args.args[0].brief)
-            self.assertIn('finish next step', start.call_args.args[0].brief)
-            self.assertNotIn('connector-catalog', start.call_args.args[0].brief)
-            self.assertIn(['hc','kill','box/t7'], calls)
+            for needs in ('linux', 'any', 'macos'):
+                with self.subTest(needs=needs):
+                    (self.root/'counter.json').unlink(missing_ok=True)
+                    calls.clear()
+                    path.write_text(json.dumps(dict(receipt, needs=needs)))
+                    result = launch.recover_dispatch('box/t7', 'finish next step, review simulator logs', run=run)
+                    self.assertTrue(result['relaunched'])
+                    successor = start.call_args.args[0]
+                    self.assertIn('original task', successor.brief)
+                    self.assertIn('finish next step', successor.brief)
+                    self.assertNotIn('connector-catalog', successor.brief)
+                    self.assertIn(['hc','kill','box/t7'], calls)
+                    self.assertEqual(launch.platform_need(successor), needs)
+            for old in ({k:v for k,v in receipt.items() if k!='needs'}, dict(receipt,needs='unknown')):
+                (self.root/'counter.json').unlink(missing_ok=True)
+                calls.clear()
+                path.write_text(json.dumps(old))
+                self.assertFalse(launch.recover_dispatch('box/t7', 'finish', run=run)['relaunched'])
+                self.assertFalse(any(c[1]=='kill' for c in calls))
             calls.clear()
             receipt['created_ms'] = 76
             path.write_text(json.dumps(receipt))

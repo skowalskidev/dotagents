@@ -63,6 +63,7 @@ def filesystem_brief(brief):
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
+PLATFORM_NEEDS = ('macos', 'linux', 'any')
 
 
 def task_brief(brief):
@@ -469,7 +470,6 @@ def receipt_path(name):
 
 def remember_launch(args, provider, run):
     """Private recovery context, bound to a native terminal birth and the actual dispatcher's address."""
-    import worker_liveness as wl
     import atomic_file
     native = args.verified_terminal
     address = native['address']
@@ -486,22 +486,29 @@ def remember_launch(args, provider, run):
     path = receipt_path(address)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
-    if '/' in address:
-        # Process IDs belong to the target machine. Never inspect the dispatcher's same-numbered PID.
-        ssh_on, herdr_on = getattr(args,'native_target',None) or targets(args.on, run)
-        home = remote_home(ssh_on, run)
-        if not home:
-            print('worker_launch: target cleanup receipt unavailable; remote home unknown', file=sys.stderr)
-            return receipt['needs']
-        result = run(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
-                      home + '/.agents/bin/worker_launch.py', 'receipt-store'],
-                     input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
-        if result.returncode:
-            print('worker_launch: target cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
-    else:
-        if not store_local_receipt(receipt, run):
-            print('worker_launch: local cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
+    try:
+        captured = capture_cleanup_receipt(args, receipt, run)
+    except Exception:
+        # Optional process evidence cannot invalidate the dispatcher's completed atomic write.
+        captured = False
+    if not captured:
+        side = 'target' if '/' in address else 'local'
+        print(f'worker_launch: {side} cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
     return receipt['needs']
+
+
+def capture_cleanup_receipt(args, receipt, run):
+    """Capture process identity only on the machine that owns those PIDs."""
+    if '/' not in receipt['address']:
+        return store_local_receipt(receipt, run)
+    ssh_on, herdr_on = getattr(args, 'native_target', None) or targets(args.on, run)
+    home = remote_home(ssh_on, run)
+    if not home:
+        return False
+    result = run(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
+                  home + '/.agents/bin/worker_launch.py', 'receipt-store'],
+                 input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
+    return result.returncode == 0
 
 
 def store_local_receipt(receipt, run=subprocess.run):
@@ -563,6 +570,9 @@ def recover_dispatch(address, message, run=subprocess.run):
         return {'relaunched': False, 'next': 'relaunch after verifying the owner and original task; no matching owned launch receipt'}
     if native.get('state') != 'live':
         return {'relaunched': False, 'next': 'terminal already ended; inspect its existing successor before relaunch'}
+    needs = saved.get('needs')
+    if needs not in PLATFORM_NEEDS:
+        return {'relaunched': False, 'next': 'verify the platform requirement before relaunching this worker'}
     import supervisor
     import atomic_file
     recovery_root = saved.get('recovery_root') or saved['name']
@@ -590,7 +600,8 @@ def recover_dispatch(address, message, run=subprocess.run):
     brief = (task_brief(saved['brief']) + '\n\nRecovery: resume the unfinished task from its checkout; inspect git status and '
              'existing results before repeating any step. Latest instruction: ' + message)
     args = argparse.Namespace(name=saved['name'] + '-resume-' + str(time.time_ns()), cwd=saved['cwd'],
-                              on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5, recovery_root=recovery_root)
+                              on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5,
+                              recovery_root=recovery_root, placement_needs=needs)
     rc, result = launch(args, run=run)
     return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
 
@@ -948,7 +959,7 @@ def main(argv=None):
     p.add_argument('--on', help='requested machine, checked against allocator placement; default: omit')
     p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
     p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
-    p.add_argument('--needs', choices=('macos', 'linux', 'any'),
+    p.add_argument('--needs', choices=PLATFORM_NEEDS,
                    help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)

@@ -308,11 +308,12 @@ def test_platform_placement_and_receipt():
 
 
 def test_started_worker_survives_observation_failure():
+    import atomic_file
     for failing_part in ('journal', 'receipt'):
         state, run = fake_hc(True)
         failure = (mock.patch.object(alloc, 'log_rows', side_effect=RuntimeError('journal unavailable'))
                    if failing_part == 'journal' else
-                   mock.patch.object(worker_launch, 'remember_launch', side_effect=OSError('receipt unavailable')))
+                   mock.patch.object(atomic_file, 'write_text', side_effect=OSError('receipt unavailable')))
         with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), failure:
             rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
         check(rc == 0 and result.get('address') == 't7' and len(state['runs']) == 1,
@@ -320,8 +321,27 @@ def test_started_worker_survives_observation_failure():
         if failing_part == 'receipt':
             journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
             event = json.loads(journal.read_text().splitlines()[-1])
-            check(event.get('phase') == 'started' and event.get('platform_receipt_matches') is False,
+            check(event.get('phase') == 'started' and event.get('receipt_needs') is None
+                  and event.get('platform_receipt_matches') is False,
                   'a missing recovery receipt counted as matching')
+
+    for error in (subprocess.TimeoutExpired('receipt-store', 15), OSError('transport unavailable')):
+        state, transport = fake_hc(True)
+        def run(cmd, **kwargs):
+            if cmd[:2] == ['hc', 'exec'] and cmd[-1] == 'receipt-store':
+                raise error
+            return transport(cmd, **kwargs)
+        output = io.StringIO()
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), \
+                contextlib.redirect_stderr(output):
+            rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda _: None)
+        check(rc == 0 and len(state['runs']) == 1, 'target cleanup failure changed the verified start')
+        receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
+        event = json.loads(Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()[-1])
+        check(event.get('launch_id') == receipt['launch_id'] and event.get('receipt_needs') == receipt['needs']
+              and event.get('platform_receipt_matches') is True, 'target failure hid the written dispatcher receipt')
+        check('target cleanup receipt unavailable' in output.getvalue()
+              and 'recovery receipt could not be saved' not in output.getvalue(), 'wrong receipt failure warning')
 
 
 test_platform_placement_and_receipt()
