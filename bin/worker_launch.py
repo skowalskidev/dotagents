@@ -782,6 +782,10 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     try:
+        # A queue claim or reservation can precede a sleep order.
+        current = machine_allocator.machine_alias(machine_allocator.read_registry(), pick['name'])
+        if current and machine_allocator.quiet_active(current.get('_quiet_order')):
+            return machine_allocator.BUSY, {'name': args.name, 'error': 'machine quiet by verified sleep order'}
         ssh_on, herdr_on = targets(args.on, run)
         args.native_target = (ssh_on,herdr_on)
         if requested_repo:

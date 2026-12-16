@@ -51,6 +51,177 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
     return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
 
 
+class SleepQuiet(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {
+            'AGENT_MACHINE_REGISTRY': str(path / 'machines.json'),
+            'AGENT_HEAVY_HOLD_FILE': str(path / 'heavy-hold.json'),
+            'AGENT_ORCHESTRATOR_LOG': str(path / 'orchestrator-log.jsonl')})
+        env.start()
+        self.addCleanup(env.stop)
+        self.laptop = dict(LINUX, name='laptop', role='worker', herdr='bedroom')
+        self.server = dict(LINUX, name='server', role='worker', herdr='always-on')
+        self.fleet = {'machines': [self.laptop, self.server]}
+        alloc.write_registry(self.fleet)
+        self.loads = {m['name']: dict(IDLE_LINUX) for m in self.fleet['machines']}
+        self.aliases = {'source': 'bedroom', 'destination': 'always-on'}
+
+    def sleep(self, at=100, delivered=True):
+        return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at), self.fleet, self.aliases,
+                                       push=lambda *a, **kw: delivered)
+
+    def test_quiet_admission(self):
+        order, delivered = self.sleep(delivered=False)
+        self.assertFalse(delivered)
+        fleet = alloc.read_registry()['machines']
+        for priority in alloc.PRIORITIES:
+            for setup in (True, False):
+                job = dict(task(), priority=priority, prefer='laptop', setup=setup)
+                self.assertEqual([p['name'] for p in alloc.place(fleet,self.loads,job)['placements']], ['server'])
+                self.assertFalse(alloc.place(fleet[:1], self.loads, job)['placements'])
+        row = dict(task(), label='queued', machine='laptop', state='queued')
+        self.assertFalse(alloc.queued_placement(row, fleet, self.loads)['placements'])
+        picks, _, _ = alloc.fill_decision(fleet, self.loads, [row], [], {}, time.time())
+        self.assertFalse(picks)
+        cap = alloc.capacity_rows(fleet, self.loads, [row])[0]
+        self.assertTrue(cap['quiet'])
+        self.assertFalse(cap['free'])
+        self.assertTrue(all(alloc.hold_reason(order, level, 101, [0,0,0], 4) for level in alloc.PRIORITIES))
+        alloc.apply_sleep_order(dict(quiet=False, ordered_at=102), self.fleet, self.aliases, push=lambda *a, **kw: True)
+        self.assertFalse(alloc.quiet_active(alloc.read_registry()['machines'][0].get('_quiet_order')))
+        with self.assertRaises(ValueError):
+            self.sleep(at=99)
+
+    def test_explicit_placement_override(self):
+        import worker_launch
+        from types import SimpleNamespace
+        self.sleep()
+        args = SimpleNamespace(brief='test', name='worker', needs='linux', on='bedroom', priority='live',
+                               setup=True, reason='capacity exception', label='test')
+        with mock.patch.object(worker_launch.machine_allocator,'live_loads',return_value=(self.loads,[])), \
+                mock.patch.object(worker_launch, 'order', return_value=['anthropic']):
+            code, picked, reason = worker_launch.place_worker_once(args, 'work')
+        self.assertEqual(code, alloc.REFUSED)
+        self.assertIsNone(picked)
+        self.assertIn('quiet', reason)
+
+    def test_log_failure_isolated(self):
+        self.sleep()
+        fleet = alloc.read_registry()['machines']
+        import orchestrator_log
+        rows = alloc.capacity_rows(fleet, self.loads, [])
+        with mock.patch.object(orchestrator_log, '_append', side_effect=OSError('log unavailable')):
+            alloc.log_rows(rows)
+        self.assertFalse(alloc.place(fleet[:1], self.loads, task())['placements'])
+        self.assertEqual(alloc.place(fleet, self.loads, task())['placements'][0]['name'], 'server')
+
+    def test_typed_intent(self):
+        import datetime
+        at = datetime.datetime(2026, 12, 17, 23, 0).timestamp()
+        for phrase in ("goodnight", "I’m going to sleep.", "heading to bed"):
+            self.assertEqual(alloc.sleep_intent(phrase, at), dict(quiet=True, until=None))
+        for phrase in ('"goodnight"', 'When I say goodnight', '<hc>goodnight</hc>', 'Test: I am awake', "I'm not going to sleep"):
+            self.assertIsNone(alloc.sleep_intent(phrase, at))
+        wake = datetime.datetime(2026, 12, 18, 7, 30).timestamp()
+        self.assertEqual(alloc.sleep_intent('Going to bed until 7:30 am', at), dict(quiet=True,until=wake))
+        self.assertFalse(alloc.quiet_active({'quiet': True, 'until': wake}, wake))
+        self.assertEqual(alloc.sleep_intent("I'm awake", wake), dict(quiet=False))
+
+    def test_remote_checkpoint_ownership_before_release(self):
+        import subscription_switch as switch
+        from types import SimpleNamespace
+        source, successor = 'bedroom/t2', 'always-on/t3'
+        note, target_note = '/repo/.context/resume.md', '/dest/.context/resume.md'
+        term = dict(agent='codex', address=source, state='live', status='working', name='test')
+        args = SimpleNamespace(to='openai', destination='always-on', sleep_order=True, source_term=term,
+                               address=source, dry_run=False, include_orchestrator=False, ack_wait=1, pickup_wait=0)
+        for mode in ('confirmed', 'dirty', 'changed-birth', 'no-pickup'):
+            directory = Path(self.tmp.name) / mode
+            directory.mkdir()
+            calls = []
+            def native(address):
+                if address == successor:
+                    return dict(created_ms=60)
+                return dict(created_ms=7, turn=2 if 'wait' in calls else 1,
+                            status='idle' if 'wait' in calls else 'working')
+            def hc(command, *args, **kwargs):
+                calls.append(command)
+                return SimpleNamespace(returncode=0, stdout='')
+            revision = dict(head='second' if mode == 'dirty' else 'first', branch='work')
+            with contextlib.ExitStack() as mocks:
+                mocks.enter_context(mock.patch.object(switch.quota_resume,'state',return_value=directory))
+                for fn, result in [('ack_file','CHECKPOINTED '+note), ('sleep_destination',None),
+                                   ('prepare_remote_checkpoint',(target_note,'first','work')), ('launch',successor),
+                                   ('file_exists',mode != 'no-pickup'), ('sleep_successor',mode != 'changed-birth'),
+                                   ('source_checkpoint',revision)]:
+                    mocks.enter_context(mock.patch.object(switch,fn,return_value=result))
+                mocks.enter_context(mock.patch.object(switch,'detail',side_effect=native))
+                mocks.enter_context(mock.patch.object(switch,'hc',side_effect=hc))
+                switch.cmd_migrate(args)
+                self.assertEqual('kill' in calls, mode == 'confirmed', (mode,calls))
+                self.assertEqual(switch.progress()[source]['step'] == 'closed',mode == 'confirmed')
+
+
+    def test_source_receipt_and_untrusted_frames(self):
+        import datetime
+        import human_record
+        sid = 'a1234567-1234-4123-8123-123456789abc'
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        event = dict(message="Goodnight", ts=stamp)
+        with mock.patch.object(human_record, 'standing_events', return_value=[event]):
+            for verified in (True, False):
+                with mock.patch.object(human_record, 'verify_standing_event', return_value=verified):
+                    self.assertEqual(bool(alloc.sleep_order(sid, 'source.jsonl', '/project')), verified)
+            with mock.patch.object(human_record, 'verify_standing_event', return_value=True):
+                event['ts'] = '2000-01-01T00:00:00+00:00'
+                self.assertIsNone(alloc.sleep_order(sid, 'source.jsonl', '/project'))
+
+    def test_unavailable_destination_and_human_prompt_retain_owner(self):
+        import subscription_switch as switch
+        import worker_launch
+        import machine_allocator
+        from types import SimpleNamespace
+        self.sleep()
+        source = 'bedroom/t12'
+        fake = dict(address='t12', name='worker', agent='codex', state='live')
+        with mock.patch.object(machine_allocator, 'this_role', return_value='orchestrator'), \
+                mock.patch.object(worker_launch, 'targets', return_value=('laptop','bedroom')), \
+                mock.patch.object(switch,'hc',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(dict(terminals=[fake])))), \
+                mock.patch.object(switch,'detail',return_value={'created_ms':10,'turn':2,'status':'blocked'}), \
+                mock.patch.object(switch,'cmd_migrate') as move:
+            self.assertEqual(switch.cmd_sleep_handover(SimpleNamespace()), alloc.BUSY)
+            move.assert_not_called()
+        receipt=Path(self.tmp.name)/'launch.json'
+        receipt.write_text(json.dumps(dict(created_ms=10,address=source,cwd='/repo',provider='openai')))
+        with mock.patch.object(worker_launch,'receipt_path',return_value=receipt), \
+                mock.patch.object(worker_launch,'identity',return_value={}), \
+                mock.patch.object(worker_launch,'checkout_origin',return_value='synthetic'), \
+                mock.patch.object(worker_launch.boundaries,'profile_of',return_value='example'), \
+                mock.patch.object(worker_launch.boundaries,'profiles',return_value={'example':{'class':'personal'}}), \
+                mock.patch.object(machine_allocator,'live_loads',return_value=(self.loads,[])):
+            self.assertIn('boundary',switch.sleep_destination(source,'always-on','openai',10))
+
+    def test_remote_heavy_and_native_receipt(self):
+        import subscription_switch as switch
+        import worker_launch
+        order, _ = self.sleep()
+        path = alloc.heavy_hold_file().with_name('sleep-order.json')
+        alloc._write_rows(path, order)
+        self.assertTrue(alloc.quiet_active(alloc.read_hold()))
+        address = 'always-on/t4'
+        note = '/checkout/.context/resume.md'
+        receipt = dict(address=address, provider='openai', created_ms=30, cwd='/checkout', native_parent='t1')
+        path = Path(self.tmp.name) / 'receipt.json'
+        path.write_text(json.dumps(receipt))
+        with mock.patch.object(worker_launch, 'receipt_path', return_value=path):
+            for birth, result in ((30,True), (31,False)):
+                with mock.patch.object(switch, 'detail', return_value=dict(created_ms=birth, parent='t1')):
+                    self.assertEqual(switch.sleep_successor(address,'always-on',note,'openai',30), result)
+
+
 class MeasuredCpuPlacement(unittest.TestCase):
     @staticmethod
     def fleet():

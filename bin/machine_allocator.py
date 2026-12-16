@@ -324,10 +324,171 @@ def timing_path():
                                os.path.expanduser('~/.local/state/agents/split-timings.jsonl')))
 
 
+def sleep_intent(text, at):
+    """Recognize a complete present-tense order. Configuration, citations and relays do not match."""
+    words = " ".join(text.strip().lower().replace("’", "'").split())
+    words = words.rstrip(".!")
+    if re.fullmatch(r"i(?:'m|m| am) (?:awake(?: now)?|up now)", words):
+        return {"quiet": False}
+    match = re.fullmatch(r"(?:good ?night|(?:i(?:'m|m| am) )?(?:going to sleep|(?:going|heading|off) to bed)(?: now)?)"
+                         r"(?:[, ]+until (?:tomorrow (?:at )?)?(\d{1,2})(?::(\d{2}))?\s*(am)?)?", words)
+    if not match:
+        return None
+    until = None
+    if match[1]:
+        h, minute = int(match[1]), int(match[2] or 0)
+        if minute > 59 or h > 12 or (match[3] and not h) or (h == 12 and not match[3]):
+            return None
+        wall = datetime.datetime.fromtimestamp(at)
+        wake = wall.replace(hour=h % 12, minute=minute, second=0, microsecond=0)
+        if wake <= wall or "tomorrow" in words:
+            wake += datetime.timedelta(days=1)
+        until = wake.timestamp()
+    return {"quiet": True, "until": until}
+
+
+def quiet_active(order, at=None):
+    return bool(order and order.get('quiet') and
+                (order.get('until') is None or order['until'] > (time.time() if at is None else at)))
+
+
+def quiet_order_path():
+    return registry_path().with_name('sleep-order.json')
+
+
+def read_quiet(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def sleep_order(session, transcript, cwd):
+    """Use only the latest native human turn from an interactive source, including when the root relays its ID."""
+    import human_record
+    if str(uuid.UUID(session)) != session:
+        raise ValueError('invalid native session')
+    path = Path(transcript)
+    if path.name.startswith('rollout-'):
+        native = human_record._codex_rollout(session)
+        if not native or path != Path(native) or path.resolve(strict=True) != path:
+            raise ValueError('native session path mismatch')
+        with path.open() as f:
+            meta = json.loads(f.readline()).get('payload', {})
+        if meta.get('id') != session or meta.get('source') not in ('cli', 'vscode') or meta.get('originator') == 'codex_exec':
+            raise ValueError('native interactive session required')
+        rows = human_record._codex_typed(str(path), stamped=True)
+        if len(rows) < 2:
+            return None
+        words, stamp = rows[-1]
+    else:
+        rows = human_record.standing_events(str(path), session, cwd)
+        if not rows or not human_record.verify_standing_event(rows[-1], cwd):
+            return None
+        words, stamp = rows[-1]['message'], rows[-1]['ts']
+    when = datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+    if not 0 <= time.time() - when <= 600:
+        return None
+    intent = sleep_intent(words, when)
+    return dict(intent, ordered_at=when) if intent else None
+
+
+def apply_sleep_order(order, data, aliases, push=None):
+    source = machine_alias(data, aliases['source'])
+    target = machine_alias(data, aliases['destination'])
+    if (not source or source.get('role') != 'worker' or not aliases.get('destination') or source is target
+            or (target and target.get('role') != 'worker')):
+        raise ValueError('configure distinct registered sleep source and destination workers')
+    path = quiet_order_path()
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prior = read_quiet(path)
+        if prior.get('ordered_at', 0) > order['ordered_at']:
+            raise ValueError('a newer native order is active')
+        record = dict(order, machine=source['name'], destination=target['name'] if target else aliases['destination'],
+                      delivery_pending=True,
+                      handover_pending=order['quiet'])
+        _write_rows(path, record)
+        delivered = (push or push_hold)(source, record, quiet=True)
+        if delivered:
+            record['delivery_pending'] = False
+            _write_rows(path, record)
+    return record, delivered
+
+
+def retry_quiet_delivery(data):
+    path = quiet_order_path()
+    if not read_quiet(path).get('delivery_pending'):
+        return []
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        order = read_quiet(path)
+        if not order.get('delivery_pending'):
+            return []
+        source = machine_alias(data, order['machine'])
+        if not source or not push_hold(source, order, quiet=True):
+            return ['sleep admission pending on the source worker; retain its checkpoint owners']
+        order['delivery_pending'] = False
+        _write_rows(path, order)
+        return ['sleep admission delivered to ' + source['name']]
+
+
+def cmd_sleep_evidence(args):
+    """Verify only on the source host. Give the fleet leader the decision and native timestamp."""
+    order = sleep_order(args.session, args.transcript, args.cwd)
+    print(json.dumps(order))
+    return 0 if order is not None else REFUSED
+
+
+def read_sleep_source(args, data):
+    source = machine_alias(data, args.source_machine) if args.source_machine else None
+    if args.source_machine and source is None:
+        raise ValueError('unknown native input machine')
+    if not source or source.get('local'):
+        return sleep_order(args.session, args.transcript, args.cwd)
+    import shlex
+    argv = ['sleep-evidence', '--session', args.session, '--transcript', args.transcript, '--cwd', args.cwd]
+    probe = subprocess.run(ssh_argv(source) + ['python3 ~/.agents/bin/machine_allocator.py ' + shlex.join(argv)],
+                           capture_output=True, text=True, timeout=45)
+    if probe.returncode:
+        return None
+    return json.loads(probe.stdout)
+
+
+def cmd_sleep_order(args):
+    if this_role() != 'orchestrator':
+        print('Run sleep-order on the registered orchestrator with the original native source.')
+        return REFUSED
+    data = read_registry()
+    order = read_sleep_source(args, data)
+    if order is None or (args.expect and order['quiet'] != (args.expect == 'sleep')):
+        print('No current verified sleep or awake order.')
+        return REFUSED
+    identity = Path(os.environ.get('AGENT_IDENTITY_FILE') or agents_home() / 'identity.local.json')
+    record, delivered = apply_sleep_order(order, data, json.loads(identity.read_text())['sleepPlacement'])
+    print('Sleep admission %s on %s. Destination %s. Heavy gate %s.' % (
+        'closed' if order['quiet'] else 'released', record['machine'], record['destination'],
+        'confirmed' if delivered else 'pending delivery; retry from the orchestrator'))
+    if record['quiet']:
+        import subscription_switch
+        pending = subscription_switch.cmd_sleep_handover(args)
+        if pending:
+            print('Resume from the migration receipts with subscription_switch.py sleep-handover.')
+            return pending
+    return 0 if delivered else BUSY
+
+
 def read_registry():
     try:
         data=json.loads(registry_path().read_text())
+        order = read_quiet(quiet_order_path())
         for machine in data.get('machines',[]):
+            if machine.get('name') == order.get('machine'):
+                machine['_quiet_order'] = order
+            if machine.get('local'):
+                remote_order = read_quiet(heavy_hold_file().with_name('sleep-order.json'))
+                if remote_order.get('ordered_at', 0) > machine.get('_quiet_order', {}).get('ordered_at', 0):
+                    machine['_quiet_order'] = remote_order
             machine['_cpu_models']=data.get('cpu_models',{})
         return data
     except FileNotFoundError:
@@ -337,7 +498,7 @@ def read_registry():
 def write_registry(data):
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(path, json.dumps(dict(data,machines=[{k:v for k,v in m.items() if k != '_cpu_models'}
+    atomic_file.write_text(path, json.dumps(dict(data,machines=[{k:v for k,v in m.items() if k not in ('_cpu_models', '_quiet_order')}
                                                for m in data.get('machines',[])]), indent=2, sort_keys=True) + '\n', mode=0o600)
 
 
@@ -774,6 +935,8 @@ FAILING_ROW_WORDS = ('FAIL', 'PARTIAL', 'BLOCKED', 'PENDING', 'TODO', 'NOT RUN',
 def state_reason(machine, task):
     """None when the machine's setup state lets it take the task: a ready machine takes any task, a machine in setup
     takes only its own setup jobs (task setup: true)."""
+    if quiet_active(machine.get('_quiet_order')):
+        return 'machine quiet by verified sleep order'
     state = machine.get('state') or 'setup'
     if state == 'ready' or task.get('setup'):
         return None
@@ -1499,8 +1662,9 @@ WHERE = ('any', 'mac')  # mac: iOS/Xcode, phone walks, the Mac's prod or Stripe-
 def queue_fits(row, machine):
     """None when this machine may take the queue row, else why not: a pin to another machine, a Mac-only row on a
     machine whose audit is not macOS, or a boundary the machine does not run. fill and work_queue.py both use it."""
-    if machine.get('state') != 'ready':
-        return 'machine in setup; task stays queued until ready'
+    refusal = state_reason(machine, {})
+    if refusal:
+        return refusal if quiet_active(machine.get('_quiet_order')) else 'machine in setup; task stays queued until ready'
     if machine.get('name') in row.get('_unavailable_checkouts', {}):
         return row['_unavailable_checkouts'][machine['name']]
     if row.get('constraints_pending'):
@@ -1547,6 +1711,8 @@ def fill_reason(machine, load, machines):
     """Why a machine cannot take one more parked task now, or None: it must stay under every busy line (budget,
     steal, idle, thrash, overload) after charging the resumed task and preserving fill_reserve_slots of CPU capacity, so priority work
     already running there keeps its room; the orchestrator also stays under its core cap."""
+    if quiet_active(machine.get('_quiet_order')):
+        return 'machine quiet by verified sleep order'
     if not load or not machine.get('audit'):
         return 'unreachable'
     hw = machine['audit'].get('hardware') or {}
@@ -1774,7 +1940,9 @@ def step_priority(explicit, hold, cwd, terminal, env):
 def hold_reason(hold, level, now_ts, loadavg, cores):
     """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
     machine whose own load fell under the hold's release line all mean go."""
-    if not hold or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
+    if quiet_active(hold, now_ts):
+        return 'machine quiet by verified sleep order'
+    if not hold or hold.get('quiet') is not None or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
         return None
     if LEVEL_ORDER.get(level, 1) <= LEVEL_ORDER[hold['floor']]:
         return None
@@ -1789,6 +1957,9 @@ def hold_reason(hold, level, now_ts, loadavg, cores):
 
 def read_hold(path=None):
     try:
+        remote_order = read_quiet((path or heavy_hold_file()).with_name('sleep-order.json'))
+        if quiet_active(remote_order):
+            return remote_order
         return json.loads((path or heavy_hold_file()).read_text())
     except (OSError, ValueError):
         return None
@@ -1838,13 +2009,15 @@ def hold_pushed_path():
     return registry_path().with_name('hold-pushed.json')
 
 
-def push_hold(machine, plan, run=subprocess.run):
+def push_hold(machine, plan, run=subprocess.run, *, quiet=False):
     """Write (plan) or remove (None) the machine's hold file: locally, or over the orchestrator's existing ssh
     route. True when it landed. Only the one state file is touched. Under a probe fixture (tests) every machine is
     fake: its hold goes to hold-<name>.json beside the registry, never to this machine or over ssh."""
     fixture = bool(os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE'))
     if machine.get('local') or fixture:
         path = registry_path().with_name('hold-%s.json' % machine['name']) if fixture else heavy_hold_file()
+        if quiet:
+            path = path.with_name('quiet-%s.json' % machine['name'] if fixture else 'sleep-order.json')
         if plan is None:
             try:
                 path.unlink()
@@ -1854,7 +2027,7 @@ def push_hold(machine, plan, run=subprocess.run):
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_rows(path, plan)
         return True
-    target = '~/.local/state/agents/heavy-hold.json'
+    target = '~/.local/state/agents/' + ('sleep-order.json' if quiet else 'heavy-hold.json')
     script = ('rm -f %s' % target if plan is None else
               # mktemp, never a fixed name: two sessions holding one box would share a temp (bin/atomic_file.py)
               'mkdir -p ~/.local/state/agents && t=$(mktemp %s.XXXXXX) && cat > "$t" && mv "$t" %s' % (target, target))
@@ -1915,6 +2088,7 @@ def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
                  for n, p in sorted(plans.items()) if p]
     else:
         lines, pushed = sync_holds(data['machines'], plans, pushed, now_ts, push)
+        lines.extend(retry_quiet_delivery(data))
         _write_rows(hold_pushed_path(), pushed)
     return lines + [offload_line(o) for o in offloads]
 
@@ -1945,6 +2119,9 @@ def route_live(workers, machines=(), loads=None, holder=None):
             skipped[addr] = 'status %s' % status
             continue
         m, load = by_name.get(w.get('machine')), loads.get(w.get('machine'))
+        if m and quiet_active(m.get('_quiet_order')):
+            skipped[addr] = 'machine quiet by verified sleep order'
+            continue
         if m and load and m.get('audit'):
             why = thrash_reason(load, m) or overload_reason(m, load)
             if why:
@@ -1996,7 +2173,7 @@ def capacity_rows(machines, loads, parked, now_iso=None):
         if not load or not m.get('audit'):
             continue
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
-                     'free': fill_reason(m, load, machines) is None,
+                     'free': fill_reason(m, load, machines) is None, 'quiet': quiet_active(m.get('_quiet_order')),
                      'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])])})
     return rows
@@ -2625,7 +2802,7 @@ def cmd_fill(args):
     import subscription_switch
     if (not args.dry_run and not os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')
             and not os.environ.get('AGENT_HOST_LOAD_FIXTURE')
-            and subscription_switch.pending_rebalance()):
+            and (subscription_switch.pending_rebalance() or subscription_switch.pending_sleep_handover())):
         rebalance = subscription_switch.start_rebalance()
     elif any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
              and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines']):
@@ -3209,6 +3386,15 @@ def main(argv=None):
     p.add_argument('--root')
     p.add_argument('--session')
     p.set_defaults(fn=cmd_event)
+    for name, action in [('sleep-order',cmd_sleep_order), ('sleep-evidence',cmd_sleep_evidence)]:
+        p = sub.add_parser(name, help='read a sleep or wake order from its original native session')
+        p.add_argument('--session', required=True)
+        p.add_argument('--transcript', required=True)
+        p.add_argument('--cwd', required=True)
+        if name == 'sleep-order':
+            p.add_argument('--expect', choices=('sleep', 'awake'))
+            p.add_argument('--source-machine', help='registered host of the original native input')
+        p.set_defaults(fn=action)
     p = sub.add_parser('register')
     p.add_argument('--name', required=True)
     p.add_argument('--local', action='store_true')

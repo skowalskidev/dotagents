@@ -187,6 +187,7 @@ CRITERIA: list[tuple[str, str]] = [
      "work, with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
      "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
+    ("allocator-sleep-quiet", "Verified sleep input closes machine and heavy admission until wake and preserves checkpoint ownership."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
      "cost admission with joined completion observations and a measured stop after slower moves."),
@@ -3139,6 +3140,11 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
+
+
+def check_allocator_sleep_quiet() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "machine_allocator.test.py"), "SleepQuiet"])
+    check(result.returncode == 0, result.stdout + result.stderr)
 
 
 def check_allocator_rebalance_measures_migration_cost() -> None:

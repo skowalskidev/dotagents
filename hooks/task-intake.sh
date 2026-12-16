@@ -22,7 +22,7 @@ try: print(str(json.load(sys.stdin).get("prompt") or ""))
 except (ValueError,TypeError,AttributeError): pass' 2>/dev/null)"
   _wskills="$(printf '%s' "$_wprompt" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/skill_match.py" prompt --worker 2>/dev/null)"
   # A brief carrying `Mode: draft` gets the draft bounds (bin/draft_mode.py), so the worker does not run full proof.
-  _wdraft="$(printf '%s' "$_wprompt" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/draft_mode.py" prompt --worker 2>/dev/null)"
+  _wdraft="$(printf '%s' "$_winput" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/draft_mode.py" hook --worker 2>/dev/null)"
   [ -n "$_wdraft" ] && _wskills="$_wdraft${_wskills:+
 $_wskills}"
   printf '%s' "DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan, dashboard and intent ledger. Do not create, edit, update or reconcile any of them; return your result in your final message.${_wskills:+

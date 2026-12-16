@@ -511,12 +511,17 @@ def suite_host():
     chosen = os.environ.get("AGENT_LAND_SUITE_HOST", "")
     if chosen == "local":
         return None
-    if chosen:
-        return chosen
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import machine_allocator
-        for m in machine_allocator.read_registry().get("machines", []):
+        registry = machine_allocator.read_registry()
+        if chosen:
+            preferred = machine_allocator.machine_alias(registry, chosen)
+            if not preferred or not machine_allocator.quiet_active(preferred.get('_quiet_order')):
+                return chosen
+        for m in registry.get("machines", []):
+            if machine_allocator.quiet_active(m.get('_quiet_order')):
+                continue
             if not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux":
                 return m["ssh"]
     except Exception:  # noqa: BLE001 - no registry: run here

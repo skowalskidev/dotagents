@@ -280,6 +280,9 @@ def _select(space_name):
 
 
 def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None):
+    import machine_allocator
+    if machine_allocator.quiet_active(machine_allocator.read_hold()):
+        raise SystemExit("agent_roles: machine quiet by verified sleep order")
     row = roles[role]
     if not row["space"]:
         raise SystemExit(f"agent_roles: role {role!r} has no space, so it is a worker: use worker_launch.py")

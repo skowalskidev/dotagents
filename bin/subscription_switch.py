@@ -169,6 +169,7 @@ def launch(term: dict, info: dict, note: str, provider: str, orchestrator: bool,
         if target:
             cmd[3:3] = ['--on', target]
         if destination:
+            cmd[3:3] = ['--reason', 'capacity: verified migration destination']
             import worker_launch
             receipt = json.loads(worker_launch.receipt_path(term['address']).read_text())
             if receipt.get('needs') == 'linux':
@@ -182,10 +183,18 @@ def launch(term: dict, info: dict, note: str, provider: str, orchestrator: bool,
 
 
 def cmd_migrate(args) -> int:
+    lock = getattr(args, 'migration_lock', None)
+    if lock is not None:
+        return migrate_locked(args, lock)
+    with open(quota_resume.state() / 'switch.lock', 'a') as lock:
+        return migrate_locked(args, lock)
+
+
+def migrate_locked(args, lock) -> int:
     provider = args.to
     destination = getattr(args, 'destination', None)
     rebalance = bool(destination)
-    lock = getattr(args, 'migration_lock', None) or open(quota_resume.state() / 'switch.lock', 'w')
+    sleep_order = getattr(args, 'sleep_order', None)
     import fcntl
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -195,15 +204,19 @@ def cmd_migrate(args) -> int:
     me = os.environ.get('HC_TERMINAL_ID')
     done = progress()
     movers = []
-    for term in terminals():
+    inventory = [args.source_term] if sleep_order else terminals()
+    for term in inventory:
         if getattr(args, 'address', None) and term['address'] != args.address:
             continue
         if term.get('agent') not in KIND.values() or (not rebalance and term.get('agent') == KIND[provider]):
             continue
         if term.get('state', 'live') != 'live' or term['address'] == me:
             continue
-        step = (done.get(term['address']) or {}).get('step')
-        if step == 'closed' or (term.get('status') not in ('working', 'blocked') and step is None):
+        previous = done.get(term['address']) or {}
+        if previous.get('sleep_order') and not sleep_order:
+            continue
+        step = previous.get('step')
+        if step == 'closed' or (not sleep_order and term.get('status') not in ('working', 'blocked') and step is None):
             continue
         info = detail(term['address'])
         orchestrator = is_orchestrator(term, info)
@@ -213,13 +226,18 @@ def cmd_migrate(args) -> int:
     for term, _info, _orch in movers:                       # phase A: every checkpoint at once
         if (done.get(term['address']) or {}).get('step') is None:
             if not args.dry_run:
-                hc('send', term['address'], instruction(provider, rebalance))
-                record(address=term['address'], step='asked', to=provider, destination=destination,
-                       source_birth=_info.get('created_ms'))
+                sent = hc('send', term['address'], instruction(provider, rebalance))
+                if sent.returncode:
+                    print(term['address'] + ': checkpoint delivery pending; source retained')
+                    continue
+                record(sleep_order=bool(sleep_order), address=term['address'], step='asked', to=provider, destination=destination,
+                       source_birth=_info.get('created_ms'), asked_turn=_info.get('turn'))
     lines = []
     for term, info, orchestrator in movers:                 # phase B: one agent at a time
         address = term['address']
-        row = done.get(address) or {}
+        row = (progress() if sleep_order else done).get(address) or {}
+        if sleep_order and not row:
+            continue
         note = row.get('note')
         source_birth = row.get('source_birth', info.get('created_ms'))
         checkpoint_turn = row.get('checkpoint_turn')
@@ -240,17 +258,27 @@ def cmd_migrate(args) -> int:
             if destination and not args.dry_run:
                 checkpoint = detail(address)
                 if (checkpoint.get('created_ms') != source_birth or status_state(checkpoint) not in ('done','idle')
-                        or checkpoint.get('turn') is None):
+                        or checkpoint.get('turn') is None or (sleep_order and checkpoint['turn'] == row.get('asked_turn'))):
                     lines.append('%s: checkpoint is not idle on its native owner; retained original' % address)
                     continue
                 checkpoint_turn = checkpoint.get('turn')
             if not args.dry_run:
-                record(address=address, step='checkpointed', note=note, to=provider, destination=destination,
+                record(sleep_order=bool(sleep_order), address=address, step='checkpointed', note=note, to=provider, destination=destination,
                        source_birth=source_birth,checkpoint_turn=checkpoint_turn)
         target_note = row.get('target_note') or note
+        source_head, source_branch = row.get('source_head'), row.get('source_branch')
+        if sleep_order and not row.get('successor') and not args.dry_run:
+            refusal = sleep_destination(address, destination, provider, source_birth)
+            if refusal:
+                lines.append('%s: checkpoint parked with source owner: %s' % (address, refusal))
+                continue
         if destination and not row.get('successor') and not args.dry_run:
             try:
-                target_note = prepare_remote_checkpoint(term, info, note, destination)
+                if sleep_order:
+                    target_note, source_head, source_branch = prepare_remote_checkpoint(term, info, note, destination,
+                                                                                       with_revision=True)
+                else:
+                    target_note = prepare_remote_checkpoint(term, info, note, destination)
             except (ValueError, OSError, subprocess.SubprocessError):
                 lines.append('%s: remote checkpoint preparation refused; old owner retained' % address)
                 continue
@@ -260,7 +288,10 @@ def cmd_migrate(args) -> int:
             lines.append('%s: relaunch on %s failed; left running' % (address, provider))
             continue
         if not args.dry_run:
-            record(address=address, step='launched', note=note, target_note=target_note, destination=destination,
+            successor_birth = row.get('successor_birth') if row.get('successor') else None
+            if sleep_order and not row.get('successor'):
+                successor_birth = detail(new).get('created_ms')
+            record(source_head=source_head, source_branch=source_branch, successor_birth=successor_birth, sleep_order=bool(sleep_order), address=address, step='launched', note=note, target_note=target_note, destination=destination,
                    successor=new, to=provider, source_birth=source_birth,checkpoint_turn=checkpoint_turn)
             deadline = time.time() + args.pickup_wait
             while not file_exists(machine_of(new), target_note + '.picked-up') and time.time() < deadline:
@@ -268,8 +299,19 @@ def cmd_migrate(args) -> int:
             if not file_exists(machine_of(new), target_note + '.picked-up'):
                 lines.append('%s: %s started but did not confirm; old agent left running' % (address, new))
                 continue
-            record(address=address, step='confirmed', note=note, target_note=target_note, destination=destination,
+            record(source_head=source_head, source_branch=source_branch, successor_birth=successor_birth, sleep_order=bool(sleep_order), address=address, step='confirmed', note=note, target_note=target_note, destination=destination,
                    successor=new, to=provider, source_birth=source_birth,checkpoint_turn=checkpoint_turn)
+            if sleep_order and not sleep_successor(new, destination, target_note, provider, successor_birth):
+                lines.append('%s: destination native receipt or checkout unverified; retained both workers' % address)
+                continue
+            if sleep_order:
+                try:
+                    checkpoint = source_checkpoint(term, info, note)
+                    if (checkpoint['head'], checkpoint['branch']) != (source_head, source_branch):
+                        raise ValueError('checkpoint revision changed')
+                except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+                    lines.append('%s: source dirty or revision changed; retained both workers' % address)
+                    continue
             if destination:
                 current = detail(address)
                 if (current.get('created_ms') != source_birth or current.get('turn') != checkpoint_turn
@@ -279,7 +321,7 @@ def cmd_migrate(args) -> int:
             if hc('kill', address).returncode:
                 lines.append('%s: old terminal close failed; retained migration receipt' % address)
                 continue
-            record(address=address, step='closed', note=note, target_note=target_note, destination=destination, successor=new, to=provider)
+            record(sleep_order=bool(sleep_order), address=address, step='closed', note=note, target_note=target_note, destination=destination, successor=new, to=provider, source_birth=source_birth)
         lines.append('%s%s -> %s (%s) from %s' % (address, ' [orchestrator]' if orchestrator else '', new,
                                                  SUFFIX[provider], note))
     if not args.dry_run:
@@ -290,6 +332,121 @@ def cmd_migrate(args) -> int:
                                  'seen': False}) + '\n')
     print('\n'.join(lines) or 'switch: no running agent to move')
     return 0
+
+
+def sleep_successor(address, destination, note, provider, birth):
+    import worker_launch
+    try:
+        receipt = json.loads(worker_launch.receipt_path(address).read_text())
+        native = detail(address)
+        return bool(machine_of(address) == destination and receipt.get('address') == address
+                    and receipt.get('provider') == provider and native.get('created_ms')
+                    and native['created_ms'] == birth == receipt.get('created_ms')
+                    and receipt.get('cwd') == str(Path(note).parent.parent)
+                    and native.get('parent') == receipt.get('native_parent')
+                    and native.get('state', 'live') == 'live')
+    except (OSError, ValueError):
+        return False
+
+
+def sleep_destination(address, destination, provider, source_birth):
+    import machine_allocator as alloc
+    import worker_launch
+    data = alloc.read_registry()
+    source = alloc.machine_alias(data, machine_of(address))
+    target = alloc.machine_alias(data, destination)
+    order = (source or {}).get('_quiet_order', {})
+    if not alloc.quiet_active(order) or not target or target['name'] != order.get('destination'):
+        return 'sleep order no longer active for this destination'
+    try:
+        receipt = json.loads(worker_launch.receipt_path(address).read_text())
+        if (not source_birth or receipt.get('address') != address or receipt.get('created_ms') != source_birth
+                or receipt.get('provider') != provider):
+            return 'verify original native launch receipt and boundary'
+        # Older launch receipts omitted the optional boundary flag. Re-derive the
+        # class from the native source checkout, just as a fresh launch does.
+        ident = worker_launch.identity()
+        origin = worker_launch.checkout_origin(receipt['cwd'], source['ssh'], subprocess.run, strict=True)
+        profile = worker_launch.boundaries.profile_of(origin, receipt['cwd'], ident)
+        boundary = worker_launch.boundaries.profiles(ident)[profile]['class']
+        if boundary not in ('work', 'personal') or receipt.get('boundary') not in (None, boundary):
+            return 'source checkout boundary differs from its launch'
+        task = dict(boundary=boundary, kind='general', size='small', stage='all', agent=worker_launch.AGENT_KIND[provider])
+        loads, _ = alloc.live_loads(data)
+        result = alloc.place([target], loads, task)
+        if not result['placements'] or alloc.busy_reason(target, loads[target['name']]):
+            return 'destination lacks admission, boundary, or capacity'
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return 'destination admission or source identity unavailable'
+    return None
+
+
+def cmd_sleep_handover(args):
+    import machine_allocator as alloc
+    import worker_launch
+    from types import SimpleNamespace
+    data = alloc.read_registry()
+    if alloc.this_role(data) != 'orchestrator':
+        print('Sleep handover belongs to the registered orchestrator.')
+        return alloc.REFUSED
+    source = next((m for m in data['machines'] if alloc.quiet_active(m.get('_quiet_order'))), None)
+    if not source:
+        return 0
+    target = alloc.machine_alias(data, source['_quiet_order']['destination'])
+    # Even if the destination is absent, obtain every source checkpoint. The
+    # boundary and live admission check below parks it before any transfer.
+    destination = (target or {}).get('herdr') or source['_quiet_order']['destination']
+    try:
+        _, native_source = worker_launch.targets(source['name'], subprocess.run)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print('Sleep handover held: verify the registered source route')
+        return alloc.BUSY
+    listing = hc('exec', '--on', native_source, 'hc ls --all --json')
+    if listing.returncode:
+        print('Sleep handover held: source worker inventory unavailable')
+        return alloc.BUSY
+    pending = False
+    for term in json.loads(listing.stdout)['terminals']:
+        local = term.get('address', '')
+        if (not local or '/' in local or term.get('state', 'live') != 'live' or term.get('agent') not in KIND.values()):
+            continue
+        address = native_source + '/' + local
+        term = dict(term, address=address)
+        info = detail(address)
+        try:
+            receipt = json.loads(worker_launch.receipt_path(address).read_text())
+        except (OSError, ValueError):
+            receipt = {}
+        if (not info.get('created_ms') or info['created_ms'] != receipt.get('created_ms')
+                or info.get('turn') is None or not receipt.get('parent') or receipt.get('address') != address
+                or receipt.get('provider') not in KIND or KIND[receipt['provider']] != term['agent']
+                or status_state(info) not in ('working', 'done', 'idle') or is_orchestrator(term, info)):
+            reason = 'verify native ownership or resolve its human prompt'
+            alloc.log_rows([dict(t='sleep-handover-held', at=alloc.now(), owner=address, reason=reason)])
+            print(address + ': retained source owner; ' + reason)
+            pending = True
+            continue
+        prior = progress().get(address, {})
+        if prior and (prior.get('source_birth') != info['created_ms'] or prior.get('destination') != destination):
+            reason = 'another migration owns this worker'
+            alloc.log_rows([dict(t='sleep-handover-held', at=alloc.now(), owner=address, reason=reason)])
+            print(address + ': ' + reason + '; source retained')
+            pending = True
+            continue
+        cmd_migrate(SimpleNamespace(to=receipt['provider'], destination=destination, address=address,
+                    sleep_order=True, source_term=term, include_orchestrator=False, dry_run=False, ack_wait=1, pickup_wait=0))
+        if progress().get(address, {}).get('step') != 'closed':
+            pending = True
+    if not pending:
+        import fcntl
+        path = alloc.quiet_order_path()
+        with open(str(path) + '.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            order = alloc.read_quiet(path)
+            if order.get('ordered_at') == source['_quiet_order']['ordered_at']:
+                order['handover_pending'] = False
+                alloc._write_rows(path, order)
+    return alloc.BUSY if pending else 0
 
 
 def rebalance_candidate(machines, loads, terms, details, receipts):
@@ -345,7 +502,7 @@ base = Path.home()/d['relative_repo']
 if not base.is_dir() or git(base,'remote','get-url','origin') != d['origin']:
     raise SystemExit('remote repository identity unavailable')
 git(base,'fetch','--quiet','origin',d['branch'])
-git(base,'cat-file','-e',d['head']+'^{commit}')
+git(base,'merge-base','--is-ancestor',d['head'],'FETCH_HEAD')
 dest = base/'.claude'/'worktrees'/('rebalance-'+d['key'])
 marker = dest/'.context'/'rebalance-owner.json'
 if dest.exists():
@@ -375,19 +532,18 @@ print(json.dumps({'note':str(note)}))
 '''
 
 
-def prepare_remote_checkpoint(term, info, note, destination):
-    """Require a clean pushed source; add one worktree in the same registered repository remotely."""
-    import hashlib
-    import worker_launch
-    receipt = json.loads(worker_launch.receipt_path(term['address']).read_text())
-    cwd = Path(receipt['cwd']).resolve()
+def checkpoint_payload(cwd, note, key):
+    import re
+    import subprocess
+    from pathlib import Path
+    cwd = Path(cwd).resolve()
     path = Path(note).resolve()
     if not path.is_relative_to(cwd / '.context') or path.stat().st_size > 1024 * 1024:
         raise ValueError('checkpoint note outside the owned worktree or too large')
     def git(*args):
         return subprocess.run(['git','-C',str(cwd),*args],check=True,capture_output=True,text=True,timeout=30).stdout.strip()
     branch, head = git('symbolic-ref','--short','HEAD'), git('rev-parse','HEAD')
-    if git('status','--porcelain') or git('rev-list','@{upstream}..HEAD'):
+    if git('status','--porcelain') or git('rev-parse','@{upstream}') != head:
         raise ValueError('checkpoint has dirty or unpushed work')
     origin = git('remote','get-url','origin')
     if re.search(r'://[^/]*@',origin):
@@ -397,14 +553,40 @@ def prepare_remote_checkpoint(term, info, note, destination):
     if relative.parts[0] in ('.agents','.codex','.claude'):
         raise ValueError('home config cannot move')
     payload = dict(relative_repo=str(relative), origin=origin, branch=branch, head=head,
-                   key=hashlib.sha256((term['address']+str(info['created_ms'])).encode()).hexdigest()[:16],
+                   key=key,
                    note_name=path.name, note=path.read_text())
+    return payload
+
+
+def source_checkpoint(term, info, note):
+    """Read only the owned checkout on its native host; a dirty or unpushed source stays in place."""
+    import hashlib
+    import worker_launch
+    receipt = json.loads(worker_launch.receipt_path(term['address']).read_text())
+    key = hashlib.sha256((term['address'] + str(info['created_ms'])).encode()).hexdigest()[:16]
+    source = machine_of(term['address'])
+    if source:
+        import inspect
+        code = inspect.getsource(checkpoint_payload) + '\nimport json, sys\nprint(json.dumps(checkpoint_payload(*json.load(sys.stdin))))'
+        result = subprocess.run([hc_bin(), 'exec', '--on', source, '-i', 'python3', '-c', code],
+                                input=json.dumps([receipt['cwd'], note, key]), capture_output=True,
+                                text=True, timeout=180, env=quota_resume.child_env())
+        if result.returncode:
+            raise ValueError('source checkpoint is not clean and pushed')
+        return json.loads(result.stdout)
+    return checkpoint_payload(receipt['cwd'], note, key)
+
+
+def prepare_remote_checkpoint(term, info, note, destination, with_revision=False):
+    """Create or verify the owned destination worktree against the source's pushed commit."""
+    payload = source_checkpoint(term, info, note)
     result = subprocess.run([hc_bin(),'exec','--on',destination,'-i','python3','-c',REMOTE_CHECKPOINT],
                             input=json.dumps(payload),capture_output=True,text=True,timeout=180,
                             env=quota_resume.child_env())
     if result.returncode:
         raise ValueError('remote worktree refused; old owner retained')
-    return json.loads(result.stdout)['note']
+    target_note = json.loads(result.stdout)['note']
+    return (target_note, payload['head'], payload['branch']) if with_revision else target_note
 
 
 def cmd_rebalance(args):
@@ -432,7 +614,7 @@ def cmd_rebalance(args):
             pass
     data = allocator.read_registry()
     loads, _ = allocator.live_loads(data)
-    pending = next((r for a,r in progress().items() if r.get('destination') and r.get('step') != 'closed'
+    pending = next((r for a,r in progress().items() if r.get('destination') and not r.get('sleep_order') and r.get('step') != 'closed'
                     and any(t.get('address') == a for t in terms)), None)
     if pending:
         return cmd_migrate(SimpleNamespace(to=pending['to'],destination=pending['destination'],
@@ -465,14 +647,21 @@ def start_rebalance():
         lock.close()
     path = quota_resume.state() / 'rebalance.log'
     with path.open('a') as log:
-        proc = subprocess.Popen([sys.executable,str(Path(__file__).resolve()),'rebalance'],
+        action = 'sleep-handover' if pending_sleep_handover() else 'rebalance'
+        proc = subprocess.Popen([sys.executable,str(Path(__file__).resolve()),action],
                                 stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,
                                 env=quota_resume.child_env())
     return proc.pid
 
 
+def pending_sleep_handover():
+    import machine_allocator as alloc
+    order = alloc.read_quiet(alloc.quiet_order_path())
+    return bool(order.get('handover_pending') and alloc.quiet_active(order))
+
+
 def pending_rebalance():
-    return any(r.get('destination') and r.get('step') != 'closed' for r in progress().values())
+    return any(r.get('destination') and not r.get('sleep_order') and r.get('step') != 'closed' for r in progress().values())
 
 
 def cmd_overlays(args) -> int:
@@ -502,6 +691,7 @@ def main(argv=None) -> int:
     p.add_argument('--ack-wait',type=int,default=1800)
     p.add_argument('--pickup-wait',type=int,default=900)
     p.set_defaults(fn=cmd_rebalance)
+    sub.add_parser('sleep-handover', help='checkpoint and transfer verified workers from the quiet machine').set_defaults(fn=cmd_sleep_handover)
     sub.add_parser('overlays').set_defaults(fn=cmd_overlays)
     args = parser.parse_args(argv)
     return args.fn(args)

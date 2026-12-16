@@ -606,6 +606,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   claim the same last slot. `--dry-run` answers without reserving.
 - **One placement reservation is 1 core and 4 GiB, an initial estimate.** Evidence 2026-12-01: a 4-core 16 GiB Linux server ran 3
   full web vitest suites at once with one 5 s test timeout, so 2 is its clean ceiling.
+- The stepping-away skill owns sleep handover. Treat its verified quiet source as ineligible for
+  every priority, explicit placement, setup, queue claim, fill or new heavy step. Keep setup readiness
+  independent of quiet admission. Resume normal placement on verified wake or explicit morning time.
 
 Research behind the design (checked 2026-12-01):
 - Filter-then-score is the Kubernetes scheduler's shape; `NodeResourcesFit` with `LeastAllocated`
