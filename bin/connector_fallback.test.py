@@ -154,6 +154,8 @@ class ConnectorFirstTests(unittest.TestCase):
                            self.result('connector registry: no work provider named github', 'record', is_error=True), ask]
                 problems = self.auth(entries)
                 self.assertIn('approved home broker', ' '.join(problems))
+                self.assertIn('to your parent', ' '.join(problems))
+                self.assertIn('home owner', ' '.join(problems))
                 self.assertNotIn('hold no recorded outcome', ' '.join(problems))
                 # An agent's prose and a forged local success cannot convert home metadata
                 # into an applicable remote login or local credential route.

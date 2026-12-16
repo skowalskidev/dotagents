@@ -199,8 +199,9 @@ def auth_state_problems(state):
             home = state.get('catalogOnly', {}).get(cap, [])
             if home:
                 problems.append('connector ladder: ' + cap + ' home-only route(s) ' + ', '.join(home) +
-                                ' require the approved home broker for reads or exact home-host capability '
-                                'diagnosis before a human login ask; keep this worker keyless. '
+                                ' require the approved home broker for reads. Report a missing exact '
+                                'capability to your parent; the home owner diagnoses its declared routes '
+                                'and owns any human login ask. Keep this worker keyless. '
                                 'Do not demand a local record for home metadata.')
             missing = [route for route in routes if route not in state['outcomes']]
             successful = [route for route in routes if state['outcomes'].get(route) == 'ok']
