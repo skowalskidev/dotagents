@@ -1071,6 +1071,8 @@ def prepare_launch(args):
                                      priority=row['priority'], label=row['label'], reason=None, parent=parent,
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    if parent:
+        launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:
         launch_args.brief += ('\nYou are in the verified project root. Before editing, prepare your own isolated '
                               'worktree for the named PR and verify its current branch and head.')
@@ -1105,7 +1107,10 @@ def cmd_launch(args):
                 row['launch_attempted'] = True
                 write(rows)
         try:
-            rc, started = worker_launch.launch(launch_args, placement=placement, before_start=before_start)
+            options={'placement':placement,'before_start':before_start}
+            if getattr(launch_args,'observer_scope',None):
+                options['parent_scope']=launch_args.observer_scope
+            rc, started = worker_launch.launch(launch_args, **options)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rc, started = 1, {'error': str(exc)}
         with queue_lock():

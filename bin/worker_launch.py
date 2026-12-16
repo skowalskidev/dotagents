@@ -327,7 +327,7 @@ def launcher_path(provider, on, run=subprocess.run):
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
 
 
-def remote_parent(parent, run):
+def remote_parent(parent, run, *, scope=None):
     """Authorize native reverse parenting through the caller's verified local ancestry."""
     import worker_liveness as wl
     core = wl.hc_json(['server', 'status'], run).get('core', {}).get('name')
@@ -345,6 +345,15 @@ def remote_parent(parent, run):
         if current == target:
             return core + '/' + target, entry['created_ms'], target
         current = local(entry.get('parent'))
+    if core and target and isinstance(scope,tuple) and len(scope)==2:
+        import scheduled_tasks
+        root,session=scope
+        # Only the real shared observer and the target's independently signed live subscription
+        # can bridge separate orchestrators. A CLI parent name or an environment flag is insufficient.
+        if scheduled_tasks.observer_parent(Path(root),session)==target:
+            entry=wl.hc_json(['get',target],run)
+            if local(entry.get('address'))==target and entry.get('state')=='live' and entry.get('created_ms'):
+                return core+'/'+target,entry['created_ms'],target
     raise ValueError('remote worker supervisor is outside the verified local caller ancestry')
 
 
@@ -665,10 +674,11 @@ def registered_checkout(origin, ssh_on, run):
     return str(repo_freshness.locate(slug))
 
 
-def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None):
+def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
     args.launch_id = uuid.uuid4().hex
     args.owns_reservation = False
+    args.parent_scope=parent_scope
     def starting():
         if before_start:
             before_start()
@@ -776,7 +786,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         expected_parent = None
         if args.parent and ssh_on:
             try:
-                expected_parent, parent_birth, parent_id = remote_parent(args.parent, run)
+                expected_parent, parent_birth, parent_id = remote_parent(args.parent, run,scope=args.parent_scope)
             except ValueError as exc:
                 return 2, {'name': args.name, 'error': str(exc)}
             if os.environ.get('HC_TERMINAL_ID') != parent_id:
