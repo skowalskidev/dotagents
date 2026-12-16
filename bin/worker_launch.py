@@ -551,6 +551,26 @@ def local_process_evidence(native):
     return evidence
 
 
+def recovery_source_matches(on, address, needs, run):
+    """Prove the saved placement names the native source and admits its audited OS."""
+    try:
+        machine = machine_allocator.machine_alias(machine_allocator.read_registry(), on or 'here')
+        if not machine or machine_allocator.audit_stale(machine):
+            return False
+        source_os = (machine.get('audit') or {}).get('os')
+        if source_os not in ('macos', 'linux') or needs not in ('any', source_os):
+            return False
+        host = address.rpartition('/')[0]
+        if machine.get('local'):
+            return not host
+        if not host:
+            return False
+        native, _ = machine_allocator.herdr_name(machine, machine_allocator.herdr_machines(run), run=run)
+        return native == host
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def recover_dispatch(address, message, run=subprocess.run):
     """Relaunch an owned, unchanged terminal, preserving the original task and new instruction.
 
@@ -558,7 +578,11 @@ def recover_dispatch(address, message, run=subprocess.run):
     """
     import worker_liveness as wl
     native = wl.hc_json(['get', address], run)
-    address = native.get('address') or address
+    if '/' in address:
+        if native.get('address') not in (address, address.rsplit('/', 1)[-1]):
+            return {'relaunched': False, 'next': 'verify the native terminal address before recovery'}
+    else:
+        address = native.get('address') or address
     try:
         saved = json.loads(receipt_path(address).read_text())
     except (OSError, ValueError):
@@ -573,6 +597,8 @@ def recover_dispatch(address, message, run=subprocess.run):
     needs = saved.get('needs')
     if needs not in PLATFORM_NEEDS:
         return {'relaunched': False, 'next': 'verify the platform requirement before relaunching this worker'}
+    if not recovery_source_matches(saved.get('on'), address, needs, run):
+        return {'relaunched': False, 'next': 'verify the original machine and its platform against the saved requirement'}
     import supervisor
     import atomic_file
     recovery_root = saved.get('recovery_root') or saved['name']

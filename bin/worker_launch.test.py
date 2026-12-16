@@ -347,6 +347,43 @@ def test_started_worker_survives_observation_failure():
 test_platform_placement_and_receipt()
 test_started_worker_survives_observation_failure()
 
+
+def test_legacy_platform_conflict_retains_linux_owner():
+    _, transport = fake_hc(True)
+    address = 'server/t7'
+    path = worker_launch.receipt_path(address)
+    receipt = dict(name='legacy', address=address, parent='t1', created_ms=123, session='fixture',
+                   cwd='/tmp', on='server', needs='macos',
+                   brief='Review patch.\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload')
+    path.write_text(json.dumps(receipt))
+    counter = worker_launch.receipt_path('restarts:t1:legacy')
+    counter.write_text('[]')
+    stopped = []
+    def run(cmd, **kwargs):
+        if cmd[:3] == ['hc','get',address]:
+            native = dict(address=address, name=receipt['name'], parent='t1', created_ms=123, state='live')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(native), '')
+        if cmd[:3] == ['hc','read',address]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'text':'›'}), '')
+        if cmd[:2] == ['hc','kill']:
+            stopped.append(cmd[2])
+        return transport(cmd, **kwargs)
+    audited = [dict(machine, audited_at=alloc.now()) for machine in fleet]
+    headroom = {name:dict(load, load_per_core=0.1, cpu_idle_percent=90) for name,load in loads.items()}
+    output = io.StringIO()
+    with mock.patch.dict(os.environ, HC_TERMINAL_ID='t1', CODEX_THREAD_ID='fixture', CLAUDE_CODE_SESSION_ID=''), \
+            mock.patch.object(alloc, 'read_registry', return_value={'machines':audited}), \
+            mock.patch.object(alloc, 'live_loads', return_value=(headroom, [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            contextlib.redirect_stderr(output):
+        result = worker_launch.recover_dispatch(address, 'Continue the review.', run=run)
+    check(not result['relaunched'] and not stopped and counter.read_text() == '[]'
+          and json.loads(path.read_text()) == receipt,
+          f'legacy Linux owner lost: kills={stopped}, retries={counter.read_text()}, {output.getvalue()}')
+
+
+test_legacy_platform_conflict_retains_linux_owner()
+
 # The same platform requirements queue while the only capable host exceeds its backlog ceiling.
 state, run = fake_hc(True)
 request = args(None)
