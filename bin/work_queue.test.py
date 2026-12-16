@@ -398,6 +398,110 @@ class ClaimedLaunch(unittest.TestCase):
             self.assertTrue(wq.alloc.queue_fits(info, MAC))
 
 
+class ProactiveReconciliation(unittest.TestCase):
+    setUp = ClaimedLaunch.setUp
+
+    def test_fresh_conflict_fills_cool_host_past_held_and_running_work_once(self):
+        import argparse
+        from contextlib import ExitStack
+        self.row.update(worker='t2', to='mac')
+        root = self.row['cwd']
+        wq.write([dict(row('missing boundary', boundary=None), cwd=root), self.row])
+        pr = dict(number=1302, title='fix issue', isDraft=False, mergeStateStatus='DIRTY', headRefOid='a')
+        args = argparse.Namespace(root=root, session='source-session', event_id='wake1', json=True)
+        def start(args, *, placement, before_start):
+            self.assertEqual(placement['name'], 'box')
+            with wq.queue_lock(wait=False):
+                workers = wq.read_workers()
+                workers['other'] = {'machine': 'mac', 'idle_since': 99}
+                wq.write(workers=workers)
+            before_start()
+            return 0, {'address': 'box/t5'}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=[pr]))
+            launch = stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            result = wq.reconcile_event(args)
+            self.assertEqual((result['launched'], result['worker'], result['machine']), (True, 'box/t5', 'box'))
+            self.assertEqual(wq.reconcile_event(args), {'duplicate': True})
+            args.event_id = 'wake2'
+            pr['title'] = 'updated title'
+            self.assertNotIn('claim', wq.reconcile_event(args))
+            tasks = wq.alloc.read_parked()
+            self.assertEqual(len(tasks), 3)
+            self.assertEqual(tasks[0]['state'], 'queued')
+            updated = next(r for r in tasks if r.get('source_id'))
+            _, tasks, _ = wq.apply_report(tasks, {}, 'box/t5', 'done', updated['label'], machines=MACHINES, defer=True)
+            wq.write(tasks)
+            args.event_id = 'wake3'
+            self.assertNotIn('claim', wq.reconcile_event(args))
+            launch.assert_called_once()
+
+    def test_active_source_and_human_hold_do_not_become_assignments(self):
+        pr = dict(number=1302, title='fix', isDraft=False, mergeStateStatus='DIRTY')
+        sources = [dict(name='source', status='working', labels={'queue.pr': '1302', 'queue.role': 'source'})]
+        held = dict(id='human', pr='1303', owner='Simon', kind='simon', status='simon')
+        blocked = dict(id='waiting', item='waiting', status='overdue', state='blocked')
+        tasks = []
+        result = wq.discover_event_work(tasks, self.row['cwd'], 'project', 'work',
+                                        [pr, dict(pr, number=1303)], [held, blocked], sources, 100)
+        self.assertEqual((result, tasks), (([], []), []))
+
+    def test_current_orchestrator_research_and_fresh_source_revalidation(self):
+        root = self.row['cwd']
+        tasks = [self.row, dict(row('legacy hold', boundary=None), cwd=root)]
+        pr = dict(number=1291, title='xcodebuild evidence', isDraft=False, mergeStateStatus='DIRTY')
+        research = dict(id='research12', state='open', owner='t1', kind='self', status='waiting',
+                        item='Research existing Linux packaging', next='Report findings without deployment')
+        with patch.object(wq, 'provider_hold', return_value=False):
+            eligible, _ = wq.discover_event_work(tasks, root, 'project', 'work', [pr], [research], [], 100)
+            self.assertEqual(len(eligible), 3)
+            native = next(r for r in eligible if r.get('source_id') == 'project/pr/1291')
+            _, place, _ = wq.select([native], MACHINES, {'mac': LOAD, 'box': LOAD}, 100)
+            self.assertEqual(place['platform'], 'macos')
+            eligible, _ = wq.discover_event_work(tasks, root, 'project', 'work', [], [research], [], 102)
+            self.assertNotIn(native, eligible)
+            self.assertIn('source no longer', native['discovery_hold'])
+            readable_loads = {'mac': dict(LOAD), 'box': dict(LOAD)}
+            picked, reason, _, _ = wq.take_next([native], {}, 'mac', ts=103, machines=MACHINES,
+                                                loads=readable_loads, hold=False)
+            self.assertIsNone(picked)
+            self.assertIn('source no longer', reason)
+            self.assertEqual(native['state'], 'queued')
+            self.assertIn(native, wq.discover_event_work(tasks, root, 'project', 'work', [pr], [research], [], 104)[0])
+            self.assertNotIn('discovery_hold', native)
+            job, place, _ = wq.select(eligible, MACHINES, {'mac': dict(LOAD, load_per_core=30), 'box': LOAD}, 102)
+            self.assertEqual((job['label'], place['placements'][0]['name']), ('ob research12', 'box'))
+
+    def test_event_candidate_pressure_filter_applies_before_claim(self):
+        task = dict(row('candidate'), agent='codex')
+        loads = {name: dict(LOAD) for name in MACHINES}
+        with patch.object(wq, 'provider_hold', return_value=False), \
+                patch.object(wq.alloc, 'busy_reason', return_value='under pressure'):
+            chosen, reason, _, _ = wq.take_next([task], {}, 'mac', ts=10, machines=MACHINES, loads=loads,
+                                                hold=False, candidates=[task])
+        self.assertIsNone(chosen)
+        self.assertIn('under pressure', reason)
+        self.assertNotIn('decision_id', task)
+
+    def test_quota_and_unavailable_inventory_never_claim_or_launch(self):
+        import argparse
+        args = argparse.Namespace(root=self.row['cwd'], session='s', event_id=None)
+        with patch('worker_launch.repo_boundary', return_value='work'), patch.object(wq, 'cmd_launch') as launch, \
+                patch('worker_liveness.hc_json', return_value={}) as inventory:
+            with patch.object(wq, 'quota_hold', return_value=True):
+                self.assertIn('quota', wq.reconcile_event(args)['held'])
+                inventory.assert_not_called()
+            with patch.object(wq, 'quota_hold', return_value=False):
+                self.assertIn('ownership inventory', wq.reconcile_event(args)['held'])
+            launch.assert_not_called()
+
+
 class IdleFinding(unittest.TestCase):
     def test_an_idle_slot_beside_a_fitting_item_is_a_finding_and_apply_hands_it_out(self):
         workers = {'box/t2': {'machine': 'box', 'idle_since': 0}}

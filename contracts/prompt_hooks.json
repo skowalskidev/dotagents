@@ -2,6 +2,12 @@
   "handlers": [
     {
       "type": "command",
+      "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+      "timeout": 5,
+      "foreground": true
+    },
+    {
+      "type": "command",
       "command": "$HOME/.agents/hooks/task-intake.sh submit",
       "timeout": 10,
       "foreground": false

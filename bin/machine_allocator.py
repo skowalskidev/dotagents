@@ -2888,9 +2888,165 @@ def cmd_migration_event(args):
     return 0
 
 
+FLEET_EVENTS = ('SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop')
+
+
+def event_session(root, sid):
+    import hashlib
+    if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', sid):
+        return None
+    root = Path(root).expanduser().resolve()
+    key = hashlib.sha256(sid.encode()).hexdigest()
+    return root, registry_path().parent / 'fleet-event-sessions' / key
+
+
+def event_leader():
+    machines = read_registry().get('machines', [])
+    return any(m.get('local') and is_orchestrator(m, machines) for m in machines)
+
+
+def event_worker(payload):
+    return (os.environ.get('AGENT_DELEGATED_WORKER') == '1' or payload.get('agent_id') or payload.get('agent_type')
+            or '/subagents/' in str(payload.get('transcript_path') or '').replace(os.sep, '/'))
+
+
+def event_key(payload):
+    import hashlib
+    import time
+    event = payload['hook_event_name']
+    native = next((payload[k] for k in ('event_id', 'tool_use_id', 'call_id', 'message_id')
+                   if isinstance(payload.get(k), str) and payload[k]), None)
+    if native is None:
+        # Native adapters do not all expose IDs. Hash the event locally; no prompt/command enters
+        # argv or state. The transcript offset or time window distinguishes recurring wake events.
+        path = payload.get('transcript_path')
+        try:
+            offset = Path(path).stat().st_size if path else None
+        except OSError:
+            offset = None
+        native = [payload.get('tool_name'), payload.get('tool_input'), payload.get('prompt'),
+                  payload.get('source'), offset, int(time.time() // 30)]
+    return hashlib.sha256(json.dumps([event, native], sort_keys=True).encode()).hexdigest()
+
+
+def trigger_event(payload):
+    import prompt_hook
+    if (not isinstance(payload, dict) or payload.get('hook_event_name') not in FLEET_EVENTS + ('SessionEnd',)
+            or event_worker(payload) or os.environ.get('AGENT_PROMPT_BACKGROUND') == '1'):
+        return
+    sid, cwd = payload.get('session_id'), payload.get('cwd')
+    if not isinstance(cwd, str) or not cwd:
+        return
+    session = event_session(cwd, sid)
+    if not session:
+        return
+    cwd, directory = session
+    marker = directory / 'subscription'
+    if not marker.is_file() or not event_leader():
+        return
+    root = Path(marker.read_text())
+    if cwd != root and root not in cwd.parents:
+        return
+    event = payload['hook_event_name']
+    if event == 'SessionEnd':
+        marker.unlink(missing_ok=True)
+        return
+    if event == 'PostToolUse':
+        tool_input = payload.get('tool_input')
+        command = (tool_input.get('command') or tool_input.get('cmd') or '') if isinstance(tool_input, dict) else ''
+        command = command if isinstance(command, str) else ''
+        if re.search(r'\b(?:work_queue\.py\s+reconcile|machine_allocator\.py\s+event)\b', command):
+            return
+        # Explicit work/capacity changes bypass the ordinary tool-result throttle.
+        changed = re.search(r'\b(?:work_queue\.py\s+(?:report|reclaim)|machine_allocator\.py\s+(?:park|set-state))\b', command)
+        if not changed:
+            import time
+            import prompt_hook
+            fd = prompt_hook._locked(directory / 'post.lock')
+            if fd is None:
+                return
+            try:
+                last = directory / 'last-post'
+                if last.exists() and time.time() - last.stat().st_mtime < 60:
+                    return
+                last.touch(mode=0o600)
+            finally:
+                os.close(fd)
+    key = event_key(payload)
+    if (directory / 'completed').exists() and (directory / 'completed').read_text() == key:
+        return
+    atomic_file.write_text(directory / 'pending', key, mode=0o600)
+    # A single deferred producer per session reads the newest event on its second (dirty) pass.
+    # Passing the triggering command itself would replay the old ID during overlapping calls.
+    prompt_hook.deferred_context('fleet-reconcile', {'cwd': str(root), 'session_id': sid},
+        [sys.executable, str(Path(__file__).resolve()), 'event', '--deliver', '--root', str(root),
+         '--session', sid], budget=60)
+
+
+def deliver_event(root, sid, directory):
+    import time
+    import subprocess
+    if not event_leader() or (directory / 'subscription').read_text() != str(root):
+        return 0
+    key = (directory / 'pending').read_text()
+    if not re.fullmatch('[0-9a-f]{64}', key):
+        return 0
+    completed = directory / 'completed'
+    if completed.exists() and completed.read_text() == key:
+        return 0
+    # A later native event retries after backpressure, timeouts or unavailable services.
+    receipt = {'at': int(time.time()), 'event_id': key, 'state': 'started'}
+    result_path = directory / 'last-result.json'
+    _write_rows(result_path, receipt)
+    argv = [sys.executable, str(Path(__file__).with_name('work_queue.py')), 'reconcile',
+            '--root', str(root), '--session', sid, '--event-id', key, '--json']
+    try:
+        result = subprocess.run(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=55)
+        receipt.update(state='finished' if result.returncode == 0 else 'failed', returncode=result.returncode)
+        if result.returncode == 0:
+            atomic_file.write_text(completed, key, mode=0o600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        receipt.update(state='failed', error=type(exc).__name__)
+    _write_rows(result_path, receipt)
+    return 0
+
+
+def cmd_event(args):
+    try:
+        if args.enable or args.deliver:
+            if not args.root or not args.session or event_worker({}):
+                return 1
+            session = event_session(args.root, args.session)
+            if not session or not session[0].is_dir() or not event_leader():
+                return 1
+            root, directory = session
+            if args.deliver:
+                return deliver_event(root, args.session, directory)
+            native_ids = {os.environ.get(k) for k in ('CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDE_CODE_SESSION_ID')} - {None, ''}
+            if native_ids and args.session not in native_ids:
+                return 1
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_file.write_text(directory / 'subscription', str(root), mode=0o600)
+            trigger_event({'hook_event_name': 'SessionStart', 'session_id': args.session,
+                           'cwd': str(root), 'source': 'enable'})
+            return 0
+        trigger_event(json.load(sys.stdin))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return 1 if args.enable or args.deliver else 0
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
+    p = sub.add_parser('event', help='defer one fleet reconciliation for a registered orchestrator session')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--enable', action='store_true')
+    mode.add_argument('--deliver', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--root')
+    p.add_argument('--session')
+    p.set_defaults(fn=cmd_event)
     p = sub.add_parser('register')
     p.add_argument('--name', required=True)
     p.add_argument('--local', action='store_true')

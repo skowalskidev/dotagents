@@ -14,6 +14,12 @@ DO hold the role only on the machine whose registry role is `orchestrator`: run
 machine is a worker, which takes dispatch and does not orchestrate (`references/parallelization.md`
 § Machine roles). TEST: an orchestrator session's plan records the `role` command's answer.
 
+DO register this orchestrator's native session at startup and resume with
+`python3 ~/.agents/bin/machine_allocator.py event --enable --root <repo checkout> --session <native session id>`.
+Keep its event subscription current when changing projects; it owns background reconciliation under
+`references/parallelization.md` § Keep every machine fed from one queue. TEST: the registered root and
+native session match this orchestrator, and a tool/completion event dispatches eligible work without a wake.
+
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 
@@ -132,8 +138,8 @@ DO keep every pending task in the one work queue and hand out the next item the 
 queued --where mac|any --brief "<brief>"` for each task you cannot start now; act in the same turn on every
 `QUEUE NEXT` line the `work_queue.py hook` injects when a worker reports done, ready or blocked; relay each
 READY or BLOCKED report to Simon in that same reply; run `work_queue.py check --apply` at every turn boundary
-beside `fill`; an empty queue is refilled from open PRs with agent work and open obligations not owned by
-Simon, never read as "all done". The queue goes empty only when every item is done or waits on a named step
+beside `fill`; event reconciliation also discovers open PRs and agent-owned obligations while other
+work runs or a queue head is held. Preserve source requirements and active ownership. The queue goes empty only when every item is done or waits on a named step
 only Simon can do.
 Simon, 2026-12-10: "so it doesnt go silent when it's done but there's more work it could be doing".
 TEST: no worker slot sits idle 10 minutes beside a fitting queued item, and no READY report waits past the

@@ -2124,6 +2124,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "Registered orchestrator events discover open work beside running or held rows, deduplicate stable project/task identities, preserve source constraints and active owners, then claim and launch one eligible item through the guarded native path. Repeated events cannot duplicate launches.",
             "A verified setup-to-ready event immediately hands the machine its next fitting queued item via ready_machine, retaining quota and capacity checks; setup or missing-state machines cannot consume ordinary tasks (bin/work_queue.test.py ReadyMachine).",
             "Each queue-session wake names paused and queued work through QUEUE NEXT even after context deduplication. A high READY frees its slot for the next paused item; quota, capacity and named human waits remain binding (work_queue.test.py PriorityResume).",
             "Place queued fixes by priority, age and fresh fleet load through allocator filters. Owner affinity never pins new work; paused work retains its machine. Reuse an owner only when its machine wins (bin/work_queue.test.py).",
@@ -4011,6 +4012,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every task lands on a machine that can run it, on the right work/personal boundary and billing, with room for it, without Simon picking.",
         "purpose": "Machine registry (local data), capability audit, live load over ssh, filter-then-score placement and the whole-vs-split timing log.",
         "criteria": [
+            "Native work/capacity events for registered orchestrator sessions start bounded coalesced background reconciliation; the foreground performs no network probe or launch. Delegated, unrelated and malformed events cannot schedule work; session end removes its subscription.",
             "Read fleet load at every wake and dispatch through rebalance; record task, reason, source/target, load before and projected after. Queue placement retains capability, boundary and subscription filters (allocator regression tests).",
             "Admit running handoffs only at clean checkpoints after sustained saturation and faster total completion including context, setup and rebuild. Priority never bypasses costs; pending outcomes or slower last-five totals disable further moves (allocator regression tests).",
             "Join accepted decisions and observed end-to-end completion by ID, rechecking load at acceptance. Refuse expired advice, duplicate events, nonfinite durations and completion without acceptance; queued placement remains enabled (allocator regression tests).",

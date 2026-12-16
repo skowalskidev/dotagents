@@ -1750,5 +1750,151 @@ class DedicatedProfile(unittest.TestCase):
             self.assertNotIn('dedicated', json.loads(reg.read_text())['machines'][0])
 
 
+class FleetEventHooks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.sid = 'native-session-7'
+        self.registry = self.root / 'machines.json'
+        self.registry.write_text(json.dumps({'machines': [dict(MAC, role='orchestrator')]}))
+        env = mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(self.registry),
+                              AGENT_DELEGATED_WORKER='0', AGENT_PROMPT_BACKGROUND='0',
+                              AGENT_PROMPT_STATE=str(self.root / 'prompt'), CODEX_THREAD_ID=self.sid)
+        env.start()
+        self.addCleanup(env.stop)
+        self.payload = {'hook_event_name': 'PostToolUse', 'session_id': self.sid, 'cwd': str(self.root),
+                        'tool_name': 'Bash', 'tool_use_id': 'call-1', 'tool_input': {'command': 'private content'}}
+        self.directory = alloc.event_session(self.root, self.sid)[1]
+
+    def enable(self):
+        return alloc.main(['event', '--enable', '--root', str(self.root), '--session', self.sid])
+
+    def test_registration_and_native_event_privacy(self):
+        import agent_runtime
+        with mock.patch('prompt_hook.deferred_context') as defer:
+            self.assertEqual(self.enable(), 0)
+            native = dict(self.payload, tool_name='exec_command', tool_input={'cmd': 'private content'})
+            adapted = agent_runtime.adapted_payloads(native)[0]
+            self.assertEqual(adapted['tool_name'], 'Bash')
+            for event in alloc.FLEET_EVENTS:
+                alloc.trigger_event(dict(adapted, hook_event_name=event))
+            self.assertEqual(defer.call_count, 5)
+            _, payload, command = defer.call_args.args
+            self.assertEqual(payload, {'cwd': str(self.root), 'session_id': self.sid})
+            self.assertNotIn('private content', str(command))
+            self.assertEqual(defer.call_args.kwargs['budget'], 60)
+            private_state = ''.join(p.read_text() for p in self.directory.iterdir() if p.is_file())
+            self.assertNotIn('private content', private_state)
+
+    def test_scope_and_malformed_payloads_never_spawn(self):
+        with mock.patch('prompt_hook.deferred_context') as defer:
+            alloc.trigger_event(self.payload)
+            self.assertFalse(defer.called)
+            self.enable()
+            defer.reset_mock()
+            for invalid in (None, [], {}, dict(self.payload, session_id='other'), dict(self.payload, cwd='/'),
+                            dict(self.payload, agent_type='helper'), dict(self.payload, agent_id='child'),
+                            dict(self.payload, transcript_path='/tmp/subagents/x'), dict(self.payload, cwd=None),
+                            dict(self.payload, hook_event_name='PreToolUse')):
+                alloc.trigger_event(invalid)
+            for marker in ('AGENT_DELEGATED_WORKER', 'AGENT_PROMPT_BACKGROUND'):
+                with mock.patch.dict(os.environ, {marker: '1'}):
+                    alloc.trigger_event(self.payload)
+            self.registry.write_text(json.dumps({'machines': [dict(MAC, role='worker')]}))
+            alloc.trigger_event(self.payload)
+            self.assertFalse(defer.called)
+        with mock.patch('sys.stdin', io.StringIO('{')):
+            self.assertEqual(alloc.main(['event']), 0)
+
+    def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
+        self.payload.update(tool_input={'command': 'work_queue.py report --status done'})
+        with mock.patch('prompt_hook.deferred_context'):
+            self.enable()
+            alloc.trigger_event(self.payload)
+            alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
+        key = (self.directory / 'pending').read_text()
+        self.assertEqual(key, alloc.event_key(dict(self.payload, tool_use_id='latest-tool-call')))
+        with mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            for _ in range(2):
+                alloc.deliver_event(self.root, self.sid, self.directory)
+            self.assertEqual(run.call_count, 1)
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[2:], ['reconcile', '--root', str(self.root), '--session', self.sid,
+                                        '--event-id', key, '--json'])
+            self.assertLess(run.call_args.kwargs['timeout'], 60)
+        with mock.patch('prompt_hook.deferred_context') as defer:
+            alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
+            defer.assert_not_called()
+            alloc.trigger_event(self.payload)
+        with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('fixture', 55)):
+            alloc.deliver_event(self.root, self.sid, self.directory)
+        self.assertEqual(json.loads((self.directory / 'last-result.json').read_text())['state'], 'failed')
+
+    def test_ordinary_tool_rate_and_session_end(self):
+        with mock.patch('prompt_hook.deferred_context') as defer:
+            self.enable()
+            defer.reset_mock()
+            for n in range(5):
+                alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
+            self.assertEqual(defer.call_count, 1)
+            alloc.trigger_event(dict(self.payload, tool_input={'cmd': 'work_queue.py reconcile --json'}))
+            self.assertEqual(defer.call_count, 1)
+            alloc.trigger_event(dict(self.payload, tool_input={'cmd': 'work_queue.py report --status done'}))
+            self.assertEqual(defer.call_count, 2)
+            alloc.trigger_event(dict(self.payload, hook_event_name='SessionEnd'))
+            alloc.trigger_event(dict(self.payload, hook_event_name='UserPromptSubmit'))
+            self.assertEqual(defer.call_count, 2)
+            self.assertFalse((self.directory / 'subscription').exists())
+
+    def test_installed_shell_hooks_execute_nonexecutable_allocator_and_defer_the_real_cli_route(self):
+        import shutil
+        install = self.root / '.agents' / 'bin'
+        install.mkdir(parents=True)
+        shutil.copyfile(SOURCE, install / SOURCE.name)  # distributed mode 0644: launcher must use Python
+        for module in SOURCE.parent.glob('*.py'):
+            if module.name not in (SOURCE.name, 'work_queue.py'):
+                (install / module.name).symlink_to(module.resolve())
+        receipt = self.root / 'received'
+        (install / 'work_queue.py').write_text('from pathlib import Path\nimport json,sys\n'
+            + 'Path(' + repr(str(receipt)) + ').write_text(json.dumps(sys.argv[1:]))\n')
+        self.directory.mkdir(parents=True)
+        (self.directory / 'subscription').write_text(str(self.root))
+        cfg = SOURCE.parent.parent
+        catalog = json.loads((cfg / 'contracts/prompt_hooks.json').read_text())['handlers']
+        command, = [h['command'] for h in catalog if 'machine_allocator.py' in h['command']]
+        settings = json.loads((cfg / 'settings.json').read_text())['hooks']
+        for event in ('PostToolUse', 'SessionStart', 'Stop', 'SessionEnd'):
+            commands = [h['command'] for group in settings[event] for h in group['hooks']]
+            self.assertIn(command, commands)
+        proc = subprocess.run(['/bin/bash', '-c', command], input=json.dumps(self.payload), text=True,
+                              capture_output=True, cwd=self.root, env=dict(os.environ, HOME=str(self.root)))
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, '', ''))
+        deadline = time.monotonic() + 10
+        while not receipt.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(json.loads(receipt.read_text()), ['reconcile', '--root', str(self.root), '--session',
+                          self.sid, '--event-id', alloc.event_key(self.payload), '--json'])
+
+    def test_native_caller_returns_while_real_deferred_worker_is_still_running(self):
+        import prompt_hook
+        ready, finish = self.root / 'ready', self.root / 'finish'
+        worker = [sys.executable, '-c',
+                  'import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(1); '
+                  'pathlib.Path(sys.argv[2]).touch()', str(ready), str(finish)]
+        actual = prompt_hook.deferred_context
+        with mock.patch('prompt_hook.deferred_context', side_effect=lambda producer, payload, argv, budget:
+                        actual(producer, payload, worker, budget)):
+            self.assertEqual(self.enable(), 0)
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue(ready.exists())
+        self.assertFalse(finish.exists(), 'native caller waited for the entire deferred reconciliation')
+        while not finish.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue(finish.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

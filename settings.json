@@ -301,6 +301,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -319,6 +328,15 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/connector-first-guard.py",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+            "timeout": 5
           }
         ]
       }
@@ -436,6 +454,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionEnd": [
@@ -454,6 +481,15 @@
             "type": "command",
             "command": "$HOME/.agents/bin/session-reaper.py hook",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.agents/bin/machine_allocator.py\" event",
+            "timeout": 5
           }
         ]
       }

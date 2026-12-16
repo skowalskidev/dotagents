@@ -9,8 +9,11 @@ check --apply refills eligible open work, queues follow-ups for stalled PRs and 
 available capacity. Prompt hooks record reports and supply the command for a fresh fleet check.
 """
 import fcntl
+import hashlib
+import io
+import signal
 import shlex
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -116,7 +119,7 @@ def provider_hold(agent):
     return bool(quota_resume.soft_stop(agent))
 
 
-def select(rows, machines, loads, ts, record=False):
+def select(rows, machines, loads, ts, record=False, require_headroom=False):
     import worker_launch
     reasons = []
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
@@ -135,7 +138,9 @@ def select(rows, machines, loads, ts, record=False):
         task['platform'] = worker_launch.platform_need(argparse.Namespace(
             needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
             brief=task.get('brief') or task['label']))
-        if task.get('constraints_pending'):
+        if task.get('discovery_hold'):
+            reason = task['discovery_hold']
+        elif task.get('constraints_pending'):
             reason = task['constraints_pending']
         elif not task.get('boundary'):
             reason = 'missing project boundary; set this row’s boundary'
@@ -158,6 +163,14 @@ def select(rows, machines, loads, ts, record=False):
                 reasons.append(f'{r["label"]}: paused worker location unknown')
                 continue
             task['machine'] = name
+        if require_headroom or task.get('event_headroom'):
+            excluded = dict(task.get('_unavailable_checkouts') or {})
+            for name, machine in machines.items():
+                if loads.get(name) and machine.get('audit'):
+                    busy = alloc.busy_reason(machine, loads[name])
+                    if busy:
+                        excluded[name] = busy
+            task['_unavailable_checkouts'] = excluded
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts))
         if result['placements']:
             return r, dict(result, agent=agent, platform=task['platform']), ''
@@ -168,7 +181,7 @@ def select(rows, machines, loads, ts, record=False):
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
 
 
-def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True):
+def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None):
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     if worker:
@@ -183,10 +196,11 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         with open(str(path) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return take_next(rows, workers, machine_name, worker, ts, machines,
-                             fleet_loads(machines, rows, ts), False, reserve)
+                             fleet_loads(machines, rows, ts), False, reserve, candidates)
     if loads is None:
         loads = fleet_loads(machines, rows, ts)
-    row, placement, reason = select(rows, machines, loads, ts, record=reserve)
+    row, placement, reason = select(rows if candidates is None else candidates, machines, loads, ts, record=reserve,
+                                    require_headroom=candidates is not None)
     if row is None:
         return None, reason, rows, workers
     row.update(agent=placement['agent'], platform=placement['platform'])
@@ -240,7 +254,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             if not defer and machine in machines:
                 loads = alloc.load_snapshot({machine: alloc.probe_load(machines[machine])})
             with alloc.migration_log() as (_, append):
-                append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'],
+                append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'], source_id=r.get('source_id'), source_generation=r.get('source_generation'),
                             status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
                             actual_s=max(0, ts - r.get('started_at', ts))))
         if status == 'done':
@@ -288,7 +302,7 @@ def _pr_cache(root):
     return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(root).encode()).hexdigest()[:12])
 
 
-def open_prs(root, timeout=20):
+def open_prs(root, timeout=20, fresh=False):
     """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else one `gh pr list`, cached
     PR_CACHE_TTL_S per repo whether it succeeded or failed (a failure keeps the last good list). A read that fails or
     passes `timeout` returns that last good list, or [], and logs why."""
@@ -300,12 +314,12 @@ def open_prs(root, timeout=20):
         held = json.loads(cache.read_text())
     except (OSError, ValueError):
         held = {}
-    if held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+    if not fresh and held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', [])
     why = ''
     try:
         out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
-                              'number,title,isDraft,mergeStateStatus,url,statusCheckRollup'], cwd=str(root),
+                              'number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid'], cwd=str(root),
                              capture_output=True, text=True, timeout=max(0.5, timeout))
         if out.returncode == 0 and out.stdout.strip():
             prs = json.loads(out.stdout)
@@ -325,7 +339,7 @@ def open_prs(root, timeout=20):
         cache.write_text(json.dumps(held))
     except OSError:
         pass
-    return held['prs']
+    return None if fresh and not held['ok'] else held['prs']
 
 
 def pr_work(pr):
@@ -808,7 +822,11 @@ def cmd_report(args):
 
 def cmd_started(args):
     rows, workers = alloc.read_parked(), read_workers()
-    hit = [r for r in rows if r.get('label') == args.label and r.get('state') == 'running']
+    hit = [r for r in rows if r.get('label') == args.label and r.get('state') == 'running'
+           and (not getattr(args, 'claim', None) or r.get('decision_id') == args.claim)]
+    if len(hit) > 1:
+        print('ambiguous running label; bind the exact claim')
+        return 1
     for r in hit:
         machines = machines_by_name()
         name = machine_of(args.worker, machines)
@@ -848,7 +866,7 @@ def checkout_candidate(row, machine, machines, expected_origin):
     raise ValueError('no verified checkout of the source project at ' + ', '.join(p for p, _ in paths))
 
 
-def cmd_launch(args):
+def prepare_launch(args):
     """Revalidate a claimed row and run its single reserved launch through the normal worker entry point."""
     import worker_launch
     rows = alloc.read_parked()
@@ -894,30 +912,63 @@ def cmd_launch(args):
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name'])))
     write(rows)
-    def before_start():
-        row['launch_attempted'] = True
-        write(rows)
     agent = result['agent']
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
                                      priority=row['priority'], label=row['label'], reason=None, parent=None,
-                                     wait=60, setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
+                                     wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
     if use_root:
         launch_args.brief += ('\nYou are in the verified project root. Before editing, prepare your own isolated '
                               'worktree for the named PR and verify its current branch and head.')
-    try:
-        rc, started = worker_launch.launch(launch_args, placement=p, before_start=before_start)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        rc, started = 1, {'error': str(exc)}
-    if rc == 0 and started.get('address'):
-        return cmd_started(argparse.Namespace(label=row['label'], worker=started['address']))
-    if not row.get('launch_attempted'):
-        return release_claim(rows, row, started.get('error') or str(started))
-    print(f'Launch outcome needs verification for {name}: {started}. '
-          f'Run work_queue.py launch --claim {args.claim} for recovery instructions.')
-    return rc or 1
+    return launch_args, p
+
+
+@contextmanager
+def launch_lock(claim):
+    key = hashlib.sha256(claim.encode()).hexdigest()
+    path = workers_path().with_name('queue-launch-locks')
+    path.mkdir(parents=True, exist_ok=True)
+    with (path / key).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def cmd_launch(args):
+    """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
+    import worker_launch
+    with launch_lock(args.claim):
+        with queue_lock():
+            prepared = prepare_launch(args)
+        if isinstance(prepared, int):
+            return prepared
+        launch_args, placement = prepared
+        def before_start():
+            with queue_lock():
+                rows = alloc.read_parked()
+                row = next((r for r in rows if r.get('decision_id') == args.claim), None)
+                if not row or row.get('state') != 'running' or row.get('worker') or row.get('launch_attempted'):
+                    raise ValueError('claim changed before launch')
+                row['launch_attempted'] = True
+                write(rows)
+        try:
+            rc, started = worker_launch.launch(launch_args, placement=placement, before_start=before_start)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            rc, started = 1, {'error': str(exc)}
+        with queue_lock():
+            rows = alloc.read_parked()
+            row = next((r for r in rows if r.get('decision_id') == args.claim), None)
+            if not row or row.get('worker') or row.get('state') != 'running':
+                print('claim has already changed; preserving the current queue state')
+                return 1
+            if rc == 0 and started.get('address'):
+                return cmd_started(argparse.Namespace(label=row['label'], worker=started['address'], claim=args.claim))
+            if not row.get('launch_attempted'):
+                return release_claim(rows, row, started.get('error') or str(started))
+            print(f'Launch outcome needs verification for {launch_args.name}: {started}. '
+                  f'Run work_queue.py launch --claim {args.claim} for recovery instructions.')
+            return rc or 1
 
 
 def release_claim(rows, row, reason):
@@ -936,7 +987,7 @@ def release_claim(rows, row, reason):
     with alloc.migration_log() as (_, append):
         append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
     row.update(state='queued', worker=None)
-    for key in ('decision_id', 'started_at', 'to', 'launch_attempted'):
+    for key in ('decision_id', 'started_at', 'to', 'launch_attempted', 'event_headroom'):
         row.pop(key, None)
     write(rows)
     print(f'{row["label"]} returned to queue: {reason}')
@@ -970,6 +1021,227 @@ def cmd_reclaim(args):
         print(f'{name} is present; verify its address and bind it with work_queue.py started')
         return 1
     release_claim(rows, row, 'confirmed absent in native target inventory')
+    return 0
+
+
+def project_key(root):
+    import boundaries
+    import monitoring_only
+    origin = boundaries.origin(root)
+    if not origin:
+        return None
+    canonical = monitoring_only.repo_slug(origin).lower() or origin
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def discover_event_work(rows, root, project, boundary, prs, obligations_rows, terms, ts, completed=(), notes=None):
+    """Refresh this project's actionable sources without replacing receipts, running claims or human waits."""
+    import obligations
+    root = str(root)
+    common = project_checkout(root)
+    notes = [] if notes is None else notes
+    def local_row(row):
+        return row.get('project_key') == project or (
+            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)))
+    existing = [r for r in rows if local_row(r)]
+    eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
+                and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')]
+    added = []
+    def offer(key, label, brief, generation, constraints, owner=None):
+        source_id = project + '/' + key
+        prefix = ('#' + key[3:] + ' ') if key.startswith('pr/') else None
+        generation = hashlib.sha256(generation.encode()).hexdigest()
+        if (source_id, generation) in completed:
+            return
+        matches = [r for r in existing if r.get('source_id') == source_id or
+                   r['label'] == label or (prefix and (r['label'] + ' ').startswith(prefix))]
+        if len(matches) > 1:
+            return
+        if matches:
+            row = matches[0]
+            if row.get('state') != 'queued' or (row.get('owner') and row['owner'] != owner):
+                return
+            if not row.get('refilled') and not row.get('source_id') and not row.get('stalled_followup'):
+                return
+        else:
+            row = dict(label=label, state='queued', priority='normal', at=ts, worker=None,
+                       boundary=boundary, cwd=root, project_root=common, where='any', refilled=True)
+            rows.append(row)
+            existing.append(row)
+            added.append(label)
+        row.pop('discovery_hold', None)
+        row.update(source_id=source_id, source_generation=generation, project_key=project, brief=brief, owner=owner)
+        if constraints:
+            if constraints.get('brief'):
+                row['brief'] += '\nOriginal assignment: ' + constraints['brief']
+            row.update({k: v for k, v in constraints.items() if k != 'brief'})
+            if 'constraints_pending' not in constraints:
+                row.pop('constraints_pending', None)
+        if row not in eligible:
+            eligible.append(row)
+
+    sources = {}
+    for t in terms:
+        labels = t.get('labels') or {}
+        if labels.get('queue.role') in ('verifier', 'reviewer', 'helper', 'capture'):
+            continue
+        numbers = [str(labels['queue.pr'])] if labels.get('queue.pr') else PR_IN_NAME.findall(t.get('name') or '')
+        for number in numbers:
+            sources.setdefault(number, []).append(t)
+    human_prs = {str(o['pr']) for o in obligations_rows if o.get('pr') and (
+        o.get('kind') == 'simon' or o.get('status') == 'simon' or obligations.waits_on_simon(o))}
+    for pr in prs:
+        number = str(pr['number'])
+        why = pr_work(pr)
+        if not why or number in human_prs:
+            continue
+        constraints, owner = {}, None
+        matches = sources.get(number, [])
+        if matches:
+            if len(matches) != 1:
+                continue
+            source = matches[0]
+            if source.get('status') not in ('idle', 'done') or number not in stalled_prs(source):
+                continue
+            constraints = source_constraints(source, rows, boundary, root)
+            owner = source['address']
+            if not constraints.get('cwd') or constraints.get('boundary') != boundary or project_key(constraints['cwd']) != project:
+                notes.append(f'PR #{number}: source project or placement requirements unverified for {owner}')
+                continue
+        label = ('#%s %s' % (number, (pr.get('title') or '')[:60])).strip()
+        brief = f'Continue PR {pr.get("url") or "#" + number} ({pr.get("title", "")}) in its isolated checkout. {why}.'
+        offer('pr/' + number, label, brief, str(pr.get('headRefOid') or '') + '/' + why, constraints, owner)
+    for o in obligations_rows:
+        owner = o.get('owner')
+        own = o.get('kind') == 'self' or obligations.owner_kind(owner) == 'self'
+        actionable = o.get('status') in ('worker', 'overdue') or (
+            own and o.get('status') == 'waiting' and o.get('state') == 'open' and not o.get('when'))
+        if (o.get('kind') == 'simon' or not actionable
+                or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
+                or (o.get('pr') and str(o['pr']) in set(sources) | human_prs)):
+            continue
+        # obligations.collect uses kind for the owner class (self, worker, simon).
+        constraints = {k: o[k] for k in PLACEMENT_FIELDS if k != 'kind' and k in o}
+        constraints.update({k: v for k, v in (o.get('queue_constraints') or {}).items() if k in PLACEMENT_FIELDS})
+        if owner and not own and o.get('kind') == 'worker':
+            # A departed worker can have platform, provider or credential restrictions. Recover
+            # them only from its recorded assignment; a missing owner never grants fleet-wide scope.
+            if obligations.owner_alive(owner, terms) is not False:
+                continue
+            prior = [r for r in existing if r.get('worker') == owner and r.get('boundary') == boundary]
+            if len(prior) != 1 or prior[0].get('state') in ('running', 'waiting-human', 'paused'):
+                notes.append(f'obligation {o["id"]}: source placement requirements unverified for {owner}')
+                continue
+            constraints.update({k: prior[0][k] for k in PLACEMENT_FIELDS if k in prior[0]})
+        if constraints.get('boundary', boundary) != boundary or (
+                constraints.get('cwd') and project_key(constraints['cwd']) != project):
+            notes.append(f'obligation {o["id"]}: recorded project or credential boundary differs')
+            continue
+        offer('ob/' + str(o['id']), 'ob ' + str(o['id']),
+              f'Open obligation {o["id"]}: {o.get("item", "")}. Next: {o.get("next", "")}',
+              str(o.get('item', '')) + '/' + str(o.get('next', '')), constraints, owner)
+    # Native active and human holds apply equally to matching previously parked PR rows.
+    held_numbers = human_prs | set(sources)
+    eligible = [r for r in eligible if r.get('source_id') or
+                not any((r['label'] + ' ').startswith('#' + n + ' ') for n in held_numbers)]
+    for r in existing:
+        if r.get('source_id') and r.get('state') == 'queued' and r not in eligible:
+            r['discovery_hold'] = 'source no longer confirmed actionable in this project'
+    return eligible, added
+
+
+def prepare_reconcile(args):
+    import obligations
+    import worker_launch
+    import worker_liveness
+    root = Path(args.root).resolve()
+    project = project_key(root)
+    if not project:
+        return {'held': 'project origin unavailable'}
+    try:
+        boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
+    except ValueError as exc:
+        return {'held': str(exc)}
+    event_id = getattr(args, 'event_id', None)
+    event_key = hashlib.sha256(f'{project}/{args.session}/{event_id}'.encode()).hexdigest() if event_id else None
+    with alloc.migration_log() as (history, append):
+        if event_key and any(r.get('event_key') == event_key for r in history):
+            return {'duplicate': True}
+        append(dict(t='queue-reconcile-event', at=alloc.now(), event_key=event_key, event_id=event_id, session=args.session, project_key=project))
+        completed = {(r.get('source_id'), r.get('source_generation')) for r in history
+                     if r.get('t') == 'queue-report' and r.get('status') == 'done'}
+    if quota_hold():
+        return {'held': 'subscription quota'}
+    inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+    if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
+        return {'held': 'native ownership inventory unavailable'}
+    terms = agent_terminals(inventory=inventory)
+    deadline = time.monotonic() + LABEL_READ_BUDGET_S
+    for t in terms:
+        if not isinstance(t.get('labels'), dict):
+            t['labels'] = terminal_labels(t, deadline)
+    prs = open_prs(root, timeout=5, fresh=True)
+    notes = ['fresh project PR read unavailable'] if prs is None else []
+    obligations_rows, _ = obligations.collect(root, obligations._ledger_text(root), args.session)
+    rows, workers = alloc.read_parked(), read_workers()
+    eligible, added = discover_event_work(rows, root, project, boundary, prs or [], obligations_rows, terms, now_ts(), completed, notes)
+    if not eligible:
+        write(rows)
+        return {'added': added, 'held': '; '.join(notes) or 'no eligible project work'}
+    machines = machines_by_name()
+    if not machines:
+        write(rows)
+        return {'added': added, 'held': 'no registered machine'}
+    chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible)
+    if chosen:
+        chosen['event_headroom'] = True
+    write(rows, workers)
+    if not chosen:
+        return {'added': added, 'held': reason}
+    claim = chosen['decision_id']
+    if event_key:
+        with alloc.migration_log() as (_, append):
+            append(dict(t='queue-reconcile', at=alloc.now(), event_key=event_key, decision_id=claim))
+    return {'added': added, 'claim': claim, 'discovery_notes': notes}
+
+
+def reconcile_event(args):
+    with queue_lock(wait=False):
+        decision = prepare_reconcile(args)
+    claim = decision.get('claim')
+    if not claim:
+        return decision
+    with redirect_stdout(io.StringIO()) as output:
+        rc = cmd_launch(argparse.Namespace(claim=claim, wait=5))
+    actual = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), {})
+    return {**decision, 'launched': rc == 0, 'result': output.getvalue().strip(),
+            'worker': actual.get('worker'), 'machine': actual.get('to')}
+
+
+class ReconcileDeadline(BaseException):
+    pass
+
+
+def cmd_reconcile(args):
+    def deadline(*_):
+        raise ReconcileDeadline()
+    started_at = time.monotonic()
+    previous = signal.signal(signal.SIGALRM, deadline)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 55)
+        result = reconcile_event(args)
+    except BlockingIOError:
+        result = {'held': 'queue busy'}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        result = {'held': str(exc)}
+    except ReconcileDeadline:
+        result = {'held': 'event deadline; inspect any persisted claim before retrying'}
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    alloc.log_rows([dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
+                         elapsed_s=round(time.monotonic() - started_at, 2), **result)])
+    print(json.dumps(result) if args.json else result.get('result') or json.dumps(result))
     return 0
 
 
@@ -1027,6 +1299,12 @@ def main(argv=None):
     p.add_argument('--label', required=True)
     p.add_argument('--worker', required=True)
     p.set_defaults(fn=cmd_started)
+    p = sub.add_parser('reconcile', help='discover project work and launch at most one fresh claim on this event')
+    p.add_argument('--root', required=True)
+    p.add_argument('--session', required=True)
+    p.add_argument('--event-id', help='stable native event identity for delivery retries')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(fn=cmd_reconcile)
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')
     p.add_argument('--json', action='store_true')
     p.add_argument('--apply', action='store_true', help='place queued work across the fleet using current capacity')
@@ -1034,6 +1312,17 @@ def main(argv=None):
     p.set_defaults(fn=cmd_check)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
+    if args.cmd == 'reconcile':
+        return args.fn(args)
+    if args.cmd in ('launch', 'reclaim'):
+        try:
+            if args.cmd == 'launch':
+                return cmd_launch(args)
+            with launch_lock(args.claim), queue_lock():
+                return cmd_reclaim(args)
+        except BlockingIOError:
+            print('a native launch is already in progress; the claim is preserved')
+            return 1
     if args.cmd == 'hook':
         try:
             payload = json.load(sys.stdin)

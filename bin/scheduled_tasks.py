@@ -53,6 +53,7 @@ WAKE_CRON = '*/30 * * * *'
 
 def wake_prompt(sid):
     return (f'SESSION WAKE [{sid}]: reconcile all open obligations, workers, PRs and the land queue. '
+            f'Run python3 ~/.agents/bin/machine_allocator.py event --enable --root . --session {sid} to reconcile open work in the background now; '
             'Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake before dispatching; '
             'reroute queued fixes by current fleet load, leave in-flight work unless measured migration admission passes. '
             'Read worker screens and unread reports; relaunch WEDGED owners; continue every agent-owned item. '

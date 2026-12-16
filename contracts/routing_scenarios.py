@@ -786,3 +786,10 @@ HOOK_ROUTING += [
     for event in ('PostToolUseFailure', 'PermissionDenied')
 ]
 HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-first-guard.py']}]
+
+
+# Native exec_command is adapted to Bash by the Codex runtime. This advisory
+# subscription sees all tool results and returns immediately for unrelated sessions.
+for case in HOOK_ROUTING:
+    if case['event'] in ('UserPromptSubmit', 'SessionStart', 'PostToolUse', 'Stop', 'SessionEnd'):
+        case['expect'].append('python3')
