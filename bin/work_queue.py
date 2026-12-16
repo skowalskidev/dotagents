@@ -135,6 +135,21 @@ def obsolete_refresh(row):
             bool(re.search(r'failing check [^.\n:]*\bSelect work\b[^.\n:]*: fix it and push',brief,re.I)))
 
 
+def with_source_brief(brief, source):
+    """Carry source requirements through repeated discovery, omitting obsolete generated repair envelopes."""
+    for part in (source or '').split('\nOriginal assignment:'):
+        part = part.strip()
+        part = re.sub(
+            r'^(?:Continue PR (?:https://github\.com/[\w.-]+/[\w.-]+/pull/|#)\d+ \([^\n]*?\) in its isolated checkout\. '
+            r'|Repair PR (?:https://github\.com/[\w.-]+/[\w.-]+/pull/|#)\d+ in its isolated checkout: )'
+            r'(?:merge conflicts \(DIRTY\): merge origin/main, resolve, rerun its gates'
+            r'|failing check [^.:\n]*\bSelect work\b[^.:\n]*: fix it and push)\.'
+            r'(?: Return the repaired head for review\. Leave merge and close pending\.)?', '', part).strip()
+        if part:
+            brief += '\nOriginal assignment: ' + part
+    return brief
+
+
 def cached_repair_hold(row):
     """Keep direct dispatch local; discovery replaces stale generated instructions with the current assignment."""
     match = generated_repair(row)
@@ -375,28 +390,22 @@ def open_prs(root, timeout=20, fresh=False):
         route = guarded_rollback.github(root, 'github.read', deadline=deadline)
         if held.get('viewer') != route.login:
             held = {}
-        out = subprocess.run(['gh', 'pr', 'list', '--repo', repo, '--author', route.login, '--state', 'open', '--limit', '50', '--json',
-                              'number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid'], cwd=str(root),
-                             env=route.environment,capture_output=True,text=True,timeout=max(.01,deadline-time.monotonic()))
-        if out.returncode == 0 and out.stdout.strip():
-            prs = json.loads(out.stdout)
-            if not all(pr_status.matches_repo(p,repo) for p in prs):
-                raise ValueError("PR list contains rows outside the verified origin")
-            old = {p.get('number'):p for p in held.get('prs',[])}
-            unresolved = []
-            for p in prs:
-                prior = old.get(p.get('number'),{})
-                failures = pr_status.failed_checks(p)
-                ids = {c.get('detailsUrl') for c in failures}
-                if (prior.get('baseFailureChecks') and prior.get('headRefOid') == p.get('headRefOid') and
-                        all(pr_status.select_work(c) for c in failures) and set(prior['baseFailureChecks']) == ids):
-                    p['baseFailureChecks'] = prior['baseFailureChecks']
-                else:
-                    unresolved.append(p)
-            pr_status.observe_base_failures('gh',root,unresolved,deadline-time.monotonic(),repo=repo,env=route.environment)
-            held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
-        else:
-            why = 'exit %s' % out.returncode
+        prs = route.authored_prs(repo)
+        if not all(pr_status.matches_repo(p,repo) for p in prs):
+            raise ValueError("PR list contains rows outside the verified origin")
+        old = {p.get('number'):p for p in held.get('prs',[])}
+        unresolved = []
+        for p in prs:
+            prior = old.get(p.get('number'),{})
+            failures = pr_status.failed_checks(p)
+            ids = {c.get('detailsUrl') for c in failures}
+            if (prior.get('baseFailureChecks') and prior.get('headRefOid') == p.get('headRefOid') and
+                    all(pr_status.select_work(c) for c in failures) and set(prior['baseFailureChecks']) == ids):
+                p['baseFailureChecks'] = prior['baseFailureChecks']
+            else:
+                unresolved.append(p)
+        pr_status.observe_base_failures(route,unresolved,deadline-time.monotonic(),repo=repo)
+        held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
     except subprocess.TimeoutExpired:
         why = 'timed out after %.1f s' % timeout
     except (OSError, ValueError, RuntimeError) as e:
@@ -686,7 +695,7 @@ def stalled(terms, prs, ts, apply=False, hold=False, deadline=None, rows=None, b
                 constraints = source_constraints(t, rows, boundary, cwd)
                 original = constraints.pop('brief', None)
                 if original and not (pr_holds or {}).get(number):
-                    brief += '\nOriginal assignment: ' + original
+                    brief = with_source_brief(brief,original)
                 if existing is None:
                     refill(rows, [(label, brief)], ts, boundary)
                     existing = rows[-1]
@@ -1202,7 +1211,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         row.update(source_id=source_id, source_generation=generation, project_key=project, brief=brief, owner=owner)
         if constraints:
             if constraints.get('brief'):
-                row['brief'] += '\nOriginal assignment: ' + constraints['brief']
+                row['brief'] = with_source_brief(row['brief'],constraints['brief'])
             row.update({k: v for k, v in constraints.items() if k != 'brief'})
             if 'constraints_pending' not in constraints:
                 row.pop('constraints_pending', None)

@@ -401,6 +401,32 @@ class ClaimedLaunch(unittest.TestCase):
 class ProactiveReconciliation(unittest.TestCase):
     setUp = ClaimedLaunch.setUp
 
+    def test_both_producers_remove_nested_generated_repairs_but_preserve_source_requirements(self):
+        root = self.row['cwd']
+        pr = dict(number=2116, title='feature', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        term = dict(address='box/t4', name='codex-2116', agent='codex', status='done')
+        requirement = 'Implement the feature. Integrate its named parent now and refresh main during final prep.'
+        source = ('Continue PR #2116 (feature) in its isolated checkout. merge conflicts (DIRTY): '
+                  'merge origin/main, resolve, rerun its gates. Keep the exact labels.'
+                  '\nOriginal assignment: Repair PR #2116 in its isolated checkout: failing check Select work: '
+                  'fix it and push. Return the repaired head for review. Leave merge and close pending.'
+                  '\nOriginal assignment: ' + requirement)
+        receipt = dict(cwd=root, boundary='work', brief=source, platform='any')
+        with patch.object(wq,'source_constraints',side_effect=lambda *a: dict(receipt)):
+            for via_event in (True, False):
+                tasks = []
+                if via_event:
+                    wq.discover_event_work(tasks,root,wq.project_key(root),'work',[pr],[],[term],100)
+                else:
+                    wq.stalled([term],[pr],100,apply=True,rows=tasks,boundary='work',cwd=root)
+                picked, _, reasons = wq.select(tasks,MACHINES,{'box':dict(LOAD),'mac':dict(LOAD)},100)
+                self.assertIsNotNone(picked,reasons)
+                self.assertIn('failing check unit',picked['brief'])
+                self.assertIn('Keep the exact labels.',picked['brief'])
+                self.assertIn(requirement,picked['brief'])
+                self.assertNotIn('merge origin/main',picked['brief'])
+                self.assertNotIn('failing check Select work',picked['brief'])
+
     def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):
         import argparse
         from contextlib import ExitStack
@@ -942,17 +968,19 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
         from types import SimpleNamespace
         repo='fixture/project'
         pr=dict(number=42,url='https://github.com/'+repo+'/pull/42')
-        scope=SimpleNamespace(login='verified-user',environment={'ROUTE':'fixture'})
+        from unittest.mock import Mock
+        scope=Mock(login='verified-user')
+        scope.authored_prs.return_value=[pr]
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), patch('monitoring_only.origin_slug',return_value=repo), patch(
                 'guarded_rollback.github',return_value=scope) as session, patch.object(wq,'_pr_cache',return_value=Path(temp)/'cache'), patch(
-                'pr_status.observe_base_failures') as diagnosis, patch.object(wq.subprocess,'run',return_value=subprocess.CompletedProcess([],0,json.dumps([pr]),'')) as gh:
+                'pr_status.observe_base_failures') as diagnosis:
             os.environ.pop('WORK_QUEUE_PRS',None)
             self.assertEqual(wq.open_prs(temp,fresh=True),[pr])
-            self.assertEqual(gh.call_args.kwargs['env'],scope.environment)
-            self.assertIn('verified-user',gh.call_args.args[0])
-            self.assertEqual(diagnosis.call_args.kwargs,dict(repo=repo,env=scope.environment))
+            scope.authored_prs.assert_called_once_with(repo)
+            self.assertIs(diagnosis.call_args.args[0],scope)
+            self.assertEqual(diagnosis.call_args.kwargs,dict(repo=repo))
             self.assertEqual(session.call_args.args,(temp,'github.read'))
-            gh.return_value=subprocess.CompletedProcess([],0,json.dumps([dict(pr,url='https://github.com/other/repo/pull/42')]),'')
+            scope.authored_prs.return_value=[dict(pr,url='https://github.com/other/repo/pull/42')]
             self.assertIsNone(wq.open_prs(temp,fresh=True))
             self.assertEqual(diagnosis.call_count,1)
 

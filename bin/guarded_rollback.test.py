@@ -677,6 +677,37 @@ class ScopedWrites(unittest.TestCase):
             with self.assertRaises(RuntimeError): gr.github("/fixture",capability="github.read")
             execute.assert_not_called()
 
+    def test_inventory_diagnostics_recheck_quiet_and_record_each_request(self):
+        import connector_registry as cr
+        import time
+        def result(stdout):
+            return subprocess.CompletedProcess([],0,stdout,'')
+        replies = [result('fixture-secret'), result('{"login":"session-account"}'), result('[]'),
+                   result('[{"data":{}}]'), result('{"errors":[{}]}')]
+        with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
+             patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
+             patch.object(cr,"route_windows",return_value=[]), \
+             patch.object(cr,"quiet_block",side_effect=[False,False,True,False,False,False,True,False]), \
+             patch.object(cr,"record") as records,patch.object(gr.subprocess,"run",side_effect=replies) as native, \
+             patch.object(gr,"bounded_job_log",return_value="fixture log") as log:
+            route=gr.github("/fixture","github.read")
+            with self.assertRaisesRegex(RuntimeError,"quiet"):
+                route.authored_prs("o/r")
+            self.assertEqual(native.call_count,2)
+            self.assertEqual(route.authored_prs("o/r"),[])
+            self.assertEqual(route.graphql("query { viewer { login } }",search="fixture"),[{"data":{}}])
+            self.assertIn("--paginate",native.call_args.args[0])
+            with self.assertRaisesRegex(RuntimeError,"incomplete"):
+                route.graphql("{viewer{login}}")
+            with self.assertRaises(ValueError):
+                route.graphql("mutation { forbidden }")
+            with self.assertRaisesRegex(RuntimeError,"quiet"):
+                route.job_log("o/r",2,time.monotonic()+2)
+            log.assert_not_called()
+            self.assertEqual(route.job_log("o/r",2,time.monotonic()+2),"fixture log")
+            self.assertEqual([call.args[2] for call in records.call_args_list],["fail","ok","ok","fail","fail","ok"])
+            self.assertNotIn("fixture-secret",str(records.call_args_list))
+
     def test_read_capability_never_executes_a_mutation(self):
         import connector_registry as cr
         def run(args,**kwargs):

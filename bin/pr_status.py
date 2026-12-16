@@ -7,7 +7,6 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 import os
-import selectors
 import time
 from pathlib import Path
 import re
@@ -26,20 +25,8 @@ QUERY = """query($search: String!, $endCursor: String) {
 }""" % FIELDS
 
 
-def gh_json(cli, root, *args, env=None):
-    result = subprocess.run([cli, *args], cwd=root, env=env, text=True, capture_output=True, timeout=120)
-    if result.returncode:
-        # Avoid printing provider responses or credential-bearing CLI stderr.
-        raise RuntimeError(f"GitHub read failed ({result.returncode}); check the resolved connector route")
-    data = json.loads(result.stdout)
-    if isinstance(data, dict) and data.get("errors"):
-        raise RuntimeError("GitHub returned GraphQL errors; inventory is incomplete")
-    return data
-
-
-def search(cli, root, query, env=None):
-    pages = gh_json(cli, root, "api", "graphql", "--paginate", "--slurp",
-                    "-f", "query=" + QUERY, "-f", "search=" + query, env=env)
+def search(route, query):
+    pages = route.graphql(QUERY, search=query, timeout=120)
     rows, expected = {}, None
     for page in pages:
         if page.get("errors"):
@@ -77,7 +64,7 @@ def base_diagnostic(check):
                 for m in errors))
 
 
-def job_base_diagnostic(cli, root, repo, check, deadline, env):
+def job_base_diagnostic(route, repo, check, deadline):
     """Read at most 128 KiB of one failed GitHub Actions job, sharing the diagnostic deadline."""
     link = re.fullmatch(r'https://github\.com/' + re.escape(repo) + r'/actions/runs/\d+/job/(\d+)',
                         check.get('detailsUrl') or '')
@@ -88,27 +75,12 @@ def job_base_diagnostic(cli, root, repo, check, deadline, env):
                 a.get('annotationLevel')=='FAILURE' and not re.fullmatch(r'Process completed with exit code 1\.?',
                 a.get('message') or '') for a in notes)):
         return False
-    buf = bytearray()
-    with subprocess.Popen([cli,'api',f'repos/{repo}/actions/jobs/{link[1]}/logs'],cwd=str(root),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
-        try:
-            with selectors.DefaultSelector() as poll:
-                poll.register(proc.stdout, selectors.EVENT_READ)
-                while len(buf) <= 131072:
-                    left = deadline-time.monotonic()
-                    if left <= 0 or not poll.select(left):
-                        return False
-                    data = os.read(proc.stdout.fileno(),8192)
-                    if not data:
-                        break
-                    buf.extend(data)
-            if len(buf)>131072 or proc.wait(timeout=max(.01,deadline-time.monotonic())):
-                return False
-        finally:
-            if proc.poll() is None:
-                proc.kill()
     messages = []
-    for line in buf.decode('utf-8',errors='replace').splitlines():
+    try:
+        log = route.job_log(repo, link[1], deadline)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return False
+    for line in log.splitlines():
         line = re.sub(r'^\d{4}-\d\d-\d\dT[\d:.]+Z\s+', '', line).strip()
         if line.startswith('##[error]'):
             messages.append(line[len('##[error]'):].strip())
@@ -120,7 +92,7 @@ def job_base_diagnostic(cli, root, repo, check, deadline, env):
             all(BASE_ERROR.fullmatch(m) or re.fullmatch(r'Process completed with exit code 1\.?',m) for m in messages))
 
 
-def observe_base_failures(cli, root, prs, timeout, *, repo, env):
+def observe_base_failures(route, prs, timeout, *, repo):
     """One bounded read of failed heads. Retain only a verified diagnosis, never job logs."""
     if timeout < .5:
         return
@@ -143,9 +115,7 @@ def observe_base_failures(cli, root, prs, timeout, *, repo, env):
              (i,json.dumps(owner),json.dumps(name),int(number),fields)
              for i,(_, (owner,name,number)) in enumerate(refs)]
     try:
-        out = subprocess.run([cli,'api','graphql','-f','query={'+' '.join(parts)+'}'],cwd=str(root),
-                             capture_output=True,text=True,env=env,timeout=max(.01,deadline-time.monotonic()))
-        reply = json.loads(out.stdout) if out.returncode == 0 else {}
+        reply = route.graphql('{'+ ' '.join(parts) +'}',timeout=max(.001,deadline-time.monotonic()))
         if reply.get('errors'):
             return
         for i,(pr,(owner,name,_)) in enumerate(refs):
@@ -161,7 +131,7 @@ def observe_base_failures(cli, root, prs, timeout, *, repo, env):
             failed = failed_checks({'statusCheckRollup': checks})
             if (failed and all(select_work(c) for c in failed) and
                     all(re.fullmatch(r'https://github\.com/'+re.escape(repo)+r'/actions/runs/\d+/job/\d+',c.get('detailsUrl') or '',re.I)
-                        and (base_diagnostic(c) or job_base_diagnostic(cli,root,repo,c,deadline,env)) for c in failed)):
+                        and (base_diagnostic(c) or job_base_diagnostic(route,repo,c,deadline)) for c in failed)):
                 ids = {c.get('detailsUrl') for c in failed}
                 if None in ids or '' in ids:
                     continue
@@ -170,7 +140,7 @@ def observe_base_failures(cli, root, prs, timeout, *, repo, env):
                         {c.get('detailsUrl') for c in observed} != ids):
                     continue
                 pr['baseFailureChecks'] = sorted(ids)
-    except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired):
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.TimeoutExpired):
         return
 
 
@@ -190,10 +160,10 @@ def collect(cli, root, repo, session_prs, now):
         raise ValueError("PR inventory requires the resolved GitHub CLI")
     repo = origin
     route = guarded_rollback.github(root, 'github.read', deadline=time.monotonic()+120)
-    login, env = route.login, route.environment
-    authored = search(cli, root, f"repo:{repo} is:pr is:open author:{login}", env)
-    reviewing = search(cli, root, f"repo:{repo} is:pr is:open review-requested:{login}", env)
-    merged = search(cli, root, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}", env)
+    login = route.login
+    authored = search(route, f"repo:{repo} is:pr is:open author:{login}")
+    reviewing = search(route, f"repo:{repo} is:pr is:open review-requested:{login}")
+    merged = search(route, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}")
     if not all(matches_repo(pr,repo) for pr in authored+reviewing+merged):
         raise RuntimeError("PR inventory returned a row outside the verified repository")
     merged = [pr for pr in merged if datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00"))
@@ -205,12 +175,12 @@ def collect(cli, root, repo, session_prs, now):
             owner, name = repo.split("/", 1)
             query = 'query { repository(owner: %s, name: %s) { pullRequest(number: %d) { %s } } }' % (
                 json.dumps(owner), json.dumps(name), number, FIELDS)
-            data = gh_json(cli, root, "api", "graphql", "-f", "query=" + query, env=env)
+            data = route.graphql(query)
             pr = data["data"]["repository"]["pullRequest"]
             if not pr or not matches_repo(pr,repo) or pr["number"] != number:
                 raise RuntimeError(f"Session PR #{number} could not be read")
             rows[number] = pr
-    observe_base_failures(cli, root, [p for p in rows.values() if p.get('state')=='OPEN'], 3, repo=repo, env=env)
+    observe_base_failures(route, [p for p in rows.values() if p.get('state')=='OPEN'], 3, repo=repo)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
             "review_requested": sorted(pr["number"] for pr in reviewing),

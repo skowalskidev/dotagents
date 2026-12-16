@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 import importlib.util
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("pr_status", Path(__file__).with_name("pr_status.py"))
 ps = importlib.util.module_from_spec(spec)
@@ -54,33 +54,27 @@ class Coverage(unittest.TestCase):
     def test_search_paginates_and_checks_server_total(self):
         pages = [{"data": {"search": {"issueCount": 124, "nodes": [pr(n) for n in ns]}}}
                  for ns in (range(1, 101), range(101, 125))]
-        with patch.object(ps, "gh_json", return_value=pages) as read:
-            self.assertEqual(len(ps.search("resolved-gh", Path("."), "query")), 124)
-            args = read.call_args.args
-            self.assertIn("--paginate", args)
-            self.assertIn("--slurp", args)
-        with patch.object(ps, "gh_json", return_value=pages[:1]):
-            with self.assertRaisesRegex(RuntimeError, "100 of 124"):
-                ps.search("gh", Path("."), "query")
-        with patch.object(ps, "gh_json", return_value=[{"errors": [{"message": "unavailable"}]}]):
-            with self.assertRaisesRegex(RuntimeError, "GraphQL errors"):
-                ps.search("gh", Path("."), "query")
+        route = Mock()
+        route.graphql.return_value = pages
+        self.assertEqual(len(ps.search(route, "query")), 124)
+        route.graphql.assert_called_once_with(ps.QUERY, search="query", timeout=120)
+        route.graphql.return_value = pages[:1]
+        with self.assertRaisesRegex(RuntimeError, "100 of 124"):
+            ps.search(route, "query")
+        route.graphql.return_value = [{"errors": [{"message": "unavailable"}]}]
+        with self.assertRaisesRegex(RuntimeError, "GraphQL errors"):
+            ps.search(route, "query")
 
     def test_collect_unions_scopes_and_deduplicates(self):
         today = {**pr(27), "state": "MERGED", "mergedAt": "2026-12-13T18:00:00Z"}
         yesterday = {**pr(28), "state": "MERGED", "mergedAt": "2026-12-13T10:00:00Z"}
-        def read(cli, root, *args, **kwargs):
-            if args[0] == "repo":
-                return {"nameWithOwner": "org/repo"}
-            if args[1] == "user":
-                return {"login": "owner"}
-            return {"data": {"repository": {"pullRequest": pr(26)}}}
-        from types import SimpleNamespace
-        with patch("monitoring_only.origin_slug",return_value="org/repo"), patch("guarded_rollback.github",return_value=SimpleNamespace(login="owner",environment={"ROUTE":"verified"})), patch.object(ps, "gh_json", side_effect=read), patch.object(ps, "search", side_effect=[
+        route = Mock(login="owner")
+        route.graphql.return_value = {"data": {"repository": {"pullRequest": pr(26)}}}
+        with patch("monitoring_only.origin_slug",return_value="org/repo"), patch("guarded_rollback.github",return_value=route), patch.object(ps, "search", side_effect=[
                 [pr(n) for n in range(1, 25)], [pr(24), pr(25)], [today, yesterday]]) as searched:
             data = ps.collect("gh", Path("."), None, [24, 26], NOW)
-        self.assertTrue(all(call.args[-1] == {"ROUTE":"verified"} for call in searched.call_args_list))
-        self.assertIn("author:owner", searched.call_args_list[0].args[2])
+        self.assertTrue(all(call.args[0] is route for call in searched.call_args_list))
+        self.assertIn("author:owner", searched.call_args_list[0].args[1])
         self.assertEqual(data["authored_open"], list(range(1, 25)))
         self.assertEqual([r["number"] for r in data["prs"]], list(range(1, 28)))
 
@@ -123,9 +117,14 @@ class States(unittest.TestCase):
             cli.chmod(0o700)
             c=dict(name='Select work',detailsUrl='https://github.com/o/r/actions/runs/1/job/2',
                    annotations=dict(totalCount=0,nodes=[]))
+            import guarded_rollback
+            import os
+            route = Mock()
+            route.job_log.side_effect = lambda repo, job, end: guarded_rollback.bounded_job_log(
+                root, {"PATH":str(root)+os.pathsep+os.defpath}, repo, job, end)
             def observe(text):
                 (root/'log').write_text(text)
-                return ps.job_base_diagnostic(str(cli),root,'o/r',c,time.monotonic()+2,{})
+                return ps.job_base_diagnostic(route,'o/r',c,time.monotonic()+2)
             base='2026-12-16T00:00:00.001Z ##[error]main is not an ancestor of HEAD\n'
             self.assertTrue(observe(base+'##[error]Process completed with exit code 1.'))
             self.assertFalse(observe(base+'##[error]permission denied'))
@@ -133,7 +132,7 @@ class States(unittest.TestCase):
             self.assertFalse(observe(base+('x'*140000)))
 
     def test_bounded_selector_read_confirms_only_exact_current_head_base_diagnosis(self):
-        from unittest.mock import patch
+        from unittest.mock import Mock, patch
         import subprocess
         import json
         head='a'*40
@@ -144,11 +143,10 @@ class States(unittest.TestCase):
                 dict(annotationLevel='FAILURE',message=m) for m in messages]})]+([other] if other else [])
             rollup=dict(state='FAILURE',contexts={'totalCount':len(checks),'nodes':checks})
             fact=dict(headRefOid=oid,commits={'nodes':[{'commit':dict(oid=oid,statusCheckRollup=rollup)}]})
-            response=json.dumps({'data':{'r0':{'p':fact}}})
-            with patch.object(ps.subprocess,'run',return_value=subprocess.CompletedProcess([],0,response)) as gh:
-                ps.observe_base_failures('gh','.',[p],2,repo='o/r',env={'ROUTE':'selected'})
-                self.assertEqual(gh.call_args.kwargs['env'],{'ROUTE':'selected'})
-                self.assertLessEqual(gh.call_args.kwargs['timeout'],2)
+            route=Mock()
+            route.graphql.return_value={'data':{'r0':{'p':fact}}}
+            ps.observe_base_failures(route,[p],2,repo='o/r')
+            self.assertLessEqual(route.graphql.call_args.kwargs['timeout'],2)
             return p
         p=classify(['main is not an ancestor','Process completed with exit code 1.'])
         self.assertEqual(p['baseFailureChecks'],[check['detailsUrl']])
@@ -162,7 +160,9 @@ class States(unittest.TestCase):
         with patch.object(ps.subprocess,'run',side_effect=AssertionError('foreign diagnostic read')):
             foreign=dict(p,url='https://github.com/other/repo/pull/1')
             foreign.pop('baseFailureChecks',None)
-            ps.observe_base_failures('gh','.',[foreign],2,repo='o/r',env={'ROUTE':'selected'})
+            route=Mock()
+            ps.observe_base_failures(route,[foreign],2,repo='o/r')
+            route.graphql.assert_not_called()
             self.assertNotIn('baseFailureChecks',foreign)
 
         for candidate in (classify(['main is not an ancestor','permission denied']),
