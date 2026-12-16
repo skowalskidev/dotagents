@@ -538,8 +538,11 @@ fresh evidence. An exact union establishes scope. A larger replacement requires 
 bound to its current head. Another author’s original needs native approval at its exact head.
 No body marker grants approval.
 
-Verified closed inputs retain their branches. Carry existing signed merge orders only across exact
-scope, preserve holds and retractions, and require the replacement’s own ship gate and CI.
+Verified closed inputs retain their branches. Evaluate Git objects with standard merge drivers. A
+custom merge attribute leaves containment unproven. Recheck both revisions after closing. A detected
+destination change blocks order transfer. Reopen only a verified closure this operation just made
+on its own unchanged original. Carry existing signed merge orders only from approved source heads
+across exact scope, preserve holds and retractions, and require the replacement’s own ship gate and CI.
 Default-branch closure grants no merge order. Retry partial closures after resolving their cause.
 TEST: zero unique change in a verified destination closes the PR with evidence and removes it from
 Needs you. Unique work or unapproved new scope leaves it open. `bin/decision_ledger.test.py` exercises

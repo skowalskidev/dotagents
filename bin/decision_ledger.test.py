@@ -544,7 +544,7 @@ def supersession(dl):
             return operation
         def order(i, n):
             dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
-                                 condition='when_ready', quote='merge #' + n))
+                                 condition='when_ready', quote='merge #' + n,head=data[n]['headRefOid']))
         order('a', '101'); order('b', '102')
         with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
@@ -764,6 +764,67 @@ def supersession(dl):
         check(repaired['closed'] == ['101','102'] and len(repair_writes) == 1 and head in repair_writes[0]
               and a in repair_writes[0] and [cmd[3] for cmd in closed] == ['102'],
               'closed PR repair failed to verify exactly one evidence comment without reopening or re-closing')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('stale','101')  # approval covers a; the source subsequently expands to include b
+        data['101']['headRefOid'] = head
+        data['201']['body'] = 'Supersedes: #101'
+        with patch('guarded_rollback.github',side_effect=route), patch.object(dl.subprocess,'run',side_effect=run):
+            no_carry = dl.supersede_prs(root,['101'],'201')
+        stale = dl.replay(root)['stale']
+        check(no_carry['closed'] == ['101'] and not no_carry['orders_moved'] and stale['status'] == 'cancelled'
+              and not dl.carriable(stale), 'an old-head approval cannot be upgraded to a new-head replacement')
+
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('forcepush','101')
+        reopened = []
+        def race_route(cwd, capability):
+            operation = route(cwd, capability)
+            def call(args):
+                if capability == 'github.read' and '/events?' in args[-1]:
+                    return [dict(event='closed',actor=dict(login='owner'),created_at=dl.dt.datetime.now(dl.dt.timezone.utc).isoformat())]
+                if args[:2] == ['pr','reopen']:
+                    reopened.append(args[2])
+                    data[args[2]]['state'] = 'OPEN'
+                    return ''
+                result = operation(args)
+                if args[:2] == ['pr','close']:
+                    data['201']['headRefOid'] = b
+                return result
+            return call
+        with patch('guarded_rollback.github',side_effect=race_route), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'post-close force push was reported as verified')
+            except RuntimeError:
+                pass
+        check(reopened == ['101'] and data['101']['state'] == 'OPEN' and dl.replay(root)['forcepush']['pr'] == '101',
+              'a detected destination force-push retained the owned closure or carried its authority')
+
+        git('checkout','--detach',base)
+        (root/'.gitattributes').write_text('shared merge=ours\n')
+        git('add','.gitattributes'); git('commit','-F',str(msg))
+        attr_base = git('rev-parse','HEAD')
+        (root/'shared').write_text('unique fix\n')
+        git('add','shared'); git('commit','-F',str(msg))
+        unique = git('rev-parse','HEAD')
+        git('checkout','--detach',attr_base)
+        (root/'shared').write_text('other change\n')
+        git('add','shared'); git('commit','-F',str(msg))
+        default_head = git('rev-parse','HEAD')
+        marker = root/'driver-executed'
+        import shlex
+        git('config','merge.ours.driver','touch '+shlex.quote(str(marker)))
+        data, closed = rows(), []
+        data['101']['headRefOid'] = unique
+        with patch('guarded_rollback.github',side_effect=route), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101'],None)
+                check(False,'custom merge=ours hid a unique hunk')
+            except ValueError as exc:
+                check('nonstandard merge attribute' in str(exc),'custom-driver test did not reach attribute proof')
+        check(not marker.exists() and not closed, 'custom driver was executed or caused a lossy close')
         pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
                  for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
         response = subprocess.CompletedProcess([],0,json.dumps(pages),'')

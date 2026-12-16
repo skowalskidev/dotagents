@@ -679,8 +679,10 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             d.update(status="superseded" if d["status"] == "superseded" or e.get("held") is True else "pending",
                      pr=str(e.get("to", "")), head=str(e.get("head") or ""), surfaced=0,
                      carried_at=str(e.get("ts") or ""), carried_from=d.get("carried_from", []) + [str(e["from"])])
+            d.pop("consolidation_head", None)
             if e.get("consolidation") and e.get("source_head"):
                 d.setdefault("carried_heads", {})[e["from"]] = e["source_head"]
+                d["consolidation_head"] = e["head"]
             d.pop("cancel_reason", None)
         elif t == "rearm" and e.get("id") in out and out[e["id"]]["action"] == "merge" and (
                 out[e["id"]]["status"] in ("pending", "queued")
@@ -1330,6 +1332,51 @@ def carry_sweep(root: Path, force: bool = False, ids: set | None = None) -> list
     return out
 
 
+def supersession_proof(root, tmp, old, target, replacement):
+    """Evaluate immutable objects in a disposable bare Git database with no repository merge drivers."""
+    branch, base, head, author = target
+    env = dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ATTR_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
+    def git(*args, binary=False, stdin=None):
+        proc = _run(["git", "-c", "merge.default=text", "-c", "merge.renormalize=false", *args],
+                    cwd=root, env=env, capture_output=True, input=stdin, timeout=30)
+        if proc.returncode:
+            raise ValueError("Git containment unproven: unavailable immutable objects or conflicting changes")
+        return proc.stdout if binary else proc.stdout.decode().strip()
+    if replacement and git("rev-parse", "HEAD") != head:
+        raise ValueError("replacement is not the pushed head of this checkout")
+    objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+    git("init", "--bare", "--template=", tmp)
+    env.update(GIT_DIR=tmp, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+    actual = git("rev-parse", head + "^{tree}")
+    combined = base
+    evidence = {}
+    for n, (state, source_branch, source_base, source, owner, _) in old.items():
+        if state not in ("open", "closed") or (source_branch, source_base) != (branch, base) or author and owner != author:
+            raise ValueError(f"#{n} has incompatible state, author or target base")
+        fork = git("merge-base", "--all", source_base, source)
+        if (not re.fullmatch(r"[0-9a-f]{40}", fork) or fork == source
+                or git("rev-parse", fork + "^{tree}") == git("rev-parse", source + "^{tree}")):
+            raise ValueError(f"#{n} has no unambiguous original delta")
+        def merged_tree(onto):
+            paths = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z",
+                        fork, source, binary=True) + git("diff", "--no-ext-diff", "--no-textconv",
+                        "--no-renames", "--name-only", "-z", fork, onto, binary=True)
+            paths = b"\0".join(sorted(set(paths.split(b"\0")) - {b""})) + b"\0"
+            for revision in (fork, source, onto):
+                fields = git("check-attr", "--source=" + revision, "-z", "--stdin", "merge",
+                             binary=True, stdin=paths).split(b"\0")
+                if any(value not in (b"unspecified", b"set", b"unset", b"text", b"binary") for value in fields[2::3]):
+                    raise ValueError(f"#{n} has a nonstandard merge attribute; containment is unproven")
+            return git("merge-tree", "--write-tree", "--merge-base", fork, onto, source)
+        if merged_tree(head) != actual:
+            raise ValueError(f"#{n} still has unique changes at destination")
+        if replacement:
+            combined = merged_tree(combined)
+        evidence[n] = f"{fork}..{source} adds zero changes to destination tree {actual}"
+    return evidence, not replacement or combined == actual
+
+
 def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
     """Close lossless inputs at verified remote revisions without deleting their branches."""
     import guarded_rollback
@@ -1373,38 +1420,12 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
         if not re.fullmatch(r"[0-9a-f]{40}", head):
             raise ValueError("default branch lacks a verified head")
         return branch, head, head, None
-    def git(*args):
-        proc = _run(["git", *args], cwd=root, capture_output=True, text=True, timeout=15)
-        if proc.returncode:
-            raise ValueError("local immutable Git evidence unavailable; refresh the checkout")
-        return proc.stdout.strip()
+    import tempfile
     target = destination()
     branch, base, head, author = target
-    if replacement and git("rev-parse", "HEAD") != head:
-        raise ValueError("replacement is not the pushed head of this checkout")
-    actual = git("rev-parse", head + "^{tree}")
-    combined = base
     old = {n: pull(n) for n in originals}
-    evidence = {}
-    for n, (state, source_branch, source_base, source, owner, _) in old.items():
-        if state not in ("open", "closed") or (source_branch, source_base) != (branch, base) or author and owner != author:
-            raise ValueError(f"#{n} has incompatible state, author or target base")
-        fork = git("merge-base", "--all", source_base, source)
-        if (not re.fullmatch(r"[0-9a-f]{40}", fork) or fork == source
-                or git("rev-parse", fork + "^{tree}") == git("rev-parse", source + "^{tree}")):
-            raise ValueError(f"#{n} has no unambiguous original delta")
-        def merged_tree(onto):
-            result = _run(["git", "merge-tree", "--write-tree", "--merge-base", fork, onto, source],
-                          cwd=root, capture_output=True, text=True, timeout=30)
-            if result.returncode or not re.fullmatch(r"[0-9a-f]{40}", result.stdout.strip()):
-                raise ValueError(f"#{n} delta does not combine cleanly at the verified revisions")
-            return result.stdout.strip()
-        if merged_tree(head) != actual:
-            raise ValueError(f"#{n} still has unique changes at destination")
-        if replacement:
-            combined = merged_tree(combined)
-        evidence[n] = f"{fork}..{source} adds zero changes to destination tree {actual}"
-    exact_scope = not replacement or combined == actual
+    with tempfile.TemporaryDirectory(prefix="supersession-proof-") as tmp:
+        evidence, exact_scope = supersession_proof(root, tmp, old, target, replacement)
     def check_permissions(n):
         states = replay(root).values()
         def approved(number, revision):
@@ -1414,7 +1435,7 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
         previously_closed = old[n][0] == "closed" and any(
             d.get("carried_heads", {}).get(n) == old[n][3] and d["pr"] == replacement and d.get("head") == head
             or d["pr"] == n and d.get("head") == old[n][3] and d["status"] == "cancelled"
-            and d.get("cancel_reason") in ("already on default branch", "larger replacement has independent approval")
+            and d.get("cancel_reason") in ("already on default branch", "source approval does not cover replacement scope or head")
             for d in states)
         if old[n][4].casefold() != actor.casefold() and not (approved(n, old[n][3]) or previously_closed):
             raise ValueError(f"another owner’s #{n} requires native approval covering its exact head")
@@ -1428,6 +1449,46 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
         check_permissions(n)
     link = f"https://github.com/{repo}/" + (f"pull/{replacement}" if replacement else f"commit/{head}")
     closed, failure = set(), ""
+    close_writes = {}
+    destination_moved = False
+    def destination_matches():
+        try:
+            return destination() == target
+        except ValueError:
+            return False
+
+    def check_destination():
+        if monitoring_only.origin_slug(root).lower() != repo:
+            raise RuntimeError("Git origin changed during closure; no orders transferred")
+        if not destination_moved and destination_matches():
+            return
+        restored = []
+        for n, started in close_writes.items():
+            # Reopen only our own newly closed, unchanged original. A human close or intervening
+            # lifecycle change belongs to its actor. Existing closed inputs never enter close_writes.
+            record = old[n]
+            current = pull(n)
+            if current[:5] != ("closed", *record[1:5]) or record[4].casefold() != actor.casefold():
+                continue
+            changes, page = [], 1
+            while True:
+                events = read(["api", f"repos/{repo}/issues/{n}/events?per_page=100&page={page}"])
+                if not isinstance(events, list):
+                    raise RuntimeError("destination moved; original closure ownership unverifiable")
+                changes.extend(e for e in events if e.get("event") in ("closed", "reopened")
+                               and (_instant(e.get("created_at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
+                               >= started)
+                if len(events) < 100:
+                    break
+                page += 1
+            if (len(changes) == 1 and changes[0]["event"] == "closed"
+                    and ((changes[0].get("actor") or {}).get("login") or "").casefold() == actor.casefold()
+                    and pull(n)[:5] == current[:5]):
+                write(["pr", "reopen", n, "--repo", repo])
+                if pull(n)[:5] == record[:5]:
+                    restored.append(n)
+        raise RuntimeError("destination changed during closure; no orders transferred; verified reopened originals: "
+                           + (", ".join(restored) or "none"))
     try:
         for n, record in old.items():
             why = f"Superseded by #{replacement}" if replacement else f"Already present on {branch}"
@@ -1446,14 +1507,17 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
                     page += 1
             has_comment = commented()
             latest = pull(n)
-            if (monitoring_only.origin_slug(root).lower() != repo or destination() != target
+            destination_moved = not destination_matches()
+            if (monitoring_only.origin_slug(root).lower() != repo or destination_moved
                     or latest[:5] != record[:5]):
                 raise RuntimeError(f"verified PR identity, state or revisions moved before closing #{n}")
             check_permissions(n)
             try:
                 if latest[0] == "open":
                     args = ["pr", "close", n, "--repo", repo]
+                    started = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
                     write(args if has_comment else args + ["--comment", comment])
+                    close_writes[n] = started
                 elif not has_comment:
                     import tempfile
                     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as body:
@@ -1466,9 +1530,17 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
             confirmed = pull(n)
             if confirmed[0] != "closed" or confirmed[1:5] != record[1:5] or not commented():
                 raise RuntimeError(f"closure or evidence comment on #{n} at the verified revisions is unconfirmed")
+            destination_moved = not destination_matches()
+            if monitoring_only.origin_slug(root).lower() != repo or destination_moved:
+                failure = "destination moved"
+                break
             closed.add(n)
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         failure = str(exc) or "closure could not be verified"
+    check_destination()
+    for n in closed:
+        if pull(n)[:5] != ("closed", *old[n][1:5]):
+            raise RuntimeError(f"#{n} changed before order transfer")
     if failure and not closed:
         raise RuntimeError(failure)
     if not replacement:
@@ -1483,12 +1555,17 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
         # Re-read signed decisions after the service writes: a hold arriving during closure must win.
         states = list(replay(root).values())
         moves, holds = [], []
+        def binds(d, n):
+            return ((d["pr"] == n and d.get("head") == old[n][3] and not d.get("standard_change")
+                     and d.get("kind") != "standing" and (not d.get("carried_from") or d.get("consolidation_head") == old[n][3]))
+                    or (d["pr"] == replacement and d.get("consolidation_head") == head
+                        and d.get("carried_heads", {}).get(n) == old[n][3]))
         ordered = {n for d in states if d["action"] == "merge" and
                    (d["status"] in ("pending", "queued", "superseded") or d["status"] == "cancelled" and carriable(d))
-                   for n in [d["pr"], *d.get("carried_from", [])]}
+                   for n in originals if binds(d, n)}
         incomplete_authority = not set(originals).issubset(ordered)
         for index, d in enumerate(states):
-            if exact_scope and d["action"] == "merge" and d["pr"] in closed and (d["status"] in ("pending", "queued", "superseded")
+            if exact_scope and d["action"] == "merge" and d["pr"] in closed and binds(d, d["pr"]) and (d["status"] in ("pending", "queued", "superseded")
                     or d["status"] == "cancelled" and carriable(d)):
                 # A global hold also covers orders retired for closure before that hold arrived.
                 held = any(h["action"] in ("hold", "cancel") and h["status"] == "recorded" and not h["pr"]
@@ -1508,8 +1585,9 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
                              carried_from=d.get("carried_from", []) + ([d["pr"]] if d["pr"] != replacement else []))
                     holds.append(h)
         # Existing decision events keep holds effective for guards running the previous reader too.
-        retired = [{"t": "cancel", "id": d["id"], "reason": "larger replacement has independent approval"}
-                   for d in states if not exact_scope and d["pr"] in closed and d["action"] == "merge"
+        retired = [{"t": "cancel", "id": d["id"], "reason": "source approval does not cover replacement scope or head"}
+                   for d in states if d["pr"] in closed and d["action"] == "merge" and
+                   (not exact_scope or not binds(d, d["pr"]))
                    and (d["status"] in ("pending", "queued", "superseded") or d["status"] == "cancelled" and carriable(d))]
         if moves or retired or any(d["pr"] in originals and d["action"] in ("hold", "cancel") for d in states):
             _append_many_locked(root, moves + retired + holds)
