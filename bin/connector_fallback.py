@@ -629,25 +629,29 @@ def shell_problem(command, cwd):
         is_worker = base == 'worker_launch.py' or (base in {'python', 'python3'} and i + 1 < len(tokens)
                                                   and Path(tokens[i + 1]).name == 'worker_launch.py')
         if is_worker:
-            target = cwd
-            if '--on' not in tokens and '--cwd' in tokens[i + 1:]:
-                n = tokens.index('--cwd', i + 1)
-                if n + 1 < len(tokens):
-                    target = tokens[n + 1]
-            problem = brief_problem(tokens[-1], target)
-            if not problem:
-                options = tokens[i + 1:-1]
-                name = next((arg.partition('=')[2] for arg in options if arg.startswith('--repo=')), None)
-                if '--repo' in options:
-                    pos = options.index('--repo') + 1
-                    name = options[pos] if pos < len(options) else ''
-                if name is not None:
-                    from worker_launch import registered_origin
-                    try:
-                        remote = registered_origin(name)
-                    except ValueError as exc:
-                        return str(exc)
-                    problem = brief_problem(tokens[-1], '', remote=remote)
+            options = tokens[i + 1:-1]
+            def option(flag):
+                for pos, value in enumerate(options):
+                    if value.startswith(flag+'='):
+                        return value[len(flag)+1:]
+                    if value == flag:
+                        return options[pos+1] if pos+1 < len(options) else ''
+                return None
+            from worker_launch import foreign_checkout, registered_origin
+            name, path, on = option('--repo'), option('--cwd'), option('--on')
+            target = str(Path(cwd) / Path(path or '.').expanduser())
+            foreign = foreign_checkout(target) if not on else None
+            if name is not None or foreign:
+                try:
+                    origin = registered_origin(name if name is not None else foreign[2])
+                except ValueError as exc:
+                    return str(exc)
+                problem = brief_problem(tokens[-1], '', remote=origin)
+            elif on and on != 'here' and path and Path(path).expanduser().is_absolute():
+                # Only the launcher can inspect this explicit destination checkout.
+                problem = None
+            else:
+                problem = brief_problem(tokens[-1], target)
             if problem:
                 return problem
         if (base in {'open', 'playwright', 'chrome', 'chromium', 'test-browser.sh'}

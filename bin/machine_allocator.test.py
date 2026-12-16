@@ -1513,33 +1513,33 @@ class InterleavedTiming(unittest.TestCase):
 class HerdrNames(unittest.TestCase):
     LISTING = [{'name': 'box-vps', 'host': 'box-ssh'}]
 
-    def test_a_registry_name_missing_from_herdr_resolves_through_the_ssh_host(self):
-        box = dict(LINUX, herdr='box-ssh', ssh='box-ssh')
-        name, problem = alloc.herdr_name(box, self.LISTING)
-        self.assertEqual(name, 'box-vps')
-        self.assertIn('not verified', problem)
-        self.assertEqual(alloc.herdr_name(dict(box, herdr='box-vps'), self.LISTING), ('box-vps', None))
-        self.assertEqual(alloc.herdr_name(MAC, self.LISTING), (None, None))
-        self.assertIsNone(alloc.herdr_name(box,None)[0])
-
-    def test_reused_native_name_cannot_redirect_the_verified_ssh_target(self):
-        machine=dict(name='node-a',ssh='ssh-a',herdr='old-native')
-        wrong=dict(name='old-native',host='ssh-b')
-        right=dict(name='new-native',host='ssh-a')
-        unavailable=mock.Mock(return_value=subprocess.CompletedProcess([],1,'',''))
-        self.assertEqual(alloc.herdr_name(machine,[wrong,right],unavailable)[0],'new-native')
-        for listing in ([wrong],[dict(name='old-native')],[wrong,right,dict(right,name='other')],
-                        [right,dict(right,host='ssh-b')]):
-            self.assertIsNone(alloc.herdr_name(machine,listing,unavailable)[0])
-        def config(argv,**kwargs):
-            self.assertEqual(argv[:2],['ssh','-G'])
-            port=argv[argv.index('-p')+1] if '-p' in argv else ('2222' if argv[-1]=='different' else '22')
-            return subprocess.CompletedProcess(argv,0,'hostname node.example\nuser worker\nport '+port+'\n','')
-        self.assertEqual(alloc.herdr_name(machine,[dict(right,host='equivalent')],config)[0],'new-native')
-        self.assertIsNone(alloc.herdr_name(machine,[dict(right,host='different')],config)[0])
-        routed=dict(machine,ssh_options={'Port':'2222'})
-        self.assertIsNone(alloc.herdr_name(routed,[right],config)[0])
-        self.assertEqual(alloc.herdr_name(routed,[dict(right,port=2222)],config)[0],'new-native')
+    def test_native_identity_controls_route_selection_even_when_labels_agree(self):
+        machine=dict(LINUX,ssh='ssh-a',herdr='old-native')
+        selected=('core-a',42)
+        channels={None:selected,'old-native':('core-b',42),'new-native':selected}
+        listing=[dict(name='old-native',host='ssh-a',via=True,target='ssh -p 2222 other@ssh-a'),
+                 dict(name='new-native',host='unrelated',via=True,target='ssh -i private -o StrictHostKeyChecking=yes agent@a')]
+        def run(argv,**kw):
+            if argv[0]=='ssh':
+                self.assertEqual(argv[:-1],alloc.ssh_argv(machine))
+                self.assertIn('server',argv[-1])
+                identity=channels[None]
+            else:
+                self.assertEqual(argv[:3],['hc','exec','--on'])
+                self.assertEqual(argv[4:7],['--timeout','5','--'])
+                self.assertEqual(argv[7:],alloc.ROUTE_PROBE)
+                identity=channels[argv[3]]
+            return subprocess.CompletedProcess(argv,0,json.dumps(identity),'')
+        self.assertEqual(alloc.herdr_name(machine,listing,run)[0],'new-native')
+        with mock.patch.dict(channels,{'old-native':None}):
+            self.assertEqual(alloc.herdr_name(machine,listing,run)[0],'new-native')
+        for alias,reply in [('new-native',('core-a',43)),('old-native',selected),
+                            ('new-native',['',42]),(None,None)]:
+            with self.subTest(alias=alias,reply=reply),mock.patch.dict(channels,{alias:reply}):
+                self.assertIsNone(alloc.herdr_name(machine,listing,run)[0])
+        self.assertIsNone(alloc.herdr_name(machine,[listing[0],listing[0]],run)[0])
+        self.assertIsNone(alloc.herdr_name(machine,None,run)[0])
+        self.assertEqual(alloc.herdr_name(MAC,listing,run),(None,None))
 
     def test_status_corrects_the_registry_and_an_unknown_name_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1547,7 +1547,10 @@ class HerdrNames(unittest.TestCase):
             data = {'machines': [dict(LINUX, herdr='box-ssh', ssh='box-ssh'), dict(LINUX, name='ghost', herdr='ghost',
                                                                                    ssh='ghost')]}
             with mock.patch.dict(os.environ, {'AGENT_MACHINE_REGISTRY': str(reg)}):
-                lines = alloc.sync_herdr_names(data, self.LISTING)
+                def identity(machine,native,run,deadline):
+                    return ('core',42) if native is not None or machine['name']=='box' else None
+                with mock.patch.object(alloc,'route_identity',side_effect=identity):
+                    lines = alloc.sync_herdr_names(data, self.LISTING)
                 self.assertEqual(json.loads(reg.read_text())['machines'][0]['herdr'], 'box-vps')
             self.assertTrue(any('registry corrected' in l for l in lines))
             self.assertTrue(any(l.startswith('ghost:') and 'hc machine ls' in l for l in lines))

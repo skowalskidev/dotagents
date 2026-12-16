@@ -327,6 +327,38 @@ def launcher_path(provider, on, run=subprocess.run):
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
 
 
+def provider_available(provider, launcher, machine, environment, run):
+    """Test the actual wrapper and its existing binary resolver in the native execution environment."""
+    probe = """import os,runpy,stat,sys
+from pathlib import Path
+wrapper=Path(sys.argv[1])
+try:
+    mode=wrapper.stat().st_mode
+except FileNotFoundError:
+    print('missing')
+else:
+    if not stat.S_ISREG(mode) or not os.access(wrapper,os.X_OK):
+        print('missing')
+    else:
+        sys.path.insert(0,str(wrapper.parent))
+        resolver=wrapper if sys.argv[2]=='anthropic' else wrapper.with_name('agent_runtime.py')
+        executable=runpy.run_path(str(resolver))['executable']
+        try:
+            executable()
+        except ValueError:
+            print('missing')
+        else:
+            print('available')"""
+    cmd = ['hc','exec'] + (['--on',machine] if machine else []) + [
+        '--timeout','8','--','env',*environment,'python3','-B','-c',probe,launcher,provider]
+    try:
+        result = run(cmd,capture_output=True,text=True,timeout=12)
+    except (OSError,subprocess.TimeoutExpired):
+        return None
+    status = result.stdout.strip() if result.returncode == 0 else ''
+    return {'available':True,'missing':False}.get(status)
+
+
 def remote_parent(parent, run):
     """Authorize native reverse parenting through the caller's verified local ancestry."""
     import worker_liveness as wl
@@ -552,13 +584,6 @@ def recover_dispatch(address, message, run=subprocess.run):
     return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
 
 
-def connector_problem(args):
-    """Check the final destination's brief using a locally resolvable project context."""
-    # A remote cwd has no local git origin. Resolve in the dispatcher's proven project instead.
-    connector_cwd = str(Path.cwd()) if args.on else args.cwd
-    return connector_fallback.brief_problem(args.brief, connector_cwd)
-
-
 def sync_worker_catalog(on, boundary, run):
     if not on or boundary != 'work':
         return True
@@ -638,6 +663,12 @@ def destination_cwd(cwd, on, run, *, ssh_on=None):
     return str(Path(home) / relative)
 
 
+def foreign_checkout(cwd):
+    if Path(cwd).exists():
+        return None
+    return re.fullmatch(r'/home/[^/]+/(dev/(?:[^/]+/)?([^/]+))/?',cwd)
+
+
 def registered_origin(name):
     """Resolve only exact project names or origin slugs from the private connector registry."""
     import monitoring_only
@@ -709,20 +740,23 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.placement_on = args.on
     if args.on == 'here':
         args.on = None
-    problem = connector_problem(args)
-    if problem:
-        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
     try:
         requested_dest = placement is not None or (explicit and args.on and Path(cwd).is_absolute())
         # A destination-only Linux path identifies a registered checkout without a local Git probe.
-        remote_layout = re.fullmatch(r'/home/[^/]+/(dev/(?:[^/]+/)?([^/]+))/?',cwd)
-        foreign_home = remote_layout and not Path(cwd).exists() and not requested_dest
+        remote_layout = None if requested_dest else foreign_checkout(cwd)
+        foreign_home = remote_layout is not None
         if requested_repo or foreign_home:
             expected_origin = registered_origin(requested_repo or remote_layout[2])
+            problem = connector_fallback.brief_problem(args.brief, '', remote=expected_origin)
+            if problem:
+                return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
             boundary = boundaries.profiles(ident)[boundaries.profile_of(expected_origin,'',ident)]['class']
         else:
             if not requested_dest:
+                problem = connector_fallback.brief_problem(args.brief, cwd)
+                if problem:
+                    return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
                 args.cwd = os.path.abspath(cwd)
             initial_ssh = ((registry_machine(args.on) or {}).get('ssh') or args.on) if requested_dest and args.on else None
             if requested_dest and args.on and placement is None:
@@ -759,10 +793,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         profile = boundaries.profile_of(actual_origin,args.cwd,ident)
     except (ValueError,OSError) as exc:
         return 2, {'name': args.name, 'error': str(exc)}
-    if not explicit:
-        problem = connector_problem(args)
-        if problem:
-            return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=actual_origin)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
@@ -780,7 +810,13 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in order(args.brief):
-        problem = login_problem(provider, boundary, ssh_on, ident, run, profile)
+        launcher = launcher_path(provider, ssh_on, run)
+        environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
+        available = provider_available(provider, launcher, herdr_on, environment, run)
+        if available is None:
+            return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
+        problem = (login_problem(provider, boundary, ssh_on, ident, run, profile) if available
+                   else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
@@ -799,9 +835,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                 client_env['env'] = dict(os.environ, HC_TERMINAL_ID=parent_id)
         elif args.parent:
             cmd += ['--parent', args.parent]
-        launcher = launcher_path(provider, ssh_on, run)
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
-                *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher,
+                *environment, launcher,
                 args.brief]
         with update_admission(ssh_on, launcher) as admitted:
             if not admitted:

@@ -37,6 +37,14 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
 
     def run(cmd, **kw):
         shell = cmd[-1] if cmd[0] in ('ssh', 'bash') else ''
+        if cmd[0]=='hc' and cmd[1]=='exec' and cmd[-1]==worker_launch.machine_allocator.ROUTE_PROBE[-1]:
+            native=cmd[cmd.index('--on')+1]
+            machines=worker_launch.machine_allocator.read_registry().get('machines',[])
+            host=next((m.get('ssh') or m['name'] for m in machines if m.get('herdr')==native),
+                      {'box-vps':'box-ssh','native-node':'compute-ssh'}.get(native,native))
+            return subprocess.CompletedProcess(cmd,0,json.dumps([host,1000]),'')
+        if cmd[0]=='ssh' and 'check_output' in shell and 'print(json.dumps([core,uid]))' in shell:
+            return subprocess.CompletedProcess(cmd,0,json.dumps([cmd[-2],1000]),'')
         if 'remote get-url origin' in shell:
             state['probes'].append(cmd)
             return subprocess.CompletedProcess(cmd, 0, origin + '\n', '')
@@ -48,6 +56,8 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
             names={m.get('herdr') or m['name']:m.get('ssh') or m['name'] for m in machines if not m.get('local')}
             names.setdefault('server','server')
             return subprocess.CompletedProcess(cmd,0,json.dumps({'machines':[dict(name=n,host=h) for n,h in names.items()]}),'')
+        if cmd[:2]==['hc','exec'] and '-c' in cmd and 'wrapper.stat()' in cmd[cmd.index('-c')+1]:
+            return subprocess.CompletedProcess(cmd,0,'available','')
         if cmd[:2] == ['hc', 'run']:
             state['runs'].append(cmd)
             launcher = cmd[-2]
@@ -637,6 +647,26 @@ with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
     try:worker_launch.remote_parent('t1',ended_parent)
     except ValueError:pass
     else:check(False,'finished native supervisor authorized a new worker')
+# Execute the actual read-only preflight program against local fixture files, with no model calls.
+def execute_probe(cmd, **kw):
+    assert cmd[:2] == ['hc','exec']
+    return subprocess.run(cmd[cmd.index('--')+1:],**kw)
+with tempfile.TemporaryDirectory() as directory:
+    missing=str(Path(directory)/'codex-launch.py')
+    check(worker_launch.provider_available('openai',missing,None,[],execute_probe) is False,
+          'absent wrapper not detected before native start')
+    wrapper=str(Path(worker_launch.__file__).with_name('codex-launch.py'))
+    check(worker_launch.provider_available('openai',wrapper,None,['AGENT_CODEX_BIN='+missing],execute_probe) is False,
+          'absent underlying Codex binary escaped native executable preflight')
+state,base=fake_hc(True)
+def missing_first(cmd,**kw):
+    if cmd[:2]==['hc','exec'] and cmd[-1]=='openai':
+        return subprocess.CompletedProcess(cmd,0,'missing','')
+    return base(cmd,**kw)
+with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+    rc,result=worker_launch.launch(args(None),run=missing_first)
+check(rc==0 and len(state['runs'])==1 and result['provider']=='anthropic' and not state['closed'],
+      'missing first launcher did not fall back before native start')
 # An explicitly registered checkout may live outside the conventional development folders.
 with tempfile.TemporaryDirectory() as directory:
     folder=Path(directory)/'unusual-folder'

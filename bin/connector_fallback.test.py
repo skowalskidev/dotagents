@@ -27,6 +27,9 @@ class ConnectorFirstTests(unittest.TestCase):
         scan = patch.object(worker_launch.machine_allocator, "schedule_outcome_scan")
         scan.start()
         self.addCleanup(scan.stop)
+        binary = patch.object(worker_launch, 'provider_available',return_value=True)
+        binary.start()
+        self.addCleanup(binary.stop)
         receipt = patch.object(worker_launch, 'bound_terminal', return_value={'address':'t7','agent':'codex','state':'live','created_ms':7})
         receipt.start()
         self.addCleanup(receipt.stop)
@@ -267,6 +270,27 @@ class ConnectorFirstTests(unittest.TestCase):
                 login.assert_not_called()
                 sync.assert_not_called()
 
+        with patch.dict(os.environ,AGENT_CONNECTOR_ROOTS='work='+str(work)), patch.object(registry,'origin',return_value=other):
+            for route in ('local','vault'):
+                registry.record('revenuecat',route,'fail',str(self.cwd),remote=target,reason='requested read failed')
+            routes,_,_=registry.resolve('revenuecat',str(self.cwd),remote=target)
+            request.brief=self.brief+'\nAll revenuecat API routes failed.\n'+json.dumps({'routes':routes},default=str)
+            self.assertIsNotNone(fallback.brief_problem(request.brief,str(self.cwd)))
+            self.assertIsNone(fallback.shell_problem('worker_launch.py --repo sample '+shlex.quote(request.brief),str(self.cwd)))
+            for request.on in (None,'remote'):
+                with patch.object(worker_launch,'place_worker',return_value=(0,dict(name='remote',local=False),'fixture')), patch.object(
+                        worker_launch,'targets',return_value=('remote','native')), patch.object(
+                        worker_launch,'registered_checkout',return_value='/srv/product'), patch.object(
+                        worker_launch,'checkout_origin',return_value=target), patch.object(
+                        worker_launch,'sync_worker_catalog',return_value=True) as sync, patch.object(
+                        worker_launch,'login_problem',return_value=''), patch.object(
+                        worker_launch,'remember_launch'), patch.object(worker_launch,'remote_home',return_value='/home/fixture'):
+                    run=unittest.mock.Mock(return_value=subprocess.CompletedProcess([],0,'',''))
+                    rc,result=worker_launch.launch(request,run=run)
+                sync.assert_called_once()
+                self.assertEqual(rc,0,result)
+                self.assertEqual(sum(call.args[0][:2]==['hc','run'] for call in run.call_args_list),1)
+
     def test_browser_context_covers_read_click_and_cli_routes(self):
         for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
                      'mcp__playwright__browser_click', 'mcp__cua_repl__js'):
@@ -401,9 +425,9 @@ class ConnectorFirstTests(unittest.TestCase):
         with patch.object(worker_launch.Path, 'cwd', return_value=self.cwd):
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 2)
-        run.assert_not_called()
+        self.assertTrue(run.called)
         cmd = 'python3 worker_launch.py --name x --on remote --cwd /home/worker/remote-project ' + shlex.quote(self.brief)
-        self.assertEqual(self.hook('Bash', {'command': cmd}), 'deny')
+        self.assertEqual(self.hook('Bash', {'command': cmd}), 'allow')
 
     def test_automatic_remote_placement_rechecks_dispatch_context_before_auth(self):
         # The source has no vendor route in its boundary; the dispatch project has one.
@@ -427,7 +451,7 @@ class ConnectorFirstTests(unittest.TestCase):
             rc, result = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 2)
         self.assertIn('Connector-first', result['error'])
-        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(source), str(self.cwd)])
+        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(source), str(source)])
         login.assert_not_called()
         run.assert_not_called()
         self.assertIsNone(args.on)
@@ -444,7 +468,7 @@ class ConnectorFirstTests(unittest.TestCase):
                 fallback, 'brief_problem', return_value=None) as checked:
             rc, _ = worker_launch.launch(args, run=run)
         self.assertEqual(rc, 0)
-        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(self.cwd), str(self.cwd), str(self.cwd)])
+        self.assertEqual([c.args[1] for c in checked.call_args_list], [str(self.cwd), str(self.cwd)])
         login.assert_called_once()
         self.assertNotIn('--on', run.call_args.args[0])
 

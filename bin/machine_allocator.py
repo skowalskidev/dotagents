@@ -489,49 +489,65 @@ def herdr_machines(run=subprocess.run):
         return None
 
 
-def herdr_name(machine, listing, run=None):
-    """Resolve the native name from its SSH destination; a registry nickname alone proves no host."""
+# Fixed argv on each endpoint. Herdr executes its registered transport itself.
+# Only the nonsecret server identity and effective user are returned to this caller.
+ROUTE_PROBE = ['python3','-c', (
+    "import json,os,shutil,subprocess; "
+    "hc=shutil.which('hc') or os.path.expanduser('~/.local/bin/hc'); "
+    "core=json.loads(subprocess.check_output([hc,'server','status','--json'],timeout=3))['core']['id']; "
+    "uid=int(subprocess.check_output(['id','-u'],timeout=1)); print(json.dumps([core,uid]))"
+)]
+
+
+def route_identity(machine, native, run, deadline):
+    """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
+    import shlex
+    remaining = deadline-time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        if native is None:
+            argv = ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
+        else:
+            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
+        result = run(argv,capture_output=True,text=True,timeout=min(remaining,6))
+        pair = json.loads(result.stdout) if result.returncode==0 else None
+        if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
+                and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
+            return tuple(pair)
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError):
+        pass
+    return None
+
+
+def herdr_name(machine, listing, run=None, identities=None):
+    """Match the selected SSH endpoint to one native transport by server identity and effective UID."""
+    from concurrent.futures import ThreadPoolExecutor
     want = machine.get('herdr')
     if machine.get('local'):
-        return want, None
-    if not isinstance(listing,list):
-        return None, 'Herdr inventory unavailable; run hc machine ls before dispatch'
-    ssh = machine.get('ssh')
-    rows = [r for r in listing if isinstance(r,dict) and r.get('name') and r.get('host')]
-    port = (machine.get('ssh_options') or {}).get('Port')
-    hits = [r for r in rows if r['host']==ssh and not port and not r.get('port')]
-    if not hits and ssh:
-        # Native host and SSH alias may differ. Compare local OpenSSH's effective
-        # endpoint and route; -G only expands configuration, without a connection.
-        profiles = {}
-        def endpoint(target,port=None):
-            if not isinstance(target,str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*',target):
-                return None
-            if port is not None and (not str(port).isdecimal() or not 0<int(port)<65536):
-                return None
-            key = (target,port)
-            if key not in profiles:
-                profiles[key] = None
-                try:
-                    cmd = ['ssh','-G'] + (['-p',str(port)] if port is not None else []) + [target]
-                    result = (run or subprocess.run)(cmd,capture_output=True,text=True,timeout=2)
-                    fields = dict(line.split(' ',1) for line in (result.stdout or '').splitlines() if ' ' in line)
-                    if result.returncode==0 and all(fields.get(k) for k in ('hostname','user','port')):
-                        profiles[key] = (fields['hostname'].lower().rstrip('.'),fields['user'],fields['port'],
-                                            fields.get('proxyjump'),fields.get('proxycommand'))
-                except (OSError,subprocess.SubprocessError):
-                    pass
-            return profiles[key]
-        host = endpoint(ssh,port)
-        if host:
-            hits = [r for r in rows if endpoint(r['host'],r.get('port'))==host]
-    if len(hits)==1:
-        name=hits[0]['name']
-        if sum(isinstance(r,dict) and r.get('name')==name for r in listing)==1:
-            if name==want:
-                return name,None
-            return name, f'configured name {want} is not verified for this host; Herdr calls it {name}'
-    return None, 'no unique native name matches the selected SSH host; run hc machine ls and verify --herdr'
+        return want,None
+    failure = 'no unique verified Herdr server and user for selected SSH route; run hc machine ls'
+    if not isinstance(listing,list) or not listing:
+        return None,failure
+    names = [row.get('name') if isinstance(row,dict) else None for row in listing]
+    if any(not isinstance(n,str) or not n for n in names) or len(set(names))!=len(names):
+        return None,failure
+    # One invocation (or registry sync transaction) owns this cache. A later placement
+    # must observe fresh identity, including registered --via transports with opaque labels.
+    cache = {} if identities is None else identities
+    deadline = time.monotonic()+7
+    missing = [n for n in names if n not in cache]
+    with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
+        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        ssh = pool.submit(read,None)
+        cache.update(zip(missing,pool.map(read,missing)))
+        expected = ssh.result()
+    if expected is None:
+        return None,failure
+    hits = [n for n in names if cache[n]==expected]
+    if len(hits)!=1:
+        return None,failure
+    return hits[0],None if hits[0]==want else 'native server and user verified as '+hits[0]
 
 
 def sync_herdr_names(data, listing=None):
@@ -539,8 +555,9 @@ def sync_herdr_names(data, listing=None):
     Runs at status, place and register, so a renamed or mis-registered Herdr machine never fails a dispatch."""
     listing = herdr_machines() if listing is None else listing
     lines, changed = [], False
+    identities = {}
     for machine in data.get('machines', []):
-        name, problem = herdr_name(machine, listing)
+        name, problem = herdr_name(machine, listing, identities=identities)
         if not problem:
             continue
         if name is not None and name != machine.get('herdr'):
