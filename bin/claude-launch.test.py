@@ -200,6 +200,143 @@ class LauncherTests(unittest.TestCase):
                 launcher.launch()
             self.assertEqual(execute.call_args.args[2].get('AGENT_DELEGATED_WORKER') == '1', marked, argv)
 
+    def test_first_task_with_worker_onboarding_disabled(self):
+        # The same launch entry that receives a remote worker's brief, with an empty home.
+        binary = self.base / 'capture-claude'
+        binary.write_text('#!' + sys.executable + '\n'
+                          'import json,sys\nfrom pathlib import Path\n'
+                          'args=sys.argv[1:]\nvalue=args[args.index("--settings")+1]\n'
+                          'settings=json.loads(value if value.startswith("{") else Path(value).read_text())\n'
+                          'print(json.dumps([settings,args[args.index("--")+1:]]))\n')
+        binary.chmod(0o700)
+        machine = self.base / 'machine.json'
+        baseline = {'permissions': {'deny': ['Bash(curl *)']}, 'sandbox': {'enabled': True},
+                    'skillOverrides': {'machine': 'name-only', 'auto-mode-setup': 'on'}}
+        machine.write_text(json.dumps(baseline))
+        task = '--settings={"keep":"this is the literal first task"}'
+        env = dict(os.environ, AGENT_CLAUDE_BIN=str(binary), AGENT_MACHINE_SETTINGS=str(machine),
+                   AGENT_DELEGATED_WORKER='1')
+        for files in (False, True):
+            args = ['--settings={"skillOverrides":{"caller":"off"}}'] if files else []
+            if not files:
+                env['AGENT_MACHINE_SETTINGS'] = str(self.base / 'absent')
+            else:
+                env['AGENT_MACHINE_SETTINGS'] = str(machine)
+            result = subprocess.run([sys.executable, str(SOURCE), *args, '--', task],
+                                    cwd=self.project, env=env, capture_output=True, text=True, timeout=8)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            settings, delivered = json.loads(result.stdout)
+            self.assertEqual(delivered, [task])
+            self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
+            if files:
+                self.assertEqual(settings, {**baseline, 'skillOverrides': {
+                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
+        self.assertEqual(json.loads(machine.read_text()), baseline)
+
+    def test_single_worker_settings_follow_native_layer_recovery(self):
+        file = self.base / 'settings.json'
+        denied = {'deny': ['Bash(curl *)']}
+        for raw, loads, wanted in (
+                ('{// operator note\n}', False, {}),
+                (json.dumps({'claudeMdExcludes': [5], 'permissions': denied}), False, {}),
+                (json.dumps({'permissions': denied, 'sandbox': {'enabled': True}}), True,
+                 {'permissions': denied, 'sandbox': {'enabled': True}})):
+            with self.subTest(raw=raw):
+                file.write_text(raw)
+                response = subprocess.CompletedProcess([], 0, json.dumps({'loads': loads}), '')
+                with patch.object(launcher.subprocess, 'run', return_value=response) as probe:
+                    settings, argv = launcher.merged_settings(
+                        ['--settings', str(file), '--', 'first task'], self.nested, [], True, 'claude')
+                self.assertEqual(settings, {**wanted, 'skillOverrides': {'auto-mode-setup': 'off'}})
+                self.assertEqual(argv, ['--', 'first task'])
+                if not raw.startswith('{//'):
+                    self.assertEqual(probe.call_args.args[0], ['claude', '--check-settings-text'])
+        file.write_text('{"claudeMdExcludes":[5]}')
+        with self.assertRaisesRegex(ValueError, 'claudeMdExcludes'):
+            launcher.merged_settings(['--settings', str(file)], self.nested, ['/required'], True)
+
+    def test_native_replacement_decode_preserves_caller_policy(self):
+        path = self.base / 'legacy-label.json'
+        raw = b'{"permissions":{"deny":["Read(/fixture-settings-deny)"]},"sandbox":{"enabled":true},"env":{"SYNTHETIC_LABEL":"caf\xe9"}}'
+        path.write_bytes(raw)
+        loaded = subprocess.CompletedProcess([], 0, '{"loads":true}', '')
+        with patch.object(launcher.subprocess, 'run', return_value=loaded) as validator:
+            settings, args = launcher.merged_settings(['--settings', str(path)], self.nested, [], True, 'claude')
+        self.assertEqual(settings['permissions']['deny'], ['Read(/fixture-settings-deny)'])
+        self.assertTrue(settings['sandbox']['enabled'])
+        self.assertEqual(settings['env']['SYNTHETIC_LABEL'], 'caf\ufffd')
+        self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
+        self.assertEqual(validator.call_args.kwargs['input'], raw.decode('utf-8', errors='replace'))
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_worker_settings_at_native_byte_limit(self):
+        path = self.base / 'boundary.json'
+        source = json.dumps({'permissions': {'deny': ['Read(/fixture)']}, 'note': ''}, separators=(',', ':'))
+        source = source[:-2] + 'x' * (launcher.MAX_SETTINGS_BYTES - len(source)) + source[-2:]
+        path.write_text(source)
+        loaded = subprocess.CompletedProcess([], 0, '{"loads":true}', '')
+        with patch.object(launcher.subprocess, 'run', return_value=loaded) as validator:
+            settings, args = launcher.merged_settings(['--settings', str(path)], self.nested, [], True, 'claude')
+        self.assertEqual(validator.call_args.kwargs['input'], source)
+        self.assertEqual(settings['permissions']['deny'], ['Read(/fixture)'])
+        self.assertEqual(settings['skillOverrides'], {'auto-mode-setup': 'off'})
+        with patch.object(launcher.subprocess, 'Popen') as child, self.assertRaisesRegex(ValueError, '2 MiB'):
+            launcher.run_with_settings('claude', args, settings, self.nested)
+        child.assert_not_called()
+        self.assertEqual(path.read_text(), source)
+
+    def test_native_unicode_output_fits_without_changing_settings(self):
+        # ASCII escapes exceed 2 MiB here. UTF-8 fits and the isolated surrogate
+        # must still be emitted as a JSON escape.
+        original = {'env': {'FIXTURE': 'ü' * 360000}, 'skillOverrides': {'fixture\ud800': 'off'}}
+        popen = subprocess.Popen
+        def checked_child(argv, **kwargs):
+            self.assertEqual(json.loads(Path(argv[2]).read_bytes()), original)
+            return popen(['/usr/bin/true'])
+        with patch.object(launcher.subprocess, 'Popen', side_effect=checked_child):
+            self.assertEqual(launcher.run_with_settings('claude', [], original, self.nested), 0)
+
+    def test_unverified_malformed_override_does_not_launch(self):
+        with patch.object(launcher.subprocess, 'run', side_effect=OSError('unavailable')):
+            with self.assertRaisesRegex(ValueError, 'skillOverrides'):
+                launcher.merged_settings(['--settings={"skillOverrides":42}'], self.nested, [], True, 'claude')
+
+    def test_bundled_schema_fallback_is_an_empty_session_control(self):
+        raw = {'apiKeyHelper': 'fixture-helper', 'permissions': {'deny': ['Bash(curl *)']}}
+        missing = subprocess.CompletedProcess([], 1, '', "error: unknown option '--check-settings-text'")
+        reply = json.dumps({'type': 'control_response', 'response': {
+            'request_id': 'validate-layer', 'subtype': 'success'}})
+        success = subprocess.CompletedProcess([], 0, reply, '')
+        with patch.object(launcher.subprocess, 'run', side_effect=[missing, success]) as run:
+            self.assertEqual(launcher.native_worker_layer('claude', raw, json.dumps(raw)), raw)
+        command = run.call_args.args[0]
+        self.assertNotIn('--settings', command)
+        self.assertIn('--bare', command)
+        self.assertIn('--safe-mode', command)
+        control = json.loads(run.call_args.kwargs['input'])
+        self.assertEqual(control['type'], 'control_request')
+        self.assertEqual(control['request'], {'subtype': 'apply_flag_settings', 'settings': raw})
+        with patch.object(launcher.subprocess, 'run', side_effect=OSError('diagnostic unavailable')):
+            self.assertEqual(launcher.native_worker_layer('claude', raw, json.dumps(raw)), raw)
+
+    def test_worker_version_probe_keeps_native_argv(self):
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), \
+             patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value='claude'), \
+             patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve') as execute, \
+             patch.object(launcher.sys, 'argv', ['claude-launch.py', '--version']):
+            launcher.launch()
+        self.assertEqual(execute.call_args.args[1], ['claude', '--version'])
+
+    def test_interactive_settings_keep_onboarding(self):
+        args = ['--settings={"skillOverrides":{"auto-mode-setup":"on"}}', 'ordinary session']
+        with patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value='claude'), \
+             patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve') as execute, \
+             patch.object(launcher.sys, 'argv', ['claude-launch.py', *args]):
+            launcher.launch()
+        self.assertEqual(execute.call_args.args[1], ['claude', *args])
+
     def test_a_resumed_session_print_run_keeps_its_own_plan(self):
         binary = self.base / 'claude'
         binary.write_text('fixture')
