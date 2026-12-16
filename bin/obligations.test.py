@@ -1285,6 +1285,13 @@ with tempfile.TemporaryDirectory() as d:
     check(len(mixed)==2 and any(r.get('pr')=='1940' and not r.get('worker_request') for r in mixed)
           and any(r.get('worker_request') and not r.get('pr') for r in mixed),
           'broad ticket capture preserves the separate normal PR handoff')
+    check(any(r.get('pr')=='1940' and 'Reviewer' in r['next'] for r in mixed)
+          and any(r.get('worker_request') and r['next'].startswith('answer ') for r in mixed),
+          'normal PR next action remains queue or Reviewer while request next action remains reply')
+    ob.record_handoffs(inbox_root, '<hc from="box/t2">REPORT TO ORCHESTRATOR: READY PR #1940 for ticket ENG-12</hc>', 'inbox')
+    updated = ob.store_state(inbox_root)[0]
+    check(any(r.get('pr')=='1940' and 'Reviewer' in r['next'] for r in updated.values()),
+          'existing PR report updates retain their normal next action')
     data = 'DATA REQUEST:\n- capability: logs.read | query: bounded existing read'
     pending = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+data+'</hc>', 'inbox')[0]
     snap.read = lambda *a, **k: json.dumps(dict(text=data+'\n\nDATA RESULT: delivered by the home broker',complete=True))

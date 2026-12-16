@@ -1073,7 +1073,8 @@ def reconcile_obligations(snapshot, prompt=""):
             matches = (named and named[1].strip() == r["id"]) or (r.get("pr") and
                        str(r["pr"]) in PR_RE.findall(body))
             if matches and "REPORT TO ORCHESTRATOR:" in body:
-                changes.update(next=next_for(body, sender, {}), report=body[:1000], owner=snapshot.terminal or "orchestrator")
+                changes.update(next=next_for(body, sender, {}, request_mode=bool(r.get('worker_request')) or not r.get('pr')),
+                               report=body[:1000], owner=snapshot.terminal or "orchestrator")
                 evidence = f"worker report from {sender}"
         # Replayed reports and unchanged heads produce no extra progress rows.
         if changes and any(r.get(k) != v for k, v in changes.items()):
@@ -1753,10 +1754,10 @@ REPORT_ACTION = re.compile(
 )
 
 
-def next_for(text, sender, orders):
-    if "DATA REQUEST:" in text.upper():
+def next_for(text, sender, orders, request_mode=True):
+    if request_mode and "DATA REQUEST:" in text.upper():
         return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
-    if WORKER_REQUEST.search(text):
+    if request_mode and WORKER_REQUEST.search(text):
         return f"answer {sender}'s request through its verified hc address, then close this item with the reply receipt"
     pr, sha = PR_RE.search(text), SHA_RE.search(text)
     if "done, preserved:" in text.lower():
@@ -1792,7 +1793,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                    (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
         if "REPORT TO ORCHESTRATOR:" in text and matched and not request:
             for row in matched:
-                changes = {"next": next_for(text, sender, orders or set()), "report": text[:1000],
+                changes = {"next": next_for(text, sender, orders or set(), request_mode=request), "report": text[:1000],
                            "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
                 if any(row.get(key) != value for key, value in changes.items()):
                     store_add(root, {"t": "update", "id": row["id"], "changes": changes,
@@ -1811,7 +1812,8 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                                "source": "handoff", "owner": os.environ.get("HC_TERMINAL_ID") or "t1",
                                "worker_request": request, "from": sender, "pr": pr.group(1) if pr else "",
                                "report_key": report_key, "report":text[:1000],
-                               "item": f"{sender}: {' '.join(text.split())[:140]}", "next": next_for(text, sender, orders or set()),
+                               "item": f"{sender}: {' '.join(text.split())[:140]}",
+                               "next": next_for(text, sender, orders or set(), request_mode=request),
                                "session": session}, blocking=False)
         if row is None:
             continue
