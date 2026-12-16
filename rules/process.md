@@ -153,7 +153,8 @@ includes their merge, push and cleanup. The following default still governs proj
 **Commit, and keep a review branch's remote current. I own every other PR and remote operation; never do
 or raise them unprompted.** After the local commit, STOP: no PR open/close/flip/draft/merge, reviewer or
 label change, PR edit/comment, or PR next-step talk, unless I ask or a `sk:ship-*` flow or the work
-harness does PR ops; it ends each change task at a ready, green PR.
+harness does PR ops; it ends each change task at a ready, green PR. Automatically close proven
+superseded PRs under `references/git-pr-deploy.md` § Superseding PRs.
 **DO state "Merging #N (title) now" and merge your own PR at its bar, no ask;** another owner's PR, a
 teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
 push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,

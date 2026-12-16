@@ -315,6 +315,8 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     g = dl._typed()
     project = TMP / "carry-project"
     project.mkdir()
+    subprocess.run(["git","init","-q",str(project)],check=True)
+    subprocess.run(["git","-C",str(project),"remote","add","origin","https://github.com/acme/app.git"],check=True)
     cenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "CARRY_GH_DATA": str(TMP / "carry.json")}
     os.environ.update(CLAUDE_PROJECT_DIR=str(project), CARRY_GH_DATA=str(TMP / "carry.json"))
     gh_dir = TMP / "carry-bin"
@@ -389,18 +391,16 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     carry_data({"2004": p2004, "2128": p2128}, [p2128])
     dl.retire(project, {"2128"})
     d = dl.replay(project)["o2004"]
-    check(d["status"] == "pending" and d["pr"] == "2128" and d.get("carried_from") == ["2004"] and d["head"] == "d" * 40,
-          f"(2) the #2004 order did not move to #2128, pending, at #2128's head: {d}")
-    carry_lines = decision_lines("carry", (project / ".context" / "decisions.jsonl").read_text())
-    check(any('"from": "2004"' in x and '"to": "2128"' in x for x in carry_lines), "(2) the carry did not log both numbers")
+    check(d["status"] == "cancelled" and d["pr"] == "2004" and dl.carriable(d),
+          "(2) a matching ticket/body cannot transfer stale-head authority; source remains eligible for proof")
     typed = ["merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow"]
     # (2) a legacy cancel (no reason, written before this change) carries in the sweep: #1997 -> #2116.
     dl.append(project, {"t": "decision", "id": "o1997", "session": "s9", "action": "merge", "kind": "explicit",
                         "target": "1997", "condition": "when_ready", "head": "", "quote": "merge " + REPO + "1997 when ready"})
     dl.append(project, {"t": "cancel", "id": "o1997"})
     carry_data({"1997": dict(p1997, state="CLOSED"), "2116": p2116}, [p2116])
-    check(dl.carry_sweep(project, force=True) == ["o1997"] and dl.replay(project)["o1997"]["pr"] == "2116",
-          "(2) the legacy-cancelled #1997 order did not carry to #2116")
+    check(not dl.carry_sweep(project, force=True) and dl.carriable(dl.replay(project)["o1997"]),
+          "(2) a headless legacy order remains available for investigation without granting replacement authority")
 
     # (2) no carry without every match: another author, another ticket, no "Replaces", two candidates, a retraction.
     def no_carry(label, rows, reason="closed"):
@@ -422,6 +422,10 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     stub({"decision-extract": decision("merge", "merge the ones that I've asked you to merge",
                                        text="the ones the developer previously asked to merge", condition="now"),
           "decision-bind": {"ok": True, "reason": "match", "data": {"pr": "2120"}}})
+    # Independent re-affirmation fixture starts with signed, proven exact-scope receipts.
+    for ident, source, target in (("o2004","2004",p2128), ("o1997","1997",p2116)):
+        dl.append(project,dict(t='carry',id=ident,**{'from':source,'to':str(target['number'])},
+                               consolidation=True,source_head='c'*40,head=target['headRefOid']))
     for i in ("o2004", "o1997"):
         dl.append(project, {"t": "surfaced", "id": i})
     dl.append(project, {"t": "decision", "id": "oheld", "session": "s9", "action": "merge", "kind": "explicit",
@@ -484,11 +488,15 @@ def supersession(dl):
             return real_run(['git', *args], cwd=root, env=env, text=True, capture_output=True, check=True).stdout.strip()
         git('init', '-q')
         git('remote', 'add', 'origin', 'https://github.com/org/repo.git')
-        git('commit', '--allow-empty', '-F', str(msg))
+        content = ''.join(f'line {i}\n' for i in range(50))
+        (root/'shared').write_text(content)
+        git('add','shared')
+        git('commit', '-F', str(msg))
         base = git('rev-parse', 'HEAD')
         git('checkout', '-b', 'first')
         (root / 'first').write_text('first')
-        git('add', 'first'); git('commit', '-F', str(msg))
+        (root/'shared').write_text(content.replace('line 2\n','improved line 2\n'))
+        git('add','shared','first'); git('commit', '-F', str(msg))
         a = git('rev-parse', 'HEAD')
         git('checkout', '-b', 'second', base)
         (root / 'second').write_text('second')
@@ -509,13 +517,40 @@ def supersession(dl):
             if cmd[:3] == ['gh', 'pr', 'close']:
                 closed.append(cmd)
                 data[cmd[3]]['state'] = 'CLOSED'
+                if '--comment' in cmd:
+                    data[cmd[3]].setdefault('comments', []).append({'body':cmd[-1]})
                 return subprocess.CompletedProcess(cmd, 0, '', '')
             return real_run(cmd, **kwargs)
+        default_head = base
+        def route(cwd, capability):
+            def operation(args):
+                if capability == 'github.write':
+                    if args == ['api','user']:
+                        return {'login':'owner'}
+                    result = subprocess.run(['gh', *args], cwd=cwd)
+                    if result.returncode:
+                        raise RuntimeError('fixture close failed')
+                    return ''
+                endpoint = args[1]
+                if endpoint == 'repos/org/repo':
+                    return {'default_branch': 'main'}
+                if endpoint == 'repos/org/repo/branches/main':
+                    return {'commit': {'sha': default_head}}
+                if '/issues/' in endpoint:
+                    return data[endpoint.split('/')[4]].get('comments', [])
+                n = endpoint.split('/')[-1]
+                row = data[n]
+                slug = dl._repo(row['url'])
+                return dict(number=row['number'], state=row['state'].lower(), merged=False,
+                    user=row['author'], body=row['body'], base={'repo': {'full_name': slug},
+                    'ref': row.get('baseRefName', 'main'), 'sha': row.get('baseRefOid', default_head)},
+                    head={'repo': {'full_name': slug}, 'sha': row['headRefOid']})
+            return operation
         def order(i, n):
             dl.append(root, dict(t='decision', id=i, action='merge', target=n, session='native',
-                                 condition='when_ready', quote='merge #' + n))
+                                 condition='when_ready', quote='merge #' + n,head=data[n]['headRefOid']))
         order('a', '101'); order('b', '102')
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             result = dl.supersede_prs(root, ['101', '102'], '201')
             again = dl.supersede_prs(root, ['101', '102'], '201')
@@ -527,8 +562,10 @@ def supersession(dl):
         check(all('--delete-branch' not in cmd and 'Superseded by #201' in cmd[-1] for cmd in closed)
               and git('branch', '--list', 'first', 'second').count('\n') == 1,
               'supersession comments link the replacement and keep original branches')
-        dl.mark_prompted(root, dl.ready(root), now_s=100)
-        check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
+        with patch.object(dl,"_gh_pr",side_effect=lambda root,n,repo=None:dict(data[n])):
+            ready_rows = dl.ready(root,prs=list(data.values()))
+            dl.mark_prompted(root, ready_rows, now_s=100)
+        check('Standing merge orders' not in dl.prompt_text(root, [], now_s=101, open_numbers=set()),
               'Standing merge orders drops closed PRs even from a stale ready snapshot')
         check(not dl.live_orders(root,[dict(id='class:stale',pr='101',standard_change=True)],open_numbers=set()),
               'current class-pickup report retained a closed PR from a stale page')
@@ -536,7 +573,7 @@ def supersession(dl):
         data, closed = rows(), []
         order('a', '101'); order('b', '102')
         dl.append(root, dict(t='decision', id='hold-b', action='hold', target='102', quote='hold #102'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         state = dl.replay(root)
@@ -551,7 +588,7 @@ def supersession(dl):
             if cmd[:4] == ['gh', 'pr', 'close', '102']:
                 return subprocess.CompletedProcess(cmd, 1, '', 'failed')
             return run(cmd, **kwargs)
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=partial):
             try:
                 dl.supersede_prs(root, ['101', '102'], '201')
@@ -562,12 +599,16 @@ def supersession(dl):
         check(data['101']['state'] == 'CLOSED' and data['102']['state'] == 'OPEN' and state['a']['pr'] == '201'
               and state['a']['status'] == 'superseded' and state['hold-b']['pr'] == '201',
               'a partial close transfers the closed input and retains the remaining input hold')
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101','102'], '201')
+        check(len(closed) == 2 and dl.replay(root)['b']['status'] == 'superseded',
+              'partial-close retry duplicated the first write or released the held order')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
         order('a', '101')
         dl.append(root, dict(t='cancel', id='a', reason='closed'))
         dl.append(root, dict(t='decision', id='global', action='hold', target='', supersedes=['all'], quote='hold all'))
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(dl.replay(root)['a']['pr'] == '201' and dl.replay(root)['a']['status'] == 'superseded',
@@ -580,7 +621,7 @@ def supersession(dl):
             if flaw == 'ancestry': data['201']['headRefOid'] = base
             if flaw == 'route': git('remote', 'set-url', 'origin', 'https://github.com/other/repo.git')
             if flaw == 'checkout': git('checkout', '--detach', base)
-            with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+            with patch('guarded_rollback.github', side_effect=route), \
                     patch.object(dl.subprocess, 'run', side_effect=run):
                 try:
                     dl.supersede_prs(root, ['101', '102'], '201')
@@ -592,10 +633,334 @@ def supersession(dl):
             git('checkout', 'combined')
         (root / dl.STORE).write_text('')
         data, closed = rows(), []
-        with patch.object(dl, '_gh_pr', side_effect=lambda root, n, repo=None: dict(data[n])), \
+        with patch('guarded_rollback.github', side_effect=route), \
                 patch.object(dl.subprocess, 'run', side_effect=run):
             dl.supersede_prs(root, ['101', '102'], '201')
         check(not dl.replay(root), 'a Supersedes marker minted a merge order without a signed native source')
+        git('checkout', '-b', 'squashed', base)
+        git('merge', '--squash', 'combined')
+        git('commit', '-F', str(msg))
+        squash = git('rev-parse', 'HEAD')
+        data, closed = rows(), []
+        data['201']['headRefOid'] = squash
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            dl.supersede_prs(root, ['101','102'], '201')
+            check(len(closed) == 2 and a in closed[0][-1] and squash in closed[0][-1],
+                  'squashed replacement lacks immutable evidence')
+            data, closed = rows(), []
+            shared = root/'shared'
+            shared.write_text(shared.read_text().replace('line 45','later unrelated edit'))
+            git('add','shared'); git('commit','-F',str(msg))
+            default_head = git('rev-parse','HEAD')
+            order('main-order','101')
+            result = dl.supersede_prs(root, ['101'], None)
+            check(result['closed'] == ['101'] and not result['orders_moved']
+                  and not dl.carriable(dl.replay(root)['main-order']), 'main closure minted or left a reusable order')
+            default_head = base
+            git('checkout','combined')
+            git('revert','--no-edit',a)
+            reverted = git('rev-parse','HEAD')
+            for flaw in ('reverted','additional scope','wrong base','collapsed main','moving head'):
+                data, closed = rows(), []
+                target = '201'
+                if flaw == 'reverted':
+                    data['201']['headRefOid'] = reverted
+                elif flaw == 'additional scope':
+                    git('checkout','squashed')
+                    (root/'extra').write_text('extra')
+                    git('add','extra'); git('commit','-F',str(msg))
+                    data['201']['headRefOid'] = git('rev-parse','HEAD')
+                elif flaw == 'collapsed main':
+                    default_head = reverted
+                    target = None
+                else:
+                    git('checkout','--detach',head)
+                    if flaw == 'wrong base':
+                        data['101']['baseRefName'] = 'other'
+                reads = 0
+                def changed_route(cwd, capability):
+                    operation = route(cwd, capability)
+                    def call(args):
+                        nonlocal reads
+                        if flaw == 'moving head' and args[-1].endswith('/pulls/101'):
+                            reads += 1
+                            if reads == 2:
+                                data['101']['headRefOid'] = b
+                        return operation(args)
+                    return call
+                with patch('guarded_rollback.github', side_effect=changed_route):
+                    try:
+                        dl.supersede_prs(root, ['101','102'], target)
+                        check(False, 'accepted ' + flaw)
+                    except (ValueError, RuntimeError):
+                        pass
+                check(not closed, 'closed despite ' + flaw)
+                default_head = base
+        data, closed = rows(), []
+        git('checkout','squashed')
+        larger = git('rev-parse','HEAD')
+        data['201']['headRefOid'] = larger
+        order('source','101')
+        dl.append(root, dict(t='decision', id='approved', action='merge', target='201', head=larger,
+                             session='native', quote='merge #201'))
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            approved = dl.supersede_prs(root, ['101','102'], '201')
+        state = dl.replay(root)
+        check(len(closed) == 2 and not approved['orders_moved'] and state['approved']['status'] == 'pending'
+              and not dl.carriable(state['source']), 'widened an original order across independently approved extra work')
+        data, closed = rows(), []
+        git('checkout','--detach',head)
+        dl.append(root, dict(t='decision', id='keep', action='hold', target='101', quote='keep #101 open'))
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'explicit source closure hold lost')
+            except ValueError:
+                pass
+        check(not closed, 'wrote service before validating hold')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        for row in data.values():
+            row['author'] = {'login':'teammate'}
+        git('checkout','--detach',head)
+        with patch('guarded_rollback.github', side_effect=route), patch.object(dl.subprocess, 'run', side_effect=run):
+            for target in ('201', None):
+                default_head = squash if target is None else base
+                try:
+                    dl.supersede_prs(root,['101','102'],target)
+                    check(False,'foreign PR closed without native permission')
+                except ValueError as exc:
+                    check('another owner' in str(exc),'foreign-author regression did not exercise ownership')
+            check(not closed, 'a body marker or default branch granted permission over teammate originals')
+            default_head = base
+            for number, revision in [('101',a),('102',b)]:
+                dl.append(root,dict(t='decision',id='exact-'+number,action='merge',target=number,
+                          session='native',quote='merge #'+number,head=revision))
+            granted = dl.supersede_prs(root,['101','102'],'201')
+            check(granted['closed'] == ['101','102'], 'exact-head native original approvals not respected')
+            retry = dl.supersede_prs(root,['101','102'],'201')
+            check(retry['closed'] == granted['closed'] and len(closed) == 2 and not retry['orders_moved'],
+                  'retargeting the native order must not block a verified foreign-source retry')
+        data, closed = rows(), []
+        data['101']['state'] = 'CLOSED'
+        repair_writes = []
+        def lost_reply(cwd, capability):
+            operation = route(cwd, capability)
+            def call(args):
+                if args[:2] == ['pr','comment']:
+                    assert args[2:6] == ['101','--repo','org/repo','--body-file']
+                    body = Path(args[6]).read_text()
+                    repair_writes.append(body)
+                    data['101']['comments'] = [{'body':body}]
+                    raise RuntimeError('reply lost after write')
+                if repair_writes and '/issues/101/comments' in args[-1] and len(repair_writes) == 1 and not verification_available:
+                    raise RuntimeError('verification unavailable')
+                return operation(args)
+            return call
+        verification_available = False
+        with patch('guarded_rollback.github',side_effect=lost_reply), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'unverifiable closed-PR comment repair claimed success')
+            except RuntimeError:
+                pass
+            verification_available = True
+            repaired = dl.supersede_prs(root,['101','102'],'201')
+            dl.supersede_prs(root,['101','102'],'201')
+        check(repaired['closed'] == ['101','102'] and len(repair_writes) == 1 and head in repair_writes[0]
+              and a in repair_writes[0] and [cmd[3] for cmd in closed] == ['102'],
+              'closed PR repair failed to verify exactly one evidence comment without reopening or re-closing')
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('stale','101')  # approval covers a; the source subsequently expands to include b
+        data['101']['headRefOid'] = head
+        data['201']['body'] = 'Supersedes: #101'
+        with patch('guarded_rollback.github',side_effect=route), patch.object(dl.subprocess,'run',side_effect=run):
+            no_carry = dl.supersede_prs(root,['101'],'201')
+        stale = dl.replay(root)['stale']
+        check(no_carry['closed'] == ['101'] and not no_carry['orders_moved'] and stale['status'] == 'cancelled'
+              and not dl.carriable(stale), 'an old-head approval cannot be upgraded to a new-head replacement')
+
+        (root / dl.STORE).write_text('')
+        data, closed = rows(), []
+        order('forcepush','101')
+        reopened = []
+        def race_route(cwd, capability):
+            operation = route(cwd, capability)
+            def call(args):
+                if capability == 'github.read' and '/events?' in args[-1]:
+                    return [dict(event='closed',actor=dict(login='owner'),created_at=dl.dt.datetime.now(dl.dt.timezone.utc).isoformat())]
+                if args[:2] == ['pr','reopen']:
+                    reopened.append(args[2])
+                    data[args[2]]['state'] = 'OPEN'
+                    return ''
+                result = operation(args)
+                if args[:2] == ['pr','close']:
+                    data['201']['headRefOid'] = b
+                return result
+            return call
+        with patch('guarded_rollback.github',side_effect=race_route), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'post-close force push was reported as verified')
+            except RuntimeError:
+                pass
+        check(reopened == ['101'] and data['101']['state'] == 'OPEN' and dl.replay(root)['forcepush']['pr'] == '101',
+              'a detected destination force-push retained the owned closure or carried its authority')
+
+        git('checkout','--detach',base)
+        (root/'.gitattributes').write_text('shared merge=ours\n')
+        git('add','.gitattributes'); git('commit','-F',str(msg))
+        attr_base = git('rev-parse','HEAD')
+        (root/'shared').write_text('unique fix\n')
+        git('add','shared'); git('commit','-F',str(msg))
+        unique = git('rev-parse','HEAD')
+        git('checkout','--detach',attr_base)
+        (root/'shared').write_text('other change\n')
+        git('add','shared'); git('commit','-F',str(msg))
+        default_head = git('rev-parse','HEAD')
+        marker = root/'driver-executed'
+        import shlex
+        git('config','merge.ours.driver','touch '+shlex.quote(str(marker)))
+        data, closed = rows(), []
+        data['101']['headRefOid'] = unique
+        with patch('guarded_rollback.github',side_effect=route), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101'],None)
+                check(False,'custom merge=ours hid a unique hunk')
+            except ValueError as exc:
+                check('nonstandard merge attribute' in str(exc),'custom-driver test did not reach attribute proof')
+        check(not marker.exists() and not closed, 'custom driver was executed or caused a lossy close')
+        git('checkout','--detach',head)
+        for mode in ('late_source_read', 'lost_close_reply', 'advancing_main', 'manual_reclose'):
+            (root / dl.STORE).write_text('')
+            data, closed = rows(), []
+            default_head = squash if mode == 'advancing_main' else base
+            sources = ['101']
+            target = None if mode == 'advancing_main' else '201'
+            data['201'].update(body='Supersedes: #101', headRefOid=a)
+            if target:
+                git('checkout','--detach',a)
+            order('race','101')
+            after_close_reads = 0
+            reopened = []
+            def late_route(cwd, capability):
+                operation = route(cwd,capability)
+                def op(args):
+                    nonlocal after_close_reads, default_head
+                    if '/events?' in args[-1]:
+                        stamp = dl.dt.datetime.now(dl.dt.timezone.utc).isoformat()
+                        events = [dict(event='closed',actor={'login':'owner'},created_at=stamp)]
+                        return events if mode != 'manual_reclose' else events + [
+                            dict(event='reopened',actor={'login':'reviewer'},created_at=stamp),
+                            dict(event='closed',actor={'login':'reviewer'},created_at=stamp)]
+                    if args[:2] == ['pr','reopen']:
+                        reopened.append(args[2])
+                        data[args[2]]['state']='OPEN'
+                        return ''
+                    result = operation(args)
+                    if args[:2] == ['pr','close']:
+                        if mode == 'advancing_main':
+                            default_head = base
+                        elif mode != 'late_source_read':
+                            data['201']['headRefOid'] = b
+                        if mode == 'lost_close_reply':
+                            raise subprocess.TimeoutExpired('close',30)
+                    elif '/pulls/101' in args[-1] and closed:
+                        after_close_reads += 1
+                        if mode == 'late_source_read' and after_close_reads == 2:
+                            data['201']['headRefOid'] = b
+                    return result
+                return op
+            with patch('guarded_rollback.github',side_effect=late_route), patch.object(dl.subprocess,'run',side_effect=run):
+                try:
+                    dl.supersede_prs(root,sources,target)
+                    check(False,'reported success following '+mode)
+                except RuntimeError:
+                    pass
+            check(dl.replay(root)['race']['pr']=='101' and reopened == ([] if mode == 'manual_reclose' else ['101']),
+                  'wrong recovery or authority transfer after '+mode)
+
+        data, closed = rows(), []
+        default_head = base
+        git('checkout','--detach',head)
+        restored, fault = [], []
+        def two_source_race(cwd, capability):
+            base_route = route(cwd,capability)
+            def call(args):
+                if '/events?' in args[-1]:
+                    return [dict(event='closed',actor={'login':'owner'},created_at=dl.dt.datetime.now(dl.dt.timezone.utc).isoformat())]
+                if args[:2] == ['pr','reopen']:
+                    restored.append(args[2])
+                    data[args[2]]['state'] = 'OPEN'
+                    return ''
+                if '/pulls/101' in args[-1] and data['102']['state'] == 'CLOSED' and not fault:
+                    fault.append(True)
+                    raise subprocess.TimeoutExpired('final source read',3)
+                result = base_route(args)
+                if args[:3] == ['pr','close','102']:
+                    data['201']['headRefOid'] = b
+                return result
+            return call
+        with patch('guarded_rollback.github',side_effect=two_source_race), patch.object(dl.subprocess,'run',side_effect=run):
+            try:
+                dl.supersede_prs(root,['101','102'],'201')
+                check(False,'reported success after combined source timeout and destination drift')
+            except RuntimeError:
+                pass
+        check(fault and sorted(restored)==['101','102'] and all(data[n]['state']=='OPEN' for n in restored)
+              and dl.replay(root)['race']['pr']=='101','final read timeout bypassed owned-source restoration')
+
+        # The legacy external-close sweep uses the same Git proof, independently of the checkout HEAD.
+        (root / dl.STORE).write_text('')
+        default_head=base
+        data, closed = rows(), []
+        data['101'].update(state='CLOSED')
+        data['201'].update(body='Replaces #101',headRefOid=a)
+        git('checkout','--detach',b)
+        order('legacy','101')
+        dl.append(root,dict(t='decision',id='stale-legacy',action='merge',target='101',head=b,quote='merge #101'))
+        with patch.dict(os.environ,{'CLAUDE_PROJECT_DIR':str(root)}), patch('guarded_rollback.github',side_effect=route), patch.object(dl,'_gh_pr',side_effect=lambda root,n,repo=None:dict(data[n])), patch.object(
+                dl,'find_replacement',return_value=data['201']), patch.object(dl,'_retirement_states',return_value={'101':'CLOSED'}), patch.object(dl,'reap'):
+            data['201']['headRefOid'] = head
+            dl.retire(root,set())
+            check(dl.replay(root)['legacy']['pr']=='101','legacy retire carried source into broader scope')
+            data['201']['headRefOid'] = a
+            dl.carry_sweep(root,force=True)
+            current = dl.replay(root)
+            check(current['legacy'].get('consolidation_head')==a and current['stale-legacy']['pr']=='101',
+                  'legacy sweep requires exact source approval and a zero-extra replacement')
+            import runpy
+            landing = runpy.run_path(str(ROOT/'bin/pr-landing-gate.py'))
+            approved = dl.ready(root,prs=[data['201']])
+            check(len(approved)==1 and a in dl.surface_text(approved) and
+                  landing['merge_ordered']('org/repo','201',root,head=a,classes=False),
+                  'verified carried head cannot reach its normal surface or gate')
+            data['201']['headRefOid']=b
+            ordered = landing['merge_ordered']('org/repo','201',root,head=b,classes=False)
+            check(not dl.ready(root,prs=[data['201']]) and not dl.live_orders(root,approved)
+                  and not dl.surface_text(approved,root=root) and not dl.order_quote(root,'legacy') and not ordered
+                  and not landing['evidence_waiver'](['Screenshots'],'',ordered)[1],
+                  'force-pushed replacement retained surfaced order, quote or landing evidence waiver')
+        git('checkout','--detach',a)
+        (root/'one-product-line.py').write_text('revision = 2\n')
+        git('add','one-product-line.py'); git('commit','-F',str(msg))
+        descendant = git('rev-parse','HEAD')
+        order('ordinary','101')
+        shell = (ROOT/'hooks/intent-ledger.sh').read_text()
+        section = lambda first, after: shell[shell.index(first):shell.index(after,shell.index(first))]
+        actual_gate = (section('sha_match() {','push_branch() {') + section("FENCE_AWK='",'# learning_state') +
+                       section('section_lines() {','section_lines_split() {') + section('saved_gate_pairs() {','# The stage skills') +
+                       section('CARRY_MAX_LINES=200','stage_status() {') +
+                       section('waiver_pairs() {','# receipt_record') + section('head_gated() {','# descends DIR') +
+                       '\nGATES_="$(gate_pairs "$LEDGER")"\nWAIVERS_="$(waiver_pairs "$LEDGER")"\nhead_gated topic "$1" "$PWD"\n')
+        log = root/'fixture-gate.md'
+        env = dict(os.environ,CFG_ROOT=str(ROOT),CLAUDE_PROJECT_DIR=str(root),root=str(root),LEDGER=str(log))
+        for ident, revision, tested, allowed in [('legacy',a,a,True),('legacy',a,descendant,False),
+                ('legacy',descendant,descendant,False),('ordinary',a,descendant,True)]:
+            log.write_text(f'## 2026-12-16 · gate\n\ngate: topic {revision} N/A light waived by Simon: merge #101 [order {ident}]\n')
+            ran=real_run(['/bin/bash','-c',actual_gate,'gate',tested],cwd=root,env=env,capture_output=True,text=True)
+            check((ran.returncode==0)==allowed, f'actual saved {ident} waiver at {revision} for {tested}: {ran.stderr}')
         pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
                  for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
         response = subprocess.CompletedProcess([],0,json.dumps(pages),'')
