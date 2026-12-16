@@ -452,6 +452,60 @@ class ProactiveReconciliation(unittest.TestCase):
                                         [pr, dict(pr, number=1303)], [held, blocked], sources, 100)
         self.assertEqual((result, tasks), (([], []), []))
 
+    def test_native_drain_fills_two_free_workers_and_resumes_partial_event_without_duplicates(self):
+        import io
+        from contextlib import ExitStack, redirect_stdout
+        root = str(Path(self.row['cwd']).resolve())
+        fleet = [dict(BOX, name=name, herdr=name, role='worker') for name in ('node-a', 'node-b')]
+        wq.alloc._write_rows(wq.alloc.registry_path(), {'machines': fleet})
+        wq.write([dict(row(f'research {i}'), agent='codex', cwd=root, platform='any') for i in range(2)])
+        argv = ['reconcile', '--drain-capacity', '--root', root, '--session', 'sid', '--event-id', 'wake', '--json']
+        def event():
+            with redirect_stdout(io.StringIO()) as output:
+                rc = wq.main(argv)
+            return rc, json.loads(output.getvalue())
+        started = []
+        def start(args, *, placement, before_start):
+            before_start()
+            started.append(placement['name'])
+            return 0, {'address': placement['name'] + '/t5'}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
+                                ({m['name']: dict(LOAD) for m in data['machines']}, [])))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            with patch.object(wq, 'quota_hold', return_value=True):
+                self.assertEqual(event()[1]['launched_count'], 0)
+            with patch.object(wq, 'open_prs', return_value=[]):
+                rc, result = event()
+                self.assertEqual((rc, result['launched_count'], set(started)), (0, 2, {'node-a', 'node-b'}), result)
+                self.assertEqual(event()[1]['launched_count'], 0)
+                self.assertEqual(len(started), 2)
+                self.assertEqual(len({r['decision_id'] for r in wq.alloc.read_parked()}), 2)
+                # A new native event has two more explicitly parked assignments. Memory pressure holds both.
+                argv[argv.index('wake')] = 'next-wake'
+                wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])
+                with patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
+                                  ({m['name']: dict(LOAD, swap_io_mib_s=20) for m in data['machines']}, [])):
+                    self.assertEqual(event()[1]['launched_count'], 0)
+                reconcile = wq.reconcile_event
+                def interrupted(sub_event):
+                    if len(started) == 3:
+                        raise wq.ReconcileDeadline()
+                    return reconcile(sub_event)
+                with patch.object(wq, 'reconcile_event', side_effect=interrupted):
+                    rc, result = event()
+                    self.assertEqual((rc, result['launched_count']), (75, 1))
+                rc, result = event()
+                self.assertEqual((rc, result['launched_count'], len(started)), (0, 1, 4))
+                self.assertTrue(result['passes'][0]['duplicate'])
+
+
     def test_deferred_event_reads_large_fleet_bindings_before_dispatch(self):
         import argparse
         import threading
@@ -496,9 +550,9 @@ class ProactiveReconciliation(unittest.TestCase):
         root = self.row['cwd']
         pr = dict(number=2116, title='fix auth', isDraft=False, mergeStateStatus='DIRTY', headRefOid='rev')
         term = dict(name='fix-auth', address='box/t6', status='working', state='live', agent='codex')
-        def event(key):
+        def event(key, sid='sid'):
             with redirect_stdout(io.StringIO()) as output:
-                rc = wq.main(['reconcile', '--root', root, '--session', 'sid', '--event-id', key, '--json'])
+                rc = wq.main(['reconcile', '--root', root, '--session', sid, '--event-id', key, '--json'])
             return rc, json.loads(output.getvalue())
         with ExitStack() as stack:
             for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': [term]}),
@@ -528,12 +582,45 @@ class ProactiveReconciliation(unittest.TestCase):
                 before_start()
                 return 0, {'address': 'box/t5'}
             with patch('worker_launch.launch', side_effect=start) as launch:
-                rc, result = event('three')
+                with wq.launch_lock(pending['decision_id']):
+                    rc, result = event('three', 'replacement-sid')
+                    self.assertEqual((rc, result['retryable']), (75, True))
+                    launch.assert_not_called()
+                    self.assertEqual(len(wq.alloc._reserved(wq.now_ts())), 1)
+                rc, result = event('three', 'replacement-sid')
                 self.assertEqual((rc, result['claim'], result['worker']), (0, pending['decision_id'], 'box/t5'))
                 self.assertEqual(event('two'), (0, {'duplicate': True}))
-                self.assertEqual(event('three'), (0, {'duplicate': True}))
+                self.assertEqual(event('three', 'replacement-sid'), (0, {'duplicate': True}))
                 self.assertEqual(len(wq.alloc._reserved(wq.now_ts())), 1)
                 launch.assert_called_once()
+
+    def test_unknown_binding_lets_only_independent_explicit_queue_assignment_launch(self):
+        import argparse
+        from contextlib import ExitStack
+        root = self.row['cwd']
+        research = dict(row('Research portable packaging'), agent='codex', platform='any', cwd=root)
+        pr = dict(row('#2116 fix auth'), agent='codex', platform='any', cwd=root)
+        wq.write([pr, research])
+        terms = [dict(name='fix-auth', agent='codex', address='box/t1', status='working', labels={'queue.pr': '2116'}),
+                 dict(name='opaque', agent='codex', address='box/t2', status='working')]
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': terms}),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch.object(wq, 'terminal_labels', return_value=None))
+            discover = stack.enter_context(patch.object(wq, 'open_prs'))
+            def start(args, *, placement, before_start):
+                self.assertEqual(args.label, research['label'])
+                before_start()
+                return 0, {'address': 'box/t5'}
+            launch = stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            result = wq.reconcile_event(argparse.Namespace(root=root, session='sid', event_id='unknown'))
+            self.assertEqual((result['launched'], result['worker']), (True, 'box/t5'))
+            self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
+            discover.assert_not_called()
+            launch.assert_called_once()
 
     def test_current_orchestrator_research_and_fresh_source_revalidation(self):
         root = self.row['cwd']

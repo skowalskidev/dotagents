@@ -847,7 +847,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
-  Native hooks defer one bounded `work_queue.py reconcile` pass; no network probe or launch is awaited
+  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by the registered machine count;
+  no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by
   project and stable PR/obligation identity, and uses the existing claim-and-launch path for eligible work.
   A held item keeps its reason while selection continues to another fitting item. Preserve active

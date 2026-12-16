@@ -1191,25 +1191,51 @@ def prepare_reconcile(args):
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
         return {'held': 'native ownership inventory unavailable', 'retryable': True}
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
-    if any(not isinstance(t.get('labels'), dict) for t in terms):
-        return {'held': 'native source bindings unavailable', 'retryable': True}
-    prs = open_prs(root, timeout=5, fresh=True)
+    unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
+    prs = [] if unknown else open_prs(root, timeout=5, fresh=True)
     if prs is None:
-        return {'held': 'fresh project PR read unavailable', 'retryable': True}
-    notes = []
-    obligations_rows, _ = obligations.collect(root, obligations._ledger_text(root), args.session)
+        unknown = 'fresh project PR read unavailable'
+    notes = [unknown] if unknown else []
     rows, workers = alloc.read_parked(), read_workers()
     pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker')
                and r.get('event_headroom') and (r.get('event_project', r.get('project_key')) == project
-                   or (not r.get('event_project') and not r.get('project_key') and r.get('cwd') == str(root)))
-               and r.get('event_session', args.session) == args.session]
+                   or (not r.get('event_project') and not r.get('project_key') and r.get('cwd') == str(root)))]
     if any(r.get('decision_id') in previous and r.get('launch_attempted') for r in pending):
         return {'held': 'prior native launch requires receipt verification'}
     # Revalidate the original source against this event. The persisted row remains running until
     # a native receipt arrives. A running sibling or an uncertain attempted launch is never copied.
     probes = {r['decision_id']: dict(r, state='queued') for r in pending if not r.get('launch_attempted')}
     view = [probes.get(r.get('decision_id'), r) for r in rows]
-    eligible, added = discover_event_work(view, root, project, boundary, prs, obligations_rows, terms, now_ts(), completed, notes)
+    if unknown:
+        # A parked assignment can itself authorize work even when PR ownership is unreadable.
+        # Only accept independently identified, unowned work with recorded project and placement constraints.
+        eligible, added = [], []
+        for r in view:
+            if (r.get('source_id') and r.get('project_key') == project and r.get('state') == 'queued'):
+                r['discovery_hold'] = unknown
+            if (r.get('state') != 'queued' or any(r.get(key) for key in
+                    ('owner', 'worker', 'on', 'refilled', 'source_id', 'stalled_followup', 'constraints_pending', 'discovery_hold'))
+                    or r.get('boundary') != boundary or r.get('agent') not in ('claude', 'codex')
+                    or not (r.get('where') in alloc.WHERE or r.get('platform') in ('any', 'linux', 'macos'))
+                    or not r.get('cwd') or project_key(r['cwd']) != project):
+                continue
+            assignment = r['label'] + ' ' + (r.get('brief') or '')
+            if re.search(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', assignment, re.I):
+                continue
+            eligible.append(r)
+    else:
+        ledger = obligations._ledger_text(root)
+        obligation_rows, _ = obligations.collect(root, ledger, args.session)
+        prior_ids = {}
+        for r in pending:
+            sid = r.get('event_session')
+            source = r.get('source_id') or ''
+            if sid and sid != args.session and not r.get('launch_attempted') and source.startswith(project + '/ob/'):
+                prior_ids.setdefault(sid, set()).add(source.split('/ob/', 1)[1])
+        for sid, ids in prior_ids.items():
+            prior, _ = obligations.collect(root, ledger, sid)
+            obligation_rows.extend(o for o in prior if str(o['id']) in ids)
+        eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes)
     rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
     resume = next((r for r in pending if r.get('decision_id') in probes and
                    any(candidate is probes[r['decision_id']] for candidate in eligible)), None)
@@ -1221,7 +1247,7 @@ def prepare_reconcile(args):
         eligible = [r for r in eligible if r.get('decision_id') not in probes]
         if not eligible:
             write(rows)
-            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work'}
+            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work', 'retryable': bool(unknown)}
         machines = machines_by_name()
         if not machines:
             write(rows)
@@ -1260,10 +1286,20 @@ def cmd_reconcile(args):
     def deadline(*_):
         raise ReconcileDeadline()
     started_at = time.monotonic()
+    passes = []
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         signal.setitimer(signal.ITIMER_REAL, 55)
-        result = reconcile_event(args)
+        if getattr(args, 'drain_capacity', False):
+            result = {'held': 'no registered machine'}
+            for index in range(len(machines_by_name())):
+                event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
+                result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
+                passes.append(dict(result, event_id=event_id))
+                if not (result.get('launched') or result.get('duplicate')):
+                    break
+        else:
+            result = reconcile_event(args)
     except BlockingIOError:
         result = {'held': 'queue busy', 'retryable': True}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1273,6 +1309,8 @@ def cmd_reconcile(args):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+    if getattr(args, 'drain_capacity', False):
+        result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     alloc.log_rows([dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
                          elapsed_s=round(time.monotonic() - started_at, 2), **result)])
     print(json.dumps(result) if args.json else result.get('result') or json.dumps(result))
@@ -1337,6 +1375,8 @@ def main(argv=None):
     p.add_argument('--root', required=True)
     p.add_argument('--session', required=True)
     p.add_argument('--event-id', help='stable native event identity for delivery retries')
+    p.add_argument('--drain-capacity', action='store_true',
+                   help='native events: attempt at most one claim per registered machine within the shared deadline')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_reconcile)
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')
@@ -1347,6 +1387,8 @@ def main(argv=None):
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
     if args.cmd == 'reconcile':
+        if args.drain_capacity and not args.event_id:
+            ap.error('--drain-capacity requires a stable --event-id')
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

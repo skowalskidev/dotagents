@@ -1818,7 +1818,7 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             argv, root, timeout = run.call_args.args
             self.assertEqual(argv[2:], ['reconcile', '--root', str(self.root), '--session', self.sid,
-                                        '--event-id', key, '--json'])
+                                        '--event-id', key, '--drain-capacity', '--json'])
             self.assertLess(timeout, 60)
         with mock.patch.object(alloc, 'start_event_drainer') as defer:
             alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
@@ -1893,7 +1893,7 @@ class FleetEventHooks(unittest.TestCase):
             while not receipt.exists() and time.monotonic() < deadline:
                 time.sleep(.05)
             self.assertEqual(json.loads(receipt.read_text()), ['reconcile', '--root', str(self.root), '--session',
-                              self.sid, '--event-id', alloc.event_key(self.payload), '--json'])
+                              self.sid, '--event-id', alloc.event_key(self.payload), '--drain-capacity', '--json'])
             self.assertFalse(finished.exists())
             print(f'Installed active event hook returned in {elapsed:.3f}s before fixture release; both advisory slots busy.')
         finally:

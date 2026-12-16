@@ -3029,7 +3029,7 @@ def deliver_event(root, sid, directory, key, timeout):
     result_path = directory / 'last-result.json'
     _write_rows(result_path, receipt)
     argv = [sys.executable, str(Path(__file__).with_name('work_queue.py')), 'reconcile',
-            '--root', str(root), '--session', sid, '--event-id', key, '--json']
+            '--root', str(root), '--session', sid, '--event-id', key, '--drain-capacity', '--json']
     try:
         rc = run_reconcile(argv, root, timeout)
         receipt.update(state='finished' if rc == 0 else 'failed', returncode=rc)
