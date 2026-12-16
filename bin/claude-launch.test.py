@@ -233,6 +233,46 @@ class LauncherTests(unittest.TestCase):
                     'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
         self.assertEqual(json.loads(machine.read_text()), baseline)
 
+    def test_single_worker_settings_follow_native_layer_recovery(self):
+        file = self.base / 'settings.json'
+        denied = {'deny': ['Bash(curl *)']}
+        for raw, loads, wanted in (
+                ('{// operator note\n}', False, {}),
+                (json.dumps({'claudeMdExcludes': [5], 'permissions': denied}), False, {}),
+                (json.dumps({'permissions': denied, 'sandbox': {'enabled': True}}), True,
+                 {'permissions': denied, 'sandbox': {'enabled': True}})):
+            with self.subTest(raw=raw):
+                file.write_text(raw)
+                response = subprocess.CompletedProcess([], 0, json.dumps({'loads': loads}), '')
+                with patch.object(launcher.subprocess, 'run', return_value=response) as probe:
+                    settings, argv = launcher.merged_settings(
+                        ['--settings', str(file), '--', 'first task'], self.nested, [], True, 'claude')
+                self.assertEqual(settings, {**wanted, 'skillOverrides': {'auto-mode-setup': 'off'}})
+                self.assertEqual(argv, ['--', 'first task'])
+                if not raw.startswith('{//'):
+                    self.assertEqual(probe.call_args.args[0], ['claude', '--check-settings-text'])
+        file.write_text('{"claudeMdExcludes":[5]}')
+        with self.assertRaisesRegex(ValueError, 'claudeMdExcludes'):
+            launcher.merged_settings(['--settings', str(file)], self.nested, ['/required'], True)
+
+    def test_bundled_schema_fallback_is_an_empty_session_control(self):
+        raw = {'apiKeyHelper': 'fixture-helper', 'permissions': {'deny': ['Bash(curl *)']}}
+        missing = subprocess.CompletedProcess([], 1, '', "error: unknown option '--check-settings-text'")
+        reply = json.dumps({'type': 'control_response', 'response': {
+            'request_id': 'validate-layer', 'subtype': 'success'}})
+        success = subprocess.CompletedProcess([], 0, reply, '')
+        with patch.object(launcher.subprocess, 'run', side_effect=[missing, success]) as run:
+            self.assertEqual(launcher.native_worker_layer('claude', raw), raw)
+        command = run.call_args.args[0]
+        self.assertNotIn('--settings', command)
+        self.assertIn('--bare', command)
+        self.assertIn('--safe-mode', command)
+        control = json.loads(run.call_args.kwargs['input'])
+        self.assertEqual(control['type'], 'control_request')
+        self.assertEqual(control['request'], {'subtype': 'apply_flag_settings', 'settings': raw})
+        with patch.object(launcher.subprocess, 'run', side_effect=OSError('diagnostic unavailable')):
+            self.assertEqual(launcher.native_worker_layer('claude', raw), raw)
+
     def test_worker_version_probe_keeps_native_argv(self):
         with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), \
              patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \

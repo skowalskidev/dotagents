@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,48 @@ def exclusion_patterns(cwd):
     return list(dict.fromkeys(patterns))
 
 
-def merged_settings(args, cwd, excludes, delegated=False):
+def native_worker_layer(binary, settings):
+    """Use Claude's own schema before adding anything to a formerly pass-through flag layer."""
+    if not isinstance(settings, dict):
+        return {}
+    with tempfile.TemporaryDirectory(prefix='agent-claude-validation-') as private_dir:
+        # No credentials, user/project settings, user message, or model request.
+        env = {'HOME': private_dir, 'CLAUDE_CONFIG_DIR': str(Path(private_dir) / 'config'), 'PATH': os.defpath,
+               'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1'}
+        options = dict(cwd=private_dir, env=env, text=True, capture_output=True, timeout=5)
+        try:
+            result = subprocess.run([binary, '--check-settings-text'], input=json.dumps(settings), **options)
+            if result.returncode == 0:
+                loads = json.loads(result.stdout).get('loads')
+            elif "unknown option '--check-settings-text'" in result.stderr:
+                # Earlier native builds expose the same validation via the SDK. Start the
+                # process empty and send only the settings control, never a user turn.
+                request = dict(type='control_request', request_id='validate-layer',
+                               request=dict(subtype='apply_flag_settings', settings=settings))
+                result = subprocess.run([binary, '--bare', '--safe-mode', '--setting-sources', '',
+                                         '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+                                         '--no-session-persistence', '-p', '--input-format', 'stream-json',
+                                         '--output-format', 'stream-json', '--verbose'],
+                                        input=json.dumps(request) + '\n', **options)
+                loads = None
+                for line in result.stdout.splitlines():
+                    response = json.loads(line).get('response', {})
+                    if response.get('request_id') == 'validate-layer':
+                        if response.get('subtype') == 'success':
+                            loads = True
+                        elif 'Fix or remove these invalid settings' in response.get('error', ''):
+                            loads = False
+            else:
+                loads = None
+            if loads is False:
+                print('agent config: native Claude ignored the invalid worker settings layer', file=sys.stderr)
+                return {}
+        except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+            pass  # An unavailable diagnostic never discards a caller's permission settings.
+    return settings
+
+
+def merged_settings(args, cwd, excludes, delegated=False, native_single=None):
     """Merge caller settings with the instruction and skill overrides for this launch."""
     merged = {}
     overrides = {}
@@ -73,16 +115,41 @@ def merged_settings(args, cwd, excludes, delegated=False):
             path = Path(value).expanduser()
             if not path.is_absolute():
                 path = cwd / path
-            settings = json.loads(path.read_text())
+            if native_single:
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as source:
+                    info = os.fstat(source.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                        raise ValueError('--settings requires a regular file of at most 2 MiB')
+                    try:
+                        raw = source.read(2 * 1024 * 1024 + 1)
+                        if len(raw) > 2 * 1024 * 1024:
+                            raise ValueError('--settings file exceeds 2 MiB')
+                        settings = json.loads(raw)
+                    except (UnicodeError, json.JSONDecodeError):
+                        print('agent config: native Claude ignores malformed worker settings files', file=sys.stderr)
+                        settings = {}
+            else:
+                settings = json.loads(path.read_text())
+        if native_single and settings:
+            settings = native_worker_layer(native_single, settings)
+        if native_single and not isinstance(settings, dict):
+            settings = {}
         if not isinstance(settings, dict):
             raise ValueError('--settings must contain a JSON object')
         if delegated and 'skillOverrides' in settings:
             if not isinstance(settings['skillOverrides'], dict):
+                if native_single:
+                    # A diagnostic can be unavailable on an unfamiliar binary. Let the
+                    # native parser handle its original layer without activating sibling rules.
+                    print('agent config: handing unrecognized skillOverrides to native Claude', file=sys.stderr)
+                    return settings, forwarded + list(iterator)
                 raise ValueError('skillOverrides must be a JSON object')
             overrides.update(settings['skillOverrides'])
         merged.update(settings)
     if delegated:
         merged['skillOverrides'] = {**overrides, **WORKER_SKILL_OVERRIDES}
+    if native_single and not excludes:
+        return merged, forwarded  # The native loader owns validation of all other keys.
     existing = merged.get('claudeMdExcludes', [])
     if not isinstance(existing, list) or any(not isinstance(value, str) for value in existing):
         raise ValueError('claudeMdExcludes must be a list of strings')
@@ -97,7 +164,7 @@ def run_with_settings(binary, args, settings, cwd):
         path = Path(private_dir) / 'settings.json'
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'w') as output:
-            json.dump(settings, output)
+            json.dump(settings, output, ensure_ascii=False, separators=(',', ':'))
         child = subprocess.Popen([binary, '--settings', str(path), *args], cwd=cwd,
                                  env=dict(os.environ))
         previous = {}
@@ -184,7 +251,8 @@ def launch():
         delegated = os.environ.get('AGENT_DELEGATED_WORKER') == '1' and not informational
         excludes = exclusion_patterns(cwd) if manifest.get('ignoreProjectInstructions', False) else []
         if excludes or caller_settings > 1 or (delegated and caller_settings):
-            settings, args = merged_settings(args, cwd, excludes, delegated)
+            native_single = binary if delegated and caller_settings == 1 and not excludes else None
+            settings, args = merged_settings(args, cwd, excludes, delegated, native_single)
             status = run_with_settings(binary, args, settings, cwd)
             raise SystemExit(128 - status if status < 0 else status)
         if delegated:

@@ -74,75 +74,91 @@ class PromptBudget(unittest.TestCase):
         self.payload = {"cwd": str(self.project), "session_id": "fixture", "hook_event_name": "UserPromptSubmit",
                         "prompt": "Synthetic prompt fixture."}
 
+    def worker_transcript(self, task, queue=True):
+        path = self.home / '.claude/projects/fixture/fixture.jsonl'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        meta = dict(sessionId='fixture', timestamp='2026-12-16T18:15:00Z')
+        first = dict(type='queue-operation', operation='enqueue', content=task) if queue else dict(
+            type='user', message={'content': [{'type': 'text', 'text': task}]})
+        path.write_text(json.dumps({**meta, **first}) + '\n' + json.dumps(
+            dict(meta, type='user', message={'content': 'second task'})) + '\n')
+        self.payload['transcript_path'] = str(path)
+        return path
+
     def test_first_worker_prompt_receipt_and_unavailable_log(self):
         digest = hashlib.sha256(self.payload['prompt'].encode()).hexdigest()
+        transcript = self.worker_transcript(self.payload['prompt'])
+        self.payload['prompt'] = 'second task'
         path = self.home / 'orchestrator-log.jsonl'
         with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='a' * 32 + ':' + digest,
                         AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)):
-            prompt_hook.capture_first_worker_prompt(self.payload)
-            prompt_hook.capture_first_worker_prompt(dict(self.payload, prompt='second'))
-            self.assertFalse(path.exists())
-            prompt_hook.publish_first_worker_prompt()
-            prompt_hook.publish_first_worker_prompt()
+            prompt_hook.publish_first_worker_prompt(self.payload)
+            prompt_hook.publish_first_worker_prompt(self.payload)
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='b' * 32 + ':' + digest):
-                prompt_hook.capture_first_worker_prompt(dict(self.payload, prompt='wrong first prompt'))
-                prompt_hook.publish_first_worker_prompt()
+                self.worker_transcript('wrong first prompt', queue=False)
+                prompt_hook.publish_first_worker_prompt(self.payload)
             rows = list(map(json.loads, path.read_text().splitlines()))
             self.assertEqual([r['brief_matches'] for r in rows], [True, False])
             self.assertEqual({r['host_os'] for r in rows}, {sys.platform})
-            self.assertNotIn(self.payload['prompt'], path.read_text())
+            self.assertEqual({r['epoch'] for r in rows}, {1797444900.0})
+            self.assertNotIn('second task', path.read_text())
             pipe = self.home / 'unavailable'
             os.mkfifo(pipe)
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='c' * 32 + ':' + digest,
                             AGENT_ORCHESTRATOR_LOG=str(pipe)):
-                prompt_hook.capture_first_worker_prompt(self.payload)
                 started = time.monotonic()
-                prompt_hook.publish_first_worker_prompt()
+                prompt_hook.publish_first_worker_prompt(self.payload)
                 self.assertLess(time.monotonic() - started, 1)
-            prompt_hook.capture_first_worker_prompt(self.payload)
+            with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='d' * 32 + ':' + digest):
+                transcript.unlink()
+                prompt_hook.publish_first_worker_prompt(self.payload)
             self.assertEqual(len(path.read_text().splitlines()), 2)
 
     def test_slow_regular_receipt_log_leaves_native_prompt_free(self):
         digest = hashlib.sha256(self.payload['prompt'].encode()).hexdigest()
+        transcript = self.worker_transcript(self.payload['prompt'])
         path = self.home / 'orchestrator-log.jsonl'
         path.touch()
-        entered = self.home / 'entered'
-        release = self.home / 'release'
-        release.touch()
-        # Hold the worker inside open() on a regular file until dispatch returns.
-        script = (
-            'import fcntl,os,sys\nfrom pathlib import Path\n'
-            'sys.path.insert(0,sys.argv[1])\nimport prompt_hook\n'
-            'real_open=os.open\n'
-            'def slow_open(path,*args,**kwargs):\n'
-            ' if str(path)==sys.argv[2]:\n'
-            '  Path(sys.argv[3]).touch()\n'
-            '  with open(sys.argv[4]) as gate: fcntl.flock(gate,fcntl.LOCK_SH)\n'
-            ' return real_open(path,*args,**kwargs)\n'
-            'os.open=slow_open\nprompt_hook.catalog=lambda: []\n'
-            'sys.exit(prompt_hook.main(["refresh"]))\n'
-        )
-        command = [sys.executable, '-c', script, str(Path(prompt_hook.__file__).parent),
-                   str(path), str(entered), str(release)]
-        defer = prompt_hook.deferred_context
-        with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='e' * 32 + ':' + digest,
-                        AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)), \
-             patch.object(prompt_hook, 'catalog', return_value=[]), \
-             patch.object(prompt_hook, 'deferred_context', side_effect=lambda name, data, argv, budget:
-                          defer(name, data, command, budget=8)):
-            with release.open() as gate:
-                fcntl.flock(gate, fcntl.LOCK_EX)
-                start = time.monotonic()
-                self.assertEqual(prompt_hook.dispatch(self.payload), '')
-                self.assertLess(time.monotonic() - start, prompt_hook.PROMPT_BUDGET)
-                deadline = time.monotonic() + 5
-                while not entered.exists() and time.monotonic() < deadline:
-                    time.sleep(.02)
-                self.assertTrue(entered.is_file())
-                self.assertEqual(path.read_bytes(), b'')
-                fcntl.flock(gate, fcntl.LOCK_UN)
-            wait_for_refresh('advisory-bundle', self.payload)
-            self.assertIs(json.loads(path.read_text())['brief_matches'], True)
+        # Verify that blocking the first telemetry read OR its eventual write cannot skip intake.
+        for letter, blocked in [('a', transcript), ('b', path)]:
+            with self.subTest(blocked=blocked.name):
+                entered, release = self.home / ('entered-' + letter), self.home / ('release-' + letter)
+                release.touch()
+                script = (
+                    'import fcntl,os,sys\nfrom pathlib import Path\n'
+                    'sys.path.insert(0,sys.argv[1])\nimport prompt_hook\nreal_open=os.open\n'
+                    'def slow_open(path,*args,**kwargs):\n'
+                    ' if str(path)==sys.argv[2]:\n'
+                    '  Path(sys.argv[3]).touch()\n'
+                    '  with open(sys.argv[4]) as gate: fcntl.flock(gate,fcntl.LOCK_SH)\n'
+                    ' return real_open(path,*args,**kwargs)\n'
+                    'os.open=slow_open\nprompt_hook.catalog=lambda: []\n'
+                    'sys.exit(prompt_hook.main(["refresh"]))\n'
+                )
+                cmd = [sys.executable, '-c', script, str(Path(prompt_hook.__file__).parent),
+                       str(blocked), str(entered), str(release)]
+                defer = prompt_hook.deferred_context
+                handler = dict(command='fixture-intake', foreground=True)
+                with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK=letter*32+':'+digest,
+                                AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)), \
+                     patch.object(prompt_hook, 'catalog', return_value=[handler]), \
+                     patch.object(prompt_hook, '_invoke', return_value='required intake ran') as intake, \
+                     patch.object(prompt_hook, 'deferred_context', side_effect=lambda name, data, argv, budget:
+                                  defer(name, data, cmd, budget=8)):
+                    with release.open() as gate:
+                        fcntl.flock(gate, fcntl.LOCK_EX)
+                        start = time.monotonic()
+                        out = json.loads(prompt_hook.dispatch(self.payload))
+                        self.assertEqual(out['hookSpecificOutput']['additionalContext'], 'required intake ran')
+                        intake.assert_called_once()
+                        self.assertLess(time.monotonic() - start, prompt_hook.PROMPT_BUDGET)
+                        deadline = time.monotonic() + 5
+                        while not entered.exists() and time.monotonic() < deadline:
+                            time.sleep(.02)
+                        self.assertTrue(entered.is_file())
+                        fcntl.flock(gate, fcntl.LOCK_UN)
+                    wait_for_refresh('advisory-bundle', self.payload)
+        self.assertEqual([r['brief_matches'] for r in map(json.loads, path.read_text().splitlines())], [True, True])
 
     def test_timeout_reaps_same_process_group(self):
         late = self.home / "escaped"

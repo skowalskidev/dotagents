@@ -6,6 +6,7 @@ Workers are bounded one-shot children, not a service, and payloads stay in memor
 """
 from __future__ import annotations
 
+import datetime
 import fcntl
 import hashlib
 import json
@@ -236,51 +237,72 @@ def _invoke(handler, payload, budget):
         return ''
 
 
-def first_task_receipt():
-    expected = os.environ.get('AGENT_CLAUDE_FIRST_TASK', '')
-    if os.environ.get('AGENT_DELEGATED_WORKER') != '1' or not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected):
+def first_transcript_prompt(payload):
+    """Read the first top-level task in this native session, even on a later refresh."""
+    session_id = payload.get('session_id')
+    if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', session_id):
         return None
-    launch_id, digest = expected.split(':')
-    base = Path(os.environ.get('AGENT_PROMPT_STATE', str(Path.home() / '.agents/state/prompt-hooks')))
-    return base / ('first-task-' + launch_id), launch_id, digest
+    path = Path(payload.get('transcript_path') or '')
+    projects = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'projects'
+    if path.name != session_id + '.jsonl' or projects.resolve() not in path.resolve().parents:
+        return None
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        remaining = 2 * 1024 * 1024
+        while remaining:
+            line = stream.readline(remaining)
+            if not line.endswith(b'\n'):
+                return None
+            remaining -= len(line)
+            event = json.loads(line)
+            if event.get('sessionId') != session_id or event.get('isSidechain') or event.get('isMeta'):
+                continue
+            if event.get('type') == 'queue-operation' and event.get('operation') == 'enqueue':
+                content = event.get('content')
+            elif event.get('type') == 'user':
+                content = event.get('message', {}).get('content')
+            else:
+                continue
+            if isinstance(content, list) and len(content) == 1 and content[0].get('type') == 'text':
+                content = content[0].get('text')
+            if not isinstance(content, str):
+                return None
+            stamp = datetime.datetime.fromisoformat(event['timestamp'].replace('Z', '+00:00'))
+            return stamp.timestamp(), hashlib.sha256(content.encode()).hexdigest()
+    return None
 
 
-def capture_first_worker_prompt(payload):
-    """Capture one byte before deferred work can coalesce two prompts."""
+def publish_first_worker_prompt(payload):
+    """Only the deferred refresh reads the native transcript and writes its single receipt."""
+    expected = os.environ.get('AGENT_CLAUDE_FIRST_TASK', '')
+    if (os.environ.get('AGENT_DELEGATED_WORKER') != '1' or payload.get('hook_event_name') != 'UserPromptSubmit'
+            or not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected)):
+        return
     try:
-        receipt = first_task_receipt()
-        if not receipt or payload.get('hook_event_name') != 'UserPromptSubmit' or not isinstance(payload.get('prompt'), str):
+        launch_id, digest = expected.split(':')
+        base = Path(os.environ.get('AGENT_PROMPT_STATE', str(Path.home() / '.agents/state/prompt-hooks')))
+        marker = base / ('first-task-' + launch_id)
+        if marker.exists():
             return
-        path, _, digest = receipt
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        match = hashlib.sha256(payload['prompt'].encode()).hexdigest() == digest
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as pending:
-            pending.write(b'1' if match else b'0')
-    except Exception:
-        pass  # Observations never gate native input.
-
-
-def publish_first_worker_prompt():
-    """The existing deferred refresh publishes at most one observation per launch."""
-    try:
-        receipt = first_task_receipt()
-        if not receipt:
+        # Claude may flush its first native frame just after the first hook returns.
+        for attempt in range(3):
+            try:
+                first = first_transcript_prompt(payload)
+            except FileNotFoundError:
+                first = None
+            if first:
+                break
+            if attempt < 2:
+                time.sleep(.2)
+        if not first:
             return
-        path, launch_id, _ = receipt
-        with os.fdopen(os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW), 'r+b', buffering=0) as pending:
-            info = os.fstat(pending.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return
-            fcntl.flock(pending, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = pending.read(2)
-            if result not in (b'0', b'1'):
-                return
-            # Claim before appending. A crash can leave an unknown outcome, never a duplicate pass.
-            pending.seek(0)
-            pending.write(b'-')
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        marker.touch(mode=0o600, exist_ok=False)
         import orchestrator_log
-        row = dict(t='claude_worker_first_task', epoch=info.st_mtime, launch_id=launch_id,
-                   host_os=sys.platform, brief_matches=result == b'1')
+        row = dict(t='claude_worker_first_task', epoch=first[0], launch_id=launch_id,
+                   host_os=sys.platform, brief_matches=first[1] == digest)
         destination = Path(orchestrator_log.log_path())
         destination.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
@@ -288,14 +310,13 @@ def publish_first_worker_prompt():
             if stat.S_ISREG(os.fstat(log.fileno()).st_mode):
                 log.write((json.dumps(row) + '\n').encode())
     except Exception:
-        pass  # Missing telemetry stays unknown, including under storage or import failures.
+        pass  # An unavailable observation cannot affect the prompt or the other refresh handlers.
 
 
 def dispatch(payload):
     # One interpreter replaces sixteen simultaneous cold Python starts. Capture
     # durable intake separately; all inventory and reconciliation is deferred.
     started = time.monotonic()
-    capture_first_worker_prompt(payload)
     handlers = [h for h in catalog() if h.get('foreground')]
     contexts = []
     os.environ['AGENT_PROMPT_DISPATCH'] = '1'
@@ -341,13 +362,13 @@ def dispatch(payload):
 
 def refresh(payload):
     import concurrent.futures
-    publish_first_worker_prompt()
     handlers = [dict(h, command=h.get('refresh_command', h['command'])) for h in catalog()
                 if not h.get('foreground') or h.get('refresh_command')]
     contexts = []
     # The background pass also avoids a sixteen-process startup stampede.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, min(25, h.get('maintenance_timeout', 8))), handlers) if x)
+    publish_first_worker_prompt(payload)
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                        'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
 
