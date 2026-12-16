@@ -1016,9 +1016,17 @@ line.
 
 ### Reports from a worker on another machine
 
-`hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
-terminal. DO use the pull path the data broker already uses: the worker prints one line starting
-`REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output.
+DO reply through the native Herdr reverse channel, independent of Claude Remote Control. Use the
+parent's exact `reach="hc send <address> ..."` envelope or the fully qualified `parent` from `hc get`
+on the worker's machine. Verify that address/task before sending; a bare local terminal id can name
+another worker. Send one outcome or request with `hc send <verified parent> "<report>"` and inspect
+the native receipt. The current `hc --skill` documents this channel; do not infer it is unavailable
+from Remote Control being off. Never use `--force` to pass a permission dialog.
+DO retain the pull fallback if native delivery fails: print `REPORT TO ORCHESTRATOR:` (the outcome,
+sha or PR link, and what waits on whom) as the last output, and leave the request open until its
+reply arrives. Keep the existing background status wait even when the push succeeds, so delivery
+failure never makes a worker invisible. TEST: a remote worker's report reaches its verified home
+parent without changing Remote Control, copying credentials or granting broad inbound access.
 DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
 reports too; routine base refresh belongs only in the ending FYI, never the report's verdict. For
 each remote task it dispatched, the Orchestrator keeps `hc wait <machine>/<tN>` running in the background

@@ -1916,6 +1916,7 @@ CONTRACTS: dict[str, dict] = {
                    "allocator, dispatches them to named spaces or subagents, tracks them in the one plan and "
                    "answers with the grouped overview.",
         "criteria": [
+            "Remote reports use the verified native reach or qualified parent address without depending on Remote Control. Failed pushes retain a report line and background status wait; permission dialogs never permit force sends.",
             "Never edits product code or runs a build; every change goes to a worker space or subagent.",
             "Places each new task with machine_allocator.py place --json and leaves heavy-step leases to the worker.",
             "Reads herdr-app ls and the busy spaces before every status answer and answers with "
