@@ -1324,7 +1324,8 @@ def needs_you_contract():
         root = Path(temp)
         (root / '.context').mkdir()
         sid, num, head = 'driver', '2116', 'a' * 40
-        source = 'Please revisit PR #2116 and show me the revised screenshot.'
+        source_url = 'https://github.com/test/repo/pull/2116#issuecomment-42'
+        source = 'Please revisit PR #2116 and show me the revised screenshot. ' + source_url
         at = '2026-12-15T11:00:00Z'
         ask = ob.ask_id(ob._stamp(at), source)
         ledger = root / '.context/intent-ledger.md'
@@ -1347,16 +1348,20 @@ def needs_you_contract():
         from unittest.mock import Mock
         import copy
         import time
-        def historical_page(stamp, timeout=False):
-            old = dict(createdAt=at, url='https://example.test/old')
+        def historical_page(stamp, timeout=False, moved=False):
+            old = dict(createdAt=at, url='https://example.test/unrelated')
             pr = dict(copy.deepcopy(f),id='PR',updatedAt=at,
                       comments=dict(nodes=[old.copy() for _ in range(50)],
                                     pageInfo=dict(hasPreviousPage=True,startCursor='older')))
+            if moved:
+                pr['comments']['nodes'][0]['url'] = source_url
             reader = Mock(deadline=time.monotonic()+10)
-            reader.github_read.return_value = None if timeout else json.dumps({'data':{'p0':dict(headRefOid=head,updatedAt=at,
-                page=dict(nodes=[dict(old,updatedAt=stamp)],pageInfo=dict(hasPreviousPage=False,startCursor='first')))}})
+            reader.github_read.return_value = None if timeout else json.dumps({'data':{'p0':dict(headRefOid=('b'*40 if moved else head),updatedAt=at,
+                page=dict(nodes=[dict(old,updatedAt=stamp,url=source_url)],pageInfo=dict(hasPreviousPage=False,startCursor='first')))}})
             ob.complete_feedback_pages(reader,{num:pr})
-            return ob.eligible_needs(rows,asks,dict(workers=[],at=ready+1,prs={num:pr}),[],ready+2),reader
+            anchored = dict(rows[0], needs_you=dict(rows[0]['needs_you'], comment_url=source_url))
+            return ob.eligible_needs([anchored],asks,dict(workers=[],at=ready+1,prs={num:pr}),[],ready+2),reader
+        check(historical_page(at,moved=True)[0] == ([],True), 'observed generation change invalidates even an already-found source')
         history, reader=historical_page(at)
         check(bool(history[0]) and not history[1] and 'before:"older"' in reader.github_read.call_args.args[0],
               'older feedback page completes a 51-comment handback under the same head')
@@ -1412,21 +1417,27 @@ def needs_you_contract():
                   obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
         check(bool(view(inputs=asks+[(ready+1,sid,'Can you show me the status of #2116?', 'q')])[0]),
               'a native status question preserves the open feedback action')
-        for kind in ('merge','close'):
+        for kind in ('merge','close','feedback','decision'):
             release = dict(rows[0],needs_you=dict(rows[0]['needs_you'],kind=kind))
+            if kind == 'decision':
+                release.update(owner='Simon')
+                release['needs_you'].update(options={'wait #2116':'defer','ship #2116':'release'},recommend='wait #2116')
             bot=dict(f,comments=dict(pageInfo=dict(hasPreviousPage=False), nodes=[
                 dict(updatedAt='2026-12-15T11:05:00Z',url='https://example.test/ci',author={'login':'ci-bot'})]))
             check(bool(ob.eligible_needs([release],asks,dict(cache,prs={num:bot}),[],ready+3)[0]),
-                  'CI bot comment preserves green '+kind+' word')
+                  'CI bot comment preserves current '+kind+' handback')
+            later = lambda msg: ob.eligible_needs([release],asks+[(ready+1,sid,msg,'new')],cache,[],ready+2)[0]
+            check(not later('Fix the empty state on #2116') and later('Can you show me the status of #2116?'),
+                  'native change invalidates '+kind+' immediately and a status question preserves it')
         feedback = rows[0]['needs_you']
         fb = dict(f, mergeStateStatus='DIRTY', mergeable='CONFLICTING')
         check(bool(view(fb)[0]), 'routine base conflict alone does not invalidate substantive feedback')
         f['reviews'] = {'nodes':[{'author':{'login':'viewer'}, 'url':'review','submittedAt':'2026-12-15T11:02:00Z',
                                   'state':'APPROVED', 'commit':{'oid':head}}]}
-        check(view() == ([],True), 'unverified same-account review never certifies a human action or leaves a stale handback')
+        check(view()[0], 'an unrelated later approval leaves native feedback actionable')
         f['reviews'] = group.copy()
-        check(view(dict(f,comments={'pageInfo':{'hasPreviousPage':True},'nodes':[]})) == ([],True),
-              'truncated feedback window has unknown readiness')
+        check(view(dict(f,comments={'pageInfo':{'hasPreviousPage':True},'nodes':[]}))[0],
+              'unrelated truncated comment history does not hide a native ask handback')
         check(not view(inputs=asks+[(ready+1,sid,'Fix the text on #2116','id')])[0],
               'new typed feedback invalidates a same-head handback')
         nonpr = dict(id='release',parent_ask_id=None)
@@ -1448,6 +1459,19 @@ def needs_you_contract():
                 accepted = False
             check(not accepted, 'same-account comment without native human reference cannot anchor a handback')
         check(not ob.needs_candidates(root,sid)[0][0]['needs_you'].get('comment_url'), 'rejected handback preserves previous generation')
+        with patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(ob,'_now',return_value=ready), patch.object(ob,'refresh_needs_in_background'):
+            ob.add_needs_handback(root, argparse.Namespace(**dict(opts,ask_id=None,comment_url=source_url)))
+            bound, bound_asks = ob.needs_candidates(root,sid)
+            reviewed = dict(f,comments=dict(group,nodes=[dict(url=source_url,updatedAt=at),
+                dict(url='ci-report',updatedAt='2026-12-15T11:03:00Z')]), reviews=dict(group,nodes=[
+                dict(url='teammate-approval',submittedAt='2026-12-15T11:04:00Z',state='APPROVED')]))
+            check(ob.eligible_needs(bound,bound_asks,dict(cache,prs={num:reviewed}),[],ready+2)[0],
+                  'actual native-linked feedback survives subsequent CI comment and teammate approval')
+            new_ref = 'https://github.com/test/repo/pull/2116#discussion_r73'
+            check(not ob.eligible_needs(bound,bound_asks+[(ready+1,sid,new_ref,'new')],dict(cache,prs={num:reviewed}),[],ready+2)[0],
+                  'a new native feedback reference withdraws the old handback')
+            ob.add_needs_handback(root,argparse.Namespace(**opts))
+
         marker=ob.context_directory('/',sid)/'needs-you-invalidated'
         check(marker.is_file(), 'relevant native event invalidates cached observations synchronously')
         marker.unlink()
@@ -1495,6 +1519,14 @@ def needs_you_contract():
         codex = [dict(type='session_meta',payload={'id':sid}),
                  dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=empty)),
                  dict(type='event_msg',timestamp=at,payload=dict(type='user_message',message='What next?'))]
+        candidate = dict(type='response_item',payload=dict(type='message',role='assistant',phase='final_answer',
+                         content=[dict(type='output_text',text=empty)]))
+        correction = dict(type='response_item',payload=dict(type='message', role='developer',
+                          content=[dict(type='input_text',text='Stop hook correction: revise final')]))
+        for intervening in ([candidate], [codex[1],candidate], [codex[1],correction]):
+            native.write_text('\n'.join(map(json.dumps,[codex[0],*intervening,codex[-1]]))+'\n')
+            ob.receipt_after_input(root,sid,evt,None)
+            check(ob.needs_footer(root,sid,empty) == empty, 'undelivered or corrected native final cannot receipt a footer')
         native.write_text('\n'.join(map(json.dumps,codex))+'\n')
         ob.receipt_after_input(root,sid,evt,None)
         check(not ob.needs_footer(root,sid,empty), 'verified empty sentinel remains quiet')

@@ -2979,6 +2979,7 @@ def complete_feedback_pages(snapshot, facts):
                 node = reply['data']['p' + str(i)] or {}
                 anchor = node if typename == 'PullRequest' else node.get('pullRequest') or {}
                 if any(not pr.get(k) or pr[k] != anchor.get(k) for k in ('headRefOid', 'updatedAt')):
+                    pr['feedback_generation_unknown'] = True
                     continue
                 page = node['page']
                 if isinstance(page.get('nodes'), list) and isinstance(page.get('pageInfo'), dict):
@@ -3015,7 +3016,8 @@ def needs_observations(root, sid, rows):
             viewer = data['viewer']['login'].casefold()
             if not reply.get('errors'):
                 facts = {n: data['repository']['p' + n] for n in numbers if data['repository'].get('p' + n)}
-                complete_feedback_pages(snapshot, facts)
+                sources = {str(r['pr']) for r in rows if r.get('pr') and r['needs_you'].get('comment_url')}
+                complete_feedback_pages(snapshot, {n: facts[n] for n in sources if n in facts})
                 policy = decision_ledger.policy_states(root, repo)
                 import monitoring_only
                 spec, error = monitoring_only.spec_for(repo)
@@ -3065,6 +3067,12 @@ def eligible_needs(rows, asks, cache, decisions, now):
         if n and any(str(d.get('pr') or '') == n and d.get('action') in ('merge', 'close') and
                      d.get('status') in ('pending', 'queued') for d in decisions):
             continue
+        if n and any(ts > p['ready_at'] and n in user_pr_refs(text, row.get('root') or '.') and
+               not question_only(text) and re.search(
+                   r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b'
+                   r'|#(?:issuecomment-|discussion_r|pullrequestreview-)\d+', _strip_quoted(text), re.I)
+               for ts, _, text, _ in asks):
+            continue
         if (cache.get('at', 0) < p['ready_at'] or not 0 <= now - cache.get('at', 0) <= NEEDS_OBSERVATION_S
                 or cache.get('workers') is None):
             unknown = True
@@ -3074,7 +3082,7 @@ def eligible_needs(rows, asks, cache, decisions, now):
             continue
         if n:
             f = cache.get('prs', {}).get(n)
-            if not f or f.get('policy_unknown'):
+            if not f or f.get('policy_unknown') or f.get('feedback_generation_unknown'):
                 unknown = True
                 continue
             if f.get('state') in ('CLOSED', 'MERGED') or f.get('mergeQueueEntry') or f.get('autoMergeRequest') or f.get('standing'):
@@ -3089,23 +3097,16 @@ def eligible_needs(rows, asks, cache, decisions, now):
                     f.get('mergeStateStatus') not in ('CLEAN', 'HAS_HOOKS') or
                     f.get('reviewDecision') in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED')):
                 continue
-            if kind == 'feedback':
+            source_url = p.get('comment_url')
+            if source_url:
                 groups = [f.get('comments'), f.get('reviews')]
-                groups += [r.get('comments') for r in (f.get('reviews') or {}).get('nodes', [])]
-                if any(not isinstance(g, dict) or not isinstance(g.get('nodes'), list) or (g.get('pageInfo') or {}).get('hasPreviousPage') is not False
-                       for g in groups):
+                reviews = (f.get('reviews') or {}).get('nodes') or []
+                groups.extend(review.get('comments') for review in reviews)
+                stamps = [_stamp(note.get('updatedAt') or note.get('createdAt') or note.get('submittedAt') or '')
+                          for group in groups if isinstance(group, dict) for note in (group.get('nodes') or [])
+                          if note.get('url') == source_url]
+                if not stamps or any(not ts or ts > p['ready_at'] for ts in stamps):
                     unknown = True
-                    continue
-                notes = [note for group in groups for note in group['nodes']]
-                stamps = [(_stamp(c.get('updatedAt') or c.get('createdAt') or c.get('submittedAt') or ''), c.get('url'))
-                          for c in notes]
-                if (any(not ts or ts > p['ready_at'] for ts, url in stamps) or
-                        (p.get('comment_url') and not any(url == p['comment_url'] for ts, url in stamps))):
-                    unknown = True
-                    continue
-                if any(ts > p['ready_at'] and not question_only(text) and n in user_pr_refs(text, row.get('root') or '.') and
-                       re.search(r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b', text, re.I)
-                       for ts, _, text, _ in asks):
                     continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
@@ -3251,26 +3252,25 @@ def receipt_after_input(root, sid, payload, prior):
             meta = json.loads(stream.readline())
         if meta.get('type') != 'session_meta' or meta['payload'].get('id') != sid:
             return
-        saw_input = False
+        inputs = set()
         for raw in native_tail(path):
             row = json.loads(raw)
             frame = row.get('payload') or {}
             if ((frame.get('type') == 'message' and frame.get('role') == 'user') or
                     frame.get('type') == 'user_message'):
                 content = frame.get('message') or _transcript_index().content_text(frame.get('content'))
-                if content.strip() != prompt:
+                if content.strip() != prompt or frame['type'] in inputs:
                     return
-                saw_input = True
+                inputs.add(frame['type'])
                 continue
             if row.get('type') == 'event_msg' and frame.get('type') == 'task_complete':
-                if saw_input:
+                if inputs:
                     acknowledge_needs_footer(root, sid, frame.get('last_agent_message') or '')
                 return
-            if (frame.get('phase') == 'final_answer' and frame.get('type') in ('message', 'agent_message')
-                    and frame.get('role', 'assistant') == 'assistant'):
-                final = frame.get('message') or _transcript_index().content_text(frame.get('content'))
-                if saw_input:
-                    acknowledge_needs_footer(root, sid, final or '')
+            # Only a native completion proves delivery. Other message, correction, abort or tool
+            # frames separate this input from the candidate completion. Turn metadata may intervene.
+            if row.get('type') != 'turn_context' and not (
+                    row.get('type') == 'event_msg' and frame.get('type') in ('task_started', 'token_count')):
                 return
     except (OSError, ValueError, TypeError, KeyError):
         return
