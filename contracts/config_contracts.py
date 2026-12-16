@@ -36,7 +36,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Create exact local temporary refs with private ownership receipts and expected-old cleanup.",
         "criteria": [
             "Create only absent exact refs, record successful creation separately from pending writes, enable reflogs and share receipts across linked worktrees.",
-            "Cleanup touches only the requested owner's successful receipts at unchanged OIDs; retain foreign, unrecorded, moved, symbolic, locked and pending refs. Protect branch, tag, remote and replace namespaces.",
+            "Cleanup touches only the requested owner's successful receipts at unchanged OIDs; retain foreign, unrecorded, moved, precheck-symbolic, locked and pending refs. Protect branch, tag, remote, replace and native per-worktree namespaces.",
             "Exercise fifteen foreign owners, changed and racing tips, absent refs and workspace preservation in bin/task_refs.test.py; no remote operation or namespace-wide deletion.",
         ],
     },

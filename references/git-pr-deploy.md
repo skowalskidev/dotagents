@@ -990,12 +990,15 @@ DO create each local temporary ref through `python3 ~/.agents/bin/task_refs.py -
 --owner <task-id> create <full-ref> <pinned-sha>` before using it for review, a train or verification.
 The helper creates only an absent exact ref, enables its reflog and records its owner and expected
 OID outside the project. Linked worktrees share the same repository receipt; an existing ref is
-never adopted by matching its prefix, name or current OID.
+never adopted by matching its prefix, name or current OID. Git's private `refs/worktree`,
+`refs/bisect` and `refs/rewritten` namespaces are excluded from this shared-receipt path.
 
 DO retire those refs with the same repo/owner and `cleanup`; review `list` first. Keep every
 `retained:` result open with its reason. The helper deletes only successfully created receipts at
-their recorded OIDs with Git's expected-old check. A moved, symbolic, locked or incomplete-creation
-ref stays. Do not renew a receipt from the current tip to make deletion pass.
+their recorded OIDs with Git's expected-old check. A moved, locked or incomplete-creation ref stays,
+as does a symbolic ref observed at precheck. Git's atomic check covers the OID, not a same-OID
+direct-to-symbolic replacement between precheck and delete; `--no-deref` preserves that ref's target.
+Do not renew a receipt from the current tip to make deletion pass.
 DON'T feed `for-each-ref`, `refs/tmp/*`, a namespace glob or another task's inventory into deletion.
 A prefix is shared storage, not ownership. Older unrecorded refs remain for a separately authorized
 exact-ref review; branch and remote disposal retain their gates above.

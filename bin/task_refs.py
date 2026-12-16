@@ -28,9 +28,11 @@ def git(repo, *args, check=True):
 
 
 def validate_ref(repo, ref):
+    protected = ("refs/heads/", "refs/tags/", "refs/remotes/", "refs/replace/",
+                 "refs/worktree/", "refs/bisect/", "refs/rewritten/")
     if (not ref.startswith("refs/") or
-            ref.startswith(("refs/heads/", "refs/tags/", "refs/remotes/", "refs/replace/"))):
-        raise ValueError("temporary full refs only; branch, tag, remote and replace refs are protected")
+            any(ref == prefix.rstrip("/") or ref.startswith(prefix) for prefix in protected)):
+        raise ValueError("shared temporary refs only; branch, tag, remote, replace and per-worktree refs are protected")
     git(repo, "check-ref-format", ref)
 
 

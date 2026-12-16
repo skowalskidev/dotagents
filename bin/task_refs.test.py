@@ -112,6 +112,14 @@ class TaskRefsTests(unittest.TestCase):
             with self.subTest(ref=ref), self.assertRaises(ValueError):
                 self.create("mine", ref)
 
+    def test_per_worktree_ref_namespaces_are_rejected_before_receipts(self):
+        for namespace in ("refs/worktree", "refs/bisect", "refs/rewritten"):
+            for ref in (namespace, namespace + "/review"):
+                with self.subTest(ref=ref), self.assertRaises(ValueError):
+                    self.create("mine", ref)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
