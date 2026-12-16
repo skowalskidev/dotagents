@@ -521,22 +521,30 @@ gate result.
 
 ### Superseding PRs
 
-**DO close every superseded PR immediately after the consolidated replacement is pushed and opened,**
-before a hand-back or Simon's test. Keep the original branches for recovery. Put `Supersedes: #A, #B`
-in the replacement body, then run `python3 ~/.agents/bin/decision_ledger.py supersede --root <repo>
---from <A> --from <B> --to <N>` (repeat `--from` for every original).
-The shared command scopes GitHub reads and closes to this checkout's Git origin, verifies the
-replacement is this checkout's pushed HEAD, checks same-author/repo records and that each original's
-head is an ancestor of that replacement. It closes each with `Superseded by #N`, verifies CLOSED, then
-transfers signed merge orders and holds to the replacement. It retains quotes and native provenance,
-keeps held orders held and retracted orders retracted, and requires the replacement's own current
-ship gate and CI before any merge. A body marker creates no merge order. No branch is deleted.
-If a close fails, preserve the branches and name that original as blocked; verified closed inputs'
-orders still move, with holds retained. Rerun after fixing the failure.
-TEST: every original is CLOSED, no live merge order or original-bound hold still targets one, the
-replacement stays draft, and `Standing merge orders` lists only currently open PRs.
-`bin/decision_ledger.test.py` proves closure, transfer, retained holds, exact-head ancestry, rejected
-unrelated replacements and the closed-PR report filter. A bare branch waits for a replacement PR.
+Close a superseded PR as soon as its verified replacement contains its entire change and stays within
+approved scope, or the repository’s default branch already contains the fix. This includes an original
+folded into a release bundle. Keep the source branch. Link the destination and record the compared
+revisions and zero-unique-change evidence in the closure comment. Ask Simon only about losing unique
+work or adding unapproved scope. Refresh missing evidence yourself and honor an explicit hold on closure.
+
+Use `python3 ~/.agents/bin/decision_ledger.py supersede --root <repo> --from <A> --to <N>`
+from the pushed replacement checkout. Repeat `--from` for each input listed in the replacement’s
+`Supersedes: #A, #B` line. Use `--to-main` instead of `--to <N>` to compare against the live default
+branch. The command verifies each original’s Git delta at immutable revisions and rechecks the
+destination before closing. Conflicts, missing objects and ambiguous or collapsed baselines need
+fresh evidence. An exact union establishes scope. A larger replacement requires a signed approval
+bound to its current head. Another author’s original needs native approval at its exact head.
+No body marker grants approval.
+
+Verified closed inputs retain their branches. Evaluate Git objects with standard merge drivers. A
+custom merge attribute leaves containment unproven. Recheck both revisions after closing. A detected
+destination change blocks order transfer. Reopen only a verified closure this operation just made
+on its own unchanged original. Carry existing signed merge orders only from approved source heads
+across exact scope, preserve holds and retractions, and require the replacement’s own ship gate and CI.
+Default-branch closure grants no merge order. Retry partial closures after resolving their cause.
+TEST: zero unique change in a verified destination closes the PR with evidence and removes it from
+Needs you. Unique work or unapproved new scope leaves it open. `bin/decision_ledger.test.py` exercises
+containment, scope, closure retries and native order transfer.
 
 ### Simon's merge order stands until the PR merges
 
@@ -550,8 +558,10 @@ DO re-queue an ejected merge after updating the base and waiting for CI on the p
 order across the commits required to finish the work, and verify each condition Simon named.
 DO merge an authorized follow-up that finishes review findings at its own green ship bar; cite its parent.
 DO write `Replaces #N` in the body of a PR that replaces a closed PR (same author, same title ticket ids): the
-decision ledger then moves his merge order from #N to it (`decision_ledger.py carry`), still pending, so he never
-retypes the new number; a typed hold on either number still wins. His numberless re-confirmation ("merge the
+decision ledger uses that reference to find the candidate. It transfers an order only when the approved source
+head matches and its whole change equals the replacement scope. A carried order and its evidence waiver
+cover only the verified replacement head. Missing proof stays with the agent for investigation. A typed
+hold on either number still wins. His numberless re-confirmation ("merge the
 ones that I've asked you to merge") re-arms his open and carried orders and creates none. TEST:
 `bin/decision_ledger.test.py` merge_orders_not_lost (the 10 Dec #2004 to #2128 and #1997 to #2116 re-cuts).
 DO ask before merging another owner's PR, overriding a teammate's hold or performing a production
