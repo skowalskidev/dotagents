@@ -61,7 +61,7 @@ class Flow(unittest.TestCase):
             m=cmd[3] if '--on' in cmd else ''
             if login.WORKER_VERIFY in cmd:
                 return self.accounts[m] == cmd[-1] and cmd[-6:-1] == ['/project','work','','/bin/claude-launch.py',A]
-            self.assertEqual(cmd[-5:-2],['python3','-c',login.PROBE])
+            self.assertEqual(cmd[-6:-3],['python3','-c',login.PROBE])
             return {'folder':'/local/.agents' if self.trusted else None,'account':self.accounts[m]}
         if cmd[:2]==['herdr-app','ls']:
             return dict(spaces=copy.deepcopy(self.native))
@@ -382,6 +382,43 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
         other=checkout/'claude-launch.py'
         other.touch()
         self.assertFalse(verify(other))
+
+    def test_billing_labels_offer_recorded_work_addresses_without_guessing(self):
+        with patch.object(login.subscription_balance,'load_subs',return_value=[dict(provider='anthropic',account='work seat')]):
+            rc,out=self.invoke('open')
+            self.assertEqual(rc,2)
+            self.assertIn(A,out)
+            self.assertIn(B,out)
+            self.assertFalse(self.calls)
+            self.assertEqual(self.invoke('open','--account',B)[0],0)
+
+    def test_verified_current_target_profile_checkout_when_config_untrusted(self):
+        import shutil
+        home=self.dir.resolve()
+        bindir=home/'.agents'/'bin'
+        bindir.mkdir(parents=True)
+        shutil.copyfile(login.boundaries.__file__,bindir/'boundaries.py')
+        (bindir/'agent_runtime.py').write_text("def project(cwd): return None, {}, 'work'")
+        checkout=home/'fixture repo';checkout.mkdir()
+        subprocess.run(['git','init','-q',str(checkout)],check=True)
+        subprocess.run(['git','-C',str(checkout),'remote','add','origin','git@example.test:team/app'],check=True)
+        native=bindir/'hc'
+        native.write_text("#!/bin/sh\necho '"+json.dumps(dict(terminals=[dict(address='t1',state='live',cwd=str(checkout))]))+"'\n")
+        native.chmod(0o700)
+        identity=bindir.parent/'identity.local.json'
+        identity.write_text(json.dumps(IDENT))
+        trust=home/'.claude.json'
+        trust.write_text(json.dumps({'projects':{str(checkout):{'hasTrustDialogAccepted':True}}}))
+        env=dict(os.environ,HOME=str(home),PATH=str(bindir)+os.pathsep+os.environ['PATH'],AGENT_IDENTITY_FILE=str(identity))
+        env.pop('CLAUDE_CONFIG_DIR',None)
+        def probe(target):
+            return json.loads(subprocess.check_output([sys.executable,'-c',login.PROBE,'open','',target],env=env,text=True))['folder']
+        self.assertEqual(probe(B),str(checkout))
+        self.assertIsNone(probe('foreign@example.test'))
+        (bindir/'agent_runtime.py').write_text("def project(cwd): return None, {'ignoreProjectInstructions':True}, 'work'")
+        self.assertIsNone(probe(B))
+        trust.write_text(json.dumps({'projects':{str(checkout):{'hasTrustDialogAccepted':False}}}))
+        self.assertIsNone(probe(B))
 
     def test_remote_probe_redacts_and_requires_trust(self):
         home=self.dir.resolve()

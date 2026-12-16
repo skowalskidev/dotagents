@@ -23,19 +23,42 @@ EMAIL = r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
 PROBE = r"""import json,os,pathlib,re,subprocess,sys
 home=pathlib.Path.home()
 folder=(home/'.agents').resolve()
-requested=pathlib.Path(sys.argv[2]).resolve() if len(sys.argv)>2 and sys.argv[2] else folder
+requested=pathlib.Path(sys.argv[2]).resolve() if len(sys.argv)>2 and sys.argv[2] else None
+target=sys.argv[3].casefold() if len(sys.argv)>3 else ''
 config=pathlib.Path(os.environ.get('CLAUDE_CONFIG_DIR') or home/'.claude')
-files=[config/'.claude.json'] if os.environ.get('CLAUDE_CONFIG_DIR') else [home/'.claude.json']
+file=config/'.claude.json' if os.environ.get('CLAUDE_CONFIG_DIR') else home/'.claude.json'
 trusted=False
-for file in files:
- try:
-  projects=json.loads(file.read_text()).get('projects',{})
-  for candidate in (requested,folder):
-   if candidate!=home and candidate.is_dir() and (candidate==folder or (candidate/'.git').exists()) and projects.get(str(candidate),{}).get('hasTrustDialogAccepted') is True:
-    folder=candidate
-    trusted=True
+try:
+ projects=json.loads(file.read_text()).get('projects',{})
+ accepted={pathlib.Path(k) for k,v in projects.items() if isinstance(v,dict) and v.get('hasTrustDialogAccepted') is True and pathlib.Path(k).is_absolute()}
+ trusted=folder in accepted and folder.is_dir() and folder!=home
+ if not trusted and target:
+  sys.path.insert(0,str(home/'.agents'/'bin'))
+  import boundaries,agent_runtime
+  ident=boundaries.identity()
+  profiles=[n for n,p in boundaries.profiles(ident).items() if target in p['emails']]
+  if len(profiles)==1:
+   for candidate in sorted(accepted,key=lambda p:(p!=requested,len(p.parts),str(p))):
+    if candidate==home or candidate.resolve()!=candidate or not (candidate/'.git').exists(): continue
+    origin=boundaries.origin(candidate)
+    if not origin or boundaries.matching(origin,candidate,ident)!=profiles: continue
+    project,manifest,_=agent_runtime.project(str(candidate))
+    if manifest.get('ignoreProjectInstructions',False): continue
+    if candidate!=requested and not project:
+     native=subprocess.run(['hc','ls','--json'],capture_output=True,text=True,timeout=4)
+     terms=json.loads(native.stdout).get('terminals',[]) if native.returncode==0 else []
+     current=False
+     for t in terms:
+      cwd=t.get('cwd')
+      if (t.get('state')!='live' or not cwd or not t.get('address') or '/' in t['address']): continue
+      work=pathlib.Path(cwd).resolve()
+      if (candidate==work or candidate in work.parents) and boundaries.origin(work)==origin:
+       current=True
+       break
+     if not current: continue
+    folder,trusted=candidate,True
     break
- except (ValueError,OSError): pass
+except (ImportError,ValueError,OSError,TypeError,subprocess.TimeoutExpired): pass
 account=None
 if sys.argv[1]=='verify':
  p=subprocess.run(['claude','auth','status'],capture_output=True,text=True,timeout=10)
@@ -59,9 +82,9 @@ def call(argv, json_result=True):
     return json.loads(p.stdout) if json_result else p.stdout
 
 
-def probe(machine, mode):
+def probe(machine, mode, target=None):
     argv = ['hc', 'exec'] + (['--on', machine] if machine else [])
-    return call(argv + ['--', 'python3', '-c', PROBE, mode, ''])
+    return call(argv + ['--', 'python3', '-c', PROBE, mode, str(Path.cwd()), target or ''])
 
 
 def spaces():
@@ -439,8 +462,15 @@ def main(argv=None):
     ap.add_argument('action',choices=['open','verify'])
     ap.add_argument('--account')
     a=ap.parse_args(argv)
-    records=sorted({s['account'].casefold() for s in subscription_balance.load_subs() if s.get('provider')=='anthropic'
-                    and re.fullmatch(EMAIL,s.get('account') or '')})
+    subscriptions=[r for r in subscription_balance.load_subs() if r.get('provider')=='anthropic']
+    records={r['account'].casefold() for r in subscriptions if re.fullmatch(EMAIL,r.get('account') or '')}
+    if subscriptions and not records:
+        # A billing label has no native email semantics. Offer explicitly recorded work logins by address.
+        ident=boundaries.identity()
+        work_profiles=[p for p in boundaries.profiles(ident).values() if p['class']=='work']
+        records={email.casefold() for email in ident.get('workClaudeLogins',[]) if isinstance(email,str)
+                 and re.fullmatch(EMAIL,email) and sum(email.casefold() in p['emails'] for p in work_profiles)==1}
+    records=sorted(records)
     path=quota_resume.state()/'claude-login.json'
     with path.with_suffix('.lock').open('a') as lock:
         try:
@@ -479,7 +509,7 @@ def main(argv=None):
             try:
                 if machine not in reached:
                     raise Held('disconnected')
-                result=probe(machine,a.action)
+                result=probe(machine,a.action,target)
                 folder=result.get('folder')
                 account=result.get('account')
                 row=state['owned'].get(machine)
@@ -507,7 +537,7 @@ def main(argv=None):
                 else:
                     live = owned(row,save) if row else None
                 if not folder or not os.path.isabs(folder):
-                    raise Held('no confirmed trusted project folder')
+                    raise Held('no eligible trusted config or target-profile checkout; login space held')
                 if live:
                     if a.action=='verify' and idle_login(row) and login_screen(row) in ('finished','unknown'):
                         # Open the login again inside this same owned machine space.
