@@ -408,9 +408,10 @@ def refill(rows, work, ts, boundary=None):
 PR_IN_NAME = re.compile(r'(?<!\d)(\d{3,5})(?!\d)')
 NUDGE_EVERY = 30 * 60   # one nudge per stalled worker and PR per 30 minutes
 LABEL_READ_BUDGET_S = 2  # aggregate added metadata time within the 10-second prompt hook
+RECONCILE_LABEL_BUDGET_S = 20  # the deferred event owns 55 s, independent of the foreground hook
 
 
-def agent_terminals(timeout=30, inventory=None):
+def agent_terminals(timeout=30, inventory=None, verify_bindings=False):
     """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails or passes `timeout`."""
     if inventory is None:
         try:
@@ -420,26 +421,32 @@ def agent_terminals(timeout=30, inventory=None):
             return []
     terms = [t for t in inventory if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
     # hc ls omits labels; get only the candidates stalled() can act on. Keep private argv/env out of results.
-    candidates = [t for t in terms if t.get('status') in ('done', 'idle') and not isinstance(t.get('labels'), dict)]
-    deadline = time.monotonic() + LABEL_READ_BUDGET_S
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline), candidates)):
+    candidates = [t for t in terms if (verify_bindings or t.get('status') in ('done', 'idle')) and not isinstance(t.get('labels'), dict)]
+    deadline = time.monotonic() + (RECONCILE_LABEL_BUDGET_S if verify_bindings else LABEL_READ_BUDGET_S)
+    with ThreadPoolExecutor(max_workers=8 if verify_bindings else 4) as pool:
+        for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline, strict=True) if verify_bindings else terminal_labels(t, deadline), candidates)):
             terminal['labels'] = labels
     return terms
 
 
-def terminal_labels(terminal, deadline=None):
+def terminal_labels(terminal, deadline=None, strict=False):
     """Bound all metadata reads together; expired queued reads preserve unknown-owner fallback."""
     remaining = 5 if deadline is None else min(5, deadline - time.monotonic())
+    unknown = None if strict else {}
     if remaining <= 0:
-        return {}
+        return unknown
     try:
         out = subprocess.run(['hc', 'get', terminal['address'], '--json'], capture_output=True, text=True,
                              timeout=remaining)
-        labels = json.loads(out.stdout).get('labels') if out.returncode == 0 else None
-        return labels if isinstance(labels, dict) else {}
+        detail = json.loads(out.stdout) if out.returncode == 0 else {}
+        if not isinstance(detail, dict) or (strict and (
+                detail.get('address') != terminal.get('address') or detail.get('name') != terminal.get('name') or
+                (terminal.get('created_ms') and detail.get('created_ms') != terminal['created_ms']))):
+            return unknown
+        labels = detail.get('labels')
+        return labels if isinstance(labels, dict) else unknown
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        return {}
+        return unknown
 
 
 def stalled_prs(terminal):
@@ -886,6 +893,7 @@ def prepare_launch(args):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
         pending = dict(row, state='queued')
         import boundaries
@@ -971,19 +979,24 @@ def cmd_launch(args):
             return rc or 1
 
 
+def clear_claim_reservation(row):
+    """Caller owns the reservations lock and has established no native start for this claim."""
+    key = row['decision_id']
+    worker_name = slug(row['label']) + '-' + key[:10]
+    held = alloc._rows(now_ts())
+    kept = [r for r in held if not (r.get('label') == row['label'] and
+            (r.get('task') or {}).get('decision_id') == key and (r.get('task') or {}).get('worker_name') == worker_name)]
+    if len(kept) != len(held):
+        alloc._write_rows(alloc.reservations_path(), kept)
+
+
 def release_claim(rows, row, reason):
     decision_id = row['decision_id']
     path = alloc.reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        held = alloc._rows(now_ts())
-        worker_name = slug(row['label']) + '-' + decision_id[:10]
-        kept = [r for r in held if not (r.get('label') == row['label'] and
-                (r.get('task') or {}).get('decision_id') == decision_id and
-                (r.get('task') or {}).get('worker_name') == worker_name)]
-        if len(kept) != len(held):
-            alloc._write_rows(path, kept)
+        clear_claim_reservation(row)
     with alloc.migration_log() as (_, append):
         append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
     row.update(state='queued', worker=None)
@@ -1157,7 +1170,7 @@ def prepare_reconcile(args):
     root = Path(args.root).resolve()
     project = project_key(root)
     if not project:
-        return {'held': 'project origin unavailable'}
+        return {'held': 'project origin unavailable', 'retryable': True}
     try:
         boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
     except ValueError as exc:
@@ -1165,40 +1178,61 @@ def prepare_reconcile(args):
     event_id = getattr(args, 'event_id', None)
     event_key = hashlib.sha256(f'{project}/{args.session}/{event_id}'.encode()).hexdigest() if event_id else None
     with alloc.migration_log() as (history, append):
-        if event_key and any(r.get('event_key') == event_key for r in history):
+        previous = {r.get('decision_id') for r in history if event_key and r.get('event_key') == event_key
+                    and r.get('t') == 'queue-reconcile'}
+        if previous and any(r.get('decision_id') in previous and r.get('t') in ('queue-started', 'queue-report')
+                            for r in history):
             return {'duplicate': True}
-        append(dict(t='queue-reconcile-event', at=alloc.now(), event_key=event_key, event_id=event_id, session=args.session, project_key=project))
         completed = {(r.get('source_id'), r.get('source_generation')) for r in history
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
     if quota_hold():
         return {'held': 'subscription quota'}
     inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
-        return {'held': 'native ownership inventory unavailable'}
-    terms = agent_terminals(inventory=inventory)
-    deadline = time.monotonic() + LABEL_READ_BUDGET_S
-    for t in terms:
-        if not isinstance(t.get('labels'), dict):
-            t['labels'] = terminal_labels(t, deadline)
+        return {'held': 'native ownership inventory unavailable', 'retryable': True}
+    terms = agent_terminals(inventory=inventory, verify_bindings=True)
+    if any(not isinstance(t.get('labels'), dict) for t in terms):
+        return {'held': 'native source bindings unavailable', 'retryable': True}
     prs = open_prs(root, timeout=5, fresh=True)
-    notes = ['fresh project PR read unavailable'] if prs is None else []
+    if prs is None:
+        return {'held': 'fresh project PR read unavailable', 'retryable': True}
+    notes = []
     obligations_rows, _ = obligations.collect(root, obligations._ledger_text(root), args.session)
     rows, workers = alloc.read_parked(), read_workers()
-    eligible, added = discover_event_work(rows, root, project, boundary, prs or [], obligations_rows, terms, now_ts(), completed, notes)
-    if not eligible:
+    pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker')
+               and r.get('event_headroom') and (r.get('event_project', r.get('project_key')) == project
+                   or (not r.get('event_project') and not r.get('project_key') and r.get('cwd') == str(root)))
+               and r.get('event_session', args.session) == args.session]
+    if any(r.get('decision_id') in previous and r.get('launch_attempted') for r in pending):
+        return {'held': 'prior native launch requires receipt verification'}
+    # Revalidate the original source against this event. The persisted row remains running until
+    # a native receipt arrives. A running sibling or an uncertain attempted launch is never copied.
+    probes = {r['decision_id']: dict(r, state='queued') for r in pending if not r.get('launch_attempted')}
+    view = [probes.get(r.get('decision_id'), r) for r in rows]
+    eligible, added = discover_event_work(view, root, project, boundary, prs, obligations_rows, terms, now_ts(), completed, notes)
+    rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
+    resume = next((r for r in pending if r.get('decision_id') in probes and
+                   any(candidate is probes[r['decision_id']] for candidate in eligible)), None)
+    if resume:
+        claim = resume['decision_id']
+        resume.update(probes[claim], state='running')
         write(rows)
-        return {'added': added, 'held': '; '.join(notes) or 'no eligible project work'}
-    machines = machines_by_name()
-    if not machines:
-        write(rows)
-        return {'added': added, 'held': 'no registered machine'}
-    chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible)
-    if chosen:
-        chosen['event_headroom'] = True
-    write(rows, workers)
-    if not chosen:
-        return {'added': added, 'held': reason}
-    claim = chosen['decision_id']
+    else:
+        eligible = [r for r in eligible if r.get('decision_id') not in probes]
+        if not eligible:
+            write(rows)
+            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work'}
+        machines = machines_by_name()
+        if not machines:
+            write(rows)
+            return {'added': added, 'held': 'no registered machine'}
+        chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible)
+        if chosen:
+            chosen.update(event_headroom=True, event_project=project, event_session=args.session)
+        write(rows, workers)
+        if not chosen:
+            return {'added': added, 'held': reason}
+        claim = chosen['decision_id']
     if event_key:
         with alloc.migration_log() as (_, append):
             append(dict(t='queue-reconcile', at=alloc.now(), event_key=event_key, decision_id=claim))
@@ -1214,7 +1248,7 @@ def reconcile_event(args):
     with redirect_stdout(io.StringIO()) as output:
         rc = cmd_launch(argparse.Namespace(claim=claim, wait=5))
     actual = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), {})
-    return {**decision, 'launched': rc == 0, 'result': output.getvalue().strip(),
+    return {**decision, 'launched': rc == 0, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
             'worker': actual.get('worker'), 'machine': actual.get('to')}
 
 
@@ -1231,18 +1265,18 @@ def cmd_reconcile(args):
         signal.setitimer(signal.ITIMER_REAL, 55)
         result = reconcile_event(args)
     except BlockingIOError:
-        result = {'held': 'queue busy'}
+        result = {'held': 'queue busy', 'retryable': True}
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        result = {'held': str(exc)}
+        result = {'held': str(exc), 'retryable': True}
     except ReconcileDeadline:
-        result = {'held': 'event deadline; inspect any persisted claim before retrying'}
+        result = {'held': 'event deadline; next event checks the existing claim', 'retryable': True}
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
     alloc.log_rows([dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
                          elapsed_s=round(time.monotonic() - started_at, 2), **result)])
     print(json.dumps(result) if args.json else result.get('result') or json.dumps(result))
-    return 0
+    return 75 if result.get('retryable') else 0
 
 
 def cmd_check(args):

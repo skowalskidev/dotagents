@@ -1772,7 +1772,7 @@ class FleetEventHooks(unittest.TestCase):
 
     def test_registration_and_native_event_privacy(self):
         import agent_runtime
-        with mock.patch('prompt_hook.deferred_context') as defer:
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
             self.assertEqual(self.enable(), 0)
             native = dict(self.payload, tool_name='exec_command', tool_input={'cmd': 'private content'})
             adapted = agent_runtime.adapted_payloads(native)[0]
@@ -1780,15 +1780,12 @@ class FleetEventHooks(unittest.TestCase):
             for event in alloc.FLEET_EVENTS:
                 alloc.trigger_event(dict(adapted, hook_event_name=event))
             self.assertEqual(defer.call_count, 5)
-            _, payload, command = defer.call_args.args
-            self.assertEqual(payload, {'cwd': str(self.root), 'session_id': self.sid})
-            self.assertNotIn('private content', str(command))
-            self.assertEqual(defer.call_args.kwargs['budget'], 60)
+            self.assertEqual(defer.call_args.args, (self.root, self.sid, self.directory))
             private_state = ''.join(p.read_text() for p in self.directory.iterdir() if p.is_file())
             self.assertNotIn('private content', private_state)
 
     def test_scope_and_malformed_payloads_never_spawn(self):
-        with mock.patch('prompt_hook.deferred_context') as defer:
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
             alloc.trigger_event(self.payload)
             self.assertFalse(defer.called)
             self.enable()
@@ -1809,30 +1806,40 @@ class FleetEventHooks(unittest.TestCase):
 
     def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
         self.payload.update(tool_input={'command': 'work_queue.py report --status done'})
-        with mock.patch('prompt_hook.deferred_context'):
+        with mock.patch.object(alloc, 'start_event_drainer'):
             self.enable()
             alloc.trigger_event(self.payload)
             alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
         key = (self.directory / 'pending').read_text()
         self.assertEqual(key, alloc.event_key(dict(self.payload, tool_use_id='latest-tool-call')))
-        with mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
-            for _ in range(2):
-                alloc.deliver_event(self.root, self.sid, self.directory)
+        with mock.patch.object(alloc, 'run_reconcile', return_value=0) as run:
+            self.drain()
+            self.drain()
             self.assertEqual(run.call_count, 1)
-            argv = run.call_args.args[0]
+            argv, root, timeout = run.call_args.args
             self.assertEqual(argv[2:], ['reconcile', '--root', str(self.root), '--session', self.sid,
                                         '--event-id', key, '--json'])
-            self.assertLess(run.call_args.kwargs['timeout'], 60)
-        with mock.patch('prompt_hook.deferred_context') as defer:
+            self.assertLess(timeout, 60)
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
             alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
             defer.assert_not_called()
             alloc.trigger_event(self.payload)
-        with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('fixture', 55)):
-            alloc.deliver_event(self.root, self.sid, self.directory)
+        with mock.patch.object(alloc, 'run_reconcile', side_effect=subprocess.TimeoutExpired('fixture', 55)):
+            self.drain(.05)
         self.assertEqual(json.loads((self.directory / 'last-result.json').read_text())['state'], 'failed')
+        self.assertEqual(json.loads((self.directory / 'last-deadline.json').read_text())['state'], 'deadline-pending')
+
+    def drain(self, budget=10):
+        import prompt_hook
+        fd = prompt_hook._locked(self.directory / 'drain.lock')
+        self.assertIsNotNone(fd)
+        try:
+            return alloc.drain_events(self.root, self.sid, self.directory, fd, budget)
+        finally:
+            os.close(fd)
 
     def test_ordinary_tool_rate_and_session_end(self):
-        with mock.patch('prompt_hook.deferred_context') as defer:
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
             self.enable()
             defer.reset_mock()
             for n in range(5):
@@ -1855,9 +1862,13 @@ class FleetEventHooks(unittest.TestCase):
         for module in SOURCE.parent.glob('*.py'):
             if module.name not in (SOURCE.name, 'work_queue.py'):
                 (install / module.name).symlink_to(module.resolve())
-        receipt = self.root / 'received'
-        (install / 'work_queue.py').write_text('from pathlib import Path\nimport json,sys\n'
-            + 'Path(' + repr(str(receipt)) + ').write_text(json.dumps(sys.argv[1:]))\n')
+        receipt, release, finished = (self.root / v for v in ('received', 'release', 'finished'))
+        # Gated native fixture: if the hook waits for side work it will time out before release.
+        (install / 'work_queue.py').write_text(
+            'from pathlib import Path\nimport json,sys,time\n'
+            + 'Path(' + repr(str(receipt)) + ').write_text(json.dumps(sys.argv[1:]))\n'
+            + 'for _ in range(300):\n    if Path(' + repr(str(release)) + ').exists(): break\n    time.sleep(.05)\n'
+            + 'Path(' + repr(str(finished)) + ').touch()\n')
         self.directory.mkdir(parents=True)
         (self.directory / 'subscription').write_text(str(self.root))
         cfg = SOURCE.parent.parent
@@ -1867,33 +1878,75 @@ class FleetEventHooks(unittest.TestCase):
         for event in ('PostToolUse', 'SessionStart', 'Stop', 'SessionEnd'):
             commands = [h['command'] for group in settings[event] for h in group['hooks']]
             self.assertIn(command, commands)
-        proc = subprocess.run(['/bin/bash', '-c', command], input=json.dumps(self.payload), text=True,
-                              capture_output=True, cwd=self.root, env=dict(os.environ, HOME=str(self.root)))
-        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, '', ''))
-        deadline = time.monotonic() + 10
-        while not receipt.exists() and time.monotonic() < deadline:
-            time.sleep(.05)
-        self.assertEqual(json.loads(receipt.read_text()), ['reconcile', '--root', str(self.root), '--session',
-                          self.sid, '--event-id', alloc.event_key(self.payload), '--json'])
-
-    def test_native_caller_returns_while_real_deferred_worker_is_still_running(self):
         import prompt_hook
-        ready, finish = self.root / 'ready', self.root / 'finish'
-        worker = [sys.executable, '-c',
-                  'import pathlib,sys,time; pathlib.Path(sys.argv[1]).touch(); time.sleep(1); '
-                  'pathlib.Path(sys.argv[2]).touch()', str(ready), str(finish)]
-        actual = prompt_hook.deferred_context
-        with mock.patch('prompt_hook.deferred_context', side_effect=lambda producer, payload, argv, budget:
-                        actual(producer, payload, worker, budget)):
-            self.assertEqual(self.enable(), 0)
-        deadline = time.monotonic() + 5
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(.02)
-        self.assertTrue(ready.exists())
-        self.assertFalse(finish.exists(), 'native caller waited for the entire deferred reconciliation')
-        while not finish.exists() and time.monotonic() < deadline:
-            time.sleep(.02)
-        self.assertTrue(finish.exists())
+        advisory = Path(os.environ['AGENT_PROMPT_STATE'])
+        advisory.mkdir(parents=True)
+        slots = [prompt_hook._locked(advisory / ('slot-' + str(i))) for i in range(2)]
+        try:
+            tick = time.monotonic()
+            proc = subprocess.run(['/bin/bash', '-c', command], input=json.dumps(self.payload), text=True,
+                                  capture_output=True, cwd=self.root, env=dict(os.environ, HOME=str(self.root)),
+                                  timeout=10)
+            elapsed = time.monotonic() - tick
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, '', ''))
+            deadline = time.monotonic() + 10
+            while not receipt.exists() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertEqual(json.loads(receipt.read_text()), ['reconcile', '--root', str(self.root), '--session',
+                              self.sid, '--event-id', alloc.event_key(self.payload), '--json'])
+            self.assertFalse(finished.exists())
+            print(f'Installed active event hook returned in {elapsed:.3f}s before fixture release; both advisory slots busy.')
+        finally:
+            release.touch()
+            for fd in slots:
+                os.close(fd)
+        deadline = time.monotonic() + 10
+        while not (self.directory / 'completed').exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue(finished.exists())
+
+    def test_transient_failure_retries_same_key_and_consumes_concurrent_event(self):
+        with mock.patch.object(alloc, 'start_event_drainer'):
+            self.enable()
+        first = (self.directory / 'pending').read_text()
+        second = 'b' * 64
+        attempts = []
+        def run(argv, root, timeout):
+            key = argv[argv.index('--event-id') + 1]
+            attempts.append(key)
+            if len(attempts) == 1:
+                self.assertFalse((self.directory / 'completed').exists())
+                return 75
+            if len(attempts) == 2:
+                self.assertFalse((self.directory / 'completed').exists())
+                alloc.atomic_file.write_text(self.directory / 'pending', second, mode=0o600)
+            return 0
+        with mock.patch.object(alloc, 'run_reconcile', side_effect=run):
+            self.drain()
+        self.assertEqual(attempts, [first, first, second])
+        self.assertEqual((self.directory / 'completed').read_text(), second)
+
+    def test_last_event_at_release_starts_successor_and_unsubscribe_stops_retry(self):
+        with mock.patch.object(alloc, 'start_event_drainer'):
+            self.enable()
+        pending = self.directory / 'pending'
+        (self.directory / 'completed').write_text(pending.read_text())
+        real_flock = alloc.fcntl.flock
+        def publish_while_locked(fd, op):
+            if op == alloc.fcntl.LOCK_UN:
+                pending.write_text('c' * 64)
+            return real_flock(fd, op)
+        with mock.patch.object(alloc.fcntl, 'flock', side_effect=publish_while_locked), \
+                mock.patch.object(alloc, 'start_event_drainer') as kick:
+            self.drain()
+        kick.assert_called_once_with(self.root, self.sid, self.directory)
+        def end(*args):
+            alloc.trigger_event(dict(self.payload, hook_event_name='SessionEnd'))
+            return 75
+        with mock.patch.object(alloc, 'run_reconcile', side_effect=end) as run:
+            self.drain()
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse((self.directory / 'subscription').exists())
 
 
 if __name__ == '__main__':

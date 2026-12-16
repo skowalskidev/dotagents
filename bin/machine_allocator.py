@@ -2976,40 +2976,110 @@ def trigger_event(payload):
     if (directory / 'completed').exists() and (directory / 'completed').read_text() == key:
         return
     atomic_file.write_text(directory / 'pending', key, mode=0o600)
-    # A single deferred producer per session reads the newest event on its second (dirty) pass.
-    # Passing the triggering command itself would replay the old ID during overlapping calls.
-    prompt_hook.deferred_context('fleet-reconcile', {'cwd': str(root), 'session_id': sid},
-        [sys.executable, str(Path(__file__).resolve()), 'event', '--deliver', '--root', str(root),
-         '--session', sid], budget=60)
+    start_event_drainer(root, sid, directory)
 
 
-def deliver_event(root, sid, directory):
-    import time
-    import subprocess
-    if not event_leader() or (directory / 'subscription').read_text() != str(root):
-        return 0
-    key = (directory / 'pending').read_text()
-    if not re.fullmatch('[0-9a-f]{64}', key):
-        return 0
-    completed = directory / 'completed'
-    if completed.exists() and completed.read_text() == key:
-        return 0
-    # A later native event retries after backpressure, timeouts or unavailable services.
+EVENT_DRAIN_SECONDS = 15 * 60
+
+
+def start_event_drainer(root, sid, directory):
+    import prompt_hook
+    fd = prompt_hook._locked(directory / 'drain.lock')
+    if fd is None:
+        return
+    try:
+        argv = [sys.executable, str(Path(__file__).resolve()), 'event', '--deliver', '--root', str(root),
+                '--session', sid]
+        subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
+                         env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1'))
+    except OSError as exc:
+        _write_rows(directory / 'last-result.json', dict(at=int(time.time()), state='spawn-failed',
+                                                         error=type(exc).__name__))
+    finally:
+        os.close(fd)  # inherited by the detached worker, or released if spawn failed
+
+
+def pending_event(directory, root):
+    try:
+        if (directory / 'subscription').read_text() != str(root):
+            return None
+        key = (directory / 'pending').read_text()
+        done = directory / 'completed'
+        if re.fullmatch('[0-9a-f]{64}', key) and not (done.is_file() and done.read_text() == key):
+            return key
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def run_reconcile(argv, root, timeout):
+    import prompt_hook
+    child = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        return child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        prompt_hook._kill(child)  # terminate the bounded CLI and its subordinate probes
+        raise
+
+
+def deliver_event(root, sid, directory, key, timeout):
     receipt = {'at': int(time.time()), 'event_id': key, 'state': 'started'}
     result_path = directory / 'last-result.json'
     _write_rows(result_path, receipt)
     argv = [sys.executable, str(Path(__file__).with_name('work_queue.py')), 'reconcile',
             '--root', str(root), '--session', sid, '--event-id', key, '--json']
     try:
-        result = subprocess.run(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=55)
-        receipt.update(state='finished' if result.returncode == 0 else 'failed', returncode=result.returncode)
-        if result.returncode == 0:
-            atomic_file.write_text(completed, key, mode=0o600)
+        rc = run_reconcile(argv, root, timeout)
+        receipt.update(state='finished' if rc == 0 else 'failed', returncode=rc)
+        if rc == 0:
+            atomic_file.write_text(directory / 'completed', key, mode=0o600)
     except (OSError, subprocess.TimeoutExpired) as exc:
+        rc = 75
         receipt.update(state='failed', error=type(exc).__name__)
     _write_rows(result_path, receipt)
-    return 0
+    return rc
+
+
+def handoff_events(fd, root, sid, directory, exhausted=None):
+    # Releasing before the final read closes the idle-exit race. Either the producer
+    # acquired this released lock, or it published under our old lock and we kick it.
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    try:
+        active_root = Path((directory / 'subscription').read_text())
+    except FileNotFoundError:
+        return
+    key = pending_event(directory, active_root) if event_leader() else None
+    if key and (key != exhausted or active_root != root):
+        start_event_drainer(active_root, sid, directory)
+
+
+def drain_events(root, sid, directory, fd, budget=EVENT_DRAIN_SECONDS):
+    deadline = time.monotonic() + budget
+    delay, attempted = 1, None
+    while True:
+        key = pending_event(directory, root) if event_leader() else None
+        remaining = deadline - time.monotonic()
+        if not key or remaining <= 0:
+            if key:
+                _write_rows(directory / 'last-deadline.json', dict(at=int(time.time()), event_id=key,
+                                                                   state='deadline-pending', attempted=attempted))
+            handoff_events(fd, root, sid, directory, attempted if remaining <= 0 else None)
+            return
+        rc = deliver_event(root, sid, directory, key, min(55, remaining))
+        attempted = key
+        if rc == 0 or pending_event(directory, root) != key:
+            delay = 1
+            continue
+        # Store failed events for recovery. Retry transient exit 75 without an agent wake.
+        if rc != 75:
+            handoff_events(fd, root, sid, directory, key)
+            return
+        wait_until = min(deadline, time.monotonic() + delay)
+        while time.monotonic() < wait_until and pending_event(directory, root) == key:
+            time.sleep(min(1, max(0, wait_until - time.monotonic())))
+        delay = min(30, delay * 2)
 
 
 def cmd_event(args):
@@ -3022,7 +3092,15 @@ def cmd_event(args):
                 return 1
             root, directory = session
             if args.deliver:
-                return deliver_event(root, args.session, directory)
+                fd = int(os.environ['AGENT_FLEET_DRAIN_FD'])
+                if not os.path.samestat(os.fstat(fd), (directory / 'drain.lock').stat()):
+                    return 1
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    drain_events(root, args.session, directory, fd)
+                finally:
+                    os.close(fd)
+                return 0
             native_ids = {os.environ.get(k) for k in ('CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDE_CODE_SESSION_ID')} - {None, ''}
             if native_ids and args.session not in native_ids:
                 return 1

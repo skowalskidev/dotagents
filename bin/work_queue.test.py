@@ -452,6 +452,89 @@ class ProactiveReconciliation(unittest.TestCase):
                                         [pr, dict(pr, number=1303)], [held, blocked], sources, 100)
         self.assertEqual((result, tasks), (([], []), []))
 
+    def test_deferred_event_reads_large_fleet_bindings_before_dispatch(self):
+        import argparse
+        import threading
+        from contextlib import ExitStack
+        root = self.row['cwd']
+        terms = [dict(address=f'box/t{i}', name=f'worker-{i}', state='live', agent='codex', status='working')
+                 for i in range(24)]
+        prs = [dict(number=n, title=f'fix {n}', isDraft=False, mergeStateStatus='DIRTY', headRefOid='rev')
+               for n in (2116, 2117)]
+        first_wave = threading.Barrier(4, timeout=6)
+        inspected = set()
+        def lookup(terminal, deadline, strict=False):
+            i = int(terminal['address'].split('/t')[1])
+            self.assertTrue(strict)
+            self.assertGreater(deadline - wq.time.monotonic(), wq.LABEL_READ_BUDGET_S)
+            if i < 4:
+                first_wave.wait()
+            inspected.add(i)
+            return {'queue.pr': '2116', 'queue.role': 'source'} if i == 23 else {}
+        def start(args, *, placement, before_start):
+            self.assertEqual(inspected, set(range(24)))
+            self.assertIn('2117', args.label)
+            before_start()
+            return 0, {'address': 'box/t99'}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': terms}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=prs))
+            stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lookup))
+            stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            result = wq.reconcile_event(argparse.Namespace(root=root, session='sid', event_id='fleet'))
+            self.assertEqual(result['worker'], 'box/t99')
+            self.assertEqual(result['added'], ['#2117 fix 2117'])
+
+    def test_reconcile_cli_retries_unknown_native_binding_and_recovers_prestart_timeout(self):
+        import io
+        from contextlib import ExitStack, redirect_stdout
+        root = self.row['cwd']
+        pr = dict(number=2116, title='fix auth', isDraft=False, mergeStateStatus='DIRTY', headRefOid='rev')
+        term = dict(name='fix-auth', address='box/t6', status='working', state='live', agent='codex')
+        def event(key):
+            with redirect_stdout(io.StringIO()) as output:
+                rc = wq.main(['reconcile', '--root', root, '--session', 'sid', '--event-id', key, '--json'])
+            return rc, json.loads(output.getvalue())
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': [term]}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run: cwd))
+            prs = stack.enter_context(patch.object(wq, 'open_prs', return_value=[pr]))
+            with patch.object(wq, 'terminal_labels', return_value=None):
+                rc, result = event('one')
+                self.assertEqual((rc, result['retryable']), (75, True))
+                prs.assert_not_called()
+            term['labels'] = {'queue.pr': '2116', 'queue.role': 'source'}
+            rc, result = event('one')
+            self.assertEqual(rc, 0)
+            self.assertNotIn('claim', result)
+            self.assertEqual(len(wq.alloc.read_parked()), 1)
+            term['labels'] = {}
+            with patch('worker_launch.launch', side_effect=wq.ReconcileDeadline()):
+                rc, result = event('two')
+            self.assertEqual((rc, result['retryable']), (75, True))
+            pending = next(r for r in wq.alloc.read_parked() if r.get('source_id'))
+            self.assertFalse(pending.get('launch_attempted'))
+            self.assertEqual(len(wq.alloc._reserved(wq.now_ts())), 1)
+            def start(args, *, placement, before_start):
+                before_start()
+                return 0, {'address': 'box/t5'}
+            with patch('worker_launch.launch', side_effect=start) as launch:
+                rc, result = event('three')
+                self.assertEqual((rc, result['claim'], result['worker']), (0, pending['decision_id'], 'box/t5'))
+                self.assertEqual(event('two'), (0, {'duplicate': True}))
+                self.assertEqual(event('three'), (0, {'duplicate': True}))
+                self.assertEqual(len(wq.alloc._reserved(wq.now_ts())), 1)
+                launch.assert_called_once()
+
     def test_current_orchestrator_research_and_fresh_source_revalidation(self):
         root = self.row['cwd']
         tasks = [self.row, dict(row('legacy hold', boundary=None), cwd=root)]
