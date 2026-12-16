@@ -46,7 +46,8 @@ def registry_commands(command):
 
 
 def _receipt_init():
-    return {'pending': {}, 'resolved': {}, 'outcomes': {}, 'reply': '', 'browserSeen': False, 'toolPending': {}, 'toolEvents': {}}
+    return {'pending': {}, 'resolved': {}, 'catalogOnly': {}, 'outcomes': {}, 'reply': '',
+            'browserSeen': False, 'toolPending': {}, 'toolEvents': {}}
 
 
 def _receipt_step(state, entry, _streams):
@@ -126,16 +127,25 @@ def _receipt_step(state, entry, _streams):
                 if words[0] == 'resolve':
                     capability = words[1].lower()
                     routes = None
+                    catalog_only = []
                     if isinstance(value, dict) and isinstance(value.get('routes'), list):
-                        routes = [r['provider'] + '/' + r['route'] for r in value['routes']]
+                        routes = [r['provider'] + '/' + r['route'] for r in value['routes']
+                                  if r.get('state') != 'catalog-only']
+                        catalog_only = [r['provider'] + '/' + r['route'] for r in value['routes']
+                                        if r.get('state') == 'catalog-only']
                     elif re.search(r'\broutes for ' + re.escape(capability) + r'(?:\s|,|$)', body):
-                        routes = re.findall(r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[', body, re.M)
+                        listed = list(re.finditer(
+                            r'^\s*\d+\.\s+([\w.-]+/[\w.-]+)\s+\[[^\n]*$', body, re.M))
+                        catalog_only = [match[1] for match in listed
+                                        if re.search(r'\]\s+catalog-only(?:;|\s|$)', match[0])]
+                        routes = [match[1] for match in listed if match[1] not in catalog_only]
                     elif re.search(r'\bno [\w-]+ route declares ' + re.escape(capability) + r'(?:;|\s|$)', body):
                         routes = []
                     # The resolver deliberately exits 1 for a valid empty lookup.
                     if routes is not None and (not block.get('is_error') or not routes):
                         state['resolved'].pop(capability, None)
                         state['resolved'][capability] = routes
+                        state['catalogOnly'][capability] = catalog_only
                 elif len(words) >= 4 and not block.get('is_error'):
                     _, provider, route, outcome = words[:4]
                     if outcome in {'ok', 'fail'} and re.search(
@@ -149,7 +159,7 @@ def session_receipts(path):
     if not path:
         return _receipt_init()
     try:
-        return transcript_index.fold(path, 'connector-receipts', 2, _receipt_init, _receipt_step)[0]
+        return transcript_index.fold(path, 'connector-receipts', 4, _receipt_init, _receipt_step)[0]
     except Exception:
         return transcript_index.fold_memory(path, _receipt_init, _receipt_step)[0]
 
@@ -186,6 +196,13 @@ def auth_state_problems(state):
         explicit_caps = [(cap, routes) for cap, routes in candidates if cap in text]
         # A capability-specific lookup supersedes an earlier broad lookup for the same provider.
         for cap, routes in explicit_caps or candidates[-1:]:
+            home = state.get('catalogOnly', {}).get(cap, [])
+            if home:
+                problems.append('connector ladder: ' + cap + ' home-only route(s) ' + ', '.join(home) +
+                                ' require the approved home broker for reads. Report a missing exact '
+                                'capability to your parent; the home owner diagnoses its declared routes '
+                                'and owns any human login ask. Keep this worker keyless. '
+                                'Do not demand a local record for home metadata.')
             missing = [route for route in routes if route not in state['outcomes']]
             successful = [route for route in routes if state['outcomes'].get(route) == 'ok']
             if missing:
@@ -324,11 +341,11 @@ def ladder_state(payload):
     return {'events': events, 'attempts': attempts}
 
 
-def next_route(capability, cwd, attempts):
+def next_route(capability, cwd, attempts, local_only=False):
     routes, _, project = registry.resolve(capability, cwd)
     for route in routes:
         key = route['provider'] + '/' + route['route']
-        if key in attempts or route['blocker']:
+        if key in attempts or route['blocker'] or local_only and route['state'] == 'catalog-only':
             continue
         if route.get('quietWindow') and registry.quiet_resume(route['quietWindow'], registry.quiet_now(), project):
             continue
@@ -436,7 +453,9 @@ def blocked_problems(payload):
             attempts = state['attempts'].get(cap, {})
             if 'ok' in attempts.values():
                 continue
-            route = next_route(cap, cwd, attempts)
+            # Imported metadata is not an executable local provider record. A worker cannot
+            # satisfy `record` for it; the approved home-broker path remains advisory guidance.
+            route = next_route(cap, cwd, attempts, local_only=True)
             if route:
                 problems.append(next_step(cap, route))
     return list(dict.fromkeys(problems))

@@ -33,7 +33,8 @@
       "command": "$HOME/.agents/bin/obligations.py hook",
       "timeout": 10,
       "foreground": true,
-      "refresh_command": "$HOME/.agents/bin/obligations.py prompt-context"
+      "refresh_command": "$HOME/.agents/bin/obligations.py prompt-context",
+      "maintenance_timeout": 25
     },
     {
       "type": "command",

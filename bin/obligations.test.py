@@ -1233,5 +1233,84 @@ with tempfile.TemporaryDirectory() as tmp:
         check(intake.fast_submit(dict(payload,prompt="<hc from='peer'>do the work</hc>")) is None,
               "rich peer and pasted inputs retain their existing classification path")
 
+# 16 Dec: a parent missed ticket/data asks for hours because neither was a READY handoff.
+with tempfile.TemporaryDirectory() as d:
+    inbox_root = Path(d)
+    messages = ('Action needed (t1): provide the ticket id', 'DATA REQUEST: two bounded log reads',
+                'Which ticket covers #1940?', 'please re-dispatch the owner', 't1: provide the missing input')
+    for i, body in enumerate(messages):
+        wire = '<hc from="box/t' + str(i) + '">' + body + '</hc>'
+        check(bool(ob.record_handoffs(inbox_root, wire, 'inbox')), 'plain request captured: '+body)
+        check(not ob.record_handoffs(inbox_root, wire, 'inbox'), 'request delivery deduplicated: '+body)
+    check(not ob.handoffs('<hc from="worker">3 of 9 screenshots completed</hc>'), 'ordinary progress stays quiet')
+    check(not ob.handoffs('> <hc from="worker">ticket please</hc>'), 'quoted request is not native intake')
+    snap = ob.ObligationSnapshot(inbox_root, 'inbox', 't1', now=T)
+    check(len(snap.rows)==5 and all(r.get('worker_request') and not r.get('pr') for r in snap.rows),
+          'requests retain separate lifecycles beside referenced PRs')
+    ob.settle_report_deliveries(snap, 'box/t0 and box/t2 have been mentioned to Simon')
+    check(len(snap.rows)==5, 'mentioning a sender is no request acknowledgement')
+    snap.terms = [dict(address='box/t0',parent='t1',state='live',agent='claude-code'),
+                  dict(address='box/t1',parent='t1',state='live',agent='codex'),
+                  dict(address='box/t9',parent='other',state='live',agent='claude-code')]
+    calls = []
+    def inbox_read(command, limit=1.0):
+        calls.append(command)
+        text = ('earlier output\n\nAction needed (t1): a scrolled-past ask\n\n'
+                'more output\n\ncurrent unrelated final line')
+        return json.dumps(dict(text=text,complete=True))
+    snap.read = inbox_read
+    first = ob.scan_worker_requests(snap)
+    check(len(first)==2 and all('--lines' in c and '2000' in c for c in calls),
+          'wake inspects each owned full available history, including asks above the last line')
+    check(not ob.scan_worker_requests(snap), 'repeated wakes do not duplicate requests')
+    ob.store_add(inbox_root, dict(t='close',id=first[0]['id'],session='inbox',evidence='hc reply receipt'))
+    check(not ob.scan_worker_requests(snap), 'acknowledged scrollback does not reopen the request')
+    snap.read = lambda *a, **k: json.dumps(dict(text='Action needed (t1): a scrolled-past\nask\nnew status',complete=True))
+    check(not ob.scan_worker_requests(snap), 'status appended without a blank and rewrapped request retain closure')
+    snap.read = lambda *a, **k: json.dumps(dict(text='Action needed (t1): a scrolled-past ask for a new incident',complete=True))
+    check(len(ob.scan_worker_requests(snap))==2, 'distinct request sharing an old prefix remains actionable')
+    handlers = json.loads((Path(__file__).resolve().parent.parent/'contracts/prompt_hooks.json').read_text())['handlers']
+    handler = next(h for h in handlers if h.get('refresh_command','').endswith('obligations.py prompt-context'))
+    check(handler.get('maintenance_timeout')==25 and handler['foreground'],
+          'actual deferred handler budget admits native wake scan without changing foreground intake')
+    for body in ('t17: please provide the missing input', 'DATA REQUEST: separate new log read'):
+        wire = "<hc from='box/t17'>"+body+'</hc>'
+        added = ob.record_handoffs(inbox_root, wire, 'inbox')
+        check(bool(added) and added[0]['from']=='box/t17', 'generic parent and native single-quoted sender retained')
+    snap.read = lambda *a, **k: json.dumps(dict(text='partial',complete=False))
+    ob.scan_worker_requests(snap)
+    check(snap.inbox_missed==['box/t0','box/t1'], 'incomplete history remains visible for manual recovery')
+    body = 'READY: PR #1940 for ticket ENG-12'
+    mixed = ob.record_handoffs(inbox_root, '<hc from="box/t2">'+body+'</hc>', 'inbox')
+    check(len(mixed)==2 and any(r.get('pr')=='1940' and not r.get('worker_request') for r in mixed)
+          and any(r.get('worker_request') and not r.get('pr') for r in mixed),
+          'broad ticket capture preserves the separate normal PR handoff')
+    check(any(r.get('pr')=='1940' and 'Reviewer' in r['next'] for r in mixed)
+          and any(r.get('worker_request') and r['next'].startswith('answer ') for r in mixed),
+          'normal PR next action remains queue or Reviewer while request next action remains reply')
+    ob.record_handoffs(inbox_root, '<hc from="box/t2">REPORT TO ORCHESTRATOR: READY PR #1940 for ticket ENG-12</hc>', 'inbox')
+    updated = ob.store_state(inbox_root)[0]
+    check(any(r.get('pr')=='1940' and 'Reviewer' in r['next'] for r in updated.values()),
+          'existing PR report updates retain their normal next action')
+    data = 'DATA REQUEST:\n- capability: logs.read | query: bounded existing read'
+    pending = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+data+'</hc>', 'inbox')[0]
+    snap.read = lambda *a, **k: json.dumps(dict(text=data+'\n\nDATA RESULT: delivered by the home broker',complete=True))
+    ob.scan_worker_requests(snap)
+    check(not any(r['id']==pending['id'] for r in snap.rows), 'broker-answered request closes on its delivered result')
+    before = len(ob.store_rows(inbox_root))
+    check(not ob.scan_worker_requests(snap) and len(ob.store_rows(inbox_root))==before,
+          'answered broker history cannot create a new request or repeated closure')
+    check(ob.same_screen_request('READY: PR #1940\nAction needed (t1): choose the window',
+                                 'Action needed (t1): choose the window'),
+          'native mixed-report preamble does not create a duplicate screen request')
+    check(ob.same_screen_request('Read needed\n'+data, data),
+          'native data-request preamble still matches the delivered broker acknowledgement')
+    combined = 'Action needed (t1): provide the ticket id\n'+data
+    mixed_request = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+combined+'</hc>', 'inbox')[0]
+    snap.read = lambda *a, **k: json.dumps(dict(text=combined+'\n\nDATA RESULT: logs delivered',complete=True))
+    ob.scan_worker_requests(snap)
+    check(any(r['id']==mixed_request['id'] for r in snap.rows),
+          'broker logs never close the separate ticket ask bundled in the same native message')
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

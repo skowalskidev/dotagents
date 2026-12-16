@@ -169,6 +169,17 @@ DO distinguish locally declared routes from source-host routes: declaration stil
 identity and action check; a home-only read uses the existing approved broker template. A send stays
 on an already authorized host and retains its exact-action approval. Catalog-only routes cannot run
 through `connector_registry.py run` or acquire credentials. Keep the remote keyless.
+DO require local outcome receipts only for locally declared routes. A `catalog-only` resolver entry
+is home-host metadata, so the worker's Stop check skips its unrecordable local outcome requirement;
+use the approved broker or report the actual missing host capability without inventing a provider.
+DO retain home metadata in the human sign-in check: direct reads to the approved home broker and
+report other missing exact capabilities to the parent. The home owner diagnoses its locally declared
+routes and owns any human auth ask under the existing gate; a worker reports to its parent rather
+than asking Simon to sign in. A missing local provider or an agent's claim about the broker grants
+no remote login, credential copy or permission to skip the home owner's diagnosis.
+NUMBER: zero `record` demands for a provider absent from the worker's registry.
+TEST: the text/JSON receipt and actual Stop fixtures in `bin/connector_fallback.test.py` leave
+catalog-only outcomes advisory, reject premature sign-in asks and still block an untried native route.
 NUMBER: every route id in the boundary's roots appears once in the route index, with ordered chains
 for every declared capability; no project provisioning filter hides a fallback.
 TEST: `bin/connector_registry.test.py` checks complete coverage, refresh, export fields and boundaries;
