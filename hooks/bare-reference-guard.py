@@ -38,7 +38,7 @@ QUOTED_TOOL = re.compile(
     r"<(tool_result|tool_output|hook_output|hook_result|system-reminder)\b[^>]*>.*?</\1\s*>",
     re.S | re.I,
 )
-LINKED_NUM = re.compile(r"#(\d+)\b|/(?:pull|issues)/(\d+)\b")
+
 
 
 def strip_quoted_code(text: str) -> str:
@@ -48,27 +48,15 @@ def strip_quoted_code(text: str) -> str:
     return text
 
 
-def linked_references(text: str) -> tuple[set[str], set[str]]:
-    """IDs in links anywhere in the message cover their repeated plain mentions."""
-    links = [m.group(0) for pattern in (MD_LINK, AUTOLINK, BARE_URL)
-             for m in pattern.finditer(text)]
-    numbers = {a or b for link in links for a, b in LINKED_NUM.findall(link)}
-    tickets = {m.group(0) for link in links for m in TICKET.finditer(link)
-               if m.group(1) not in NOT_TICKETS}
-    return numbers, tickets
-
-
 def bare_references(text: str) -> list[str]:
-    text = strip_quoted_code(text or "")
-    numbers, tickets = linked_references(text)
-    plain = text
+    plain = strip_quoted_code(text or "")
     for pattern in (MD_LINK, AUTOLINK, BARE_URL):
         plain = pattern.sub(" ", plain)
-    matches = [m for m in PR_REF.finditer(plain)
-               if m.group(0).rsplit("#", 1)[-1] not in numbers]
-    matches += [m for m in TICKET.finditer(plain)
-                if m.group(1) not in NOT_TICKETS and m.group(0) not in tickets]
-    return list(dict.fromkeys(m.group(0) for m in sorted(matches, key=lambda m: m.start())))
+    # Numeric CSS colors and numbered workflow steps also use a hash.
+    plain = re.sub(r"\b(?:color\s*[:=]|(?:step|line|rank|position|build number))\s*#\d+\b", " ", plain, flags=re.I)
+    matches = list(PR_REF.finditer(plain))
+    matches.extend(m for m in TICKET.finditer(plain) if m.group(1) not in NOT_TICKETS)
+    return [m.group() for m in sorted(matches, key=lambda m: m.start())]
 
 
 def final_message(payload: dict) -> str:

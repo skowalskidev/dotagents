@@ -2279,7 +2279,8 @@ def hook(payload):
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
-        problem = outcome_verification.stop_problem(_root(payload.get('cwd')),sid,said,payload.get('stop_hook_active',False))
+        root = _root(payload.get('cwd'))
+        problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False))
         if problem:
             return json.dumps({'decision':'block','reason':problem})
         bare = bare_option_reason(said, payload)
@@ -2289,6 +2290,14 @@ def hook(payload):
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
             return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
+        if isinstance(final, str) and final.strip() and sid and needs_driver(payload):
+            try:
+                links = _sibling('status_links', '../hooks/bare-reference-guard.py')
+                missing = links.bare_references(final)
+                queue_context(root, sid, 'status-links',
+                              [links.advice(missing)] if missing else [])
+            except (OSError, ValueError, ImportError):
+                pass
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""

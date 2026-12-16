@@ -50,7 +50,7 @@ class AdvisoryTests(unittest.TestCase):
             self.assertIn("#1745", output)
             self.assertNotIn("Rewrite", output)
 
-    def test_message_wide_links(self):
+    def test_each_mention_needs_its_own_link(self):
         for text in (
             "[#1745](https://github.com/org/repo/pull/1745)\nDone with #1745.",
             "See #1745 first.\n[Details](https://github.com/org/repo/pull/1745)",
@@ -58,8 +58,31 @@ class AdvisoryTests(unittest.TestCase):
             "ABC-123 and [ABC-123](https://tracker.example/ABC-123)",
         ):
             with self.subTest(text=text):
-                self.assertEqual(guard.bare_references(text), [])
-                self.assertEqual(self.invoke(text, enabled=True), "")
+                self.assertEqual(len(guard.bare_references(text)), 1)
+                self.assertIn("Link advisory:", self.invoke(text, enabled=True))
+
+    def test_orchestrator_native_stop_stages_advice_without_continuation(self):
+        sys.path.insert(0, str(HOOK.parent.parent / 'bin'))
+        import obligations
+        ids = list(range(2300, 2340))
+        bare = ', '.join(f'#{n}' for n in ids)
+        linked = ', '.join(f'[#{n}](https://github.com/example/repo/pull/{n})' for n in ids)
+        self.assertEqual(len(guard.bare_references(bare)), 40)
+        self.assertEqual(guard.bare_references(linked), [])
+        self.assertEqual(guard.bare_references('#2393,#2400'), ['#2393','#2400'])
+        with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
+            def stop(text, role, **extra):
+                payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
+                with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root), \
+                        mock.patch.object(obligations,'_root',return_value=root):
+                    self.assertEqual(obligations.hook(payload),'')
+                    return obligations.pending_context(root,'fixture')
+            self.assertEqual(stop(bare,'worker'),'')
+            self.assertEqual(stop(bare,'orchestrator',agent_id='subagent'),'')
+            self.assertIn('#2300',stop(bare,'orchestrator'))
+            self.assertEqual(stop(linked,'orchestrator'),'')
+            self.assertIn('#2320',stop(linked+' and #2320','orchestrator'))
+            self.assertEqual(stop('color: #123456; Step #12; #release-ready','orchestrator'),'')
 
     def test_exempt_regions(self):
         for text in (

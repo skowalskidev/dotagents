@@ -700,25 +700,13 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 ## Links
 
-DO link each PR, issue, ticket, Slack thread, CI run or doc at least once in a message to Simon,
-with its full URL, e.g. `[#123](https://github.com/org/repo/pull/123)`. Resolve the URL (`gh pr view
---json url`, the ticket's own link) before sending; if none exists, say so. The PR status block
-uses links too (§ PR status block).
-One linked mention covers the same id elsewhere in that message. Ignore code spans (`merge #1745`),
-code blocks, quoted hook/tool text and markdown link labels when looking for bare references.
+Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
-DEFAULT: link guidance is a DO, never a Stop gate. `hooks/bare-reference-guard.py` is silent unless
-`BARE_REFERENCE_ADVISORY=1`; that one setting enables at most one diagnostic line on stderr, exits 0,
-and requests no rewrite or further assistant turn. It reads only `last_assistant_message`, never
-an earlier message or the transcript. A missing final-message field stays silent. No marker is written.
-[Claude Code's hook reference](https://code.claude.com/docs/en/hooks#stop-decision-control) documents
-omitting `decision` to allow Stop; `additionalContext` continues the conversation, so this advisory
-uses neither field. Stderr also avoids the native Codex adapter mapping stdout to Stop feedback.
-A Stop hook does not rewrite the delivered answer.
+An orchestrator's final-message check flags bare PR numbers and ticket IDs for the next turn. It reads the delivered text locally and allows Stop to finish. Code spans, fenced examples, quoted tool output, links and URLs are exempt. A missing or empty final message provides no link advice.
 
-TEST: a linked id plus a bare repeat passes, code-only merge words pass, and every hook invocation
-exits 0 without a blocking decision. `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`
-prints `ok` or one advisory line and exits 0; it is an optional draft check.
+The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
+
+TEST: forty bare PRs flag forty mentions. Forty linked PRs pass. A bare repeat after a link and both IDs in an unlinked group are flagged.
 
 **DO name the new local path, and what to repoint, in the same reply as any change that moves
 something Simon opens himself** (a repo, an app, a folder): the absolute path, plus each tool that
