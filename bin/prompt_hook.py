@@ -118,7 +118,7 @@ def take_ready(producer, payload):
         return ""
 
 
-def deferred_context(producer, payload, worker_argv, budget=30):
+def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=None):
     """Return ready context, start at most one refresh for this session/producer.
 
     Advisory maintenance may coalesce while a refresh runs. Durable human input must
@@ -182,16 +182,24 @@ def deferred_context(producer, payload, worker_argv, budget=30):
                     _save(directory, output)
             if not (directory / "dirty").exists() or time.monotonic() >= deadline:
                 break
+        if after_save_argv:
+            # This monitor has finished its advisory job. A slow observation must
+            # never hold an intake slot or prevent another refresh for the session.
+            os.close(fd)
+            os.close(slot)
+            metadata = {key: payload.get(key) for key in ('session_id', 'hook_event_name', 'transcript_path')}
+            run(after_save_argv, json.dumps(metadata).encode(), budget=2, background=True)
     except Exception:
         pass
     finally:
         os._exit(0)
 
 
-def run(argv, data, budget=PROMPT_BUDGET):
+def run(argv, data, budget=PROMPT_BUDGET, *, background=False):
     """Silently abandon advisory work before the host's visible timeout."""
     started = time.monotonic()
-    env = dict(os.environ, AGENT_PROMPT_FOREGROUND="1")
+    env = dict(os.environ)
+    env["AGENT_PROMPT_BACKGROUND" if background else "AGENT_PROMPT_FOREGROUND"] = "1"
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env=env, start_new_session=True)
@@ -259,12 +267,15 @@ def first_transcript_prompt(payload):
             event = json.loads(line)
             if event.get('sessionId') != session_id or event.get('isSidechain') or event.get('isMeta'):
                 continue
-            if event.get('type') == 'queue-operation' and event.get('operation') == 'enqueue':
-                content = event.get('content')
-            elif event.get('type') == 'user':
-                content = event.get('message', {}).get('content')
-            else:
+            # An enqueue and even a dequeue survive a rejected UserPromptSubmit.
+            # Only an admitted, top-level user message proves the first task.
+            if event.get('type') != 'user':
                 continue
+            from typed_messages import typed_origin
+            message = event.get('message') or {}
+            if event.get('isCompactSummary') or not typed_origin(event) or message.get('role', 'user') != 'user':
+                return None
+            content = message.get('content')
             if isinstance(content, list) and len(content) == 1 and content[0].get('type') == 'text':
                 content = content[0].get('text')
             if not isinstance(content, str):
@@ -275,7 +286,7 @@ def first_transcript_prompt(payload):
 
 
 def publish_first_worker_prompt(payload):
-    """Only the deferred refresh reads the native transcript and writes its single receipt."""
+    """Compare the first admitted task, inside the bounded observation process."""
     expected = os.environ.get('AGENT_CLAUDE_FIRST_TASK', '')
     if (os.environ.get('AGENT_DELEGATED_WORKER') != '1' or payload.get('hook_event_name') != 'UserPromptSubmit'
             or not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected)):
@@ -347,7 +358,11 @@ def dispatch(payload):
             value = _invoke(handler, payload, max(.01, 1.1-(time.monotonic()-started)))
         if value:
             contexts.append(value)
-    ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30)
+    receipt = None
+    if os.environ.get('AGENT_DELEGATED_WORKER') == '1' and os.environ.get('AGENT_CLAUDE_FIRST_TASK'):
+        receipt = [sys.executable, __file__, 'first-task-receipt']
+    ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'],
+                             budget=30, after_save_argv=receipt)
     if ready:
         contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
     quota = take_ready('quota-post', payload)
@@ -368,13 +383,12 @@ def refresh(payload):
     # The background pass also avoids a sixteen-process startup stampede.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, min(25, h.get('maintenance_timeout', 8))), handlers) if x)
-    publish_first_worker_prompt(payload)
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                        'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
 
 
 def main(argv):
-    if argv and argv[0] in ('dispatch', 'refresh'):
+    if argv and argv[0] in ('dispatch', 'refresh', 'first-task-receipt'):
         try:
             if argv[0] == 'dispatch':
                 try:
@@ -387,6 +401,9 @@ def main(argv):
                     os._exit(0)
                 signal.signal(signal.SIGTERM, stop)
             payload = json.loads(sys.stdin.buffer.read())
+            if argv[0] == 'first-task-receipt':
+                publish_first_worker_prompt(payload)
+                return 0
             output = dispatch(payload) if argv[0] == 'dispatch' else refresh(payload)
             if output:
                 print(output)

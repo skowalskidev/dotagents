@@ -74,14 +74,16 @@ class PromptBudget(unittest.TestCase):
         self.payload = {"cwd": str(self.project), "session_id": "fixture", "hook_event_name": "UserPromptSubmit",
                         "prompt": "Synthetic prompt fixture."}
 
-    def worker_transcript(self, task, queue=True):
+    def worker_transcript(self, task, *, admitted=True):
         path = self.home / '.claude/projects/fixture/fixture.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = dict(sessionId='fixture', timestamp='2026-12-16T18:15:00Z')
-        first = dict(type='queue-operation', operation='enqueue', content=task) if queue else dict(
-            type='user', message={'content': [{'type': 'text', 'text': task}]})
-        path.write_text(json.dumps({**meta, **first}) + '\n' + json.dumps(
-            dict(meta, type='user', message={'content': 'second task'})) + '\n')
+        frames = [dict(type='queue-operation', operation='enqueue', content=self.payload['prompt']),
+                  dict(type='queue-operation', operation='dequeue')]
+        if admitted:
+            frames += [dict(type='user', message={'role': 'user', 'content': [{'type': 'text', 'text': task}]}),
+                       dict(type='user', message={'role': 'user', 'content': 'second task'})]
+        path.write_text(''.join(json.dumps({**meta, **frame}) + '\n' for frame in frames))
         self.payload['transcript_path'] = str(path)
         return path
 
@@ -95,7 +97,8 @@ class PromptBudget(unittest.TestCase):
             prompt_hook.publish_first_worker_prompt(self.payload)
             prompt_hook.publish_first_worker_prompt(self.payload)
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='b' * 32 + ':' + digest):
-                self.worker_transcript('wrong first prompt', queue=False)
+                self.payload['prompt'] = 'Synthetic prompt fixture.'
+                self.worker_transcript('wrong first prompt')
                 prompt_hook.publish_first_worker_prompt(self.payload)
             rows = list(map(json.loads, path.read_text().splitlines()))
             self.assertEqual([r['brief_matches'] for r in rows], [True, False])
@@ -110,6 +113,8 @@ class PromptBudget(unittest.TestCase):
                 prompt_hook.publish_first_worker_prompt(self.payload)
                 self.assertLess(time.monotonic() - started, 1)
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='d' * 32 + ':' + digest):
+                self.worker_transcript('blocked first prompt', admitted=False)
+                prompt_hook.publish_first_worker_prompt(self.payload)
                 transcript.unlink()
                 prompt_hook.publish_first_worker_prompt(self.payload)
             self.assertEqual(len(path.read_text().splitlines()), 2)
@@ -132,19 +137,22 @@ class PromptBudget(unittest.TestCase):
                     '  Path(sys.argv[3]).touch()\n'
                     '  with open(sys.argv[4]) as gate: fcntl.flock(gate,fcntl.LOCK_SH)\n'
                     ' return real_open(path,*args,**kwargs)\n'
-                    'os.open=slow_open\nprompt_hook.catalog=lambda: []\n'
-                    'sys.exit(prompt_hook.main(["refresh"]))\n'
+                    'os.open=slow_open\n'
+                    'sys.exit(prompt_hook.main(["first-task-receipt"]))\n'
                 )
                 cmd = [sys.executable, '-c', script, str(Path(prompt_hook.__file__).parent),
                        str(blocked), str(entered), str(release)]
                 defer = prompt_hook.deferred_context
+                def schedule(name, data, argv, budget, after_save_argv):
+                    self.assertEqual(after_save_argv[-1], 'first-task-receipt')
+                    refresh = ['/bin/echo', 'completed advisory']
+                    return defer(name, data, refresh, budget=budget, after_save_argv=cmd)
                 handler = dict(command='fixture-intake', foreground=True)
                 with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK=letter*32+':'+digest,
                                 AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)), \
                      patch.object(prompt_hook, 'catalog', return_value=[handler]), \
                      patch.object(prompt_hook, '_invoke', return_value='required intake ran') as intake, \
-                     patch.object(prompt_hook, 'deferred_context', side_effect=lambda name, data, argv, budget:
-                                  defer(name, data, cmd, budget=8)):
+                     patch.object(prompt_hook, 'deferred_context', side_effect=schedule):
                     with release.open() as gate:
                         fcntl.flock(gate, fcntl.LOCK_EX)
                         start = time.monotonic()
@@ -152,13 +160,16 @@ class PromptBudget(unittest.TestCase):
                         self.assertEqual(out['hookSpecificOutput']['additionalContext'], 'required intake ran')
                         intake.assert_called_once()
                         self.assertLess(time.monotonic() - start, prompt_hook.PROMPT_BUDGET)
-                        deadline = time.monotonic() + 5
+                        deadline = time.monotonic() + 4
                         while not entered.exists() and time.monotonic() < deadline:
                             time.sleep(.02)
                         self.assertTrue(entered.is_file())
-                        fcntl.flock(gate, fcntl.LOCK_UN)
-                    wait_for_refresh('advisory-bundle', self.payload)
-        self.assertEqual([r['brief_matches'] for r in map(json.loads, path.read_text().splitlines())], [True, True])
+                        # Keep the observation blocked beyond the receipt child's real deadline.
+                        wait_for_refresh('advisory-bundle', self.payload, timeout=1)
+                        time.sleep(2.1)
+                        ready = prompt_hook.take_ready('advisory-bundle', self.payload)
+                        self.assertEqual(json.loads(ready)['hookSpecificOutput']['additionalContext'], 'completed advisory')
+            self.assertEqual(path.read_bytes(), b'')
 
     def test_timeout_reaps_same_process_group(self):
         late = self.home / "escaped"

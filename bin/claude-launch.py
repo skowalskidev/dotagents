@@ -15,6 +15,7 @@ from agent_runtime import ensure_native_python, project, trust_own_claude_projec
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
+MAX_SETTINGS_BYTES = 2 * 1024 * 1024
 WORKER_SKILL_OVERRIDES = {'auto-mode-setup': 'off'}
 
 
@@ -49,20 +50,25 @@ def exclusion_patterns(cwd):
     return list(dict.fromkeys(patterns))
 
 
-def native_worker_layer(binary, settings):
+def native_worker_layer(binary, settings, source_text):
     """Use Claude's own schema before adding anything to a formerly pass-through flag layer."""
     if not isinstance(settings, dict):
         return {}
     with tempfile.TemporaryDirectory(prefix='agent-claude-validation-') as private_dir:
         # No credentials, user/project settings, user message, or model request.
         env = {'HOME': private_dir, 'CLAUDE_CONFIG_DIR': str(Path(private_dir) / 'config'), 'PATH': os.defpath,
-               'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1'}
+               'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1',
+               'ANTHROPIC_BASE_URL': 'http://127.0.0.1:1'}
         options = dict(cwd=private_dir, env=env, text=True, capture_output=True, timeout=5)
         try:
-            result = subprocess.run([binary, '--check-settings-text'], input=json.dumps(settings), **options)
-            if result.returncode == 0:
+            # Diagnose the original document. Indentation and escape expansion count
+            # against the text validator's byte limit, independently of JSON semantics.
+            result = None
+            if len(source_text.encode('utf-8')) <= MAX_SETTINGS_BYTES:
+                result = subprocess.run([binary, '--check-settings-text'], input=source_text, **options)
+            if result is not None and result.returncode == 0:
                 loads = json.loads(result.stdout).get('loads')
-            elif "unknown option '--check-settings-text'" in result.stderr:
+            elif result is None or "unknown option '--check-settings-text'" in result.stderr:
                 # Earlier native builds expose the same validation via the SDK. Start the
                 # process empty and send only the settings control, never a user turn.
                 request = dict(type='control_request', request_id='validate-layer',
@@ -110,6 +116,7 @@ def merged_settings(args, cwd, excludes, delegated=False, native_single=None):
             forwarded.append(arg)
             continue
         if value.lstrip().startswith('{'):
+            source_text = value
             settings = json.loads(value)
         else:
             path = Path(value).expanduser()
@@ -118,31 +125,27 @@ def merged_settings(args, cwd, excludes, delegated=False, native_single=None):
             if native_single:
                 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as source:
                     info = os.fstat(source.fileno())
-                    if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SETTINGS_BYTES:
                         raise ValueError('--settings requires a regular file of at most 2 MiB')
                     try:
-                        raw = source.read(2 * 1024 * 1024 + 1)
-                        if len(raw) > 2 * 1024 * 1024:
+                        raw = source.read(MAX_SETTINGS_BYTES + 1)
+                        if len(raw) > MAX_SETTINGS_BYTES:
                             raise ValueError('--settings file exceeds 2 MiB')
-                        settings = json.loads(raw)
+                        source_text = raw.decode(json.detect_encoding(raw))
+                        settings = json.loads(source_text)
                     except (UnicodeError, json.JSONDecodeError):
                         print('agent config: native Claude ignores malformed worker settings files', file=sys.stderr)
                         settings = {}
             else:
                 settings = json.loads(path.read_text())
         if native_single and settings:
-            settings = native_worker_layer(native_single, settings)
+            settings = native_worker_layer(native_single, settings, source_text)
         if native_single and not isinstance(settings, dict):
             settings = {}
         if not isinstance(settings, dict):
             raise ValueError('--settings must contain a JSON object')
         if delegated and 'skillOverrides' in settings:
             if not isinstance(settings['skillOverrides'], dict):
-                if native_single:
-                    # A diagnostic can be unavailable on an unfamiliar binary. Let the
-                    # native parser handle its original layer without activating sibling rules.
-                    print('agent config: handing unrecognized skillOverrides to native Claude', file=sys.stderr)
-                    return settings, forwarded + list(iterator)
                 raise ValueError('skillOverrides must be a JSON object')
             overrides.update(settings['skillOverrides'])
         merged.update(settings)
@@ -162,9 +165,16 @@ def run_with_settings(binary, args, settings, cwd):
     """Keep caller settings out of argv; remove the private overlay after Claude exits."""
     with tempfile.TemporaryDirectory(prefix='agent-claude-settings-') as private_dir:
         path = Path(private_dir) / 'settings.json'
+        encoded = json.dumps(settings, separators=(',', ':')).encode('ascii')
+        if len(encoded) > MAX_SETTINGS_BYTES:
+            # UTF-8 can fit where ASCII escapes exceed the limit. JSON-escape
+            # isolated surrogates, which have no UTF-8 representation.
+            encoded = json.dumps(settings, ensure_ascii=False, separators=(',', ':')).encode('utf-8', 'backslashreplace')
+            if len(encoded) > MAX_SETTINGS_BYTES:
+                raise ValueError('combined --settings exceed Claude’s 2 MiB limit; cannot launch with all caller settings')
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, 'w') as output:
-            json.dump(settings, output, ensure_ascii=False, separators=(',', ':'))
+        with os.fdopen(descriptor, 'wb') as output:
+            output.write(encoded)
         child = subprocess.Popen([binary, '--settings', str(path), *args], cwd=cwd,
                                  env=dict(os.environ))
         previous = {}

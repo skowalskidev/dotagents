@@ -59,7 +59,7 @@ CONTRACTS: dict[str, dict] = {
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
         "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
-        "criteria": ["Compare the first native transcript task with its delegated Claude launch brief once in deferred refresh. Keep receipt reads and writes outside prompt intake. Record only the match, host OS, launch ID and time.",
+        "criteria": ["Compare the first admitted native user message with its delegated Claude launch brief. Ignore queue events. Bound receipt reads and writes after saving advisory context and releasing the worker lock. Record only the match, host OS, launch ID and time.",
                      "Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
                      "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py.",
                      "Join native-dispatch test refreshes through worker.lock with a bounded failing wait outside frontend timing; verify every invocation's receipts before resetting or deleting its fixture (bin/prompt_hook.test.py)."],
@@ -424,7 +424,7 @@ CONTRACTS: dict[str, dict] = {
             "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
             "Exclude project instruction files through native claudeMdExcludes only for projects with ignoreProjectInstructions enabled.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
-            "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer.",
+            "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
         ],

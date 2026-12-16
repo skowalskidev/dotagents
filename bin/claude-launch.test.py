@@ -255,6 +255,38 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'claudeMdExcludes'):
             launcher.merged_settings(['--settings', str(file)], self.nested, ['/required'], True)
 
+    def test_worker_settings_at_native_byte_limit(self):
+        path = self.base / 'boundary.json'
+        source = json.dumps({'permissions': {'deny': ['Read(/fixture)']}, 'note': ''}, separators=(',', ':'))
+        source = source[:-2] + 'x' * (launcher.MAX_SETTINGS_BYTES - len(source)) + source[-2:]
+        path.write_text(source)
+        loaded = subprocess.CompletedProcess([], 0, '{"loads":true}', '')
+        with patch.object(launcher.subprocess, 'run', return_value=loaded) as validator:
+            settings, args = launcher.merged_settings(['--settings', str(path)], self.nested, [], True, 'claude')
+        self.assertEqual(validator.call_args.kwargs['input'], source)
+        self.assertEqual(settings['permissions']['deny'], ['Read(/fixture)'])
+        self.assertEqual(settings['skillOverrides'], {'auto-mode-setup': 'off'})
+        with patch.object(launcher.subprocess, 'Popen') as child, self.assertRaisesRegex(ValueError, '2 MiB'):
+            launcher.run_with_settings('claude', args, settings, self.nested)
+        child.assert_not_called()
+        self.assertEqual(path.read_text(), source)
+
+    def test_native_unicode_output_fits_without_changing_settings(self):
+        # ASCII escapes exceed 2 MiB here. UTF-8 fits and the isolated surrogate
+        # must still be emitted as a JSON escape.
+        original = {'env': {'FIXTURE': 'ü' * 360000}, 'skillOverrides': {'fixture\ud800': 'off'}}
+        popen = subprocess.Popen
+        def checked_child(argv, **kwargs):
+            self.assertEqual(json.loads(Path(argv[2]).read_bytes()), original)
+            return popen(['/usr/bin/true'])
+        with patch.object(launcher.subprocess, 'Popen', side_effect=checked_child):
+            self.assertEqual(launcher.run_with_settings('claude', [], original, self.nested), 0)
+
+    def test_unverified_malformed_override_does_not_launch(self):
+        with patch.object(launcher.subprocess, 'run', side_effect=OSError('unavailable')):
+            with self.assertRaisesRegex(ValueError, 'skillOverrides'):
+                launcher.merged_settings(['--settings={"skillOverrides":42}'], self.nested, [], True, 'claude')
+
     def test_bundled_schema_fallback_is_an_empty_session_control(self):
         raw = {'apiKeyHelper': 'fixture-helper', 'permissions': {'deny': ['Bash(curl *)']}}
         missing = subprocess.CompletedProcess([], 1, '', "error: unknown option '--check-settings-text'")
@@ -262,7 +294,7 @@ class LauncherTests(unittest.TestCase):
             'request_id': 'validate-layer', 'subtype': 'success'}})
         success = subprocess.CompletedProcess([], 0, reply, '')
         with patch.object(launcher.subprocess, 'run', side_effect=[missing, success]) as run:
-            self.assertEqual(launcher.native_worker_layer('claude', raw), raw)
+            self.assertEqual(launcher.native_worker_layer('claude', raw, json.dumps(raw)), raw)
         command = run.call_args.args[0]
         self.assertNotIn('--settings', command)
         self.assertIn('--bare', command)
@@ -271,7 +303,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(control['type'], 'control_request')
         self.assertEqual(control['request'], {'subtype': 'apply_flag_settings', 'settings': raw})
         with patch.object(launcher.subprocess, 'run', side_effect=OSError('diagnostic unavailable')):
-            self.assertEqual(launcher.native_worker_layer('claude', raw), raw)
+            self.assertEqual(launcher.native_worker_layer('claude', raw, json.dumps(raw)), raw)
 
     def test_worker_version_probe_keeps_native_argv(self):
         with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), \
