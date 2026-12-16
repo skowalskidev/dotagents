@@ -917,7 +917,32 @@ def product_deployment(route,repo,ident,sha):
     return _local(statuses[0]['created_at'])
 
 
-def product_observe(root, ident, criterion, offset, *, native=None, background=False, deadline=None, route=None):
+def preceding_smoke(checks, use):
+    """Only a same-deployment pass valid throughout the observed real-use interval admits it."""
+    start=use.get('window_start')
+    if not isinstance(start,(int,float)):
+        return None
+    smoke=[r for r in checks if r['kind']=='smoke' and r.get('deployment_id')==use.get('deployment_id')
+           and r.get('promoted_sha')==use.get('promoted_sha') and r['at']<=use['at']]
+    before=max((r for r in smoke if r['at']<=start),key=lambda r:(r['at'],r['result']=='fail'),default=None)
+    if before and before['result']=='pass' and not any(r['result']=='fail' and start<r['at']<=use['at'] for r in smoke):
+        return before
+    return None
+
+
+def verified_product_use(checks):
+    if not checks:
+        return None
+    # Fail closed when tied source timestamps do not establish which observation came first.
+    latest=max(checks,key=lambda r:(r['at'],r['result']=='fail',r['kind']=='smoke'))
+    if latest['kind']=='real-use' and latest['result']=='pass':
+        smoke=preceding_smoke(checks,latest)
+        if smoke:
+            return latest,smoke
+    return None
+
+
+def product_observe(root, ident, criterion, offset, *, native=None, background=False, deadline=None, route=None, stream_id=None):
     """Consume only an independently authenticated producer result and confirmed production deployment."""
     import data_broker
     import guarded_rollback
@@ -930,11 +955,16 @@ def product_observe(root, ident, criterion, offset, *, native=None, background=F
     c=next((c for c in item.get('criteria',[]) if c['id']==criterion),None)
     if not c or not c.get('producers') or not repo or repo!=item.get('repo'):
         raise ValueError('unavailable or legacy product measurement plan')
-    prior=[e for e in item.get('checks',[]) if e['criterion']==criterion]
     source=Path(data_broker.LOG).resolve()
     if not source.is_file():
         raise ProductEvidencePending('native broker source unavailable')
-    bound=dict(live_log=str(source),offset=c['offset'],inode=c.get('inode'),device=c.get('device'))
+    stat=source.stat()
+    generation=[stat.st_dev,stat.st_ino]
+    native_generation=[c.get('device'),c.get('inode')]
+    if stream_id is not None and stream_id!=generation:
+        raise ProductEvidencePending('broker source changed while reading a candidate')
+    baseline=c['offset'] if stream_id is None and generation==native_generation and stat.st_size>=c['offset'] else 0
+    bound=dict(live_log=str(source),offset=baseline,inode=stat.st_ino,device=stat.st_dev)
     raw,end,stat=outcome_verification.fresh_record(bound,offset)
     fact=json.loads(raw)
     kind=next((k for k,v in c['producers'].items() if v==fact.get('query_sha256')),None) if isinstance(fact,dict) else None
@@ -994,13 +1024,13 @@ def product_observe(root, ident, criterion, offset, *, native=None, background=F
     with store_lock(common,blocking=False,attempts=1):
         current=store_state(common)[0].get(ident,{})
         saved=[r for r in current.get('checks',[]) if r['criterion']==criterion]
-        if current.get('head')!=item.get('head') or any(r.get('sha256')==digest for r in saved) or (saved and observed<=saved[-1]['at']):
-            raise ValueError('stale, out-of-order or already consumed evidence')
-        if kind=='real-use' and not any(r['kind']=='smoke' and r['result']=='pass' and r['promoted_sha']==sha and
-                  r.get('deployment_id')==row.get('deployment_id') and r['at']<=start for r in saved):
-            raise ValueError('real use requires a passing smoke on the same production deployment')
+        if current.get('head')!=item.get('head') or any(r.get('sha256')==digest for r in saved):
+            raise ValueError('superseded head or already consumed evidence')
+        use=dict(at=observed,window_start=start,deployment_id=row['deployment_id'],promoted_sha=sha)
+        if kind=='real-use' and not preceding_smoke(saved,use):
+            raise ProductEvidencePending('waiting for a passing smoke applicable to the real-use window')
         return append_locked(common,dict(t='product-check',id=ident,criterion=criterion,kind=kind,result=result,at=observed,
-            detected_at=time.time(),deployed_at=deployed,deployment_id=row.get('deployment_id'),sha256=digest,query_sha256=fact['query_sha256'],
+            detected_at=time.time(),window_start=start,deployed_at=deployed,deployment_id=row.get('deployment_id'),sha256=digest,query_sha256=fact['query_sha256'],
             end=end,inode=stat.st_ino,device=stat.st_dev,promoted_sha=sha,evidence='broker:'+digest))
 
 
@@ -1228,7 +1258,7 @@ def observe_due_products(root, deadline):
             route=guarded_rollback.github(root,'github.read',deadline=deadline)
         return route(list(args))
     now=time.time()
-    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,overflow=0)
+    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0)
     incidents=[]
     unknown=False
     due=[]
@@ -1241,9 +1271,9 @@ def observe_due_products(root, deadline):
             unknown=True
         for c in item.get('criteria',[]):
             history=[r for r in item.get('checks',[]) if r['criterion']==c['id']]
-            if history and history[-1]['kind']=='real-use' and history[-1]['result']=='pass':
+            if item.get('verified',{}).get(c['id']):
                 continue
-            if now >= min(item['landed_at']+c['deadline_seconds'],(history[-1]['at'] if history else item['landed_at'])+c['cadence_seconds']):
+            if now >= min(item['landed_at']+c['deadline_seconds'],max((r['at'] for r in history),default=item['landed_at'])+c['cadence_seconds']):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
     for _,item,c in sorted(due,key=lambda t:(t[0],t[1]['id'],t[2]['id'])):
         values['due']+=1
@@ -1255,25 +1285,35 @@ def observe_due_products(root, deadline):
         offset=item.get('scan',{}).get(c['id'],c['offset'])
         initial_offset=offset
         discard=item.get('discarding',{}).get(c['id'],False)
-        pending=list(item.get('pending_offsets',{}).get(c['id'],[]))
+        times=item.get('pending_times',{}).get(c['id'],{})
+        pending={pos:times.get(str(pos),now) for pos in item.get('pending_offsets',{}).get(c['id'],[])}
+        initial_generation=item.get('source_generations',{}).get(c['id'],[c.get('device'),c.get('inode')])
+        generation=initial_generation
+        lost_before=item.get('lost_before',{}).get(c['id'],0)
+        eof=False
         native=dict(number=item['pr'],head=dict(sha=item['head']),base=dict(repo=dict(full_name=item['repo'])),
                     merged_at=dt.datetime.fromtimestamp(item['landed_at'],dt.timezone.utc).isoformat(),merge_commit_sha=item.get('merge_sha'))
         try:
             with Path(data_broker.LOG).open('rb') as stream:
                 stat=os.fstat(stream.fileno())
-                if (c.get('inode') is not None and (stat.st_dev,stat.st_ino)!=(c['device'],c['inode'])) or stat.st_size<offset:
-                    raise ProductEvidencePending('native broker stream rotated')
-                queue=list(pending[:4])
-                pending=pending[4:]
-                discard=item.get('discarding',{}).get(c['id'],False)
+                generation=[stat.st_dev,stat.st_ino]
+                if generation!=initial_generation or stat.st_size<offset:
+                    # Offsets are file-generation local. Only newly authenticated post-deploy
+                    # receipts can supersede a missing deferred record from an older generation.
+                    lost_before=max([lost_before,*pending.values()])
+                    pending.clear()
+                    discard=False
+                    offset=0
+                queue=list(pending)[:4]
                 remaining=4*1024*1024
                 for _ in range(256):
                     if time.monotonic()>=deadline or remaining<=0:
-                        pending.extend(queue)
                         unknown=True
                         break
                     retry=bool(queue)
                     pos=queue.pop(0) if retry else offset
+                    if retry:
+                        pending.pop(pos)
                     stream.seek(pos)
                     raw=stream.readline(1024*1024)
                     remaining-=len(raw)
@@ -1282,7 +1322,12 @@ def observe_due_products(root, deadline):
                             discard=True
                             offset=stream.tell()
                             continue
-                        if raw: unknown=True
+                        if raw or retry:
+                            unknown=True
+                            if retry:
+                                pending[pos]=now
+                        else:
+                            eof=True
                         break
                     if not retry:
                         offset=stream.tell()
@@ -1294,9 +1339,10 @@ def observe_due_products(root, deadline):
                         if not isinstance(candidate,dict) or candidate.get('query_sha256') not in c['producers'].values():
                             continue
                         record=product_observe(root,item['id'],c['id'],pos,native=native,background=True,deadline=deadline,
-                                               route=lambda argv:deployment_read(tuple(argv)))
+                                               route=lambda argv:deployment_read(tuple(argv)),stream_id=generation)
                     except (ProductEvidencePending,StoreContention):
-                        pending.append(pos)
+                        evidence_at=_local(candidate.get('at')) if data_broker.verify_result_receipt(candidate) else None
+                        pending[pos]=min(now,evidence_at) if evidence_at else now
                         unknown=True
                         continue
                     except (ValueError,KeyError,TypeError):
@@ -1305,21 +1351,43 @@ def observe_due_products(root, deadline):
                     values['observed']+=1
                     if record['result']=='fail':
                         incidents.append(dict(id=record['sha256'],failed_at=record['at'],detected_at=record['detected_at']))
-                    if record['kind']=='real-use' and record['result']=='pass':
-                        values['real_use_verified']+=1
-                        break
         except (ProductEvidencePending,OSError,subprocess.SubprocessError):
             unknown=True
         finally:
-            pending=list(dict.fromkeys(pending))
             values['deferred']+=len(pending)
-            values['overflow']+=max(0,len(pending)-128)
+            excess=max(0,len(pending)-128)
+            values['overflow']+=excess
+            if excess:
+                lost_before=max(lost_before,*list(pending.values())[:excess])
+                pending=dict(list(pending.items())[excess:])
             try:
                 with store_lock(root,blocking=False,attempts=1):
-                    prev=store_state(root)[0].get(item['id'],{}).get('scan',{}).get(c['id'],c['offset'])
-                    if prev==initial_offset:
+                    current=store_state(root)[0].get(item['id'],{})
+                    prev=current.get('scan',{}).get(c['id'],c['offset'])
+                    prior_generation=current.get('source_generations',{}).get(c['id'],[c.get('device'),c.get('inode')])
+                    if current.get('head')==item.get('head') and prev==initial_offset and prior_generation==initial_generation:
+                        current_checks=[r for r in current.get('checks',[]) if r['criterion']==c['id']]
+                        proof=verified_product_use(current_checks)
+                        verified=None
+                        superseded=[]
+                        if eof:
+                            # A concurrent append or rename after the EOF read belongs to the next
+                            # source prefix. Recheck its identity before sealing this disposition.
+                            active=Path(data_broker.LOG).stat()
+                            eof=generation==[active.st_dev,active.st_ino] and active.st_size==offset
+                        if eof and proof and max([lost_before,*pending.values()])<proof[1]['at']:
+                            verified=proof[0]['sha256']
+                            superseded=list(pending)
+                            pending.clear()
+                            values['superseded']+=len(superseded)
+                        if not eof:
+                            unknown=True
                         append_locked(root,dict(t='product-scan',id=item['id'],criterion=c['id'],offset=offset,
-                                                pending=pending[:128],discarding=discard,overflow=max(0,len(pending)-128)))
+                                                generation=generation,pending=list(pending),pending_times=pending,
+                                                superseded=superseded,superseding_smoke=proof[1]['sha256'] if verified else None,
+                                                lost_before=lost_before,discarding=discard,overflow=excess,verified=verified))
+                        if verified and current.get('verified',{}).get(c['id'])!=verified:
+                            values['real_use_verified']+=1
             except OSError:
                 unknown=True
         if not hit:
@@ -1346,13 +1414,16 @@ def product_units_inputs(root, merged_prs, since, now):
                      and key.lower()==f"https://github.com/{r['repo']}/pull/{r['pr']}".lower()),{})
         criteria = item.get('criteria',[])
         trusted = bool(criteria and all(c.get('templates') for c in criteria) and not item.get('recovered_at') and not item.get('migration'))
+        # A passing read earns credit after scanning its complete source prefix.
         for c in criteria or [{}]:
+            confirmed=item.get('verified',{}).get(c.get('id'))
             unit=key+'#'+c.get('id','unknown')
             landings.append(dict(key=unit,landed_at=at,registered_at=item.get('armed_at') if trusted else None,
                 late_registration=bool(item.get('migration') or item.get('recovered_at')),
                 due_at=at+c['deadline_seconds'] if c else None,feature_inventory_known=bool(trusted and item.get('armed_at')),
                 smoke_checks=[e for e in item.get('checks',[]) if e.get('query_sha256') and e['criterion']==c['id'] and e['kind']=='smoke'],
-                checks=[e for e in item.get('checks',[]) if e.get('query_sha256') and e['criterion']==c['id'] and e['kind']=='real-use']))
+                checks=[e for e in item.get('checks',[]) if e.get('query_sha256') and e['criterion']==c['id'] and
+                        e['kind']=='real-use' and (e['result']=='fail' or e['sha256']==confirmed)]))
         if not trusted or not item.get('armed_at'):
             features.append(dict(key=key+'#unknown',mainstream_checked=None))
         for name in sorted({k for c in criteria for k in c['capabilities']}):
@@ -1404,18 +1475,24 @@ def store_state(root):
                 item.setdefault('pending_offsets',{})[r['criterion']]=r.get('pending',[])
                 item.setdefault('discarding',{})[r['criterion']]=r.get('discarding',False)
                 item.setdefault('scanned_at',{})[r['criterion']]=r['ts']
-                item.setdefault('scan',{})[r['criterion']]=max(item.get('scan',{}).get(r['criterion'],0),r['offset'])
+                criterion=r['criterion']
+                item.setdefault('scan',{})[criterion]=r['offset']
+                if 'generation' in r:
+                    item.setdefault('source_generations',{})[criterion]=r['generation']
+                item.setdefault('pending_times',{})[criterion]=r.get('pending_times',{})
+                item.setdefault('lost_before',{})[criterion]=r.get('lost_before',0)
+                item.setdefault('verified',{})[criterion]=r.get('verified')
+                item['state']='closed' if all(item['verified'].get(c['id']) for c in item['criteria']) else 'open'
             elif t=='product-landed':
                 item.update(landed_at=r['landed_at'],merge_sha=r.get('merge_sha'))
             elif t=='product-recovery':
                 item.update(criteria=r['criteria'],owner=r['owner'],recovered_at=r['ts'])
             elif t=='product-arm':
-                item.update(pr=r['pr'],head=r['head'],receipts=r['receipts'],proofs=r['proofs'],armed_at=r['ts'],checks=[])
+                item.update(pr=r['pr'],head=r['head'],receipts=r['receipts'],proofs=r['proofs'],armed_at=r['ts'],checks=[],verified={},state='open')
             else:
                 item.setdefault('checks',[]).append(r)
-                latest = {e['criterion']:e for e in item['checks']}
-                item['state'] = 'closed' if all(c['id'] in latest and latest[c['id']]['kind']=='real-use'
-                    and latest[c['id']]['result']=='pass' for c in item['criteria']) else 'open'
+                item.setdefault('verified',{}).pop(r['criterion'],None)
+                item['state']='open'  # Seal only after checking the source prefix and outstanding evidence.
         elif t == 'answer':
             prefix = 'answer:' + r['session'] + ':'
             overrides[prefix + r['id']] = r

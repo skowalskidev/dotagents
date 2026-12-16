@@ -541,6 +541,7 @@ def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024
                      due_at=criterion.get('cycle_at',criterion['registered_at'])+(window+1)*criterion['cadence_seconds'],
                      evidence=evidence,evidence_id=evidence)
         if same:
+            check['first_read']=same  # Preserve the original scheduled read and its separate detection time.
             prior[prior.index(same)]=check  # A later failure in a sampled window must replace its success.
         else:
             prior.append(check)
@@ -568,20 +569,21 @@ def scan_acceptance(now=None, budget_s=1):
             tick = time.monotonic()
             if tick >= stop:
                 break
-            previous = [h.get('evidence_id') for h in criterion.get('checks',[])]
+            previous = {h.get('evidence_id') for h in criterion.get('checks',[])}
             criterion['reader_healthy'] = False
             scan_criterion(criterion, now, deadline=tick+(stop-tick)/(len(due)-index))
-            if [h.get('evidence_id') for h in criterion.get('checks',[])] != previous:
-                observed += 1
-                if criterion['checks'][-1]['result']=='fail':
-                    failed.append(criterion['checks'][-1]['event_at'])
-                    h=criterion['checks'][-1]
-                    incidents.append(dict(id=h['evidence_id'],failed_at=h['event_at'],detected_at=now))
+            fresh=[h for h in criterion.get('checks',[]) if h.get('evidence_id') not in previous]
+            observed+=bool(fresh)
+            for h in fresh:
+                if h['result']=='fail':
+                    failed.append(h['event_at'])
+                    incidents.append(dict(id=h['evidence_id'],failed_at=h['event_at'],detected_at=h['at']))
             period = criterion['cadence_seconds']
             criterion['next_read_at'] = scheduled_at + (int((now-scheduled_at)//period)+1)*period
             checks = current(criterion)
-            if checks and checks[-1]['result'] == 'fail':
-                reopen(row, 'criterion failed: '+criterion['id'], now, checks[-1]['evidence'])
+            failure=next((h for h in reversed(checks) if h['result']=='fail'),None)
+            if failure:
+                reopen(row, 'criterion failed: '+criterion['id'], now, failure['evidence'])
             elif (now >= criterion.get('cycle_due_at',criterion['due_at']) and
                   sum(h['at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
                 deadline = criterion.get('cycle_due_at',criterion['due_at'])

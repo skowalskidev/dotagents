@@ -209,6 +209,12 @@ def test_observation_denominator_and_failed_native_reads():
     multi['checks'].append(dict(real,window_id=2))
     check(kpi.observation_coverage([multi],300)['onTime']==1,'all three distinct windows satisfy coverage')
     check(kpi.observation_coverage([multi],170)['onTimeRatio'] is None,'early reads do not advance denominator')
+    delayed=dict(landed_at=0,registered_at=0,due_at=3600,required=3,
+                 checks=[dict(result='pass',evidence=str(n),event_at=100+300*n,at=3500,
+                              window_id=n,due_at=300*(n+1)) for n in range(3)])
+    measured=kpi.observation_coverage([delayed],4000)
+    check(measured['onTimeRatio']==0 and measured['late']==1 and measured['completedByFinalDeadline']==1,
+          'three delayed reads completing before final deadline missed all three individual cadence windows')
     check(kpi.adoption_coverage([{'mainstream_checked':True},{'mainstream_checked':False}])['recordedRatio']==0.5
           and kpi.adoption_coverage([{'mainstream_checked':None}])['recordedRatio'] is None,
           'feature inventory preserves missing checks and unknown legacy coverage')
@@ -260,6 +266,19 @@ def test_partial_product_merge_inventory_and_owned_repair():
             products,features,cov=kpi.product_inputs(state,90,205,[])
             check(len(products)==1 and cov['status']=='partial' and features[0]['mainstream_checked'] is None,
                   'a verified merged window retains actual missing registrations and uncovered time')
+            products,_,fresh=kpi.product_inputs(state,100,200.5,[])
+            check(fresh['status']=='complete' and fresh['observedThrough']==200 and fresh['unobservedTailSeconds']==0.5
+                  and len(products)==1,'a completed native second provides a denominator with the fractional tail explicit')
+            check(kpi.product_inputs(state,100,499,[])[2]['status']=='complete','normal between-tick lag removed the denominator')
+            check(kpi.product_inputs(state,100,599,[])[2]['status']=='partial','a stale or disabled reader claimed current coverage')
+            cached=list(obligations.product_inventories(state))
+            other=dict(cached[0],viewer='another',windows=[dict(cached[0]['windows'][0],through=150,prs=[])])
+            with mock.patch.object(obligations,'product_inventories',return_value=[*cached,other]):
+                common,_,coverage=kpi.product_inputs(state,100,210,[])
+            check(coverage['status']=='complete' and coverage['observedThrough']==150 and not common,
+                  'a merge outside the shared verified cutoff leaked into a multi-scope ratio')
+            _,_,missing=kpi.product_inputs(state,100,200.5,[root/'absent/.context/intent-ledger.md'])
+            check(missing['status']!='complete' and missing['observedThrough'] is None,'missing product root counted as covered')
             check(len(obligations.product_known_merges(root))==1,'native merged fact survives independently of a prior arm')
             obligations.product_inventory_gap(root,None,200)
             obligations.product_inventory_gap(root,None,210)

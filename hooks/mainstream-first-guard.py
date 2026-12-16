@@ -87,19 +87,26 @@ def option_errors(proof, today, option=''):
         elif isinstance(value, (int,float)) and not isinstance(value,bool) and math.isfinite(value):
             link=urlsplit(adoption['source'])
             repo=link.path.strip('/').split('/')
-            identity=(len(repo)>=2 and link.hostname in ('github.com','api.github.com') and
+            if link.hostname=='api.github.com' and repo[:1]==['repos']:
+                repo=repo[1:]
+            canonical=(len(repo)==2 and all(re.fullmatch(r'[A-Za-z0-9_.-]+',part) and part not in ('.','..') for part in repo)
+                       and (link.hostname=='github.com' or link.hostname=='api.github.com' and link.path.startswith('/repos/')))
+            identity=(canonical and
                       (option.lower()==repo[-1].lower() or option.lower().removeprefix('github.com/').removeprefix('@')=='/'.join(repo[-2:]).lower()))
             package_link=urlsplit(proof.get('package_source',''))
             package_identity=(package_link.hostname in ('www.npmjs.com','npmjs.com','pypi.org','pkg.go.dev','crates.io','rubygems.org') and
                               package_link.path.rstrip('/').endswith('/'+option))
             # Package/repository aliases require both primary identities in the research receipt;
             # the independent source review verifies the registry's repository binding.
-            identity=identity or (len(repo)>=2 and link.hostname in ('github.com','api.github.com') and package_identity)
+            identity=identity or (canonical and package_identity)
             registry=(link.hostname in ('www.npmjs.com','npmjs.com','pypi.org') and
                       link.path.rstrip('/').endswith('/'+option))
             maintenance_link=urlsplit(maintenance.get('source','')) if isinstance(maintenance,dict) else urlsplit('')
-            linked=(maintenance_link.hostname==link.hostname and
-                    maintenance_link.path.startswith(link.path.rstrip('/')))
+            source_path=unquote(link.path).rstrip('/')
+            release_path=unquote(maintenance_link.path).rstrip('/')
+            linked=(maintenance_link.hostname==link.hostname and bool(source_path) and
+                    not any(part in ('.','..') for part in (source_path+'/'+release_path).split('/')) and
+                    (release_path==source_path or release_path.startswith(source_path+'/')))
             eligible = (kind == 'stars' and value >= 1000 or kind == 'downloads' and value >= 1000000 and
                         adoption.get('period') in ('npm-weekly','pypi-monthly')) and (identity if kind=='stars' else registry) and linked
         if not eligible:

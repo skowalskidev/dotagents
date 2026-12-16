@@ -79,6 +79,9 @@ def test_mainstream_capability_decision():
     repo=receipt(option='fixture',selected='fixture',
                  adoption=dict(kind='stars',value=1000,source='https://github.com/example/fixture'),
                  maintenance=dict(at=now,event='fixture release',source='https://github.com/example/fixture/releases'))
+    for other in ('fixture-other/releases/v1','fixture/%2e%2e/other/releases/v1'):
+        changed=dict(repo,maintenance=dict(repo['maintenance'],source='https://github.com/example/'+other))
+        assert not valid(changed), 'a different repository supplied maintenance'
     finding=dict(row,source='https://github.com/example/fixture/blob/main/docs.md')
     assert valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[finding])))
     for foreign in ('https://github.com/example/other/issues/1','https://github.com/example/fixture/%2e%2e/other/docs'):

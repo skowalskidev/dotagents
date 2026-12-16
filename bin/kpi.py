@@ -460,9 +460,10 @@ def config_landing_history(root,since):
 def observation_coverage(landings, now):
     """A failed criterion can be detected on time. Count the read and its verdict separately."""
     counts = dict(landed=len(landings), registered=0, onTime=0, late=0, missing=0,
-                  notYetDue=0, unknown=0, failedChecks=0)
+                  notYetDue=0, unknown=0, failedChecks=0, completedByFinalDeadline=0)
     for row in landings:
         statuses = set()
+        completed=[]
         criteria = row.get('criteria') or [row]
         counts['registered'] += all(c.get('registered_at') is not None for c in criteria)
         for criterion in criteria:
@@ -470,18 +471,24 @@ def observation_coverage(landings, now):
             registered = criterion.get('registered_at')
             if due is None or due < start:
                 statuses.add('unknown')
+                completed.append(False)
                 continue
-            checks = [c for c in criterion.get('checks', []) if registered is not None and
+            readings=criterion.get('checks',[])
+            readings=[*readings,*(c['first_read'] for c in readings if c.get('first_read'))]
+            checks = [c for c in readings if registered is not None and
                       c.get('evidence') and c.get('result') in ('pass', 'fail') and
-                      isinstance(c.get('at'),(int,float)) and max(start, registered) <= c['at'] <= now]
+                      isinstance(c.get('at'),(int,float)) and isinstance(c.get('event_at',c['at']),(int,float)) and
+                      max(start,registered)<=c.get('event_at',c['at'])<=c['at']<=now]
             counts['failedChecks'] += sum(c['result'] == 'fail' for c in checks)
             required = criterion.get('required_observations',criterion.get('required',row.get('required',1)))
             def windows(rows):
                 return {c.get('window_id', c.get('evidence_id',c['evidence']) if required==1 else None)
                         for c in rows} - {None}
+            timely=[c for c in checks if c['at']<=min(due,c.get('due_at',due))]
+            completed.append(now>=due and len(windows(c for c in checks if c['at']<=due))>=required)
             if now < due:
                 statuses.add('notYetDue')
-            elif len(windows(c for c in checks if c['at']<=due)) >= required:
+            elif len(windows(timely)) >= required:
                 statuses.add('onTime')
             elif len(windows(checks)) >= required:
                 statuses.add('late')
@@ -489,6 +496,7 @@ def observation_coverage(landings, now):
                 statuses.add('unknown')
             else:
                 statuses.add('missing')
+        counts['completedByFinalDeadline']+=all(completed)
         counts[next(s for s in ('notYetDue','missing','late','unknown','onTime') if s in statuses)] += 1
     eligible = counts['landed'] - counts['notYetDue']
     counts['onTimeRatio'] = counts['onTime']/eligible if eligible else None
@@ -631,15 +639,29 @@ def product_inputs(state, since, now, ledger_paths):
     roots.discard(str(state.parent.resolve()))
     known_roots = {str(Path(v['root']).resolve()) for v in groups.values()}
     uncovered = len(roots - known_roots)
+    # Provider intervals end at the last verified second. Compare the same closed interval
+    # across scopes and expose its unread tail. A disconnected interval never fills a hole.
+    cutoffs=[]
+    for group in groups.values():
+        cursor=since
+        windows=sorted(group['windows'])
+        for start,end in windows:
+            if start>cursor:
+                break
+            cursor=max(cursor,end)
+        if not Path(group['root']).is_dir() or cursor<=since or any(start>cursor for start,_ in windows):
+            uncovered+=1
+        cutoffs.append(min(now,cursor))
+    through=min(cutoffs,default=since)
+    lag=now-through
+    # One five-minute acquisition period plus its existing one-minute grace.
+    import scheduled_tasks
+    fresh=lag<=scheduled_tasks.FLEET_PERIOD+scheduled_tasks.FLEET_GRACE
+    complete=bool(groups) and not uncovered and fresh
+    end=through if complete else now
     landings, features = {}, {}
     for group in groups.values():
-        cursor = since
-        for start, end in sorted(group['windows']):
-            if start > cursor:
-                break
-            cursor = max(cursor,end)
-        uncovered += cursor < now
-        units, items = obligations.product_units_inputs(Path(group['root']),list(group['prs'].values()),since,now)
+        units, items = obligations.product_units_inputs(Path(group['root']),list(group['prs'].values()),since,end)
         for unit in units or []:
             url = unit['key'].rsplit('#',1)[0]
             change = landings.setdefault(url,dict(key=url,landed_at=unit['landed_at'],criteria=[]))
@@ -652,7 +674,10 @@ def product_inputs(state, since, now, ledger_paths):
         for item in items or []:
             features[item['key']] = item
     return list(landings.values()),list(features.values()),dict(scopes=len(groups),uncovered=uncovered,
-            status='complete' if groups and not uncovered else 'partial' if landings else 'unknown')
+            status='complete' if complete else 'partial' if landings else 'unknown',
+            fromEpoch=since,observedThrough=through if cutoffs and through>since and not uncovered else None,
+            requestedThrough=now,unobservedTailSeconds=lag if cutoffs and not uncovered else None,
+            stale=bool(cutoffs and not fresh),scope='verified viewer-authored merges plus individually verified tracked PRs')
 
 
 def _gh_pr(repo, pr):
@@ -758,7 +783,8 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     config_features = guard.config_feature_units(root,config,now) if config else []
     # A window may begin before the reporting period. Keep its start for quiet/missed slots.
     cadence = part_observations(observation_events, window_start, now, [*config,*products])
-    product_checks, product_features = observation_coverage(products,now), adoption_coverage(features)
+    product_checks = observation_coverage(products,inventory['observedThrough'] if inventory['status']=='complete' else now)
+    product_features = adoption_coverage(features)
     if inventory['status']!='complete':
         product_checks['knownLandingsOnTimeRatio'] = product_checks['onTimeRatio']
         product_checks['onTimeRatio'] = None

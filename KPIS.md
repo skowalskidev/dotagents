@@ -132,3 +132,5 @@ above keep headroom instead of maximising busy time.
   no spine skill, no subagent, one test run (`references/testing-strategy.md` § Quick path). Standard
   and Deep work runs the full harness; delegated checks run on the small model tier.
 - **Verify once.** Checks run once on the converged head, never after every edit.
+
+Product merge ratios use the common contiguous interval covered by every registered repository and verified viewer. The inventory reports its observed cutoff, the unread tail and stale or missing scopes. Native acquisition covers viewer-authored merges plus individually verified tracked PRs. Merges by other authors outside that tracked set have unknown coverage. Real-use timing counts source and detection time against each window deadline. `completedByFinalDeadline` separately counts landings whose required readings arrived before the overall deadline.

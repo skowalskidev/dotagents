@@ -334,6 +334,21 @@ class Outcomes(unittest.TestCase):
         self.assertEqual([(h['window_id'],h['result']) for h in c['checks']],[(0,'fail'),(1,'pass')])
         self.assertEqual(c['checks'][0]['checked_at'],500)
 
+    def test_delayed_failure_in_previous_window_reopens_and_preserves_reader_time(self):
+        body='Outcome: observed result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
+            id='count',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
+            check=dict(where={'t':'live'},field='n',op='ge',value=1))])
+        row=outcome.config_landed(self.root,'a'*40,body,now=100)
+        log=Path(outcome.read()[row['id']]['criteria'][0]['live_log'])
+        for event,detected,value in [(101,105,1),(401,405,1),(110,705,0)]:
+            with log.open('a') as stream:stream.write(json.dumps(dict(t='live',epoch=event,n=value))+'\n')
+            result=outcome.scan_acceptance(detected)
+        state=outcome.read()[row['id']]
+        self.assertEqual(state['state'],'reopened')
+        self.assertEqual(result['incidents'][0]['failed_at'],110)
+        self.assertEqual(result['incidents'][0]['detected_at'],705)
+        self.assertEqual(state['criteria'][0]['checks'][0]['first_read']['at'],105)
+
     def test_prearm_missing_producer_busy_store_and_native_recovery(self):
         body='Outcome: actual result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
             id='delayed',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,

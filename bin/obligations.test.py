@@ -149,13 +149,44 @@ def product_observation_contract():
             emit('smoke',now-405,success_count=0)
             emit('smoke',now-401,sample_count=0)
             emit('smoke',now-395)
-            emit('real-use',now-390)
-            with patch.object(guarded_rollback,'github',return_value=dep):
-                tick=ob.observe_due_products(root,time.monotonic()+5)
-            check(tick['values']['deferred']>0,'transient unavailability did not preserve the original offset')
+            emit('smoke',now-393,success_count=0)
+            use=emit('real-use',now-390)
+            def tick():
+                with patch.object(guarded_rollback,'github',return_value=dep):
+                    return ob.observe_due_products(root,time.monotonic()+5)
+            first=tick()
+            check(first['values']['deferred']>0,'transient unavailability did not preserve the original offset')
+            check(first['result']=='fail' and len(first['incidents'])==2,'verified source failures were lost')
+            check(first['values']['real_use_verified']==0 and ob.store_state(root)[0][ident]['state']=='open',
+                  'a newer failed smoke admitted a real-use result')
+            check(refused(lambda:observe(use)),'direct evidence ignored the latest failed smoke')
+            # New inode and byte offsets. Later receipts can supersede the unresolved earlier window.
+            log.rename(root/'results.previous')
+            log.write_text(json.dumps(registered)+'\n')
+            emit('smoke',now-375)
+            emit('real-use',now-370)
+            ambiguous=emit('smoke',now-372,success_count=0)
+            original_observe=ob.product_observe
+            def temporarily_pending(*args,**kwargs):
+                if args[3]==ambiguous:
+                    raise ob.ProductEvidencePending('temporary status read failure')
+                return original_observe(*args,**kwargs)
+            with patch.object(ob,'product_observe',side_effect=temporarily_pending):
+                rotated=tick()
+            check(rotated['values']['observed']>=2 and rotated['values']['real_use_verified']==0 and
+                  ob.store_state(root)[0][ident]['state']=='open',
+                  'unresolved overlapping measurement was skipped or rotation stranded signed new receipts')
+            out_of_order=tick()
+            check(out_of_order['result']=='fail' and out_of_order['incidents'][0]['id'] and
+                  out_of_order['values']['real_use_verified']==0,'deferred failure after the next pass was silently discarded')
+            units,_=ob.product_units_inputs(root,[merged],now-999,now+1)
+            check(not units[0]['checks'],'unsealed real use credited the KPI despite an intervening smoke failure')
+            emit('smoke',now-360)
+            emit('real-use',now-350)
+            resolved=tick()
             result=ob.store_state(root)[0][ident]
-            check(tick['values']['real_use_verified']==1 and result['state']=='closed','invalid candidate stranded a valid subsequent smoke/real-use')
-            check(tick['result']=='fail' and len(tick['incidents'])==1 and tick['incidents'][0]['id'],'measured failure or source incident identity lost')
+            check(resolved['values']['real_use_verified']==1 and result['state']=='closed',
+                  'fresh passing smoke and real use on the rotated source did not recover the obligation')
             check(any(r['result']=='fail' for r in result['checks']),'predicate result was not computed from the native measurement')
             check(ob.observe_due_products(root,time.monotonic()+1)['values']['observed']==0,'same evidence received double credit')
             units,_=ob.product_units_inputs(root,[merged],now-999,now+1)
