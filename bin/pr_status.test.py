@@ -137,6 +137,20 @@ class Orchestrator(unittest.TestCase):
         self.assertEqual(ps.link_pr_mentions('other/repo#7 and #99',{'7':data['prs'][6]['url']}),
                          'other/repo#7 (link unavailable) and #99 (link unavailable)')
 
+    def test_explicit_and_generic_and_footer_render_the_same_references(self):
+        import obligations
+        data,facts=inventory_48()
+        pr3,pr7=data['prs'][2]['url'],data['prs'][6]['url']
+        question=f'Are [#3 and #7]({pr3}) related?'
+        answer='See step #7 at line #3 or ask about #99.'
+        context={'questions':[dict(q=question,a=answer,corrected=False)]}
+        facts['history']={'3':context}
+        row=dict(facts['actions']['3'],pr='3',target='#3',context=context,pr_urls={'3':pr3,'7':pr7})
+        for rendered in (ps.render(data,projection=facts),ps.render_orchestrator(data,facts),obligations.needs_text([row])):
+            self.assertIn(f'Are [#3]({pr3}) and [#7]({pr7}) related?',rendered)
+            self.assertIn('See step #7 at line #3 or ask about #99 (link unavailable).',rendered)
+            self.assertEqual(ps.reference_formatter()(rendered)[1],[])
+
     def test_repository_projection_combines_native_sources_without_plan_filter(self):
         import obligations, decision_ledger
         data, facts = inventory_48()

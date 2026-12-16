@@ -48,23 +48,104 @@ def strip_quoted_code(text: str) -> str:
     return text
 
 
+LITERAL_HASH = re.compile(r"\b(?:color\s*[:=]|step|line|rank|position|build number)\s*#\d+\b", re.I)
+UNAVAILABLE = ' (link unavailable)'
+
+
+def reference_matches(text):
+    for pattern in (CODE_SPAN, LITERAL_HASH):
+        text = pattern.sub(lambda m: ' ' * len(m.group()), text)
+    matches = list(PR_REF.finditer(text))
+    matches.extend(m for m in TICKET.finditer(text) if m[1] not in NOT_TICKETS)
+    return sorted(matches,key=lambda m:m.start())
+
+
+def destination_path(url):
+    from urllib.parse import urlsplit, unquote
+    try:
+        return unquote(urlsplit(url).path)
+    except ValueError:
+        return ''
+
+
+def covers(url, ref):
+    path = destination_path(url)
+    if '#' in ref:
+        repo, number = ref.split('#')
+        target = re.fullmatch(r'/([^/]+/[^/]+)/(?:pull|issues)/(\d+)/?',path,re.I)
+        return bool(target and target[2]==number and (not repo or repo.casefold()==target[1].casefold()))
+    return bool(re.search(r'(?<![\w-])'+re.escape(ref)+r'(?![\w-])',path,re.I))
+
+
+def transform_references(text, urls=None):
+    """Render or diagnose the same token stream. Source Markdown establishes only its own target."""
+    missing = []
+    def plain(value, destination=None):
+        refs = reference_matches(value)
+        pieces = []
+        end = 0
+        for m in refs:
+            token = m.group()
+            pieces.append(value[end:m.start()])
+            end = m.end()
+            if value.startswith(UNAVAILABLE,end):
+                pieces.append(token)
+                continue
+            url = destination if destination and covers(destination,token) else None
+            if urls is not None and not url:
+                candidate = urls.get(token.split('#')[-1] if '#' in token else token)
+                if candidate and covers(candidate,token):
+                    url = candidate
+            if url:
+                pieces.append('['+token+']('+url+')')
+            else:
+                missing.append(token)
+                pieces.append(token+(UNAVAILABLE if urls is not None else ''))
+        return ''.join(pieces)+value[end:]
+
+    def link(value):
+        label, _, tail = value.partition('](')
+        start = 2 if label.startswith('![') else 1
+        label = label[start:]
+        dest = tail[:-1].strip().split()[0].strip('<>')
+        refs = reference_matches(label)
+        if not refs or all(covers(dest,m.group()) for m in refs):
+            return value
+        # A single opaque source link already identifies its own label. A label with
+        # several distinct IDs cannot use that opaque destination as proof for all of them.
+        if len(refs)==1 and not TICKET.search(destination_path(dest).replace('/',' ')) and not re.search(r'/(pull|issues)/\d+',dest):
+            return value
+        normalized = plain(label,dest)
+        if urls is not None and not any(covers(dest,m.group()) for m in refs):
+            normalized += ' [Source]('+dest+')'
+        return normalized
+
+    spans = [(text or '',False)]
+    for pattern in (QUOTED_TOOL,FENCE,OPEN_FENCE,CODE_SPAN,BLOCKQUOTE,MD_LINK,AUTOLINK,BARE_URL):
+        result = []
+        for value, done in spans:
+            if done:
+                result.append((value,done))
+                continue
+            end=0
+            for m in pattern.finditer(value):
+                result.append((value[end:m.start()],False))
+                result.append((m.group(), pattern))
+                end=m.end()
+            result.append((value[end:],False))
+        spans=result
+    output = []
+    for value, kind in spans:
+        if kind is MD_LINK:
+            value = link(value)
+        elif not kind:
+            value = plain(value)
+        output.append(value)
+    return ''.join(output), missing
+
+
 def bare_references(text: str) -> list[str]:
-    plain = strip_quoted_code(text or "")
-    def uncovered(match):
-        label, _, destination = match.group().rpartition('](')
-        refs = list(PR_REF.finditer(label))
-        target = re.search(r'/(?:pull|issues)/(\d+)\b',destination)
-        if target:
-            return ' '+' '.join(r.group() for r in refs if r.group().split('#')[-1]!=target[1])+' '
-        return ' '+' '.join(r.group() for r in refs[1:])+' '
-    plain = MD_LINK.sub(uncovered,plain)
-    for pattern in (AUTOLINK, BARE_URL):
-        plain = pattern.sub(" ", plain)
-    # Numeric CSS colors and numbered workflow steps also use a hash.
-    plain = re.sub(r"\b(?:color\s*[:=]|(?:step|line|rank|position|build number))\s*#\d+\b", " ", plain, flags=re.I)
-    matches = list(PR_REF.finditer(plain))
-    matches.extend(m for m in TICKET.finditer(plain) if m.group(1) not in NOT_TICKETS)
-    return [m.group() for m in sorted(matches, key=lambda m: m.start())]
+    return transform_references(text)[1]
 
 
 def final_message(payload: dict) -> str:

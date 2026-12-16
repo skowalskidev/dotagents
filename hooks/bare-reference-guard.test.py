@@ -91,6 +91,15 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(guard.bare_references('[PRs #2393 and #2400](https://github.com/org/repo/pull/2393)'),['#2400'])
         self.assertEqual(guard.bare_references('[#7](https://github.com/org/repo/pull/7),[#8](https://github.com/org/repo/pull/8)'),[])
 
+    def test_target_identity_and_exact_unavailability(self):
+        for text, expected in [
+            ('[example/repo#7 and other/repo#7](https://github.com/example/repo/pull/7)',['other/repo#7']),
+            ('[ABC-123 and ABC-124](https://tracker.example/issue/ABC-123/fix)',['ABC-124']),
+            ('#99 (link unavailable) and #98, #99',['#98','#99']),
+            ('step #7, line #3, rank #8, color: #123456',[]),
+        ]:
+            self.assertEqual(guard.bare_references(text),expected)
+
     def test_exempt_regions(self):
         for text in (
             "Type `merge #1745`.", "Use ``merge #1745``.",
@@ -99,7 +108,7 @@ class AdvisoryTests(unittest.TestCase):
             "> hook says rewrite #1745\n> tool output ABC-123\nDone.",
             "<tool_result>#1745 and ABC-123</tool_result>",
             "<system-reminder>hook says #1745</system-reminder>",
-            "[label #1745 and ABC-123](https://example.com/details)",
+            "[details](https://example.com/details)",
             "https://github.com/org/repo/pull/1745 and <https://tracker.example/ABC-123>",
             "UTF-8 SHA-256 ISO-8601 GPT-5 a9a8619 Step #1.",
         ):

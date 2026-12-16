@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -277,6 +278,7 @@ def cell(value):
 
 def render(snapshot, evidence=None, projection=None):
     evidence = evidence or {}
+    urls = {str(pr['number']):pr['url'] for pr in snapshot['prs']}
     now = datetime.fromisoformat(snapshot["at"])
     lines = [f"PR status: {snapshot['repo']} ({snapshot['viewer']}); {snapshot['at']}", "",
              "| PR | State / reply words | CI | Owner |", "|---|---|---|---|"]
@@ -302,8 +304,10 @@ def render(snapshot, evidence=None, projection=None):
             if not verified and state.startswith('ready for your word'):
                 reason = state = 'Current-head merge readiness unverified'
             state += ''.join('<br>• '+line for line in context_lines(context,verified,reason,pr.get('headRefOid')))
-        lines.append(f"| [#{pr['number']} {cell(pr['title'])}]({pr['url']}) | "
-                     f"{cell(state)} | {ci} | {cell(owner)} |")
+        if state.startswith('ready for your word:'):
+            word = f"merge #{pr['number']}"
+            state = state.replace(f'`{word}`', reply_links([word],urls))
+        lines.append(f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(state,urls))} | {ci} | {cell(owner)} |")
     if not snapshot["prs"]:
         lines.append("No matching PRs.")
     lines += ["", f"Coverage: {len(snapshot['authored_open'])} authored open; "
@@ -697,27 +701,34 @@ def orchestrator_facts(root, snapshot):
                 history=history)
 
 
-STATUS_REFERENCE = re.compile(r"\[[^\]\n]*\]\(https?://[^)\s]+\)|https?://[^\s<>]+|`[^`]*`|(?<![\w&#])(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)\b")
+@lru_cache(maxsize=1)
+def reference_formatter():
+    import runpy
+    return runpy.run_path(str(Path(__file__).resolve().parents[1]/'hooks/bare-reference-guard.py'))['transform_references']
 
 
 def link_pr_mentions(text, urls):
-    """Only verified inventory URLs can supply a missing reference in status prose."""
-    def replace(match):
-        n = match['number']
-        if not n:
-            return match.group()
-        url = urls.get(n)
-        if url and (not match['repo'] or '/'+match['repo'].lower()+'/pull/' in url.lower()):
-            return '['+match.group()+']('+url+')'
-        return match.group()+' (link unavailable)'
-    return STATUS_REFERENCE.sub(replace,text)
+    return reference_formatter()(text, urls)[0]
+
+
+def pr_heading(pr, urls):
+    number, title = pr['number'], pr['title']
+    linked = link_pr_mentions(title,urls)
+    if linked != title or '[' in title or '`' in title:
+        return f"[#{number}]({pr['url']}) {cell(linked)}"
+    return f"[#{number} {cell(title)}]({pr['url']})"
 
 
 def reply_links(words, urls):
     replies = []
     for word in words:
         ref = re.fullmatch(r'[^/#\[\]]*?(?<!\w)#(\d+)',word)
-        label = '['+word+']('+urls[ref[1]]+')' if ref and ref[1] in urls else link_pr_mentions(word,urls)
+        label = link_pr_mentions(word,urls)
+        if ref and ref[1] in urls:
+            token = '#'+ref[1]
+            url = urls[ref[1]]
+            if label.endswith('['+token+']('+url+')'):
+                label = '['+word+']('+url+')'
         replies.append('‘'+label+'’')
     return ' or '.join(replies)
 
@@ -772,9 +783,7 @@ def render_orchestrator(snapshot, facts):
             reason = detail
         context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
         detail += ''.join('<br>• '+line for line in context)
-        title = link_pr_mentions(pr['title'], urls)
-        heading = f"[#{n}]({pr['url']}) {cell(title)}" if title != pr['title'] else f"[#{n} {cell(title)}]({pr['url']})"
-        row = f"| {heading} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
+        row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action['at'] if group == 'Actionable' else 0), pr['number'], row))
     lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
     for group, rows in groups.items():
