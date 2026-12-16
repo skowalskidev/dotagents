@@ -887,6 +887,9 @@ def full_budget_profile():
 
 def host_reading(priority_allowance=False, sample=None, profile=None):
     """Apply the fleet backlog ceiling and memory guard before local heavy work starts."""
+    import machine_allocator
+    if machine_allocator.quiet_active(machine_allocator.read_hold()):
+        return "DEFER quiet machine", "machine quiet by verified sleep order"
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     if load > LOAD_PER_CORE * cores:
@@ -974,6 +977,9 @@ def background_hold(root, sample=None):
     sampled (priority=True). Otherwise it waits only while another session holds a heavy lease (a native build
     or a human walk) or the host pages swap (memory thrash). CPU idle and load alone never hold it: the work
     runs at low QoS, so the scheduler already puts task work first. An unreadable state holds too."""
+    import machine_allocator
+    if machine_allocator.quiet_active(machine_allocator.read_hold()):
+        return "machine quiet by verified sleep order", True
     try:
         priority = _past_busy(lambda: _read_priority_locked(root))
     except GateError as exc:

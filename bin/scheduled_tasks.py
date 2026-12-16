@@ -331,7 +331,10 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
     """Join the current eligible identities to the existing queue, without re-probing the machines."""
     import machine_allocator as alloc
     eligible={key for r in readings.values() for key in (r.get('values') or {}).get('eligible_ids',[]) }
-    if not eligible:
+    order = alloc.read_quiet(alloc.quiet_order_path())
+    import subscription_switch
+    sleep_pending = order.get('delivery_pending') or subscription_switch.pending_sleep_handover(order)
+    if not eligible and not sleep_pending:
         return
     projects,paths=set(),set()
     rows=alloc.read_parked()
@@ -344,7 +347,7 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
         projects.update(x for x in (row.get('project_key'),row.get('event_project')) if x)
         paths.update(str(Path(x).resolve()) for x in (row.get('project_root'),row.get('cwd')) if x)
     targets=set()
-    if any((r.get('values') or {}).get('eligible_here',0)>0 for r in readings.values()):
+    if sleep_pending or any((r.get('values') or {}).get('eligible_here',0)>0 for r in readings.values()):
         targets.add((str(root),sid))
     deadline=time.monotonic()+10
     directories=sorted(path for path in directory.parent.iterdir() if re.fullmatch('[0-9a-f]{64}',path.name))
@@ -354,7 +357,7 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
             if time.monotonic()>=deadline:
                 break
             row=subscription_binding(candidate)
-            if row and (row['root'] in paths or row['project'] in projects):
+            if row and (sleep_pending or row['root'] in paths or row['project'] in projects):
                 targets.add((row['root'],row['sid']))
     entries=sorted(targets)
     if entries:

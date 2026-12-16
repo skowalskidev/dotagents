@@ -748,11 +748,23 @@ def test_suites_run_on_a_remote_linux_machine_unless_local():
         check(mod.suite_host() == "box", "suite_host: a named host was not used")
         os.environ.pop("AGENT_LAND_SUITE_HOST")
         import types
-        fake = types.SimpleNamespace(read_registry=lambda: {"machines": [
+        import machine_allocator as actual
+        machines = [
             {"name": "mac", "local": True, "ssh": None, "audit": {"os": "darwin"}},
-            {"name": "srv", "ssh": "srv-ssh", "audit": {"os": "linux"}}]})
+            {"name": "srv", "ssh": "srv-ssh", "audit": {"os": "linux"}},
+            {"name": "other", "ssh": "other-ssh", "audit": {"os": "linux"}}]
+        fake = types.SimpleNamespace(read_registry=lambda: {"machines": machines},
+                                     quiet_active=actual.quiet_active, machine_alias=actual.machine_alias)
         sys.modules["machine_allocator"] = fake
         check(mod.suite_host() == "srv-ssh", f"suite_host: the remote Linux machine was not chosen: {mod.suite_host()}")
+        machines[1]['_quiet_order'] = dict(quiet=True)
+        check(mod.suite_host() == "other-ssh", "suite_host: quiet machine received default suite work")
+        os.environ['AGENT_LAND_SUITE_HOST'] = 'srv-ssh'
+        check(mod.suite_host() == 'other-ssh', "suite_host: explicit quiet alias received suite work")
+        os.environ['AGENT_LAND_SUITE_HOST'] = 'unrecognized-alias'
+        check(mod.suite_host() == 'other-ssh', "suite_host: an unproven alias bypassed an active quiet order")
+        machines[1]['_quiet_order'] = dict(quiet=True, until=1)
+        check(mod.suite_host() == 'unrecognized-alias', "suite_host: expired quiet order retained an alias hold")
     finally:
         sys.modules.pop("machine_allocator", None)
         if old is None:

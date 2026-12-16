@@ -168,13 +168,24 @@ def mutation_guard():
         yield True
 
 
-def admission_lease():
-    """A bounded launch handshake, not a daemon. EOF from worker_launch releases its shared lease."""
+@contextlib.contextmanager
+def launch_admission():
+    """Serialize the final native start against both maintenance and a delivered quiet order."""
+    import machine_allocator as alloc
     state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     with (state_dir() / "admission.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
+            yield False
+            return
+        yield not alloc.quiet_active(alloc.read_hold())
+
+
+def admission_lease():
+    """EOF from worker_launch releases the target's bounded native-start admission."""
+    with launch_admission() as admitted:
+        if not admitted:
             return 75
         print("ready", flush=True)
         if select.select([sys.stdin], [], [], 900)[0]:

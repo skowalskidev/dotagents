@@ -16,6 +16,24 @@ Made by Simon. Fork it and make it yours.
 
 Your accounts live only in the untracked overlay (`identity.local.json`) and the local connector registry roots outside this repo, so nothing personal is ever committed. The full step-by-step an agent can run is in [§ Agent setup](#-agent-setup-run-in-order); `bootstrap.sh` automates its mechanical parts and tells you what is left.
 
+For sleep handover, set the optional `sleepPlacement` object in the orchestrator's
+`identity.local.json`. Its `source` and `destination` are registered worker aliases,
+and `timeZone` is your IANA timezone for an explicitly named morning time. Use the
+three fields in `identity.example.json`. Update the source and destination workers
+before enabling the orchestrator. For a running worker with an older launch receipt,
+the source runs `subscription_switch.py receipt-profile-migrate` to record its original
+native profile, launch ID, birth and receipt boundary. An unverifiable worker stays
+with its original supervisor.
+From the home machine, run `python3 ~/.agents/bin/decision_ledger.py relay-key-sync`
+and verify the source reports `synced`. The quiet gate uses this shared signing key.
+A native “Goodnight” closes new work on the source and starts checkpointed transfers.
+“I’m awake” releases placement. A qualified morning time releases it at that instant.
+The handover checks the source birth and turn before retirement. Its native kill accepts a
+terminal address without a birth or turn condition, so the last check and kill are
+separate operations. The queue moves only after the source core independently
+confirms retirement. A held handover names the supervisor responsible for both checkouts.
+Inspect pending transfers with `python3 ~/.agents/bin/subscription_switch.py sleep-handover`.
+
 ## On Claude Code on the web (cloud)
 
 The quickstart above is for a Mac you control. On **Claude Code on the web** (or any fresh cloud
@@ -82,8 +100,8 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `hooks/outbound-message-guard.test.py` | Its both-directions suite: over-cap, dense-line and unbulleted sends denied; short and bulleted sends, reads, canvases, Simon's typed ask (once per prompt) and the `check` CLI behave as documented; agent text, an agent-written file and a stale prompt unlock nothing |
 | `hooks/connector-first-guard.py` | PreToolUse check for worker briefs, `hc send` relays and known vendor dashboard navigation. Requires recorded API/CLI/MCP/app-route failures and injects connector-first context for browser tools; UI walks and previews pass. SessionStart/SubagentStart inject the private catalog; connector results and failures advance the ladder, and Stop rejects premature blocked claims. |
 | `bin/connector_fallback.py` (+ `bin/connector_fallback.test.py`) | Shared connector-first check used by the hook and worker launcher; records outcome classes after connector failures and rejects premature blocked read/send claims at Stop. Reads provider names, exact dashboard hosts and route outcomes through the registry; folds session resolve/outcome receipts for human login asks; no key values or live service probes |
-| `hooks/bare-reference-guard.py` | Optional link advice, silent by default. `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr; final assistant payload only, message-wide links, code and quoted output exempt, always exit 0. `--check <file>` measures a draft without blocking |
-| `hooks/bare-reference-guard.test.py` | Regressions for silent defaults, opt-in advice, repeated linked ids, code/quote exemptions, final-message isolation and never-blocking output |
+| `hooks/bare-reference-guard.py` | Optional link advice, silent by default. `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr; final assistant payload only, per-mention links, code and quoted output exempt, always exit 0. `--check <file>` measures a draft without blocking. Orchestrator Stop stages missing-link advice for direct pickup on the next prompt, independently of background refresh. A bounded background recorder appends reference counts without reply text |
+| `hooks/bare-reference-guard.test.py` | Regressions for silent defaults, opt-in advice, bare repeats, grouped PRs, role scope, code/quote exemptions, final-message isolation and never-blocking output |
 | `bin/typed_messages.py` | Shared native typed-message reader and pure instruction parser for metrics, learning, memory, outbound messages and decision journals; no Git interception |
 | `bin/ci_checks.py` | Shared newest-entry interpretation of GitHub check rollups for the CI waiter |
 | `bin/ship_evidence.py` | Reads existing ship evidence for readiness reports; no merge or push policy |

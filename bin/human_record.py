@@ -261,7 +261,7 @@ def source_tail_pending(raw):
     return False
 
 
-def _standing_frame(raw, path, session, project, offset, cache):
+def _standing_frame(raw, path, session, project, offset, cache, *, native_text=False):
     row = json.loads(raw)
     if (not isinstance(row, dict) or row.get("isSidechain") is not False or row.get("isMeta")
             or row.get("via") or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
@@ -281,6 +281,12 @@ def _standing_frame(raw, path, session, project, offset, cache):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             return None
         content = msg.get("content")
+        if native_text and isinstance(content,list):
+            # Interactive first submissions can contain one typed text block plus native images.
+            if not all(isinstance(block,dict) and block.get("type") in ("text","image") for block in content):
+                return None
+            texts = [block.get("text") for block in content if block.get("type") == "text"]
+            content = texts[0] if len(texts)==1 else None
     else:
         return None
     cwd = Path(row["cwd"])
@@ -304,7 +310,7 @@ def _standing_frame(raw, path, session, project, offset, cache):
                 transcript=str(path), source_offset=offset, source_length=len(raw))
 
 
-def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, tail=False):
+def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, tail=False, *, native_text=False):
     """Read a bounded byte window. The cursor is a lookup hint, never native source proof."""
     rows = []
     repos = {}
@@ -344,7 +350,7 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
                             next_offset = min(next_offset,hit.start())
                         continue
                     try:
-                        event = _standing_frame(data[frame:end+1],path,session,project,frame,repos)
+                        event = _standing_frame(data[frame:end+1],path,session,project,frame,repos,native_text=native_text)
                     except (TypeError,ValueError):
                         continue
                     if not event:
@@ -362,18 +368,18 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
         return rows, {}
 
 
-def standing_events(path, session, root, terminal=""):
+def standing_events(path, session, root, terminal="", *, native_text=False):
     """Compatibility reader for an entire transcript; hooks use one bounded page at a time."""
     rows, cursor = [], {}
     while True:
-        events, next_cursor = standing_page(path,session,root,terminal,cursor)
+        events, next_cursor = standing_page(path,session,root,terminal,cursor,native_text=native_text)
         rows.extend(events)
         if not next_cursor or next_cursor.get("offset")==cursor.get("offset") or next_cursor["offset"]>=next_cursor["size"]:
             return rows
         cursor = next_cursor
 
 
-def verify_standing_event(entry, root, *, allow_first=False):
+def verify_standing_event(entry, root, *, allow_first=False, native_text=False):
     """Re-read a complete newline-delimited source frame. Journal fields and offsets are untrusted."""
     if not isinstance(entry, dict) or entry.get("via"):
         return False
@@ -389,7 +395,7 @@ def verify_standing_event(entry, root, *, allow_first=False):
             raw = f.readline(length + 1)
             if len(raw) != length or not raw.endswith(b"\n"):
                 return None
-            return _standing_frame(raw, path, entry["session"], project, offset, repos)
+            return _standing_frame(raw, path, entry["session"], project, offset, repos,native_text=native_text)
 
         with path.open("rb") as f:
             event = frame_at(f, entry["source_offset"], entry["source_length"])

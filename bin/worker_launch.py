@@ -27,6 +27,7 @@ import copy
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -126,10 +127,17 @@ def place_worker_once(args, boundary, remote_wait=False):
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name}
+        constraints = getattr(args, 'queue_constraints', None)
+        if constraints:
+            for key in ('kind','size','stage','needs','priority'):
+                if constraints.get(key):
+                    task[key] = constraints[key]
+            if isinstance(task.get('needs'),str):
+                task['needs'] = machine_allocator.parse_needs(task['needs'])
         unavailable = []
-        for provider in order(args.brief):
+        for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
             task['agent'] = AGENT_KIND[provider]
-            result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
+            result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
@@ -144,7 +152,7 @@ def place_worker_once(args, boundary, remote_wait=False):
                             return machine_allocator.REFUSED, None, (
                                 f'explicit --on {requested} differs from allocator pick {pick["name"]}; '
                                 'omit --on or give a platform --needs / boundary --reason')
-                        forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts))
+                        forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
                         if not forced['placements']:
                             unavailable.append((provider, forced))
                             continue  # another allowed provider may run on this legitimate target
@@ -487,6 +495,7 @@ def remember_launch(args, provider, run):
                    launch_id=getattr(args,'launch_id',None),
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
+                   profile=(native.get('labels') or {}).get('profile'),
                    project_cwd=getattr(args, 'project_cwd', args.cwd),
                    queue_constraints=getattr(args, 'queue_constraints', None),
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
@@ -504,6 +513,21 @@ def remember_launch(args, provider, run):
         side = 'target' if '/' in address else 'local'
         print(f'worker_launch: {side} cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
     return receipt['needs']
+
+
+def restore_launch(context,native,run):
+    """Recover an admitted native start that preceded the dispatcher's receipt write."""
+    from types import SimpleNamespace
+    labels = native.get('labels') or {}
+    if (not native.get('created_ms') or native.get('name') != context['name']
+            or native.get('cwd') != context['cwd'] or native.get('parent') != context['native_parent']
+            or native.get('agent') != AGENT_KIND[context['provider']] or native.get('state') != 'live'
+            or labels.get('launch_id') != context['launch_id'] or labels.get('profile') != context['profile']
+            or native['address'].rpartition('/')[0] != context['native_target'][1]):
+        raise ValueError('native terminal differs from the admitted launch context')
+    args = SimpleNamespace(**context,verified_terminal=native)
+    remember_launch(args,context['provider'],run)
+    return json.loads(receipt_path(native['address']).read_text())
 
 
 def capture_cleanup_receipt(args, receipt, run):
@@ -532,7 +556,8 @@ def store_local_receipt(receipt, run=subprocess.run):
         return False
     receipt = dict(receipt, address=address)
     evidence = local_process_evidence(native)
-    if not evidence:
+    if not evidence and (not receipt.get('launch_id') or (native.get('labels') or {}).get('launch_id') != receipt['launch_id']
+                         or native.get('cwd') != receipt.get('cwd') or native.get('parent') != receipt.get('native_parent')):
         return False
     receipt.update(evidence)
     path = receipt_path(address)
@@ -774,7 +799,7 @@ def registered_checkout(origin, ssh_on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
-    args.launch_id = uuid.uuid4().hex
+    args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     args.parent_scope=parent_scope
     def starting():
@@ -844,6 +869,10 @@ def launch_worker(args, run, sleep, placement, before_start):
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     try:
+        # A queue claim or reservation can precede a sleep order.
+        current = machine_allocator.machine_alias(machine_allocator.read_registry(), pick['name'])
+        if current and machine_allocator.quiet_active(current.get('_quiet_order')):
+            return machine_allocator.BUSY, {'name': args.name, 'error': 'machine quiet by verified sleep order'}
         ssh_on, herdr_on = targets(args.on, run)
         args.native_target = (ssh_on,herdr_on)
         if requested_repo:
@@ -863,10 +892,13 @@ def launch_worker(args, run, sleep, placement, before_start):
     problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=expected_origin)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
+    if getattr(args,'required_profile',None) and profile != args.required_profile:
+        return 2, {'error':'source and destination credential profiles differ'}
     target_boundary = boundaries.profiles(ident)[profile]['class']
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
+    args.boundary = boundary
     args.project_origin = expected_origin
     if requested_repo or foreign_home:
         args.project_cwd = args.cwd
@@ -876,7 +908,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': 'work connector metadata sync failed; no worker started'}
     args.brief = connector_brief(args, boundary, profile)
     tried = []
-    for provider in order(args.brief):
+    for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
         available = provider_available(provider, launcher, herdr_on, environment, run)
@@ -888,6 +920,9 @@ def launch_worker(args, run, sleep, placement, before_start):
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
             continue
+        if provider == 'anthropic':
+            digest = hashlib.sha256(args.brief.encode()).hexdigest()
+            environment.append(f'AGENT_CLAUDE_FIRST_TASK={args.launch_id}:{digest}')
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
         if args.on:
             cmd += ['--on', herdr_on]
@@ -905,9 +940,17 @@ def launch_worker(args, run, sleep, placement, before_start):
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
                 *environment, launcher,
                 args.brief]
-        with update_admission(ssh_on, launcher) as admitted:
+        with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
+            if not allowed:
+                return 75, {'name':args.name,'error':'machine quiet before native start'}
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
+            if getattr(args,'persist_start',None):
+                args.persist_start(dict(name=args.name,cwd=args.cwd,parent=args.parent,native_parent=expected_parent,
+                                        parent_birth=parent_birth,on=args.on,provider=provider,profile=profile,
+                                        boundary=boundary,brief=args.brief,needs=platform_need(args),
+                                        queue_constraints=args.queue_constraints,launch_id=args.launch_id,
+                                        native_target=args.native_target,reason=args.reason))
             if before_start:
                 before_start()
             try:
@@ -929,6 +972,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                 error = {}
             if not isinstance(error,dict):
                 error = {}
+            if error.get('kind') == 'spawn_failed' and not native and getattr(args, 'required_provider', None):
+                return 1, {'name':args.name,'error':reason,'spawn_refused':True}
             if error.get('kind') != 'spawn_failed' or native:
                 return 1, {'name':args.name,'error':reason or 'native start unverified; reconcile existing claim'}
         if ok:

@@ -72,6 +72,21 @@ mode B. Simon, 2026-12-05: "push off all of the work that can be pushed off to t
 it can continue finishing things off ... without requiring this orchestrator", and "pause work on my main
 machine for any reason so that work continues", "my main machine when i sleep".
 
+A verified present-tense sleep order additionally drains the designated bedroom worker. The foreground
+intake records the original native reference before deferred work. Its fleet reconciler verifies
+that input on the source host and reports retained owners. The private identity's `sleepPlacement.source` and `destination` name two registered worker aliases.
+A sleep order closes placement and heavy admission before the checkpoint pass. The allocator retains
+this state across restarts until verified awake input or the explicitly named morning time in its `timeZone`.
+A statement about configuring the rule leaves all workers in place.
+
+Run `subscription_switch.py sleep-handover` to resume pending transfers from their native receipts.
+For each source worker, verify the pushed commit and resume note, destination eligibility and
+the successor's native birth, checkout and pickup before retiring its original owner. If the
+destination lacks capacity, access or the matching subscription, keep the checkpoint parked with
+its owner and record the cause in the existing obligation. Retain every dirty or unverified worker.
+A blocked native permission prompt belongs to the human. Preserve throughput-based running migration
+for ordinary balancing. A verified sleep order is the explicit exception.
+
 The practice is an on-call shift handover: written down, never from memory, covering active work,
 pending follow-ups and what done means ([GitLab on-call handover](https://handbook.gitlab.com/handbook/engineering/infrastructure/team/ops/on-call-handover),
 [incident.io handoffs](https://incident.io/blog/on-call-best-practices-guide-2026)). Each worker also keeps
@@ -97,7 +112,7 @@ a standing job.
 external display, keyboard and mouse ([Apple, closed-display mode](https://support.apple.com/en-us/102505);
 [Apple Community](https://discussions.apple.com/thread/251772570)). So mode B never relies on the Mac
 staying up:
-- **DO pause only the work that needs the Mac; never pause a worker on another always-on machine.**
+- **DO pause only the work that needs the Mac; retain other always-on workers, with the verified sleep handover above for the designated bedroom worker.**
 - **Move every task that does not need the Mac to the server:** `bin/host_platform.py` and
   `machine_allocator.py place --stage code` decide eligibility. Include eligible items a Mac worker holds
   (web videos, CI waits, gate recording): checkpoint and push each, then hand it over. Start one per free

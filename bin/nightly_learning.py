@@ -140,10 +140,11 @@ def remote_hosts() -> list:
     its ssh alias may carry another Herdr name: remote_names maps both)."""
     try:
         import machine_allocator
-        reg = json.loads(machine_allocator.registry_path().read_text())
+        reg = machine_allocator.read_registry()
     except Exception:
         return []
-    return [m["ssh"] for m in reg.get("machines", []) if not m.get("local") and isinstance(m.get("ssh"), str)]
+    return [m["ssh"] for m in reg.get("machines", []) if not m.get("local") and not machine_allocator.quiet_active(m.get("_quiet_order"))
+            and isinstance(m.get("ssh"), str)]
 
 
 def _files(pattern: str) -> list:
@@ -874,6 +875,10 @@ def quota_soft_stop() -> str:
 
 
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:
+    import machine_allocator
+    if machine_allocator.quiet_active(machine_allocator.read_hold()):
+        print("nightly learning deferred: machine quiet by verified sleep order")
+        return machine_allocator.BUSY
     if trigger == "launchd" and not dry_run:
         import herdr_update
         print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))

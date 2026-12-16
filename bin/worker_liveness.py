@@ -382,7 +382,15 @@ def dispatch(address, text, **kwargs):
         pending = {}
     if pending:
         kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
-    result = confirm_send(address, text, **kwargs)
+    import machine_allocator as alloc
+    machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
+    from contextlib import nullcontext
+    guard = nullcontext(True) if pending else alloc.start_order_guard(
+        machine['name'] if machine else None, native_address=address)
+    with guard as allowed:
+        if not allowed:
+            return {'delivered':False,'address':address,'next':'source quiet; route the task through fleet placement'}
+        result = confirm_send(address, text, **kwargs)
     if result.get('pending'):
         at = pending.get('at', time.time())
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.

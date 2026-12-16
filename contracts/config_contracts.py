@@ -59,7 +59,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
         "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
-        "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
+        "criteria": ["Compare the first admitted native user message with its delegated Claude launch brief. Ignore queue events. Bound receipt reads and writes after saving advisory context and releasing the worker lock. Record only the match, host OS, launch ID and time.",
+                     "Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
                      "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py.",
                      "Join native-dispatch test refreshes through worker.lock with a bounded failing wait outside frontend timing; verify every invocation's receipts before resetting or deleting its fixture (bin/prompt_hook.test.py)."],
     },
@@ -397,6 +398,7 @@ CONTRACTS: dict[str, dict] = {
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches. Preserve native permission review for the visible worker_launch.py relaunch command. Verify terminal birth and parent. Match the saved platform to the original machine's verified route and current OS audit before charging a restart or stopping the owner. Carry that platform, the original task and newest instruction (bin/observed_progress.test.py, bin/worker_launch.test.py).",
+            "Bind delegated Claude workers to the digest of the complete first task and their native launch ID for the first-prompt receipt.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Resolve --on through the machine registry: hc run --on gets the name Herdr lists for that machine and ssh gets its ssh alias (bin/worker_launch.test.py).",
             "A successful launch returns its native Herdr address separately from allocator placement. Report a matching platform only after the dispatcher receipt write succeeds. Capture matching native terminal birth, boot-aware process births and process-bound transcript paths through receipt-store on the target. Failed capture preserves the dispatcher receipt, the verified start and unproven processes (bin/worker_launch.test.py, bin/observed_progress.test.py).",
@@ -420,8 +422,9 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Claude executable wrapper for per-project native instruction exclusions.",
         "criteria": [
             "Passes the per-machine untracked settings file (~/.config/agents/claude-settings.local.json, or AGENT_MACHINE_SETTINGS) with --settings when it exists, merging it with a caller's own --settings.",
-            "With the flag false, launch native Claude with unchanged arguments; with true, exclude project instruction files through native claudeMdExcludes.",
+            "Exclude project instruction files through native claudeMdExcludes only for projects with ignoreProjectInstructions enabled.",
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
+            "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
         ],
@@ -1949,6 +1952,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
         "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
         "criteria": [
+            "For sleep handover, check live destination Git, note, native birth and local receipt before retiring the source. Retry a proven absent start with its admitted identity. An exact completed source claim ends the transfer. Preserve uncertain owners and use native conditional sends (bin/machine_allocator.test.py SleepQuiet).",
             "Recover pending checkpoint/relaunch handoffs with provider, worktree, pickup and native-owner checks intact. Pressure previews require a saved any or linux platform and respect the other placement pins. New pressure-only migrations require allocator cost admission. A missing acknowledgement or failed pickup retains the original (subscription_switch.test.py).",
             "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
             "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
@@ -3442,10 +3446,10 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Manual link check and shared reader for the final assistant payload text.",
         "activation": {"mode": "manual", "check_args": ["--check", "-"], "expected": "ok"},
         "criteria": [
-            "BARE_REFERENCE_ADVISORY=1 opts in to at most one diagnostic line on stderr; every hook and --check call exits 0, with no blocking decision, additionalContext, transcript read or state marker.",
-            "One linked mention covers the same PR/issue number or ticket key anywhere in the message; code spans, code blocks, quoted hook/tool output, markdown link labels and URLs are exempt.",
+            "The standalone hook writes no marker and exits 0. BARE_REFERENCE_ADVISORY=1 enables at most one stderr line. Orchestrator Stop stages a local advisory consumed directly at the next native intake, without a blocking decision or additionalContext.",
+            "Every bare PR/issue number or ticket key is flagged, including a repeat after a linked mention; code spans, code blocks, quoted hook/tool output, correctly targeted Markdown link labels and URLs are exempt.",
             "The advisory inspects only last_assistant_message through final_message; missing, empty or malformed text stays silent. The shared last_message transcript reader retains its behavior for other hooks. Delegated workers and malformed payloads pass silently.",
-            "hooks/bare-reference-guard.test.py pins opt-in advice, silent defaults, message-wide links, exempt text, final-message isolation, native Codex adapter integration and never-blocking output; the Stop routing contract excludes advisories.",
+            "hooks/bare-reference-guard.test.py pins opt-in advice, role-scoped queued Stop diagnostics, per-mention links, exempt text, final-message isolation, native Codex adapter integration and never-blocking output; the Stop routing contract excludes advisories.",
         ],
     },
     "bin/haiku_judge.py": {
@@ -4060,6 +4064,7 @@ CONTRACTS: dict[str, dict] = {
             "place --needs takes capabilities, connector:<cap>, login:<cli> and browser-session from the audit; a worker lacking only a read need the orchestrator has (connector:<cap>.read, login:<cli>:read, browser-session:read) is placed with it in its broker list (answered by bin/data_broker.py), a plain login or browser-session need and a capability need are never brokered, a weak worker takes a big task before the orchestrator, and a need no machine has refuses; --kind web-e2e needs headless-browser (bin/machine_allocator.test.py).",
             "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker has room, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
             "Inside an ordinary tier a machine with more speed-weighted free capacity wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
+            "A verified native sleep order cordons its configured worker for setup, normal, live, pinned, queued and heavy work until awake or an explicit morning time. Check the live native endpoint before direct dispatch, and serialize wake publication with sleep-reference cleanup (bin/machine_allocator.test.py SleepQuiet).",
             "A machine whose registry state is not ready (register sets setup; an entry with no state counts as setup) takes only place --setup jobs, every other task is refused with 'machine in setup'; set-state ready refuses a pass table with any FAIL, PARTIAL or other non-PASS verdict row, no table, or no capability audit (bin/machine_allocator.test.py SetupBeforeWork, Cli).",
             "After a verified transition to ready, hand the existing queue its next fitting task immediately, without a worker-finish event; retain quota and capacity checks. Setup and missing-state machines leave ordinary queue rows parked (bin/work_queue.test.py and allocator Cli).",
             "`runs` only narrows a machine's default boundaries, never widens a work machine to personal tasks; each placement names the agent login (agent + boundary) to start with.",
