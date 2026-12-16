@@ -82,7 +82,7 @@ class Outcomes(unittest.TestCase):
              mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
             self.assertEqual(json.loads(obligations.hook(payload))['decision'],'block')
             for claim in ('Landed. Tests green.','Shipped, all tests pass.','Done; observation pending.'):
-                self.assertIn('block',obligations.hook(dict(payload,last_assistant_message=claim)),claim)
+                self.assertTrue(outcome.completion_problem(self.root,'session',claim),claim)
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed.\nReal-use verification pending.')),'')
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed, unverified; observation pending.')),'')
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Tests completed; next I will deploy.')),'')
@@ -110,6 +110,84 @@ class Outcomes(unittest.TestCase):
         self.assertIn('intended result holds',fields['outcome'])
         self.assertIn('next 10 real events',fields['observe'])
         self.assertNotIn('outcome',outcome.metadata('Outcome:\nObserve: next 3 uses within 24 hours'))
+
+    def test_future_dependency_parks_without_proof_then_resumes_on_event(self):
+        row=self.register(within_h=1,required=1);ident=row['id']
+        wait=dict(owner='parent',trigger='human merge decision',next_observation='inspect next deployed real use',
+                  reason='requested change is held for human review')
+        for key in wait:
+            with self.assertRaises(ValueError):outcome.park(ident,**dict(wait,**{key:''}))
+        parked=outcome.park(ident,**wait,now=101)
+        self.assertEqual(parked['owner'],'parent')
+        self.assertEqual(parked['state'],'pending')
+        self.assertFalse(outcome.verdict('session','ask'))
+        self.assertEqual(outcome.scan(8000)[0]['state'],'pending')
+        context=outcome.pending_context('session','')[0][1]
+        for word in ('parked, unobserved','parent','human merge decision','next deployed real use'):
+            self.assertIn(word,context)
+        self.assertEqual(outcome.pending_context('other-session','parent')[0][1],context)
+        pos=self.append('customer journey succeeded')
+        with self.assertRaisesRegex(ValueError,'resume'):outcome.observe(ident,pos,'succeeded','pass',8001)
+        with self.assertRaisesRegex(ValueError,'resume'):outcome.reset(ident,8001)
+        with self.assertRaises(ValueError):outcome.resume(ident,'',8001)
+        resumed=outcome.resume(ident,'merge and deploy receipts',8002)
+        self.assertNotIn('waiting',resumed)
+        self.assertEqual(resumed['due_at'],11602)
+        self.assertFalse(outcome.verdict('session','ask'))
+        with self.assertRaisesRegex(ValueError,'baseline'):outcome.observe(ident,pos,'succeeded','pass',8003)
+        pos=self.append('customer journey succeeded after deploy')
+        self.assertEqual(outcome.observe(ident,pos,'succeeded','pass',8004)['state'],'observed')
+
+    def test_failure_while_parked_reopens_instead_of_hiding_the_miss(self):
+        row=self.register()
+        outcome.park(row['id'],'parent','merge decision','next real use','held by human',101)
+        pos=self.append('customer use failed')
+        failed=outcome.observe(row['id'],pos,'failed','fail',102)
+        self.assertEqual(failed['state'],'reopened')
+        self.assertNotIn('waiting',failed)
+        with self.assertRaisesRegex(ValueError,'pending'):outcome.park(row['id'],'parent','merge','next use','held')
+
+    def test_orchestrator_stop_pattern_36_asks_120_status_turns_never_loops(self):
+        # Shape and status lines recovered from the actual long-running parent session.
+        asks=[dict(id='ask-'+str(i),session='session',verdict='done',closed_at=100,
+                   ask='deliver requested change') for i in range(36)]
+        statuses=('Every item stays open until it is seen working in real use, and nothing has been merged.',
+                  'Nothing in this-repo has been merged.', 'No PRs have been merged.',
+                  'Work has not yet been deployed.', 'No change since the last update.',
+                  'Landed, unverified; real-use observation pending.')
+        payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root))
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=asks):
+            for i in range(120):
+                self.assertEqual(obligations.hook(dict(payload,last_assistant_message=statuses[i%len(statuses)])),'')
+            first=json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))
+            self.assertEqual(first['decision'],'block')
+            for word in ('park <record-id>','--owner','--trigger','--next-observation','do not send filler'):
+                self.assertIn(word,first['reason'])
+            for i in range(120):
+                self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.',stop_hook_active=bool(i%2))),'')
+            self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],0)
+            asks.append(dict(asks[-1],id='ask-new'))
+            self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))['decision'],'block')
+
+    def test_new_miss_surfaces_and_native_continuation_keeps_legitimate_restate_check(self):
+        ask=dict(id='ask',session='session',verdict='done',closed_at=100,ask='deliver requested change')
+        payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root),last_assistant_message='Done.')
+        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
+             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
+             mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
+            self.assertEqual(outcome.stop_problem(self.root,'session','Done.',True),'')
+            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
+            self.assertEqual(outcome.stop_problem(self.root,'session','Done.'),'')
+            row=self.register()
+            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
+            outcome.scan(100000)
+            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
+            with mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0'):
+                self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='waiting on your a/b/c answer.')))['decision'],'block')
+            self.assertTrue(outcome.completion_problem(self.root,'session','Nothing held us up and all work is done.'))
+            self.assertTrue(outcome.completion_problem(self.root,'session','Nothing merged; all work is done.'))
 
     def test_missing_fields_and_changed_registration_refuse(self):
         with self.assertRaises(ValueError):outcome.register('s','a','','later')

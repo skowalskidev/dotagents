@@ -74,6 +74,7 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
 
 
 def reopen(row, reason, now):
+    row.pop('waiting', None)
     if row['state'] != 'reopened':
         row['reopened'] += 1
         row.setdefault('history', []).append(dict(result='fail', at=now, reason=reason,
@@ -106,6 +107,8 @@ def observe(ident, offset, quote, result, now=None):
     now = time.time() if now is None else now
     with transaction() as data:
         row = data[ident]
+        if row.get('waiting') and result != 'fail':
+            raise ValueError('resume the recorded dependency before observing its outcome')
         if row['state'] == 'reopened':
             raise ValueError('apply the follow-up fix and reset the baseline before observing again')
         raw, end, stat = fresh_record(row, offset)
@@ -127,6 +130,8 @@ def reset(ident, now=None, live_log=None):
     now = time.time() if now is None else now
     with transaction() as data:
         row = data[ident]
+        if row.get('waiting'):
+            raise ValueError('resume the recorded dependency with event evidence before resetting')
         if live_log:
             row['live_log'] = str(Path(live_log).expanduser().resolve())
         log = Path(row['live_log']) if row['live_log'] else None
@@ -140,11 +145,50 @@ def reset(ident, now=None, live_log=None):
         return dict(row)
 
 
+def park(ident, owner, trigger, next_observation, reason, now=None):
+    """Record an external dependency without marking success or granting any approval."""
+    if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
+        raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
+    now = time.time() if now is None else now
+    with transaction() as data:
+        row = data[ident]
+        if row['state'] != 'pending':
+            raise ValueError('only pending observations can wait; repair a reopened outcome first')
+        waiting = dict(trigger=trigger, next=next_observation, reason=reason)
+        if row.get('waiting') != waiting or row.get('owner') != owner:
+            row['owner'] = owner
+            row['waiting'] = waiting
+            row['history'].append(dict(result='parked', at=now, owner=owner, **waiting))
+        return dict(row)
+
+
+def resume(ident, evidence, now=None, live_log=None):
+    """A recorded event resumes observation, never an approval or a successful outcome."""
+    if not str(evidence).strip():
+        raise ValueError('resuming requires the dependency event evidence')
+    now = time.time() if now is None else now
+    with transaction() as data:
+        row = data[ident]
+        if not row.get('waiting'):
+            raise ValueError('outcome has no parked dependency')
+        log = Path(live_log).expanduser().resolve() if live_log else (Path(row['live_log']) if row['live_log'] else None)
+        stat = log.stat() if log and log.exists() else None
+        row.pop('waiting')
+        row.pop('window_rows', None)
+        row['history'].append(dict(result='resumed', at=now, evidence=evidence))
+        row.update(registered_at=now, due_at=now+row['within_h']*3600,
+                   live_log=str(log) if log else '', offset=stat.st_size if stat else 0,
+                   inode=stat.st_ino if stat else None, device=stat.st_dev if stat else None)
+        return dict(row)
+
+
 def scan(now=None):
     """Observe placement windows on their real events; reopen missed deadlines for nightly learning."""
     now = time.time() if now is None else now
     with transaction() as data:
         for row in data.values():
+            if row.get('waiting'):
+                continue  # Human/event time is not a missed real-use opportunity.
             if row['state'] == 'reopened':
                 continue
             policy = row.get('placement')
@@ -244,13 +288,21 @@ def metrics(asks, records=None):
 
 def completion_problem(root, session, said):
     """A hand-back may report progress; an ask declared done needs its live verdict first."""
+    # A quoted example or a negated status is not the agent claiming an outcome.
+    import obligations
+    said = obligations._strip_quoted(said)
+    said = re.sub(r"\b(?:nothing|none|no (?:items?|prs?|changes?|tasks?|work))\b(?:\s+in\s+[\w./-]+)?\s+"
+                  r"(?:(?:has|have|is|are|was|were)\s+)?(?:been\s+)?(?:yet\s+)?"
+                  r"\b(?:landed|merged|shipped|deployed|implemented|done|complete|completed|fixed|resolved|finished)\b",
+                  'pending', said, flags=re.I)
+    said = re.sub(r"\b(?:not|never|hasn't|haven't|isn't|aren't|wasn't|weren't)\s+(?:yet\s+)?"
+                  r"(?:been\s+)?(?:landed|merged|shipped|deployed|implemented)\b", 'pending', said, flags=re.I)
     plain=re.sub(r'\bnot(?:\s+yet)?\s+(?:done|complete|completed|fixed|resolved|finished)\b','pending',said,flags=re.I)
     explicit=re.search(r'^(?:[-*]\s*)?(?:done|completed|fixed|resolved|finished|accomplished)\b|\b(?:asks?|repairs?|tasks?|work|changes?|requests?)\b[^.\n]{0,50}\b(?:done|complete|completed|fixed|resolved|finished)\b|\ball (?:done|complete)\b',plain,re.I|re.M)
     implicit=re.search(r'\b(?:landed|merged|shipped|deployed|implemented)\b',plain,re.I)
     pending=re.search(r'\bunverified\b|\b(?:outcomes?|observations?|acceptance|verification)\b[^.\n]{0,70}\b(?:pending|open|remaining|awaiting)\b|\b(?:pending|open|remaining|awaiting)\b[^.\n]{0,40}\b(?:outcomes?|observations?|acceptance|verification)\b',plain,re.I)
     if not explicit and (not implicit or pending):
         return ''
-    import obligations
     text = obligations._ledger_text(root)
     asks = obligations.ask_verdicts(obligations.ledger_asks(text,session),text)
     if asks:
@@ -271,7 +323,38 @@ def completion_problem(root, session, said):
         return 'Keep the reported symptom open until consecutive real-use observations close it: '+', '.join(r['id'] for r in symptoms)
     if not missing:
         return ''
-    return 'Keep the ask open until its intended outcome is observed in real use: '+', '.join(a['id'] for a in missing)+'. Register outcome/observe and attach fresh live evidence with outcome_verification.py.'
+    return ('Outcome proof is missing for '+', '.join(a['id'] for a in missing)+'. '
+            'Use outcome_verification.py register with the actual outcome and observation. For a human or future-event '
+            'dependency, use park <record-id> --owner <owner> --trigger <event> --next-observation <check> '
+            '--reason <dependency-evidence>. Keep the ask open and unobserved. Record the next step with a tool; '
+            'do not send filler, repeat a status, or manufacture evidence.')
+
+
+def stop_problem(root, session, said, stop_hook_active=False):
+    """Notify once per unchanged condition; native continuation never retries an impossible wait."""
+    if stop_hook_active:
+        return ''
+    problem = completion_problem(root, session, said)
+    if not problem:
+        return ''
+    # This latch is not a verdict. No outcome, ledger or KPI is closed or credited here.
+    path = state_path().with_name('outcome-stop-notices.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256((str(Path(root).resolve())+'\0'+session).encode()).hexdigest()
+    states = [(r['id'], r['state'], r.get('reopened',0), r.get('registered_at'), r.get('waiting'))
+              for r in read().values() if r.get('session') == session and r.get('ask','') in problem]
+    fingerprint = hashlib.sha256((problem+json.dumps(sorted(states),sort_keys=True)).encode()).hexdigest()
+    with path.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            notices = json.loads(path.read_text())
+        except FileNotFoundError:
+            notices = {}
+        if notices.get(key) == fingerprint:
+            return ''
+        notices[key] = fingerprint
+        atomic_file.write_text(path, json.dumps(notices), mode=0o600)
+    return problem
 
 
 def pending_context(session, owner, records=None):
@@ -280,6 +363,12 @@ def pending_context(session, owner, records=None):
     findings=[]
     for row in data.values():
         if row.get('state')=='observed' or not (row.get('session')==session or owner and row.get('owner')==owner):
+            continue
+        if row.get('waiting'):
+            wait = row['waiting']
+            findings.append(('outcome:'+row['id'],f"Outcome {row['id']}: parked, unobserved; owner {row['owner']}; "
+                             f"trigger {wait['trigger']}; next observation {wait['next']}; dependency {wait['reason']}. "
+                             "Resume with event evidence when the dependency changes; no approval is granted."))
             continue
         events=len(row.get('window_rows',[])); policy=row.get('placement') or {}
         count=(f"; real starts {events}/{policy['events']}" if policy else '')
@@ -299,6 +388,10 @@ def main():
     obs=sub.add_parser('observe');obs.add_argument('id');obs.add_argument('result',choices=('pass','fail'))
     obs.add_argument('--offset',type=int,required=True);obs.add_argument('--quote',required=True)
     rst=sub.add_parser('reset');rst.add_argument('id');rst.add_argument('--live-log')
+    parked=sub.add_parser('park');parked.add_argument('id')
+    for key in ('owner','trigger','next-observation','reason'):parked.add_argument('--'+key,required=True)
+    resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
+    resumed.add_argument('--live-log')
     sub.add_parser('scan');sub.add_parser('status')
     a=p.parse_args()
     if a.cmd=='register':
@@ -309,6 +402,8 @@ def main():
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root,owner=a.owner)
     elif a.cmd=='observe':result=observe(a.id,a.offset,a.quote,a.result)
     elif a.cmd=='reset':result=reset(a.id,live_log=a.live_log)
+    elif a.cmd=='park':result=park(a.id,a.owner,a.trigger,a.next_observation,a.reason)
+    elif a.cmd=='resume':result=resume(a.id,a.evidence,live_log=a.live_log)
     elif a.cmd=='scan':result=scan()
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
