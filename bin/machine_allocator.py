@@ -128,9 +128,9 @@ CPU_BUDGET_SLICE = 'user-%d.slice'
 # The back-off signal stays memory, not CPU: Linux PSI memory stall (https://docs.kernel.org/accounting/psi.html;
 # systemd-oomd acts at 60% for 30 s, https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html), swap
 # paging and available RAM, as a second guard behind the slot count. So a dedicated machine is never busy for CPU
-# idle or load: it takes work up to its slots while memory holds, and its floor is thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
+# idle alone. It takes work within its backlog ceiling, slots and thrash_reason (swap paging, PSI memory some avg10 at busy_psi_memory, available RAM under
 # DEDICATED_MIN_AVAILABLE_GIB or DEDICATED_MIN_AVAILABLE_SHARE of RAM), plus overload_reason (run queue 1.5x cores
-# with no idle CPU). A provider cpu_budget still binds first (credits are the provider's throttle, not ours).
+# regardless of idle CPU). A provider cpu_budget still binds first (credits are the provider's throttle, not ours).
 # Simon 2026-12-11: "this is a laptop in my house that I have dedicated to doing this ... just max it out"; evidence:
 # asus (4 cores, 7 GiB) read slots=1 and deferred every heavy step at CPU idle under 20% while PSI memory was 0.
 # Simon's daily Mac stays on the conservative profile (no `dedicated`).
@@ -272,7 +272,7 @@ def charge(load, hw):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
     and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
-    load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 3)
+    load['load_per_core'] = load['load_per_core'] + SLOT_CORES / hw['cores']
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
     if load.get('mem_available_gib') is not None:
@@ -875,6 +875,8 @@ def budget_reason(machine, load):
     if not budget:
         return None
     if full_cpu_budget(machine):
+        if 'cpu_instant_percent' in load and load.get('cpu_instant_percent') is None:
+            return 'full CPU budget: current CPU sample unavailable'
         steal = load.get('steal_percent')
         if not isinstance(steal, (int, float)) or not math.isfinite(steal) or not 0 <= steal <= 100:
             return 'full CPU budget: CPU steal sample unavailable; wait for a measured sample'
@@ -954,24 +956,8 @@ def _cpu_used_share(machine, load):
     return load['load_per_core'] / limit
 
 
-OVERLOAD_FACTOR = 2.0   # Linux workers reject a sustained queue beyond twice their vCPU count
-OVERLOAD_IDLE_PERCENT = 5
-
-
 def overload_reason(machine, load):
-    """Why a machine past every line takes nothing more, or None: its run queue is OVERLOAD_FACTOR past its busy
-    line and its measured idle CPU is under OVERLOAD_IDLE_PERCENT (unmeasured never counts: macOS inflates load). A new job there only waits behind the others (Little's law), so it queues
-    for the next free machine instead (2026-12-03: the server at 1.98 load per core kept taking work while the Mac
-    thrashed). A machine at 100% CPU with its queue near its cores still fills: "fine for both to be maxed out"."""
-    if cpu_backlog_reason(machine, load):
-        return cpu_backlog_reason(machine, load)
-    if full_cpu_budget(machine):
-        return budget_reason(machine, load)  # raw load is demand, not a provider CPU allowance
-    line = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0) * OVERLOAD_FACTOR
-    idle = load.get('cpu_idle_percent')
-    if load.get('load_per_core', 0) >= line and idle is not None and idle < OVERLOAD_IDLE_PERCENT:
-        return 'load %.2f per core at or over %.2f with no idle CPU (overloaded)' % (load['load_per_core'], line)
-    return None
+    return cpu_backlog_reason(machine, load) or (budget_reason(machine, load) if full_cpu_budget(machine) else None)
 
 
 def worker_full_reason(machine, load):
@@ -1372,7 +1358,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             result['fallback'] = True
         if tier >= 4:
             result['saturated'] = True
-        if is_orchestrator(machine, names) and any_worker and tier in (2, 3) and not high:
+        if is_orchestrator(machine, names) and any_worker and tier in (2, 3):
             result['spill'] = True
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
                                      'local': bool(machine.get('local')), 'score': round(score, 3),
@@ -1529,25 +1515,30 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
     queue = sorted(parked, key=lambda r: (LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
     used = set()
-    by_name = {m['name']: m for m in machines}
     for row in queue:
-        def resume_rank(name):
-            machine = by_name[name]
-            return (0 if urgent(row.get('priority')) else is_orchestrator(machine, machines),
-                    -expected_throughput(machine, loads[name])['expected_throughput'], name)
-        for name in sorted(ready, key=resume_rank):
-            if name in used:
+        if row.get('state', 'queued') not in FILLABLE or not row.get('agent') or not row.get('boundary'):
+            continue
+        task = dict(row)
+        if row.get('state') == 'paused' and row.get('worker'):
+            # Resuming an existing worker cannot transfer its process to another host.
+            if not row.get('machine'):
                 continue
-            if row.get('state', 'queued') not in FILLABLE or queue_fits(row, by_name[name]):
-                continue
-            if urgent(row.get('priority')) and priority_busy_reason(by_name[name], loads[name]):
-                continue
-            if row.get('priority') == 'low' and name in high_on:
-                continue
+        excluded = dict(row.get('_unavailable_checkouts') or {})
+        for machine in machines:
+            name = machine['name']
+            if name not in ready or name in used:
+                excluded[name] = 'outside the free window'
+            elif row.get('priority') == 'low' and name in high_on:
+                excluded[name] = 'higher priority work is held'
+            elif urgent(row.get('priority')) and priority_busy_reason(machine, loads[name]):
+                excluded[name] = 'priority requires CPU headroom'
+        task['_unavailable_checkouts'] = excluded
+        result = queued_placement(task, machines, loads, held)
+        if result['placements']:
+            name = result['placements'][0]['name']
             used.add(name)
             picks.append(dict(row, to=name))
-            window.pop(name, None)  # restart the window: the next start needs a fresh sustained-free reading
-            break
+            window.pop(name, None)
     for name in ready:
         if name not in used:
             notes[name] = 'free, nothing parked for it'

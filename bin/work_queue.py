@@ -1093,7 +1093,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     notes = [] if notes is None else notes
     def local_row(row):
         return row.get('project_key') == project or (
-            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)))
+            not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)
+                or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing = [r for r in rows if local_row(r)]
     eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
                 and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')]
@@ -1244,9 +1245,24 @@ def prepare_reconcile(args):
         unknown = 'fresh project PR read unavailable'
     notes = [unknown] if unknown else []
     rows, workers = alloc.read_parked(), read_workers()
-    pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker')
-               and r.get('event_headroom') and (r.get('event_project', r.get('project_key')) == project
-                   or (not r.get('event_project') and not r.get('project_key') and r.get('cwd') == str(root)))]
+    # Only queue-pick receipts identify unstarted manual claims. A native name or completed
+    # receipt excludes recovery even if a queue writer missed the worker-address update.
+    picked = {(r.get('decision_id'), r.get('label'), r.get('to')) for r in history
+              if r.get('t') == 'rebalance-decision' and r.get('event') == 'queue-pick' and r.get('to')}
+    finished = {r.get('decision_id') for r in history if r.get('t') in ('queue-started', 'queue-report', 'queue-requeued')}
+    names = {t.get('name') for t in inventory}
+    def known_claim(row):
+        claim = row.get('decision_id')
+        if not claim or claim in finished or slug(row['label']) + '-' + claim[:10] in names:
+            return False
+        if row.get('event_headroom'):
+            return True
+        return (None not in names and '' not in names and
+                (claim, row['label'], row.get('to')) in picked and row.get('boundary') == boundary)
+    pending = [r for r in rows if r.get('state') == 'running' and not r.get('worker') and known_claim(r)
+               and (r.get('event_project', r.get('project_key')) == project
+                    or (not r.get('event_project') and not r.get('project_key') and r.get('cwd')
+                        and project_key(r['cwd']) == project))]
     if any(r.get('decision_id') in previous and r.get('launch_attempted') for r in pending):
         return {'held': 'prior native launch requires receipt verification'}
     # Revalidate the original source against this event. The persisted row remains running until
@@ -1288,7 +1304,7 @@ def prepare_reconcile(args):
                    any(candidate is probes[r['decision_id']] for candidate in eligible)), None)
     if resume:
         claim = resume['decision_id']
-        resume.update(probes[claim], state='running')
+        resume.update(probes[claim], state='running', event_project=project, event_session=args.session, event_headroom=True)
         write(rows)
     else:
         eligible = [r for r in eligible if r.get('decision_id') not in probes]
@@ -1339,7 +1355,12 @@ def cmd_reconcile(args):
         signal.setitimer(signal.ITIMER_REAL, 55)
         if getattr(args, 'drain_capacity', False):
             result = {'held': 'no registered machine'}
-            for index in range(len(machines_by_name())):
+            capacity = 0
+            for machine in machines_by_name().values():
+                hardware = (machine.get('audit') or {}).get('hardware') or {}
+                if machine.get('state') == 'ready' and hardware.get('cores'):
+                    capacity += alloc.slots(hardware, machine)
+            for index in range(capacity):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
                 passes.append(dict(result, event_id=event_id))
@@ -1426,7 +1447,7 @@ def main(argv=None):
     p.add_argument('--session', required=True)
     p.add_argument('--event-id', help='stable native event identity for delivery retries')
     p.add_argument('--drain-capacity', action='store_true',
-                   help='native events: attempt at most one claim per registered machine within the shared deadline')
+                   help='native events: revalidate one claim at a time up to registered worker-slot capacity within the shared deadline')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_reconcile)
     p = sub.add_parser('check', help='idle workers beside fitting items, unlaunched and unnamed rows; exit 1 on any')

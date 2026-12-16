@@ -5,7 +5,7 @@ At most HEAVY_SLOTS owners hold a heavy lease at once, one lease per owner, and 
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
-heavy-slot cap. CPU idle, swap PAGING and the allocator's memory guard decide admission:
+heavy-slot and 1.5 load-per-core limits. CPU idle, swap PAGING and the allocator's memory guard decide admission:
 machine_allocator.thrash_reason refuses new heavy work at macOS warn/critical kernel pressure, Linux PSI
 memory stall, swap paging or available RAM under its floor; swap in use alone never defers.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
@@ -55,12 +55,6 @@ assert len(SLOTS) == HEAVY_SLOTS
 MIN_IDLE_PERCENT = 20  # admission defers while current CPU idle is below this (iostat, second sample)
 MAX_SWAP_MIB_S = host_platform.SWAP_THRASH_MIB_S  # swap paging that defers heavy work (memory thrash)
 LOAD_PER_CORE = 1.5  # high load is above this many 1-minute load units per logical core
-# High load defers only while CPU idle is also below this. macOS counts threads blocked in
-# uninterruptible I/O, Spotlight and mobileassetd bursts and zombies in the load average, so it
-# read 118 to 208 on 8 cores at 51 to 66% idle and refused every heavy step for hours. Idle is the
-# direct saturation measure; 35 sits 15 points above MIN_IDLE_PERCENT, so load catches a
-# machine heading for saturation, and is under the 51% idle seen with no saturation at all.
-LOAD_CONFIRM_IDLE_PERCENT = 35
 MAX_BOOTED_SIMULATORS = 1  # the one simulator ceiling: claimed, leased or booted, all sessions
 HOT_CPU_PERCENT = 200  # watchdog: ps %cpu at or above this...
 HOT_MIN_SECONDS = 120  # ...on a process at least this old (younger is boot or startup)

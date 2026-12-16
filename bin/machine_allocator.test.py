@@ -142,10 +142,10 @@ class MeasuredCpuPlacement(unittest.TestCase):
     def test_unpinned_queue_prioritizes_fastest_window_then_slow_background(self):
         fleet=self.fleet();loads=self.loads()
         for load in loads.values(): load.update(cpu_idle_percent=95,load_per_core=.02,mem_available_gib=None)
-        rows=[dict(label='bulk',state='queued',priority='low',at=1,machine=None),dict(label='P1',state='queued',priority='high',at=2,machine=None)]
+        rows=[dict(agent='claude',boundary='work',label='bulk',state='queued',priority='low',at=1,machine=None),dict(agent='claude',boundary='work',label='P1',state='queued',priority='high',at=2,machine=None)]
         window={m['name']:dict(free_since=1000,last=1100) for m in fleet}
         picks,_,_=alloc.fill_decision(fleet,loads,rows,[],window,1130)
-        self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','mac'),('bulk','box')])
+        self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','box'),('bulk','slow-laptop')])
 
     def test_registry_cache_is_one_per_model_and_status_shows_score(self):
         from types import SimpleNamespace
@@ -1210,7 +1210,7 @@ class FillFreeCapacity(unittest.TestCase):
 
     @staticmethod
     def row(label, level, state='paused', machine='box', at=0):
-        return {'label': label, 'priority': level, 'state': state, 'machine': machine, 'worker': 'w-' + label, 'at': at}
+        return {'label': label, 'agent': 'claude', 'boundary': 'work', 'priority': level, 'state': state, 'machine': machine, 'worker': 'w-' + label, 'at': at}
 
     def decide(self, box, parked, window, now_ts, held=()):
         return alloc.fill_decision([MAC, LINUX], {'mac': dict(self.MAC_FULL), 'box': dict(box)}, parked, list(held),
@@ -1224,6 +1224,15 @@ class FillFreeCapacity(unittest.TestCase):
         picks, notes, window = self.decide(self.FREE_BOX, parked, window, 1000 + 130)
         self.assertEqual([(p['label'], p['to']) for p in picks], [('t62', 'box')])  # normal before low, oldest first
         self.assertNotIn('box', window)  # the pick restarts the window: one start per sustained-free window
+
+    def test_paused_worker_requires_its_own_machine_login_and_platform(self):
+        row = self.row('pinned', 'live')
+        for change in ({'agent': 'codex'}, {'kind': 'ios'}, {'needs': ['android-sdk']},
+                       {'machine': None}, {'boundary': None}):
+            with self.subTest(change=change):
+                parked = [dict(row, **change)]
+                _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
+                self.assertEqual(self.decide(self.FREE_BOX, parked, window, 1130)[0], [])
 
     def test_a_dip_or_a_long_gap_never_starts_work(self):
         parked = [self.row('t62', 'normal')]
@@ -1337,8 +1346,8 @@ class OnePriorityModel(unittest.TestCase):
 
     def test_live_resumes_before_high_in_fill(self):
         free = dict(self.BOX_IDLE, load_per_core=0.36, cpu_idle_percent=67, swap_io_mib_s=0.0)
-        parked = [{'label': 'p0', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
-                  {'label': 'walk fix', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
+        parked = [{'label': 'p0', 'agent':'claude', 'boundary':'work', 'priority': 'high', 'state': 'queued', 'machine': None, 'at': 1},
+                  {'label': 'walk fix', 'agent':'claude', 'boundary':'work', 'priority': 'live', 'state': 'queued', 'machine': None, 'at': 2}]
         loads = lambda: {'mac': dict(self.MAC_TAPPED), 'box': dict(free)}  # noqa: E731
         _, _, window = alloc.fill_decision([MAC, LINUX], loads(), parked, [], {}, 1000)
         picks, _, _ = alloc.fill_decision([MAC, LINUX], loads(), parked, [], window, 1130)

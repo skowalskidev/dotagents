@@ -208,6 +208,8 @@ state. TEST: every message names one change and one action, and none is a status
 
 ## Place tasks across machines
 
+Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
+
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
 and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
@@ -508,10 +510,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
-  over twice its vCPU count on Linux, or twice its busy line with measured idle CPU under 5% on macOS) also takes nothing new, except Mac-only native work,
-  which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
-  `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). All machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
+  capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
   that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
   paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
@@ -566,13 +566,14 @@ regressions replay a worker at five times its core count beside a cool capable w
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
   logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
+  Rank current CPU utilization from the live probe. Keep the historical CPU headline and sustained-steal measurements separate.
   Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
   charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,
   native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or Linux load over twice the vCPU count. Swap occupancy alone never defers; low available
+  or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
@@ -845,7 +846,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
-  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by the registered machine count;
+  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by audited slot capacity and the shared deadline;
   no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by
   project and stable PR/obligation identity, and uses the existing claim-and-launch path for eligible work.
