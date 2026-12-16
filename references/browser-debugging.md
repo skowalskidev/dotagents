@@ -120,6 +120,29 @@ TEST: each message pointing Simon at a preview follows a same-turn `list_pages` 
 and a screenshot taken that turn; a repeat claim with none broke the rule (the fix for a re-asserted
 preview whose browser window and local stack had stopped after a session restart).
 
+**DO preflight the provider credentials the local stack actually loads before a provider-dependent
+walk.** Start the checks while the stack boots, before the dependent step. Read that checkout's
+configuration loader and launch environment; record the effective source path and key NAME, account
+and environment, never the value. Use the existing application's configured client through an approved
+route under `rules/connectors.md`; a working connector key or agent subscription proves nothing about
+a different credential loaded by the app. Keep work/personal and production boundaries intact.
+NUMBER: at most 1 documented, permitted, non-billable auth-only metadata request per distinct relevant
+loaded key and configuration revision, such as the provider's list-models endpoint. Verify the exact
+provider route and non-billable status first; with no permitted probe, report UNKNOWN. Never substitute
+a paid generation, transcription or speech request, or copy credentials between stores.
+**DO report only provider, source/key name and the auth result:** a successful metadata read proves
+that read only; a provider 401 reports rejected credentials, a 403 reports scope/permission uncertainty,
+and a timeout, network error or 429 remains UNKNOWN. Trace an app's error to the failing provider before
+naming its cause. Fix an authorized configuration-source problem through the stack's owner, recheck
+changed credentials, and retain the actual feature walk to prove model access and voice behavior.
+A live microphone track plus a provider auth failure is no evidence for changing browser permissions.
+TEST: a stale key in the app's effective environment is reported before the first provider-dependent
+step even when the connector login works; no key value/header is exposed, no billable probe runs, and
+a successful auth-only probe never marks the feature walk passed.
+Sources: [OpenAI model metadata](https://developers.openai.com/api/reference/resources/models/methods/list),
+[Anthropic models](https://platform.claude.com/docs/en/api/models/list),
+[Gemini models](https://aistudio.google.com/api-reference/models).
+
 **Setup:** launch the test browser as a SEPARATE instance with its OWN `--user-data-dir`, never your everyday profile:
 `~/.agents/bin/test-browser.sh launch [--port 9222] [--profile "$HOME/.chrome-<project>-debug"] [--size WxH] [--front] <url>`. Headless unless `--front`; `--front` replaces a headless instance on the port with a visible one on the same profile. It exits 0 when the port is open (reusing a Chrome for Testing already there), 5 when the port belongs to another browser (pick another `--port`), 4 when no build is cached (`npx playwright install chromium`). The dedicated profile is what makes the port open reliably: passing `--remote-debugging-port` while a Chrome is ALREADY running on that profile just hands the flag to the running instance (it owns the profile's singleton lock), which never opens the port — `DevToolsActivePort` is never written, nothing binds 9222, and the MCP fails with "Could not connect". So poll until `curl -s http://127.0.0.1:9222/json/version` succeeds before attaching. A dedicated profile starts logged OUT, so sign in ONCE in a `--front` window; it persists the session across runs. The MCP attaches to that instance. DO stop it at task end with `~/.agents/bin/test-browser.sh stop [--port N] [--profile DIR]`: it signals only the Chrome for Testing listening on that port (on that profile when given), waits for the port to close and exits 7 if it stays open; exit 0 means the port is free. DON'T hand-roll a `pkill`/`kill` on Chrome helpers: the listener is the main process and its exit takes every helper with it (the fix for a teardown that signalled a helper PID and left 24 processes and the port open).
 
