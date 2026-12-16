@@ -1,6 +1,7 @@
 # KPIs: what this config optimizes
 
-Three KPIs, in priority order. Every config change is judged against all three, and none is ever
+Five KPIs govern this config and every product or PR its agents build. The first three retain their
+priority order; observability and reuse strengthen them. Every change is judged against all five, and none is ever
 dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails when this file loses one.
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
@@ -9,10 +10,21 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    rework he has to request.
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
+4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
+   detect failures and missing or late checks, then repair and observe again.
+5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
+   facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
+   unmaintained selections.
 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.
 
+
+DO write acceptance criteria before implementation for every changed behaviour, including frontends and pure logic.
+Map each criterion to a test, a failure-isolated background signal, its real-use check, owner, cadence and deadline.
+Before merge, require current-head test proof and an armed observation; after deploy, require smoke and observed
+criterion results. A fixture or a registration is not real-use proof. Missing signals remain unknown or overdue,
+never healthy. `references/contracts-and-outcomes.md` owns the shared evidence contract.
 Server placement follows this priority order when comparing throughput and idle capacity. [Placement policy](references/parallelization.md#place-tasks-across-machines)
 
 ## Format
@@ -34,6 +46,10 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 
 | KPI | SLI | SLO | Enforced by |
 |---|---|---|---|
+| Observability | Landed changes with all required distinct real-use observation windows read by their deadline / landed changes whose check is due | = 100% | `kpi.py units` joins independent native config landing history and covered product merge inventory to source-offset observation results; missing registrations and uncovered intervals remain explicit |
+| Observability | Scheduled slots read by the target plus 60-second probe grace / expected slots per active system part | = 100% | same → scheduled samples and maximum gaps; five-minute targets cover balancer, queue, hooks, workers and deploys, with successful empty reads counted, unavailable sources explicit, and unconfirmed owner ends capped by the sampler lease |
+| Observability | Known real failure to first detection, per part | ≤ check target + 60 s | same → timestamped first-bad and detected events; unknown onset is reported separately |
+| Build on giants | New acceptance capabilities with a maintained mainstream check / declared new capabilities | = 100% | existing `hooks/mainstream-first-guard.py` validates primary adoption and maintenance receipts; `kpi.py units` joins the independent landing/plan inventory, reporting legacy unknowns |
 | Ask coverage | Asks whose intended outcome was observed in real use before close / asks declared done | = 100% | `bin/kpi.py units` → `outcomes.observedBeforeCloseRatio`, intent-ledger per-ask verdicts joined to private `outcome`/`observe` records; the observed-outcome hand-back check in `bin/obligations.py` |
 | Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
@@ -116,3 +132,5 @@ above keep headroom instead of maximising busy time.
   no spine skill, no subagent, one test run (`references/testing-strategy.md` § Quick path). Standard
   and Deep work runs the full harness; delegated checks run on the small model tier.
 - **Verify once.** Checks run once on the converged head, never after every edit.
+
+Product merge ratios use the common contiguous interval covered by every registered repository and verified viewer. The inventory reports its observed cutoff, the unread tail and stale or missing scopes. Native acquisition covers viewer-authored merges plus individually verified tracked PRs. Merges by other authors outside that tracked set have unknown coverage. Real-use timing counts source and detection time against each window deadline. `completedByFinalDeadline` separately counts landings whose required readings arrived before the overall deadline.

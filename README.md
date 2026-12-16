@@ -262,7 +262,7 @@ between the agents. Standalone ChatGPT conversations do not load files from your
 
 ### Install on a Mac
 
-1. Install Codex on PATH and Python 3.11+ (`python3 --version`). Use the existing ChatGPT login in
+1. Install Codex on PATH and Python 3.11+ (`python3 --version`). The native hooks also find Homebrew Python when a GUI session starts with Apple’s older system Python. Use the existing ChatGPT login in
    `~/.codex`. Fill in `identity.local.json` (including `connectorRoots`) and your local connector registry roots.
    Set `ignoreProjectInstructions: true` only in a selected registry project file (`<root>/projects/<project>.json`) to suppress repo-provided instruction Markdown in new sessions; leave it absent or `false` for normal project docs.
 2. Run `bash ~/.agents/dotfiles/bootstrap.sh`. It links skills and the native AGENTS.md into

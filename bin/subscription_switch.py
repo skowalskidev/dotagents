@@ -342,7 +342,7 @@ def owner_receipt(address, native):
         # supervisor's host never owned that worker. Return metadata only.
         code = ("import sys,json; from pathlib import Path;sys.path.insert(0,str(Path.home()/'.agents/bin'));"
                 "import worker_launch as w; r=json.loads(w.receipt_path(sys.argv[1]).read_text());"
-                "keys='address created_ms parent native_parent cwd provider profile needs boundary queue_constraints launch_id'.split();"
+                "keys='address created_ms parent native_parent cwd provider profile on needs boundary queue_constraints launch_id'.split();"
                 "print(json.dumps({k:r.get(k) for k in keys}))")
         result = hc('exec','--on',machine_of(address),'--','python3','-c',code,name)
         receipt = json.loads(result.stdout) if result.returncode == 0 else {}
@@ -369,7 +369,12 @@ def destination_task(row, receipt, payload, target, data):
     if constraints.get('boundary') not in (None,boundary) or constraints.get('agent') not in (None,wl.AGENT_KIND[row['to']]):
         raise ValueError('source queue requires a different login or boundary')
     constraints.update(boundary=boundary,agent=wl.AGENT_KIND[row['to']])
-    platform = receipt.get('needs') or 'any'
+    platform = receipt.get('needs')
+    recorded_machine = receipt.get('on')
+    if recorded_machine in (None,'here'):
+        recorded_machine = machine_of(row['address'])
+    if not wl.recovery_source_matches(recorded_machine,row['address'],platform,subprocess.run):
+        raise Held('source platform or native placement is unverified; retain its checkpoint owner')
     if platform != 'any' and target.get('audit',{}).get('os') != platform:
         raise ValueError('destination lacks original platform')
     loads, _ = alloc.live_loads(data)
@@ -404,7 +409,7 @@ def checkpoint_request(row):
             " followed by a space and the absolute note path. Then stay idle. Leave any human prompt untouched.")
 
 
-def launch_sleep_successor(row, receipt, profile, boundary, platform, constraints):
+def launch_sleep_successor(row, receipt, profile, boundary, platform, constraints, scope):
     from types import SimpleNamespace
     import worker_launch as wl
     note = row['target_note']
@@ -418,8 +423,10 @@ def launch_sleep_successor(row, receipt, profile, boundary, platform, constraint
                 required_profile=profile,required_provider=row['to'],queue_constraints=constraints,
                 reason='capacity: verified sleep handover',priority=constraints.get('priority'),label=None,
                 launch_id=row['launch_id'],brief=proof)
-    code,result = wl.launch(args)
+    code,result = wl.launch(args, before_start=lambda: advance(row,'launching'), parent_scope=scope)
     if code or not result.get('address'):
+        if row['step']=='prepared':
+            raise Held('destination admission held: '+str(result.get('error') or 'retry native placement'))
         raise Held('successor start unconfirmed; reconcile the native launch ID')
     return result['address']
 
@@ -467,7 +474,7 @@ def successor_proof(row):
     return address,native['created_ms']
 
 
-def sleep_step(order,row,term,info,receipt,target,data):
+def sleep_step(order,row,term,info,receipt,target,data,scope):
     import hashlib, uuid
     address = row['address']
     if info.get('created_ms') != row['source_birth'] or status_state(info) not in ('idle','working','done'):
@@ -503,8 +510,7 @@ def sleep_step(order,row,term,info,receipt,target,data):
     if row['step'] == 'prepared':
         profile,boundary,platform,constraints = destination_task(row,receipt,payload,target,data)
         with active_sleep(order):
-            advance(row,'launching')
-            result = launch_sleep_successor(row,receipt,profile,boundary,platform,constraints)
+            result = launch_sleep_successor(row,receipt,profile,boundary,platform,constraints,scope)
         advance(row,'launched',successor=result)
     # A crash after native start but before saving its address is recovered by its
     # unique native label; a name match or a second unverified launch cannot substitute.
@@ -584,7 +590,8 @@ def cmd_sleep_handover(args):
                 if not birth or is_orchestrator(term,info) or status_state(info) not in ('working','idle','done'):
                     raise Held('source native ownership or human prompt requires its owner')
                 receipt = owner_receipt(address,info)
-                sleep_step(order,row,dict(term,address=address),info,receipt,target,data)
+                scope = (str(getattr(args,'root',None) or Path.cwd()),args.session) if getattr(args,'session',None) else None
+                sleep_step(order,row,dict(term,address=address),info,receipt,target,data,scope)
             except (Held, ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
                 reason = str(exc) if isinstance(exc,(ValueError,Held)) else type(exc).__name__+': verify source checkpoint and destination'
                 advance(row,row['step'],held=reason)
@@ -636,9 +643,8 @@ def rebalance_candidate(machines, loads, terms, details, receipts):
                 or receipt.get('provider') != next(p for p, k in KIND.items() if k == term['agent'])):
             continue
         cwd = Path(receipt['cwd']).resolve()
-        if (cwd.is_relative_to(quota_resume.home()) or receipt.get('needs') == 'macos'
-                or receipt.get('placement_reason') or (info.get('labels') or {}).get('mac-only')
-                or worker_launch.MACOS_JOB.search(receipt['brief'])):
+        if (cwd.is_relative_to(quota_resume.home()) or receipt.get('needs') not in ('any', 'linux')
+                or receipt.get('placement_reason') or (info.get('labels') or {}).get('mac-only')):
             continue
         try:
             boundary = worker_launch.repo_boundary(str(cwd), None, worker_launch.identity(), subprocess.run, strict=True)

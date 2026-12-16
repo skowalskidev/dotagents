@@ -390,7 +390,7 @@ def native_sleep_frame(session, path, cwd):
         if (path.resolve(strict=True) != path or not path.name.endswith(session + '.jsonl')
                 or all(path not in (home / 'sessions').glob('*/*/*/rollout-*' + session + '.jsonl') for home in homes)):
             raise ValueError('unexpected native subscription transcript')
-        turn, messages, event, offset = '', [], None, 0
+        turn, messages, event, offset, user_count = '', [], None, 0, 0
         with path.open('rb') as stream:
             meta = json.loads(stream.readline())
             m = meta.get('payload', {})
@@ -412,10 +412,15 @@ def native_sleep_frame(session, path, cwd):
                         return None
                 if row.get('type') == 'event_msg' and p.get('type') == 'user_message':
                     text = p.get('message')
-                    if (not isinstance(text, str) or p.get('images') or p.get('local_images') or p.get('isMeta')
-                            or p.get('origin') not in (None,{'kind':'human'}) or p.get('source') not in (None,'user','human')):
-                        return None
-                    event = dict(message=text, ts=row.get('timestamp'), turn_id=p.get('turn_id') or turn,
+                    user_count += 1
+                    if (not isinstance(text, str) or p.get('images') or p.get('local_images')
+                            or any(p.get(k) for k in ('isMeta','is_meta','queued','isSidechain'))
+                            or p.get('turnOrigin') not in (None,'human') or p.get('promptSource') not in (None,'typed')
+                            or p.get('origin') not in (None,{'kind':'human'}) or p.get('source') not in (None,'user','human')
+                            or p.get('turn_id') and p['turn_id'] != turn):
+                        event = None
+                        continue
+                    event = dict(message=text, ts=row.get('timestamp'), first_frame=user_count==1, turn_id=p.get('turn_id') or turn,
                                  event_id=hashlib.sha256(f'{session}/{turn}/{offset}'.encode()).hexdigest())
                 if row.get('type') == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user':
                     content = p.get('content') or []
@@ -424,8 +429,8 @@ def native_sleep_frame(session, path, cwd):
         if not event or not event.get('turn_id') or not messages or messages[-1] != event['message']:
             return None
         return event
-    rows = human_record.standing_events(str(path), session, cwd)
-    if not rows or not human_record.verify_standing_event(rows[-1], cwd, allow_first=True):
+    rows = human_record.standing_events(str(path), session, cwd,native_text=True)
+    if not rows or not human_record.verify_standing_event(rows[-1], cwd, allow_first=True,native_text=True):
         return None
     row = rows[-1]
     with path.open('rb') as stream:
@@ -452,8 +457,10 @@ def sleep_order(session, transcript, cwd, reference=None, zone=None):
         if terminal:
             import worker_liveness as wl
             native = wl.hc_json(['get',terminal], subprocess.run)
-            if (not native or not native.get('created_ms') or native.get('state') != 'live'
-                    or any(text.strip() == str(arg).strip() for arg in native.get('argv') or [])):
+            argv = native.get('argv') or []
+            if (not native.get('created_ms') or native.get('state') != 'live' or not argv
+                    or (native.get('labels') or {}).get('launch_id') or 'AGENT_DELEGATED_WORKER=1' in argv
+                    or frame.get('first_frame') and any(text.strip() == str(arg).strip() for arg in argv)):
                 return None
         # Native persistence can precede or follow the submit hook. Reconciliation
         # retries the exact input, never an older sleep word or a later same-mode order.
@@ -2417,6 +2424,109 @@ def live_loads(data):
     return loads, changed
 
 
+def observation_readings(root):
+    """Sample current machines and native queue without reservations, audits, moves or dispatch."""
+    from concurrent.futures import ThreadPoolExecutor
+    import work_queue
+    import worker_liveness
+    data = read_registry()
+    machines = {m['name']:m for m in data['machines']}
+    inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+    workers = active_worker_counts(data, inventory) if isinstance(inventory, list) else None
+    readings = [dict(part='workers', result='unknown' if workers is None else 'pass', source='hc ls',
+                     values=dict(active_tasks=sum(map(len, workers.values())) if workers is not None else None))]
+    if machines:
+        readings.append(dict(part='fleet-registry',result='pass',source='registered fleet',machines=sorted(machines)))
+    try:
+        rows = json.loads(parked_path().read_text())
+        if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
+            raise ValueError('invalid queue')
+        def task_key(row):
+            import hashlib
+            identity = [row.get('project_key') or row.get('cwd'), row.get('source_id') or row.get('label')]
+            return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
+        assigned = {task_key(r) for r in rows if r.get('state','queued') != 'queued' or
+                    any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}
+        pending = [r for r in rows if r.get('state','queued')=='queued' and task_key(r) and task_key(r) not in assigned]
+    except FileNotFoundError:
+        rows, pending = [], []
+    except (OSError, ValueError):
+        pending = None
+    readings.append(dict(part='queue',result='unknown' if pending is None else 'pass',source='allocator queue',
+                         values=dict(queued=len(pending) if pending is not None else None)))
+    def probe(machine):
+        try:
+            return probe_load(machine)
+        except (OSError,ValueError,subprocess.SubprocessError):
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        loads = dict(zip(machines,pool.map(probe,machines.values())))
+    ts = time.time()
+    project = work_queue.project_key(root)
+    for name, machine in machines.items():
+        load = loads[name] or {}
+        active = len(workers[name]) if workers is not None else None
+        if load and active is not None:
+            load['active_workers'] = active
+    physical = load_snapshot(loads)
+    apply_reservations(data,loads,ts)
+    if pending is not None and any(quiet_active(m.get('_quiet_order')) for m in machines.values()):
+        log_rows(capacity_rows(list(machines.values()),loads,rows))
+    measured = 0
+    for name, machine in machines.items():
+        live = physical[name] or {}
+        idle = live.get('cpu_idle_percent')
+        values = dict(cores=live.get("cores") or ((machine.get("audit") or {}).get("hardware") or {}).get("cores"), cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
+                      free_ram_gib=live.get('mem_available_gib'),active_tasks=len(workers[name]) if workers is not None else None,eligible=None)
+        if pending is not None and len(pending)<=128 and all(v is not None for k,v in values.items() if k!='eligible'):
+            try:
+                available = machine.get('state')=='ready' and fill_reason(machine,loads[name],list(machines.values())) is None
+                values['available'] = available
+                values['assigned_tasks'] = sum(
+                    r.get('state') in ('running','paused') and
+                    (r.get('to') or r.get('machine') or (work_queue.machine_of(r['worker'],machines)
+                     if r.get('worker') else None)) == name for r in rows)
+                keys = set()
+                local_count = 0
+                if available and not work_queue.quota_hold():
+                    for row in pending:
+                        # A different pin is a hard constraint. Apply the ordinary provider, source,
+                        # platform, capacity and queued-checkout filters to this target.
+                        if row.get('machine') not in (None,name):
+                            continue
+                        choice, _, _ = work_queue.select([dict(row,machine=name)],machines,loads,ts,
+                                                         record=False,require_headroom=True)
+                        if choice is not None:
+                            import boundaries
+                            origin = boundaries.origin(row.get('project_root') or row.get('cwd') or '')
+                            if not origin:
+                                continue
+                            try:
+                                work_queue.checkout_candidate(row,machine,machines,origin)
+                            except (ValueError,OSError,subprocess.SubprocessError):
+                                continue
+                            keys.add(task_key(row))
+                            if (project and project in (row.get('event_project'),row.get('project_key'))
+                                    or row.get('cwd') and Path(row['cwd']).resolve()==Path(root).resolve()):
+                                local_count += 1
+                values['eligible_ids'] = sorted(keys)
+                values['eligible'] = len(keys)
+                values['eligible_here'] = local_count
+            except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+                pass
+        required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
+        complete = all(type(values[k]) in (int,float) and math.isfinite(values[k]) for k in required)
+        measured += int(complete)
+        overloaded = values['load_per_vcpu'] is not None and values['load_per_vcpu']>1.5
+        readings.append(dict(part='balancer/'+name,source='native host load, hc ls, allocator queue',
+                             result='unknown' if not complete else 'fail' if overloaded else 'pass',values=values))
+    all_signals = measured == len(machines) if machines else None
+    readings.append(dict(part='fleet',source='registered machines and current native samples',
+                         result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
+                             measured_machines=measured,required_machines=len(machines))))
+    return readings
+
+
 def cmd_register(args):
     data = read_registry()
     data['machines'] = [m for m in data['machines'] if m['name'] != args.name]
@@ -3182,7 +3292,7 @@ def migration_log():
 
 
 def load_snapshot(loads):
-    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
+    fields = ('cores','load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
               'ram_sampled_at', 'reserved_workers',
               'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
               'swap_used_percent')
@@ -3363,6 +3473,8 @@ def trigger_event(payload):
     event = payload['hook_event_name']
     if event == 'SessionEnd':
         marker.unlink(missing_ok=True)
+        import scheduled_tasks
+        scheduled_tasks.stop_fleet(directory)
         return
     if event == 'PostToolUse':
         tool_input = payload.get('tool_input')
@@ -3484,7 +3596,8 @@ def start_event_drainer(root, sid, directory):
                 '--session', sid]
         subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
-                         env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1'))
+                         env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1',
+                                  AGENT_FLEET_CLOCK_EVENT='0'))
     except OSError as exc:
         _write_rows(directory / 'last-result.json', dict(at=int(time.time()), state='spawn-failed',
                                                          error=type(exc).__name__))
@@ -3517,6 +3630,14 @@ def run_reconcile(argv, root, timeout):
 
 
 def deliver_event(root, sid, directory, key, timeout):
+    try:
+        if os.environ.get('HC_TERMINAL_ID'):
+            notify = [sys.executable, str(Path(__file__).with_name('scheduled_tasks.py')),
+                      'fleet-notify', str(root), sid, key]
+            subprocess.Popen(notify, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        pass  # Observation failure cannot interrupt a dispatch; its expected slot stays visible.
     receipt = {'at': int(time.time()), 'event_id': key, 'state': 'started'}
     result_path = directory / 'last-result.json'
     _write_rows(result_path, receipt)

@@ -1693,6 +1693,23 @@ def main():
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
     missing, waived = evidence_waiver(missing, body, ordered)
+    if not missing:
+        try:
+            sys.path.insert(0,str(Path(__file__).resolve().parent))
+            import obligations
+            def acceptance_checks(criteria):
+                import guarded_rollback
+                import time
+                route = guarded_rollback.github(os.getcwd(),'github.read',deadline=time.monotonic()+30)
+                facts = obligations.product_ci_receipts(route,args.repo,head,criteria)
+                first=pr_commits[0] if pr_commits else ''
+                if re.fullmatch(r'[0-9a-f]{40}',first):
+                    facts['first_parent']=subprocess.check_output(['git','--no-replace-objects','rev-parse',first+'^1'],
+                                                                  text=True,timeout=3).strip()
+                return facts
+            missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
+        except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            missing.append("Acceptance: product observation could not be armed: "+str(exc))
     for row in waived:
         why = ("standing standard-change policy " + ordered['id'] if isinstance(ordered, dict) else
                "Simon's logged merge order and his walk or no visible surface")

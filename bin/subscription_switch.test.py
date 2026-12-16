@@ -182,8 +182,8 @@ def test_memory_rebalance_uses_shared_migration_and_remote_pickup():
         if mode == 'pass':
             check(d['launches'] == [dict(role='worker',name='project-build-codex',cwd=str(target_note.parent.parent),on='vps')],
                   'same-provider rebalance did not reuse the worker launcher at the remote note')
-            probes = [c for c in d['calls'] if c[0] == 'exec' and c[3].startswith('test -e ')]
-            check(probes and all(c[2] == 'vps' and str(target_note) in c[3] for c in probes),
+            probes = [c for c in d['calls'] if c[0] == 'exec' and c[3:6] == ['--','test','-e']]
+            check(probes and all(c[2] == 'vps' and c[6] == str(target_note)+'.picked-up' for c in probes),
                   'pickup was checked on the source instead of the successor machine')
             check(len([c for c in d['calls'] if c[0] == 'send']) == 1,'rebalance checkpointed more than one owner')
 
@@ -222,7 +222,14 @@ def test_tonight_rebalance_pressure_and_pins():
         return m.rebalance_candidate([mac,vps],loads,[term],{'t2':info},{'t2':receipt})
     with patch.object(worker_launch,'repo_boundary',return_value='personal'):
         check(select()['destination']=='vps','measured paging did not move the eligible project owner to remote headroom')
-        for changed in (dict(receipt,needs='macos'),dict(receipt,brief='Run simulator checks'),
+        catalog = '\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload'
+        eligible = select(dict(receipt, brief=receipt['brief'] + catalog))
+        check(eligible and eligible['destination'] == 'vps', 'catalog metadata pinned a portable worker')
+        for needs in ('any', 'linux'):
+            eligible = select(dict(receipt, needs=needs, brief='Review simulator logs.'))
+            check(eligible and eligible['destination'] == 'vps', f'saved {needs} platform overridden by task text')
+        for changed in (dict(receipt,needs='macos'),dict(receipt,needs='macos',brief='Run simulator checks'),
+                        {k:v for k,v in receipt.items() if k!='needs'}, dict(receipt,needs='unknown'),
                         dict(receipt,placement_reason='credential boundary Mac-only route'),
                         dict(receipt,cwd=str(m.quota_resume.home()/'bin')),dict(receipt,created_ms=88)):
             check(select(changed) is None,'native/config/boundary/stale receipt pin was ignored')

@@ -8,6 +8,9 @@ marked utility, tests, an edit to an existing script, unchanged manifests, a cap
 """
 
 import json
+import time
+from datetime import date, timedelta
+import importlib.util
 import os
 import subprocess
 import sys
@@ -16,6 +19,18 @@ from pathlib import Path
 
 GUARD = Path(__file__).parent / "mainstream-first-guard.py"
 FAILS = []
+spec = importlib.util.spec_from_file_location('mainstream_first_guard', GUARD)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+
+def receipt(**changes):
+    record = dict(capability='retry',option='Python stdlib',selected='Python stdlib',
+                  adoption=dict(kind='official',value='Python Software Foundation',source='https://docs.python.org/3/library/'),
+                  maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://www.python.org/downloads/'))
+    record.update(changes)
+    return record
+
 
 
 def run(payload) -> dict:
@@ -33,7 +48,62 @@ def expect(label, out, kind, fragment=""):
         FAILS.append(f"{label}: expected {kind} {fragment!r}, got {got}: {text[:120]}")
 
 
+def test_mainstream_capability_decision():
+    today=date(2026,12,17)
+    now=today.isoformat()
+    existing=receipt(option='OpenAI Realtime API',selected='OpenAI Realtime API',
+                     adoption=dict(kind='official',value='OpenAI',source='https://developers.openai.com/api/docs/guides/realtime'),
+                     maintenance=dict(at=now,event='fixture release',source='https://developers.openai.com/api/docs/changelog'))
+    selected=receipt(maintenance=dict(at=now,event='fixture release',source='https://www.python.org/downloads/'))
+    row=dict(id='offline',status='unsupported',source='https://developers.openai.com/api/docs/guides/realtime#sessions',
+             checked_at=now,finding='Hosted session setup requires connectivity.',impact='blocks-requested-outcome',
+             requirement='offline calls',quote='Calls must work offline.',request_source='fixture brief / offline',
+             consequence='A caller without connectivity cannot start a session.',
+             probe=dict(kind='unavailable',evidence='The offline fixture can check transport shape only.'))
+    decision=dict(kind='custom',decided_at=now,capabilities=[row],blocking='offline',
+                  extension_limit='A local wrapper cannot reach a hosted session offline.')
+    replacement=dict(existing,selected='Python stdlib',reason='Offline operation is required.',selected_evidence=selected)
+    def valid(record):
+        return not guard.validate_capability(record,today)
+    assert valid(existing) and valid(dict(existing,decision={'kind':'extend'}))
+    assert valid(dict(replacement,decision=decision))
+    assert valid(dict(replacement,decision=dict(decision,kind='alternative')))
+    assert valid(dict(existing,decision=dict(decision,kind='unavailable')))
+    assert not valid(replacement) and not valid(dict(replacement,decision={'kind':'reuse'}))
+    assert not valid(dict(replacement,decision=dict(decision,capabilities=[])))
+    for field,wrong in (('status','supported'),('status','unknown'),('impact','minor'),('impact','unrequested'),
+                        ('quote',''),('request_source',''),('requirement',''),('consequence',''),('finding',''),
+                        ('source','https://unrelated.example/docs'),('probe',{}),('checked_at','2025-01-01')):
+        changed=dict(decision,capabilities=[dict(row,**{field:wrong})])
+        assert not valid(dict(replacement,decision=changed)), field
+    repo=receipt(option='fixture',selected='fixture',
+                 adoption=dict(kind='stars',value=1000,source='https://github.com/example/fixture'),
+                 maintenance=dict(at=now,event='fixture release',source='https://github.com/example/fixture/releases'))
+    for other in ('fixture-other/releases/v1','fixture/%2e%2e/other/releases/v1'):
+        changed=dict(repo,maintenance=dict(repo['maintenance'],source='https://github.com/example/'+other))
+        assert not valid(changed), 'a different repository supplied maintenance'
+    finding=dict(row,source='https://github.com/example/fixture/blob/main/docs.md')
+    assert valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[finding])))
+    for foreign in ('https://github.com/example/other/issues/1','https://github.com/example/fixture/%2e%2e/other/docs'):
+        assert not valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[dict(finding,source=foreign)])))
+    assert guard.capability_inventory('Capabilities: ["retry"]\nmainstream: '+json.dumps(replacement),today)[2]
+    old_day=today-timedelta(days=30)
+    stale=dict(existing,maintenance=dict(existing['maintenance'],at=old_day.isoformat()),decision=dict(decision,kind='unavailable',
+        decided_at=old_day.isoformat(),capabilities=[dict(row,checked_at=old_day.isoformat())]))
+    assert not valid(stale) and not guard.validate_capability(stale,old_day)
+    assert not valid(dict(existing,decision=dict(kind='unavailable')))
+    assert not valid(dict(replacement,decision=dict(decision,extension_limit='')))
+    misses=dict(source='fixture / timed-out turns',outcome='latency target missed',observed_at=now)
+    assert not valid(dict(existing,decision=dict(kind='reuse',underperformance=misses)))
+    assert not valid(dict(replacement,decision=dict(decision,underperformance=misses,
+                     capabilities=[dict(row,checked_at='2026-12-16')])))
+    assert valid(dict(existing,decision=dict(decision,kind='reuse',underperformance=misses,
+                 capabilities=[dict(row,status='supported')])))
+    assert not valid(dict(replacement,decision=decision,selected_evidence={'adoption':{'kind':'stars','value':23}}))
+
+
 def main() -> int:
+    test_mainstream_capability_decision()
     with tempfile.TemporaryDirectory() as td:
         cfg = Path(td) / ".agents" / "bin"
         cfg.mkdir(parents=True)
@@ -49,7 +119,37 @@ def main() -> int:
         expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "deny", "mainstream:")
         expect("new config hook, no marker", run(w(Path(td) / ".agents/hooks/x-guard.py", "x")), "deny")
         expect("marker with link", run(w(cfg / "retry.py",
-               "# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity; stdlib-only here\n")), "silent")
+               "# mainstream: "+json.dumps(receipt())+"\n")), "silent")
+        expect("URL-only marker does not prove adoption",run(w(cfg / "retry.py", "# mainstream: unknown, https://example.test/\n")),"deny")
+        low=receipt(adoption=dict(kind='stars',value=23,source='https://github.com/example/fixture'))
+        expect("niche selected option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(low))),"deny")
+        departure=receipt(selected='tiny rewrite',reason='looks faster',selected_evidence=low)
+        expect("departure reason cannot permit niche",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(departure))),"deny")
+        old=receipt(maintenance=dict(event='maintainer release event',at=(date.today()-timedelta(days=366)).isoformat(),source='https://example.test/releases'))
+        expect("unmaintained option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(old))),"deny")
+        for value,allowed in ((999,False),(1000,True),(float('inf'),False),(float('nan'),False)):
+            record=receipt(option='fixture',selected='fixture',adoption=dict(kind='stars',value=value,source='https://github.com/example/fixture'),maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://github.com/example/fixture/releases'))
+            if bool(guard.validate_capability(record))==allowed: FAILS.append('star floor incorrect')
+        forged=receipt(option='unrelated',selected='unrelated',adoption=dict(kind='official',value='somebody',source='https://example.com'),maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://example.com'))
+        if not guard.validate_capability(forged): FAILS.append('unrelated official backing accepted')
+        inv='Capabilities: ["retry","queue"]\nmainstream: '+json.dumps(receipt())
+        names,records,errors=guard.capability_inventory(inv)
+        if len(names)!=2 or len(records)!=1 or not errors: FAILS.append('missing capability escaped denominator')
+        import unittest.mock
+        with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[OSError('no history')]):
+            units=guard.config_feature_units('.', [dict(sha='a'*40)])
+            if units!=[dict(key='a'*40+':unknown',mainstream_checked=None)]: FAILS.append('missing history reported checked')
+        with unittest.mock.patch.object(guard.subprocess,'check_output',return_value='package.json\n'), \
+             unittest.mock.patch.object(guard.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'{"dependencies":{"niche-package":"1"}}'),subprocess.CompletedProcess([],0,'{}')]):
+            if not guard.dependency_errors('.', 'base','head',[]): FAILS.append('empty capability inventory hid added dependency')
+        native=Path(td)/'metadata';native.mkdir()
+        (native/'agent-config-land-history.jsonl').write_text(json.dumps(dict(result='landed',sha='a'*40,landed_at=time.time()-200))+'\n')
+        payload='Capabilities: ["retry"]\nmainstream: '+json.dumps(receipt())
+        with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[str(native),payload,payload]) as read:
+            units=guard.config_feature_units('.', [dict(sha='b'*40,landed_at=time.time()-100),dict(sha='c'*40,landed_at=time.time())])
+            ranges=[call.args[0][-1] for call in read.call_args_list[1:]]
+            if ranges!=['a'*40+'..'+'b'*40,'b'*40+'..'+'c'*40] or not all(u['mainstream_checked'] for u in units):
+                FAILS.append('direct native pushes lost their independent feature range boundaries')
         expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "deny")
         expect("test file", run(w(cfg / "retry.test.py", "x")), "silent")
         expect("existing script rewrite", run(w(cfg / "old.py", "print(2)\n")), "silent")

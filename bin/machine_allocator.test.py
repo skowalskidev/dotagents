@@ -144,6 +144,17 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(work_queue.cmd_reconcile(args),75)
         self.assertEqual(events,['references','delivery','handover','capacity'])
 
+    def test_clock_retries_a_pending_order_when_queue_is_empty(self):
+        import scheduled_tasks
+        root = Path(self.tmp.name)
+        self.sleep(delivered=False)
+        _, directory = alloc.event_session(root,'observer')
+        directory.mkdir(parents=True)
+        with mock.patch('machine_allocator.read_parked',return_value=[]), \
+                mock.patch.object(scheduled_tasks,'request_queued_placement',return_value=True) as retry:
+            scheduled_tasks.dispatch_subscribed_work(root,'observer',{'watch':'fixture'},300,directory,{})
+        retry.assert_called_once_with(root,'observer',{'watch':'fixture'},300)
+
     def test_log_failure_isolated(self):
         self.sleep()
         fleet = alloc.read_registry()['machines']
@@ -196,8 +207,23 @@ class SleepQuiet(unittest.TestCase):
             self.assertIsNone(alloc.sleep_order(sid,str(path),str(home)))
             write(dict(meta,payload=dict(meta['payload'],source={'subagent':'review'})),turn,response,event)
             self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
-            write(meta,turn,response,dict(event,payload=dict(event['payload'],origin={'kind':'agent'})))
-            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+            for flags in ({'origin':{'kind':'agent'}},{'promptSource':'queued'},{'turn_id':'other'},{'is_meta':True}):
+                write(meta,turn,response,dict(event,payload=dict(event['payload'],**flags)))
+                self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+            write(meta,turn,response,event)
+            import hashlib, worker_liveness
+            ref = dict(terminal='t1',submitted=datetime.datetime.fromisoformat(at).timestamp(),
+                       digest=hashlib.sha256(words.encode()).hexdigest())
+            _, directory=alloc.event_session(repo,sid)
+            directory.mkdir(parents=True)
+            alloc._write_rows(directory/'sleep-submit.json',ref)
+            native=dict(created_ms=1,state='live',argv=['codex'])
+            with mock.patch.object(worker_liveness,'hc_json',return_value=native):
+                self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),ref)['quiet'])
+                native['argv'].append(words)
+                self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo),ref))
+                native['argv'].clear()
+                self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo),ref))
         with mock.patch.object(alloc,'codex_sleep_homes',return_value={home/'different'}):
             with self.assertRaises(ValueError):
                 alloc.sleep_order(sid,str(path),str(repo))
@@ -211,6 +237,12 @@ class SleepQuiet(unittest.TestCase):
         with mock.patch.object(human_record,'_standing_path',return_value=(path,repo)):
             write(row)
             self.assertTrue(alloc.sleep_order(sid,str(path),str(repo))['quiet'])
+            blocks = [dict(type='text',text='Goodnight'),dict(type='image',source={})]
+            write(dict(row,message=dict(role='user',content=blocks)))
+            self.assertTrue(alloc.sleep_order(sid,str(path),str(repo))['quiet'])
+            self.assertFalse(human_record.standing_events(str(path),sid,str(repo)))
+            write(dict(row,message=dict(role='user',content=blocks+[dict(type='tool_result',content='Goodnight')])))
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
             write(dict(row,promptSource='queued'))
             self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
 
@@ -334,13 +366,15 @@ class SleepQuiet(unittest.TestCase):
                     name=cmd[cmd.index('--name')+1],parent='hub/t1',cwd=cmd[cmd.index('--cwd')+1],labels=labels)
                 return completed(cmd,{'address':dest_addr})
             raise AssertionError(f'unhandled native vector {cmd[:4]}')
+        self.laptop.update(audited_at=alloc.now())
         self.server.update(subscriptions=[dict(agent='codex',boundary='work')])
         hub=dict(MAC,role='orchestrator',local=True)
         self.fleet['machines'].append(hub);alloc.write_registry(self.fleet)
         self.sleep()
         directory=root/'migrations';directory.mkdir()
         launch_real=wl.launch
-        def launch(args):
+        destination_admitted=False
+        def launch(args, **options):
             def remember(args,provider,run):
                 t=term[dest_addr];r=dict(address=dest_addr,created_ms=31,parent='t1',native_parent=t['parent'],
                                         cwd=t['cwd'],launch_id=args.launch_id,provider=provider)
@@ -353,11 +387,14 @@ class SleepQuiet(unittest.TestCase):
                         ('started',(True,'')),('record_priority',None)]:
                     api.enter_context(mock.patch.object(wl,name,return_value=value))
                 api.enter_context(mock.patch.object(wl,'remember_launch',side_effect=remember))
-                api.enter_context(mock.patch.object(wl,'update_admission',side_effect=lambda *a:contextlib.nullcontext(True)))
+                api.enter_context(mock.patch.object(wl,'update_admission',side_effect=lambda *a:contextlib.nullcontext(destination_admitted)))
                 api.enter_context(mock.patch.object(wl.connector_fallback,'brief_problem',return_value=None))
                 # In this fixture the native launcher is the sole model substitution.
                 term['t1']=dict(address='t1',created_ms=7,state='live')
-                rc,res=launch_real(args,run=transport,sleep=lambda *_:None)
+                rc,res=launch_real(args,run=transport,sleep=lambda *_:None,**options)
+                if not destination_admitted:
+                    self.assertEqual(rc,75,res)
+                    return rc,res
                 self.assertEqual(rc,0,res)
                 self.assertEqual(res['address'],dest_addr)
                 self.assertEqual(res['profile'],'example')
@@ -372,6 +409,8 @@ class SleepQuiet(unittest.TestCase):
             api.enter_context(mock.patch.object(boundaries,'profile_of',return_value='example'))
             api.enter_context(mock.patch.object(boundaries,'profiles',return_value={'example':{'class':'work'}}))
             api.enter_context(mock.patch.object(native,'live_loads',return_value=(self.loads,[])))
+            api.enter_context(mock.patch.object(native,'herdr_machines',return_value=[{'name':'bedroom'},{'name':'always-on'}]))
+            api.enter_context(mock.patch.object(native,'route_identity',side_effect=lambda machine, name, *a:(name or machine['herdr'], 1)))
             api.enter_context(mock.patch.object(native,'schedule_outcome_scan'))
             api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
             api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
@@ -383,6 +422,17 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(switch.cmd_sleep_handover(None),75)
             self.assertNotIn(dest_addr,term)
             ack.write_text(valid_ack)
+            for unverifiable in ('macos', None):
+                src_receipt.write_text(json.dumps(dict(source_receipt, needs=unverifiable)))
+                self.assertEqual(switch.cmd_sleep_handover(None),75)
+                self.assertNotIn(dest_addr,term)
+                self.assertFalse(held)
+            src_receipt.write_text(json.dumps(source_receipt))
+            self.assertEqual(switch.cmd_sleep_handover(None),75)
+            order=alloc.read_quiet(alloc.quiet_order_path())
+            self.assertEqual(next(iter(switch.sleep_rows(order).values()))['step'],'prepared')
+            self.assertNotIn(dest_addr,term)
+            destination_admitted=True
             self.assertEqual(switch.cmd_sleep_handover(None),75)  # destination starts, no pickup yet
             order=alloc.read_quiet(alloc.quiet_order_path());row=next(iter(switch.sleep_rows(order).values()))
             self.assertIn(dest_addr,term)
@@ -421,6 +471,67 @@ class SleepQuiet(unittest.TestCase):
 
 
 class MeasuredCpuPlacement(unittest.TestCase):
+    def test_observer_reports_unknown_hosts_and_measured_overload_without_dispatch(self):
+        import worker_liveness
+        import work_queue
+        data={'machines':[MAC,LINUX]}
+        with tempfile.TemporaryDirectory() as d:
+            parked=Path(d)/'parked.json'
+            parked.write_text('[]')
+            with mock.patch.object(alloc,'read_registry',return_value=data), \
+                 mock.patch.object(alloc,'parked_path',return_value=parked), \
+                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
+                 mock.patch.object(alloc,'probe_load',side_effect=lambda m: None if m['local'] else
+                                   dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)), \
+                 mock.patch.object(alloc,'apply_reservations'), \
+                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
+                 mock.patch.object(alloc,'reserve',side_effect=AssertionError('observer dispatched')):
+                readings={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2))
+                with mock.patch.object(alloc,'probe_load',side_effect=lambda _:dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)):
+                    full={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertTrue(full['fleet']['values']['all_machine_signals'])
+                self.assertEqual(full['balancer/box']['result'],'fail')
+                with mock.patch.object(alloc,'read_registry',return_value={'machines':[]}):
+                    empty={r['part']:r for r in alloc.observation_readings(Path(d))}
+                self.assertIsNone(empty['fleet']['values']['all_machine_signals'])
+        self.assertEqual(readings['balancer/mac']['result'],'unknown')
+        remote=readings['balancer/box']
+        self.assertEqual(remote['result'],'fail')
+        self.assertEqual([remote['values'][k] for k in ('cpu_percent','load_per_vcpu','free_ram_gib','active_tasks')],
+                         [70,1.501,13,0])
+        self.assertEqual(readings['queue']['values']['queued'],0)
+    def test_sampler_counts_only_unassigned_verified_destination_work(self):
+        import boundaries
+        import worker_liveness
+        import work_queue
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            parked = root/'queue.json'
+            queued = dict(label='review',cwd=d,agent='claude',boundary='work',state='queued')
+            active = dict(queued,label='already assigned')
+            parked.write_text(json.dumps([queued,active,dict(active,state='running',worker='t6')]))
+            with mock.patch.object(alloc,'read_registry',return_value={'machines':[LINUX]}), \
+                 mock.patch.object(alloc,'parked_path',return_value=parked), \
+                 mock.patch.object(worker_liveness,'hc_json',return_value={'terminals':[]}), \
+                 mock.patch.object(alloc,'probe_load',return_value=dict(IDLE_LINUX,cores=4,cpu_idle_percent=90)), \
+                 mock.patch.object(alloc,'fill_reason',return_value=None),mock.patch.object(alloc,'apply_reservations'), \
+                 mock.patch.object(work_queue,'project_key',return_value='local'), \
+                 mock.patch.object(work_queue,'select',side_effect=lambda rows,*a,**k:(rows[0],{},'')), \
+                 mock.patch.object(work_queue,'quota_hold',return_value=False), \
+                 mock.patch.object(boundaries,'origin',return_value='source'), \
+                 mock.patch.object(work_queue,'checkout_candidate',side_effect=ValueError('wrong origin')) as checkout:
+                def values():
+                    return next(r['values'] for r in alloc.observation_readings(root) if r['part']=='balancer/box')
+                self.assertEqual(values()['eligible_ids'],[])
+                checkout.side_effect=None
+                measured=values()
+                self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']),(1,4,0))
+                self.assertEqual(values()['eligible_ids'],measured['eligible_ids'])
+                self.assertEqual([call.args[0]['label'] for call in checkout.call_args_list],['review']*3)
+                parked.unlink()
+                self.assertEqual(values()['eligible'],0)
+
     @staticmethod
     def fleet():
         import copy
@@ -2279,6 +2390,34 @@ class FleetEventHooks(unittest.TestCase):
             self.assertFalse(defer.called)
         with mock.patch('sys.stdin', io.StringIO('{')):
             self.assertEqual(alloc.main(['event']), 0)
+
+    def test_slow_or_broken_observation_cannot_hold_dispatch(self):
+        with mock.patch.object(alloc,'start_event_drainer'):
+            self.enable()
+        key = 'a'*64
+        completed = self.directory/'completed'
+        children = []
+        spawn = subprocess.Popen
+        def slow_notification(argv, **kw):
+            self.assertEqual(argv[2:],['fleet-notify',str(self.root),self.sid,key])
+            # The observer waits for actual dispatch completion, then fails. Any synchronous wait deadlocks.
+            program = ("import pathlib,sys,time\np=pathlib.Path(sys.argv[1])\n"
+                       "for _ in range(200):\n if p.exists(): break\n time.sleep(.01)\n"
+                       "if not p.exists(): sys.exit(42)\nraise RuntimeError('observation unavailable')")
+            child = spawn([sys.executable,'-c',program,str(completed)],**kw)
+            children.append(child)
+            return child
+        with mock.patch.dict(os.environ,HC_TERMINAL_ID='t1',AGENT_FLEET_CLOCK_EVENT='0'), \
+             mock.patch.object(alloc,'run_reconcile',return_value=0) as run:
+            with mock.patch.object(subprocess,'Popen',side_effect=slow_notification):
+                self.assertEqual(alloc.deliver_event(self.root,self.sid,self.directory,key,2),0)
+                self.assertEqual(completed.read_text(),key)
+            self.assertEqual(children[0].wait(timeout=3),1)
+            with mock.patch.object(subprocess,'Popen',side_effect=RuntimeError('launch failure')):
+                second = 'b'*64
+                self.assertEqual(alloc.deliver_event(self.root,self.sid,self.directory,second,2),0)
+                self.assertEqual(completed.read_text(),second)
+            self.assertEqual(run.call_count,2)
 
     def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
         self.payload.update(tool_input={'command': 'work_queue.py report --status done'})

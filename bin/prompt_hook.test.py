@@ -170,9 +170,10 @@ class PromptBudget(unittest.TestCase):
                               'printf "%s" "${0##*/}"\n'
                               ': > "$sample.finish"\n')
             target.chmod(0o700)
-        # The four durable producers run as canonical Python functions in the same
+        # The durable producers run as canonical Python functions in the same
         # dispatcher process. Use their actual call signatures and record before return.
         for filename, function, name in (
+            ("machine_allocator.py", "trigger_event", "machine_allocator.py"),
             ("intent_intake.py", "fast_submit", "intent-ledger.sh"),
             ("decision_ledger.py", "foreground_intake", "decision_ledger.py"),
             ("scheduled_tasks.py", "capture_prompt", "scheduled_tasks.py"),
