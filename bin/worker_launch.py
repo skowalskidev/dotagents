@@ -27,6 +27,7 @@ import copy
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -915,6 +916,9 @@ def launch_worker(args, run, sleep, placement, before_start):
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
             continue
+        if provider == 'anthropic':
+            digest = hashlib.sha256(args.brief.encode()).hexdigest()
+            environment.append(f'AGENT_CLAUDE_FIRST_TASK={args.launch_id}:{digest}')
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
         if args.on:
             cmd += ['--on', herdr_on]
