@@ -895,9 +895,9 @@ def rerun_failed_once(root, suite, what, budget):
         return suite_result([suite], {}, EXIT_LOAD_TIMEOUT)
     if exact:
         current = exact_verdicts(again, wanted)
-        if (verdicts is not None and any(status == "FAIL" and verdicts[cid] not in ("FAIL", "TIMEOUT")
+        if (verdicts is not None and any(status == "FAIL" and verdicts[cid] != "FAIL"
                                               for cid, status in current.items())):
-            # A skipped or expired dispatch supplied no initial criterion failure.
+            # A timeout, skip or expiry supplied no ordinary assertion failure.
             current = {}
         unresolved = not current or any(status != "PASS" for status in current.values())
         return suite_result([suite, again], current, again.returncode or int(unresolved))
@@ -1290,12 +1290,13 @@ def full_suite_at(root, sha):
     verdict: a host-load flake passes on it, a real break fails again (2026-12-03: three reverts tonight, each
     failing only a capacity probe under memory thrash, would all have passed it)."""
     with _worktree_at(root, sha) as work:
+        budget = suite_timeout(*host_load())
         try:
-            suite = run_suite(work, timeout=suite_timeout(*host_load()))
+            suite = run_suite(work, timeout=budget)
             if suite.returncode == EXIT_LOAD_TIMEOUT:
-                suite = retry_load_timeout(work, suite, suite_timeout(*host_load()))
+                suite = retry_load_timeout(work, suite, budget)
             elif suite.returncode:
-                suite = rerun_failed_once(work, suite, f"post-merge suite on {sha[:12]}", suite_timeout(*host_load()))
+                suite = rerun_failed_once(work, suite, f"post-merge suite on {sha[:12]}", budget)
         except subprocess.TimeoutExpired:
             suite = subprocess.CompletedProcess([], EXIT_LOAD_TIMEOUT, "", "timed out under load")
     return suite

@@ -458,14 +458,14 @@ def test_protocol_attempts_require_complete_current_verdicts():
             check(run.returncode == 75 and retried.returncode != 0 and not mod.failed_criteria(retried, root),
                   "a recovered timeout concealed an unverified platform obligation or assigned blame")
         cache.unlink(missing_ok=True)
-        both_fail = result(75, "", f"FAIL  {first}\nFAIL  {platform}\n")
+        both_fail = result(1, "", f"FAIL  {first}\nFAIL  {platform}\n")
         only_platform_fails = result(1, f"PASS  {first}\n", f"FAIL  {platform}\n")
         reference = iter([both_fail, only_platform_fails])
         with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", local), \
              patch.object(mod, "remote_suite", return_value=both_fail), \
              patch.object(mod, "run_suite", side_effect=lambda r, *e, timeout: mod._suite_under_lock(r, e, timeout)):
             run = mod._suite_under_lock(root, args, 10)
-            retried = mod.retry_load_timeout(root, run, 10)
+            retried = mod.rerun_failed_once(root, run, "ordinary assertions", 10)
             check(retried.returncode == 1 and mod.failed_criteria(retried, root) == [platform]
                   and f"FAIL  {first}" in retried.stderr,
                   "the previous failure must survive as diagnostics only when attributing the retry")
@@ -604,6 +604,56 @@ def test_mixed_reference_timeout_cannot_revert_a_landing():
                 code = mod.verify_landings(root, "fixture", batch, 1)
             check(code == 75 and not revert.called and report.call_args.args[1]["result"] == "unknown",
                   f"mixed timeout assigned rollback blame: stable_gaps={stable_gaps}, code={code}, revert={revert.call_args}")
+
+
+def test_timeout_then_one_assertion_has_no_rollback_confirmation():
+    from contextlib import nullcontext
+    cid = "skills-frontmatter-is-portable"
+    result = subprocess.CompletedProcess
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        newest = git(root, "rev-parse", "HEAD")
+        for timed_first in (True, False):
+            first = result([], 75 if timed_first else 1, "", f"FAIL  {cid}\n" +
+                           (f"LOAD-TIMEOUT  {cid}\n" if timed_first else ""))
+            reference = iter([first, result([], 1, "", f"FAIL  {cid}\n")])
+            def local(r, *args, timeout):
+                if "--selection-json" in args:
+                    return result([], 0, json.dumps({"catalog": [cid], "selected": [cid]}), "")
+                return next(reference)
+            def dispatch(r, *args, timeout):
+                if r == "base-root":
+                    return result([], 0, f"PASS  {cid}\n", "")
+                return mod._suite_under_lock(r, args, timeout)
+            with patch.object(mod, "suite_host", return_value="box"), \
+                 patch.object(mod, "remote_suite", return_value=None), patch.object(mod, "local_suite", local), \
+                 patch.object(mod, "run_suite", side_effect=dispatch), \
+                 patch.object(mod, "_worktree_at", side_effect=lambda r, sha: nullcontext(root if sha == newest else "base-root")), \
+                 patch.object(mod, "supports_exact_ids", return_value=True), \
+                 patch.object(mod, "recorded_suite_pass", return_value=None), \
+                 patch.object(mod, "auto_revert", return_value="revert-proof") as revert, \
+                 patch.object(mod, "report") as report:
+                code = mod.verify_landings(root, "fixture", [{"sha": newest, "before": "before"}], 1)
+            check((code, revert.call_count, report.call_args.args[1]["result"]) ==
+                  ((75, 0, "unknown") if timed_first else (1, 1, "fail")),
+                  "one assertion after a timeout supplied rollback confirmation, or two assertions lost it")
+
+
+def test_post_merge_expiry_retry_uses_original_budget():
+    from contextlib import nullcontext
+    cid = "skills-frontmatter-is-portable"
+    expired = subprocess.CompletedProcess([], 75, "", "whole reference process expired")
+    expired.criterion_verdicts = {cid: "EXPIRED"}
+    passed = subprocess.CompletedProcess([], 0, f"PASS  {cid}\n", "")
+    with patch.object(mod, "_worktree_at", return_value=nullcontext("fixture")), \
+         patch.object(mod, "supports_exact_ids", return_value=True), \
+         patch.object(mod, "suite_timeout", side_effect=[40, 20]) as budget, \
+         patch.object(mod, "run_suite", side_effect=[expired, passed]) as run:
+        output = mod.full_suite_at("fixture", "revision")
+    check(output.returncode == 0 and budget.call_count == 1 and
+          [call.kwargs["timeout"] for call in run.call_args_list] == [40, 80],
+          "post-merge recomputed a lower budget instead of doubling the original expiry budget")
 
 
 def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes():
@@ -1443,6 +1493,7 @@ def main():
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
+             test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
              test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
