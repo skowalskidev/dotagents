@@ -182,5 +182,13 @@ with _tf.TemporaryDirectory() as _td:
     check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
           "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
 
+from unittest.mock import patch
+with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={
+        'address':'box/t7','status':'blocked'}), patch.object(ar,'_herdr') as focus:
+    code, notice = ar.send(roles,'reviewer','/repo','review')
+    focus.assert_called_once_with('agent.focus',{'terminal':'box/t7'})
+    check(code==3 and 'focused' in notice and 'hc attach' not in notice,
+          'agent focuses a blocked role and leaves its permission choice to Simon')
+
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

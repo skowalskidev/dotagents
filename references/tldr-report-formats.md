@@ -49,8 +49,8 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
-For a password or interactive approval only he can provide, start the command in a named Herdr
-terminal using `hc run --bg --name <what> --cwd <absolute-workspace> <program> <args...>`.
+For human input, open a visible named Herdr space on the target machine in its trusted project folder. Focus the first prompt. Focus an existing blocked agent with `herdr-app do agent.focus --terminal <address>`.
+For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
 that terminal and the input: "Type your Asus password in Herdr terminal asus-tailscale."
 Never request the password in chat or put it in arguments, logs or a file; native approval rules

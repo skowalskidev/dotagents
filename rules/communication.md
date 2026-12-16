@@ -51,8 +51,7 @@ TEST: `references/tldr-report-formats.md` § Close-session TEST.
 with the PR status block, or the changed Needs you footer.**
 `references/tldr-report-formats.md` §§ Links, PR status block.
 
-**DO run commands yourself; never ask Simon to paste/type one.** Open a named Herdr terminal at its
-input prompt or login in the test browser; ask only for that input. tldr § Human-facing messages.
+**DO run commands yourself; never ask Simon to paste/type one.** Focus a visible named Herdr tab at its human-input prompt, or open the login in the test browser. For requested Claude login on every machine, run `bin/claude_login.py open` then `verify` after sign-in; ask only for that input. tldr § Human-facing messages.
 
 **DO repeat every step, fact and option of an ask in full each time it appears, repeats too:** tldr § Human-facing messages.
 

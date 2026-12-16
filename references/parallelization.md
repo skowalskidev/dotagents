@@ -1007,7 +1007,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   whose review item was then lost in chat). Simon: "the reviewer is already an agent ... you should have
   opened that up and given it to it".
 - **DON'T type into a role agent whose status is `blocked`** (a permission or mode dialog): `send` exits 3
-  and types nothing; `hc read` it and tell Simon in one line the dialog text and `hc attach <terminal>`;
+  and focuses its native tab; read the dialog and name the focused tab and input Simon needs;
   the dialog is his (the fix for a Reviewer left on two auto-mode prompts).
   TEST: `hc ls --json` shows the Reviewer agent in its own `Reviewer` tab with no `parent`, its workers
   carry its address as `parent`, and every review or preview ask in an Orchestrator turn ends in an
@@ -1165,7 +1165,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the
     `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
-    Simon in one line: the exact prompt text and the command that opens it, `hc attach <machine/tN>`. A
+    Simon the prompt text after focusing its tab with `herdr-app do agent.focus --terminal <address>`. A
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:
@@ -1185,7 +1185,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - Simon, 2026-12-03: "ensure remote etc agents are not blocked by permissions"; a server worker had sat
     on a prompt for an hour.
 
-  TEST: a worker blocked on a prompt produces a one-line note to Simon, with the prompt and `hc attach`,
+  TEST: a worker blocked on a prompt produces a one-line note to Simon with the prompt and focused tab name
   within the parent's next turn; a launched worker's routine steps (read, edit, test, commit, push in its
   worktree) trigger no prompt.
 - **DO end a worker the moment its work is done and preserved.** Workers are ephemeral, the way
@@ -1219,6 +1219,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: a finished worker with merged work and a learning record is ended on its done report; one with
   no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
   report.
+  Use the visible human login procedure in `references/agent-hosts.md` § Fleet Claude login.
   Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work
   in himself; it has no parent, so `hooks/headless-agent-guard.py` denies an agent-typed `space.new` or
   `tab.new` that starts claude or codex, and `hc run --no-parent` of one, unless the command carries
