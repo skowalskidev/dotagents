@@ -409,7 +409,7 @@ class SleepQuiet(unittest.TestCase):
                            "else: sys.exit(2)\n")
         corecmd.chmod(0o700)
         git_env.update(PATH=str(tmpbin)+os.pathsep+git_env['PATH'])
-        crash = {'start':True,'git':True}
+        crash = {'start':True,'git':True,'kill':False,'release':False}
 
         src_receipt=homes['bedroom']/'.agents/state/worker-launches'/(hashlib.sha256(b't2').hexdigest()+'.json')
         src_receipt.parent.mkdir(parents=True);src_receipt.write_text(json.dumps(source_receipt))
@@ -437,6 +437,11 @@ class SleepQuiet(unittest.TestCase):
                 argv=cmd[cmd.index('--')+1:] if '--' in cmd else cmd[cmd.index('-i')+1:]
                 (homes[host]/'terminals.json').write_text(json.dumps({a.rsplit('/',1)[-1]:v for a,v in term.items()
                                                                       if a.startswith(host+'/')}))
+                if argv[-2:-1] and str(argv[-2]).endswith('.accepted'):
+                    self.assertNotEqual((term.get(source_addr) or {}).get('created_ms'),17,'release raced original source')
+                    if crash['release']:
+                        crash['release']=False
+                        return completed(cmd,code=1)
                 if argv==['hc','ls','--all','--json']:
                     return completed(cmd,{'terminals':[dict(v,address=a.split('/')[-1]) for a,v in term.items()
                                                         if a.startswith(host+'/')]})
@@ -446,8 +451,11 @@ class SleepQuiet(unittest.TestCase):
                     crash['git']=False
                     argv = [arg.replace("tracking = subprocess.run", "raise SystemExit('interrupted after worktree add')\ntracking = subprocess.run")
                             if arg == switch.REMOTE_CHECKPOINT else arg for arg in argv]
-                return real_run(argv,cwd=homes[host],input=opts.get('input'),capture_output=True,text=True,
-                                env=dict(git_env,HOME=str(homes[host]),PYTHONDONTWRITEBYTECODE='1'))
+                result = real_run(argv,cwd=homes[host],input=opts.get('input'),capture_output=True,text=True,
+                                  env=dict(git_env,HOME=str(homes[host]),PYTHONDONTWRITEBYTECODE='1'))
+                if result.returncode and any('def checkpoint_payload(' in arg for arg in argv) and not (source/'uncommitted').exists():
+                    self.fail('disposable source probe failed: '+result.stderr[-900:]+' Git status: '+git(source,'status','--porcelain'))
+                return result
             if cmd[1]=='get':
                 addr=cmd[2]
                 return completed(cmd,term.get(addr,{}),0 if addr in term else 1)
@@ -470,7 +478,11 @@ class SleepQuiet(unittest.TestCase):
                 source_term.update(status='idle',turn=3)
                 return completed(cmd,dict(turn=1,started=True,status='working'))
             if cmd[1]=='kill':
-                held.append(cmd[2]);term.pop(cmd[2]);return completed(cmd)
+                self.assertEqual(term[cmd[2]]['turn'],3,'retiring a resumed native source')
+                held.append(cmd[2]);term.pop(cmd[2])
+                if crash['kill']:
+                    raise work_queue.ReconcileDeadline()
+                return completed(cmd)
             if cmd[1]=='run':
                 labels={k:v for i,x in enumerate(cmd) if x=='--label' for k,v in [cmd[i+1].split('=',1)]}
                 term[dest_addr]=dict(address='t3',created_ms=31,turn=1,status='working',state='live',agent='codex',
@@ -595,17 +607,71 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(switch.cmd_sleep_handover(scope),75)
             self.assertFalse(held)
             (source/'uncommitted').unlink()
-            self.assertEqual(switch.cmd_sleep_handover(scope),0)
+            # The old worker resumes during transfer preparation, before the final native check.
+            actual_claims = work_queue.owned_claims
+            def resume_source(address):
+                snapshot=actual_claims(address)
+                source_term.update(turn=4,status='working')
+                return snapshot
+            with mock.patch.object(work_queue,'owned_claims',side_effect=resume_source):
+                self.assertEqual(switch.cmd_sleep_handover(scope),75)
+            self.assertFalse(held)
+            self.assertEqual(pickup(),75)
+            self.assertEqual(native.read_parked()[0]['worker'],source_addr)
+            # Independent control: restore the clean, original checkpoint. The source disappears
+            # after kill, the clock is interrupted before the reply, and the release transport fails once.
+            source_term.update(turn=3,status='idle')
+            crash.update(kill=True,release=True)
+            with self.assertRaises(work_queue.ReconcileDeadline):
+                switch.cmd_sleep_handover(scope)
+            self.assertEqual(pickup(),75)
+            self.assertEqual(native.read_parked()[0]['worker'],source_addr)
+            self.assertEqual(held,[source_addr])
+            if getattr(self,'wake_after_retirement',False):
+                # This new shell uses the old display ID. It is outside the agent census and must survive.
+                term[source_addr]=dict(address='t2',name='new-shell',agent='shell',created_ms=81,state='live')
+            self.assertEqual(switch.cmd_sleep_handover(scope),75)
+            self.assertEqual(next(iter(switch.sleep_rows(order).values()))['step'],'assigned')
+            self.assertEqual(pickup(),75)
+            if getattr(self,'wake_after_retirement',False):
+                alloc.apply_sleep_order(dict(quiet=False,ordered_at=101,event_id='new-awake'),self.fleet,self.aliases,
+                                        push=lambda *a,**k:True)
+                self.assertTrue(switch.pending_sleep_handover())
+                spawn=mock.Mock()
+                process=types.SimpleNamespace(Popen=spawn,DEVNULL=subprocess.DEVNULL)
+                with mock.patch.object(scheduled_tasks,'subprocess',process):
+                    scheduled_tasks.dispatch_subscribed_work(source,scope.session,{'watch':'unique'},100,ownerdir,{})
+                spawn.assert_called_once()
+                command=spawn.call_args.args[0]
+                self.assertEqual(command[:3],[sys.executable,str(SOURCE.with_name('work_queue.py').resolve()),'reconcile'])
+                self.assertIn('--drain-capacity',command)
+                # Run the clock's emitted CLI through its normal argument parser in the disposable transport.
+                with mock.patch.dict(os.environ,spawn.call_args.kwargs['env']), \
+                        mock.patch.object(work_queue,'reconcile_event',return_value={'held':'no queue work'}):
+                    self.assertEqual(work_queue.main(command[2:]),0)
+            else:
+                self.assertEqual(switch.cmd_sleep_handover(scope),0)
             self.assertEqual(held,[source_addr])
             self.assertEqual(pickup(),0)
+            self.assertEqual(next(iter(switch.sleep_rows(order).values()))['step'],'closed')
             assigned = native.read_parked()
             self.assertEqual([(r['worker'],r['decision_id']) for r in assigned],[(dest_addr,'claim-1')])
             _, remaining, _ = work_queue.apply_report(assigned,{},dest_addr,'done',label='resume this job',defer=True)
             self.assertFalse(remaining)
             events=[json.loads(l) for l in (root/'orchestrator-log.jsonl').read_text().splitlines()]
+            self.assertEqual([r['order'] for r in events if r['t']=='sleep-handover-retired'],[order['event_id']])
+            if getattr(self,'wake_after_retirement',False):
+                self.assertFalse(switch.pending_sleep_handover())
+                self.assertFalse(any(e.get('owners_verified') for e in events))
+                return
             census=[r for r in events if r['t']=='sleep-handover-census'][-1]
             self.assertEqual((census['census'],census['verified_push_pickup'],census['remaining']),(1,1,0))
             self.assertTrue(census['owners_verified'])
+
+
+    def test_verified_retirement_finishes_release_after_wake(self):
+        self.wake_after_retirement=True
+        self.test_handover_census_real_git_and_native_argv()
 
 
 class MeasuredCpuPlacement(unittest.TestCase):

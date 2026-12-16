@@ -333,7 +333,8 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
     import machine_allocator as alloc
     eligible={key for r in readings.values() for key in (r.get('values') or {}).get('eligible_ids',[]) }
     order = alloc.read_quiet(alloc.quiet_order_path())
-    sleep_pending = order.get('delivery_pending') or (alloc.quiet_active(order) and order.get('handover_pending'))
+    import subscription_switch
+    sleep_pending = order.get('delivery_pending') or subscription_switch.pending_sleep_handover(order)
     if not eligible and not sleep_pending:
         return
     projects,paths=set(),set()

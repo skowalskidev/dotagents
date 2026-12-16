@@ -952,6 +952,16 @@ def cmd_next(args):
     return 0 if row else 1
 
 
+def claim_key(row):
+    return [row.get(k) for k in ('decision_id','label','started_at')]
+
+
+def owned_claims(address):
+    with queue_lock():
+        return [claim_key(row) for row in alloc.read_parked() if row.get('worker') == address
+                and row.get('state') in ('running','waiting-human','paused')]
+
+
 def transfer_owner(move):
     """Rebind the running claim under the same lock used by reports and launches."""
     source, successor = move['address'], move['successor']
@@ -960,14 +970,24 @@ def transfer_owner(move):
         machine = alloc.machine_alias(alloc.read_registry(),move['destination'])
         if not machine:
             raise ValueError('successor queue machine unavailable')
-        for row in rows:
-            if row.get('worker') == source and row.get('state') in ('running','waiting-human','paused'):
+        for claim in move['claims']:
+            hits = [r for r in rows if claim_key(r) == claim and r.get('state') in ('running','waiting-human','paused')]
+            if len(hits) != 1 or hits[0].get('worker') not in (source,successor):
+                raise ValueError('original queue claim changed before successor release')
+            row = hits[0]
+            if row.get('worker') == successor:
+                previous = row.get('handover') or {}
+                if (previous.get('order'),previous.get('source_birth'),previous.get('successor_birth')) != (
+                        move['sleep_order'],move['source_birth'],move['successor_birth']):
+                    raise ValueError('queue claim belongs to a different handover')
+            else:
                 row.update(worker=successor,to=machine['name'],handover=dict(
                     order=move['sleep_order'],source=source,source_birth=move['source_birth'],
                     successor_birth=move['successor_birth'],source_supervisor=move['source_supervisor'],
                     source_supervisor_birth=move['source_supervisor_birth'],supervisor=move['native_parent'],
                     supervisor_birth=move['supervisor_birth']))
-        workers.pop(source,None)
+        if not move.get('source_reused'):
+            workers.pop(source,None)
         workers.pop(successor,None)
         write(rows,workers)
 
@@ -1493,8 +1513,8 @@ def cmd_reconcile(args):
             order = alloc.read_quiet(alloc.quiet_order_path())
             if order and alloc.this_role(data) == 'orchestrator':
                 alloc.retry_quiet_delivery(data)
-                if alloc.quiet_active(order) and order.get('handover_pending'):
-                    import subscription_switch
+                import subscription_switch
+                if subscription_switch.pending_sleep_handover(order):
                     sleep_pending = bool(subscription_switch.cmd_sleep_handover(args))
                 sleep_pending = sleep_pending or bool(alloc.read_quiet(alloc.quiet_order_path()).get('delivery_pending'))
             result = {'held': 'no registered machine'}

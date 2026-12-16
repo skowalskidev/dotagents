@@ -319,15 +319,17 @@ def migrate_locked(args, lock) -> int:
     return 0
 
 
-def sleep_rows(order):
+def sleep_rows(order=None):
     """Latest migration state for each terminal incarnation in this verified order."""
     rows = {}
     try:
         with ledger().open() as stream:
             for line in stream:
                 row = json.loads(line)
-                if row.get('sleep_order') == order['event_id']:
-                    rows[(row['address'], row['source_birth'])] = row
+                event = row.get('sleep_order')
+                if event and (order is None or event == order['event_id']):
+                    key = (row['address'],row['source_birth'])
+                    rows[key if order else (event,*key)] = row
     except FileNotFoundError:
         pass
     return rows
@@ -540,11 +542,18 @@ def cmd_pickup(args):
         accepted = json.loads(Path(str(path)+'.accepted').read_text())
     except FileNotFoundError:
         return 75
-    return 0 if accepted == data else 75
+    if (isinstance(accepted,dict) and accepted.get('pickup') == data and accepted.get('retired') is True
+            and accepted.get('order') and accepted.get('source') and accepted.get('source_birth')):
+        return 0
+    return 75
 
 
 def successor_proof(row):
     import worker_launch as wl
+    parent = detail(row['parent_local'])
+    if (parent.get('address') != row['parent_local'] or parent.get('state') != 'live'
+            or parent.get('created_ms') != row['supervisor_birth']):
+        raise Held('original successor supervisor unverified')
     native = wl.bound_terminal(row['successor_name'],row['destination'],row['launch_id'],subprocess.run)
     if not native or not native.get('created_ms'):
         raise Held('awaiting successor native birth')
@@ -577,6 +586,87 @@ def successor_proof(row):
         if not wl.capture_cleanup_receipt(SimpleNamespace(**context),stored,subprocess.run):
             raise Held('waiting for verified target-local receipt')
     return address,native['created_ms']
+
+
+def pickup_record(row):
+    return dict(challenge=row['challenge'],launch_id=row['launch_id'],birth=row['successor_birth'],
+                terminal=row['successor'].rsplit('/',1)[-1],note_digest=row['note_digest'],
+                head=row['source_head'],branch=row['source_branch'])
+
+
+def pending_retirements():
+    return [r for r in sleep_rows().values() if r['step'] in ('closing','kill-sent','retired','assigned')
+            and r.get('pickup_verified')]
+
+
+def retirement_route(data, host):
+    import machine_allocator as alloc
+    import worker_launch
+    machine = alloc.machine_alias(data,host)
+    if not machine:
+        raise Held('unknown handover endpoint')
+    _, native = worker_launch.targets(machine['name'],subprocess.run)
+    pair = alloc.route_identity(machine,native,subprocess.run,time.monotonic()+6)
+    if native != host or not pair:
+        raise Held('handover endpoint core or user unverified')
+    return list(pair)
+
+
+def finish_retirements(data):
+    """Complete a verified cutover after an interrupted close, queue update or release, even after wake."""
+    import work_queue
+    for row in pending_retirements():
+        try:
+            address = row['address']
+            source,local = address.rsplit('/',1)
+            if (retirement_route(data,source) != row['source_route']
+                    or retirement_route(data,row['destination']) != row['destination_route']):
+                raise Held('original handover endpoint changed')
+            if row['step'] in ('closing','kill-sent'):
+                listing = hc('exec','--on',source,'--','hc','ls','--all','--json')
+                if listing.returncode:
+                    raise Held('source inventory unavailable')
+                # Include live shells and unclassified terminals. A filtered agent census cannot prove exit.
+                terminals = json.loads(listing.stdout)['terminals']
+                if not isinstance(terminals,list) or any(not isinstance(t,dict) or not t.get('address') for t in terminals):
+                    raise Held('source inventory incomplete')
+                matches = [t for t in terminals if t['address'] in (local,address)]
+                reused = False
+                if matches:
+                    native = detail(address)
+                    if (len(matches) != 1 or not native.get('created_ms') or native.get('state') not in ('live','finished')
+                            or native.get('address') not in (local,address)
+                            or native['created_ms'] == row['source_birth'] and native.get('state') != 'finished'):
+                        raise Held('original source retirement unconfirmed')
+                    reused = native['created_ms'] != row['source_birth']
+                advance(row,'retired',source_reused=reused)
+            expected = dict(pickup=pickup_record(row),retired=True,order=row['sleep_order'],
+                            source=row['address'],source_birth=row['source_birth'])
+            if row['step'] == 'retired':
+                successor_proof(row)
+                work_queue.transfer_owner(row)
+                advance(row,'assigned')
+            accepted = row['target_note']+'.accepted'
+            previous = hc('exec','--on',row['destination'],'--','cat',accepted)
+            prior = None if previous.returncode else json.loads(previous.stdout)
+            if prior != expected:
+                if prior is not None and prior != expected['pickup']:
+                    raise Held('existing successor release belongs to a different checkpoint')
+                successor_proof(row)
+                code = ("import sys;from pathlib import Path;sys.path.insert(0,str(Path.home()/'.agents/bin'));"
+                        "import atomic_file;atomic_file.write_text(Path(sys.argv[1]),sys.argv[2],mode=0o600)")
+                published = hc('exec','--on',row['destination'],'--','python3','-c',code,accepted,json.dumps(expected))
+                if published.returncode:
+                    raise Held('verified successor release pending')
+            advance(row,'closed')
+            import machine_allocator as alloc
+            alloc.log_rows([dict(t='sleep-handover-retired',at=alloc.now(),order=row['sleep_order'],
+                                 source=row['address'],birth=row['source_birth'],successor=row['successor'],
+                                 successor_birth=row['successor_birth'])])
+        except (Held,KeyError,ValueError,OSError,subprocess.SubprocessError) as exc:
+            message = str(exc) if isinstance(exc,(ValueError,Held)) else type(exc).__name__
+            advance(row,row['step'],held=message)
+    return bool(pending_retirements())
 
 
 def sleep_step(order,row,term,info,receipt,target,data,scope):
@@ -641,8 +731,7 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
     pickup = hc('exec','--on',row['destination'],'--','cat',row['target_note']+'.picked-up')
     if pickup.returncode:
         raise Held('awaiting successor pickup')
-    expected = dict(challenge=row['challenge'],launch_id=row['launch_id'],birth=birth,terminal=successor.split('/')[-1],
-                    note_digest=row['note_digest'],head=row['source_head'],branch=row['source_branch'])
+    expected = pickup_record(row)
     if json.loads(pickup.stdout) != expected:
         raise Held('pickup proof differs from the expected note, branch or native worker')
     with active_sleep(order):
@@ -657,25 +746,25 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         live_supervisors(row)
         successor_proof(row)
         import work_queue
-        work_queue.transfer_owner(row)
-        # Release the successor only after the original queue claim accepts its reports.
-        code = ("import sys;from pathlib import Path;sys.path.insert(0,str(Path.home()/'.agents/bin'));"
-                "import atomic_file;atomic_file.write_text(Path(sys.argv[1]),sys.argv[2],mode=0o600)")
-        released = hc('exec','--on',row['destination'],'--','python3','-c',code,row['target_note']+'.accepted',
-                      json.dumps(expected))
-        if released.returncode:
-            raise Held('successor queue assignment recorded; pickup release pending')
-        advance(row,'closing',pickup_verified=True)
+        claims = work_queue.owned_claims(row['address'])
+        source_route = retirement_route(data,machine_of(address))
+        destination_route = retirement_route(data,row['destination'])
         import machine_allocator as alloc
         if not alloc.quiet_active(order):
             raise Held('sleep interval ended before source retirement')
+        advance(row,'closing',pickup_verified=True,claims=claims,
+                source_route=source_route,destination_route=destination_route)
         final = detail(address)
-        if (final.get('created_ms') != row['source_birth'] or final.get('turn') != row['checkpoint_turn']
+        if (not alloc.quiet_active(order) or final.get('created_ms') != row['source_birth']
+                or final.get('turn') != row['checkpoint_turn']
                 or final.get('parent') != current.get('parent') or status_state(final) not in ('done','idle')):
+            advance(row,'awaiting-pickup',pickup_verified=False)
             raise Held('source resumed before retirement')
         if hc('kill',address).returncode:
             raise Held('source retirement unconfirmed')
-        advance(row,'closed')
+        advance(row,'kill-sent')
+        # Even a successful kill response is not independent evidence of native exit.
+        # Reconcile the exact birth from the original machine's complete inventory.
 
 
 def cmd_sleep_handover(args):
@@ -684,21 +773,23 @@ def cmd_sleep_handover(args):
     import fcntl
     data = alloc.read_registry()
     order = alloc.read_quiet(alloc.quiet_order_path())
-    if not alloc.quiet_active(order):
+    if not alloc.quiet_active(order) and not pending_retirements():
         return 0
     if alloc.this_role(data) != 'orchestrator':
         return alloc.REFUSED
-    source = alloc.machine_alias(data,order['machine'])
-    target = alloc.machine_alias(data,order['destination'])
-    if not source:
+    source = alloc.machine_alias(data,order.get('machine')) if order else None
+    target = alloc.machine_alias(data,order.get('destination')) if order else None
+    if not source and alloc.quiet_active(order):
         print('Sleep handover retained: source is missing from the machine registry.')
         return alloc.BUSY
-    destination = (target or {}).get('herdr') or order['destination']
+    destination = (target or {}).get('herdr') or order.get('destination')
     with open(quota_resume.state() / 'switch.lock','a') as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return alloc.BUSY
+        if not alloc.quiet_active(order):
+            return alloc.BUSY if finish_retirements(data) else 0
         try:
             _, native_source = wl.targets(source['name'],subprocess.run)
         except ValueError:
@@ -729,7 +820,7 @@ def cmd_sleep_handover(args):
                     destination=destination,to=next(p for p,k in KIND.items() if k==term['agent']),step='seen')
             if key not in known:
                 advance(row,'seen')
-            if row['step']=='closed':
+            if row['step'] in ('closed','kill-sent','retired','assigned'):
                 continue
             try:
                 prior = ordinary.get(address,{})
@@ -746,14 +837,7 @@ def cmd_sleep_handover(args):
                 reason = str(exc) if isinstance(exc,(ValueError,Held)) else type(exc).__name__+': verify source checkpoint and destination'
                 advance(row,row['step'],held=reason)
                 print(address+': '+reason)
-        known = sleep_rows(order)
-        for key,row in known.items():
-            if row['step']=='closing' and key not in visible and row.get('pickup_verified'):
-                try:
-                    successor_proof(row)
-                    advance(row,'closed')
-                except (Held, ValueError, KeyError, OSError, subprocess.SubprocessError):
-                    pass
+        pending_releases = finish_retirements(data)
         known = sleep_rows(order)
         closed = sum(row['step']=='closed' and bool(row.get('pickup_verified')) for row in known.values())
         remaining = len(known)-closed
@@ -771,7 +855,7 @@ def cmd_sleep_handover(args):
                 if current.get('event_id')==order['event_id']:
                     current['handover_pending']=False
                     alloc._write_rows(path,current)
-        return 0 if complete else alloc.BUSY
+        return 0 if complete and not pending_releases else alloc.BUSY
 
 
 def rebalance_candidate(machines, loads, terms, details, receipts):
@@ -1009,10 +1093,11 @@ def start_rebalance():
     return proc.pid
 
 
-def pending_sleep_handover():
+def pending_sleep_handover(order=None):
     import machine_allocator as alloc
-    order = alloc.read_quiet(alloc.quiet_order_path())
-    return bool(order.get('handover_pending') and alloc.quiet_active(order))
+    if order is None:
+        order = alloc.read_quiet(alloc.quiet_order_path())
+    return bool(order and ((order.get('handover_pending') and alloc.quiet_active(order)) or pending_retirements()))
 
 
 def pending_rebalance():
