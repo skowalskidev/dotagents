@@ -172,9 +172,12 @@ through `connector_registry.py run` or acquire credentials. Keep the remote keyl
 DO require local outcome receipts only for locally declared routes. A `catalog-only` resolver entry
 is home-host metadata, so the worker's Stop check skips its unrecordable local outcome requirement;
 use the approved broker or report the actual missing host capability without inventing a provider.
+DO retain home metadata in the human sign-in check: direct reads to the approved home broker and
+other actions to exact home-host capability diagnosis. A missing local provider or an agent's claim
+about the broker grants no remote login, credential copy or permission to skip that diagnosis.
 NUMBER: zero `record` demands for a provider absent from the worker's registry.
 TEST: the text/JSON receipt and actual Stop fixtures in `bin/connector_fallback.test.py` leave
-catalog-only routes advisory and still block an untried native route.
+catalog-only outcomes advisory, reject premature sign-in asks and still block an untried native route.
 NUMBER: every route id in the boundary's roots appears once in the route index, with ordered chains
 for every declared capability; no project provisioning filter hides a fallback.
 TEST: `bin/connector_registry.test.py` checks complete coverage, refresh, export fields and boundaries;
