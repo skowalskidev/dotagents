@@ -106,6 +106,11 @@ def _kill(process):
             stream.close()
 
 
+def stage_ready(producer, payload, text):
+    """Publish local advice directly into the slot consumed by the next native prompt."""
+    _save(_directory(producer, payload), text)
+
+
 def take_ready(producer, payload):
     """Consume a producer's completed context without starting work or creating empty state."""
     try:
@@ -271,6 +276,9 @@ def dispatch(payload):
     ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30)
     if ready:
         contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
+    links = take_ready('status-links', payload)
+    if links:
+        contexts.append(json.loads(links)['hookSpecificOutput']['additionalContext'])
     quota = take_ready('quota-post', payload)
     if quota:
         from quota_resume import current_notice

@@ -110,7 +110,7 @@ class Orchestrator(unittest.TestCase):
         data, facts = inventory_48()
         answer = ps.render_orchestrator(data, facts)
         for n in range(1, 49):
-            self.assertEqual(answer.count(f'/pull/{n})'), 1)
+            self.assertEqual(sum(line.startswith(f'| [#{n} ') for line in answer.splitlines()), 1)
         self.assertEqual([s for s in answer.splitlines() if s.startswith('## ')],
                          ['## Actionable (3)', '## Merging (2)', '## In progress (41)', '## Stale or conflicting (2)'])
         actions, rest = answer.split('## Merging')
@@ -120,6 +120,22 @@ class Orchestrator(unittest.TestCase):
             self.assertIn(phrase, actions)
         self.assertIn('worker-8', rest)
         self.assertIn('Needs main merge at merge time', rest)
+
+    def test_all_repeats_in_status_and_footer_link_to_observed_inventory(self):
+        import obligations
+        data,facts=inventory_48()
+        context={'questions':[dict(q='Does #3 depend on #7?',a='Yes, #7 is staged.',corrected=False)]}
+        facts['history']={'3':context}
+        expected='Q: Does [#3](https://github.com/org/repo/pull/3) depend on [#7](https://github.com/org/repo/pull/7)?'
+        status=ps.render_orchestrator(data,facts)
+        footer=obligations.needs_text([dict(facts['actions']['3'],pr='3',target='#3',context=context,
+             pr_urls={str(pr['number']):pr['url'] for pr in data['prs']})])
+        for rendered in (status,footer):
+            self.assertIn(expected,rendered)
+            self.assertIn('‘[merge #3](https://github.com/org/repo/pull/3)’',rendered)
+            self.assertIn('Yes, [#7](https://github.com/org/repo/pull/7) is staged.',rendered)
+        self.assertEqual(ps.link_pr_mentions('other/repo#7 and #99',{'7':data['prs'][6]['url']}),
+                         'other/repo#7 (link unavailable) and #99 (link unavailable)')
 
     def test_repository_projection_combines_native_sources_without_plan_filter(self):
         import obligations, decision_ledger

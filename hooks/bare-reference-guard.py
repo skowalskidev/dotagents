@@ -24,7 +24,7 @@ AUTOLINK = re.compile(r"<[a-z][a-z0-9+.-]*://[^>\s]+>", re.I)
 BARE_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", re.I)
 BLOCKQUOTE = re.compile(r"^[ \t]*>.*$", re.M)  # a draft for another surface (2026-12-03: 0.80 Stop blocks per request)
 
-PR_REF = re.compile(r"(?<![&#\w])#\d{2,}\b|\b[\w.-]+/[\w.-]+#\d+\b")
+PR_REF = re.compile(r"(?<![&#\w])#\d+\b|\b[\w.-]+/[\w.-]+#\d+\b")
 TICKET = re.compile(r"(?<![\w/.-])([A-Z][A-Z0-9]{1,5})-\d+\b")
 NOT_TICKETS = {
     "UTF", "UCS", "SHA", "MD", "AES", "RSA", "DES", "ECDSA", "ED", "HMAC", "CRC", "BLAKE", "PBKDF",
@@ -50,7 +50,15 @@ def strip_quoted_code(text: str) -> str:
 
 def bare_references(text: str) -> list[str]:
     plain = strip_quoted_code(text or "")
-    for pattern in (MD_LINK, AUTOLINK, BARE_URL):
+    def uncovered(match):
+        label, _, destination = match.group().rpartition('](')
+        refs = list(PR_REF.finditer(label))
+        target = re.search(r'/(?:pull|issues)/(\d+)\b',destination)
+        if target:
+            return ' '+' '.join(r.group() for r in refs if r.group().split('#')[-1]!=target[1])+' '
+        return ' '+' '.join(r.group() for r in refs[1:])+' '
+    plain = MD_LINK.sub(uncovered,plain)
+    for pattern in (AUTOLINK, BARE_URL):
         plain = pattern.sub(" ", plain)
     # Numeric CSS colors and numbered workflow steps also use a hash.
     plain = re.sub(r"\b(?:color\s*[:=]|(?:step|line|rank|position|build number))\s*#\d+\b", " ", plain, flags=re.I)

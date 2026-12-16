@@ -63,7 +63,7 @@ class AdvisoryTests(unittest.TestCase):
 
     def test_orchestrator_native_stop_stages_advice_without_continuation(self):
         sys.path.insert(0, str(HOOK.parent.parent / 'bin'))
-        import obligations
+        import obligations, prompt_hook
         ids = list(range(2300, 2340))
         bare = ', '.join(f'#{n}' for n in ids)
         linked = ', '.join(f'[#{n}](https://github.com/example/repo/pull/{n})' for n in ids)
@@ -73,16 +73,23 @@ class AdvisoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch('outcome_verification.stop_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
-                with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root), \
+                with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root), \
                         mock.patch.object(obligations,'_root',return_value=root):
                     self.assertEqual(obligations.hook(payload),'')
-                    return obligations.pending_context(root,'fixture')
+                    self.assertEqual(obligations.hook(dict(payload,last_assistant_message='All updates linked.')),'')
+                    with mock.patch.object(prompt_hook,'catalog',return_value=[]), mock.patch.object(prompt_hook,'deferred_context',return_value=''):
+                        return prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit'))
             self.assertEqual(stop(bare,'worker'),'')
             self.assertEqual(stop(bare,'orchestrator',agent_id='subagent'),'')
             self.assertIn('#2300',stop(bare,'orchestrator'))
             self.assertEqual(stop(linked,'orchestrator'),'')
             self.assertIn('#2320',stop(linked+' and #2320','orchestrator'))
             self.assertEqual(stop('color: #123456; Step #12; #release-ready','orchestrator'),'')
+
+    def test_single_digit_and_bundled_wrong_target(self):
+        self.assertEqual(guard.bare_references('PR #7'),['#7'])
+        self.assertEqual(guard.bare_references('[PRs #2393 and #2400](https://github.com/org/repo/pull/2393)'),['#2400'])
+        self.assertEqual(guard.bare_references('[#7](https://github.com/org/repo/pull/7),[#8](https://github.com/org/repo/pull/8)'),[])
 
     def test_exempt_regions(self):
         for text in (

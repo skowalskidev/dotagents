@@ -2294,8 +2294,9 @@ def hook(payload):
             try:
                 links = _sibling('status_links', '../hooks/bare-reference-guard.py')
                 missing = links.bare_references(final)
-                queue_context(root, sid, 'status-links',
-                              [links.advice(missing)] if missing else [])
+                if missing:
+                    from prompt_hook import stage_ready
+                    stage_ready('status-links',payload,links.advice(missing))
             except (OSError, ValueError, ImportError):
                 pass
         return ""
@@ -3272,6 +3273,9 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
             continue
         result.append(dict(id=row['id'], pr=n, kind=kind, target=target, at=p['ready_at'], link=link,
                            detail=what, replies=words, **({'head':p.get('head')} if include_head else {})))
+    urls = {str(number): fact['url'] for number,fact in cache.get('prs',{}).items() if fact.get('url')}
+    for row in result:
+        row['pr_urls'] = urls
     # Each PR appears once. A concrete decision/feedback takes precedence over a generic merge-word handback.
     unique = {}
     for r in sorted(result, key=lambda x: (x['kind'] in ('feedback','decision'), x['at'], x['id'])):
@@ -3404,13 +3408,20 @@ def needs_text(rows, unknown=False):
     import pr_status
     lines = ['Needs you']
     for row in rows:
-        lines.append(f"- [{row['target']}]({row['link']}) {row['detail']} · Reply " +
-                     ' or '.join('‘' + w + '’' for w in row['replies']))
+        urls = dict(row.get('pr_urls',{}))
+        if row.get('pr') and re.search(r'/pull/'+re.escape(str(row['pr']))+r'(?:$|[?#/])',row['link']):
+            urls.setdefault(str(row['pr']),row['link'])
+        detail = pr_status.link_pr_mentions(row['detail'],urls)
+        replies = pr_status.reply_links(row['replies'],urls)
+        target_url = urls.get(str(row.get('pr')), row['link'])
+        if target_url != row['link']:
+            detail += f" [Inspect]({row['link']})"
+        lines.append(f"- [{row['target']}]({target_url}) {detail} · Reply {replies}")
         if row.get('pr'):
             reason = {'merge':'Current-head handback and required checks pass', 'feedback':'Your review is pending',
                       'decision':'Your decision is pending', 'close':'Your close decision is pending'}[row['kind']]
             for line in pr_status.context_lines(row.get('context',{}),row['kind']=='merge',reason,row.get('head')):
-                lines.append('  - '+line)
+                lines.append('  - '+pr_status.link_pr_mentions(line,urls))
     if unknown:
         lines.append('Current readiness is unverified for some items.')
     elif not rows:

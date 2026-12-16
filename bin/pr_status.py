@@ -697,8 +697,34 @@ def orchestrator_facts(root, snapshot):
                 history=history)
 
 
+STATUS_REFERENCE = re.compile(r"\[[^\]\n]*\]\(https?://[^)\s]+\)|https?://[^\s<>]+|`[^`]*`|(?<![\w&#])(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)\b")
+
+
+def link_pr_mentions(text, urls):
+    """Only verified inventory URLs can supply a missing reference in status prose."""
+    def replace(match):
+        n = match['number']
+        if not n:
+            return match.group()
+        url = urls.get(n)
+        if url and (not match['repo'] or '/'+match['repo'].lower()+'/pull/' in url.lower()):
+            return '['+match.group()+']('+url+')'
+        return match.group()+' (link unavailable)'
+    return STATUS_REFERENCE.sub(replace,text)
+
+
+def reply_links(words, urls):
+    replies = []
+    for word in words:
+        ref = re.fullmatch(r'[^/#\[\]]*?(?<!\w)#(\d+)',word)
+        label = '['+word+']('+urls[ref[1]]+')' if ref and ref[1] in urls else link_pr_mentions(word,urls)
+        replies.append('‘'+label+'’')
+    return ' or '.join(replies)
+
+
 def render_orchestrator(snapshot, facts):
     now = datetime.fromisoformat(snapshot['at'])
+    urls = {str(pr['number']):pr['url'] for pr in snapshot['prs']}
     groups = {name: [] for name in ('Actionable', 'Merging', 'In progress', 'Stale or conflicting')}
     for pr in snapshot['prs']:
         n = str(pr['number'])
@@ -724,7 +750,7 @@ def render_orchestrator(snapshot, facts):
             group = 'Actionable'
             link = action['link']
             detail = action['detail'] + (' [Inspect](' + link + ')' if link != pr['url'] else '')
-            detail += ' · Reply ' + ' or '.join('‘' + word + '’' for word in action['replies'])
+            detail += ' · Reply ' + reply_links(action['replies'],urls)
             owner = 'Simon'
         elif unfinished:
             group, detail = 'In progress', 'Outstanding finding: '+', '.join(unfinished)
@@ -746,7 +772,9 @@ def render_orchestrator(snapshot, facts):
             reason = detail
         context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
         detail += ''.join('<br>• '+line for line in context)
-        row = f"| [#{n} {cell(pr['title'])}]({pr['url']}) | {cell(detail)} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
+        title = link_pr_mentions(pr['title'], urls)
+        heading = f"[#{n}]({pr['url']}) {cell(title)}" if title != pr['title'] else f"[#{n} {cell(title)}]({pr['url']})"
+        row = f"| {heading} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action['at'] if group == 'Actionable' else 0), pr['number'], row))
     lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
     for group, rows in groups.items():
@@ -756,8 +784,8 @@ def render_orchestrator(snapshot, facts):
             lines.extend(row for _, _, row in sorted(rows))
         if group == 'Actionable':
             for action in facts.get('other_actions', []):
-                replies = ' or '.join('‘' + word + '’' for word in action['replies'])
-                lines.append(f"- [{action['target']}]({action['link']}) {action['detail']} · Reply {replies}")
+                replies = reply_links(action['replies'],urls)
+                lines.append(f"- [{action['target']}]({action['link']}) {link_pr_mentions(action['detail'],urls)} · Reply {replies}")
         if group == 'Actionable' and facts['unknown']:
             lines.append('Current readiness is unverified for some items.')
     answer = '\n'.join(lines)
@@ -772,7 +800,7 @@ def verify_answer(snapshot, answer):
     required = set(snapshot["authored_open"]) | set(snapshot["review_requested"]) | set(snapshot["session_prs"])
     if required - numbers:
         raise ValueError("PR status inventory dropped required PRs")
-    counts = Counter(re.findall(r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\) \|", answer, re.M))
+    counts = Counter(re.findall(r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\)", answer, re.M))
     missing = expected - counts.keys()
     duplicated = [url for url in expected if counts[url] > 1]
     if missing or duplicated:
