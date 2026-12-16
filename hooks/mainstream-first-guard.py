@@ -4,9 +4,9 @@ write a new utility, add a dependency or start a heavy test/build run, instead o
 failing (rules/engineering-standards.md § Choose mainstream; references/code-best-practices.md § Mainstream first).
 
   1. New utility in the config repo: a Write that CREATES a script under bin/, hooks/ or scripts/ of ~/.agents
-     (worktrees included) is denied until the file carries a `mainstream:` line naming the package or OS
-     facility checked, its adoption signal and a primary link (or, when none fits, the closest one checked and
-     why not). One line, kept in the file as its evidence. Tests (*.test.*, *_test.*, test_*) pass.
+     (worktrees included) is denied until the file carries a structured `mainstream:` JSON receipt naming the maintained mainstream
+     option and selected solution, primary adoption and maintenance evidence, and a reason for a departure.
+     Niche or unmaintained selections are refused, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
   2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
   3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
      pyproject.toml, or a Bash `flutter|dart pub add`, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
@@ -29,9 +29,13 @@ package checks "was the mainstream option considered", so this stays a 1-file st
 from __future__ import annotations
 
 import json
+import math
+from datetime import date, timedelta
+from urllib.parse import urlsplit
 import os
 import re
 import sys
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -39,7 +43,144 @@ GUIDE = "references/code-best-practices.md § Mainstream first"
 UTILITY = re.compile(r"/(?:bin|hooks|scripts)/[^/]+$")
 CODE_EXT = {"", ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb"}
 CONFIG_REPO = re.compile(r"/\.agents/")
-MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:.*https?://")
+MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:\s*(.+)$")
+
+
+def primary_link(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        url = urlsplit(value)
+        return url.scheme == 'https' and bool(url.hostname) and not (url.username or url.password or url.query or url.fragment)
+    except ValueError:
+        return False
+
+
+def option_errors(proof, today):
+    if not isinstance(proof, dict):
+        return ['selected option needs adoption and maintenance evidence']
+    errors = []
+    adoption, maintenance = proof.get('adoption'), proof.get('maintenance')
+    if not isinstance(adoption, dict) or not primary_link(adoption.get('source')):
+        errors.append('adoption needs a primary HTTPS source')
+    else:
+        kind, value = adoption.get('kind'), adoption.get('value')
+        eligible = False
+        if kind == 'official':
+            eligible = isinstance(value, str) and bool(value.strip())
+        elif isinstance(value, (int,float)) and not isinstance(value,bool) and math.isfinite(value):
+            eligible = (kind == 'stars' and value >= 1000 or kind == 'downloads' and value >= 1000000 and
+                        adoption.get('period') in ('npm-weekly','pypi-monthly'))
+        if not eligible:
+            errors.append('niche option refused: require official/OS backing, 1000 stars or 1M registry downloads')
+    try:
+        checked = date.fromisoformat(maintenance.get('at', ''))
+        maintained = today-timedelta(days=365) <= checked <= today and primary_link(maintenance.get('source'))
+    except (AttributeError, TypeError, ValueError):
+        maintained = False
+    if not maintained:
+        errors.append('unmaintained or unknown option refused: cite maintenance within 365 days')
+    return errors
+
+
+def validate_capability(record, today=None):
+    """One acceptance-evidence owner, shared by the write hook, ship gate and KPI reader.
+
+    Receipts name the primary evidence checked by the agent. This validates their structure and
+    thresholds; it does not claim that a URL or asserted star count independently proves adoption.
+    """
+    today = today or date.today()
+    if not isinstance(record, dict):
+        return ['mainstream evidence must be an object']
+    errors = []
+    for field in ('capability','option','selected'):
+        if not isinstance(record.get(field),str) or not record[field].strip():
+            errors.append(field+' is required')
+    errors += option_errors(record, today)
+    if record.get('selected') != record.get('option'):
+        if not isinstance(record.get('reason'), str) or not record['reason'].strip():
+            errors.append('departure from the mainstream option needs a named reason')
+        errors += option_errors(record.get('selected_evidence'), today)
+    return errors
+
+
+def capability_records(text):
+    records, errors = [], []
+    for match in MARKER.finditer(text or ''):
+        try:
+            record = json.loads(match[1])
+        except ValueError:
+            errors.append('mainstream: needs a structured JSON receipt')
+            continue
+        failures = validate_capability(record)
+        errors.extend(failures)
+        if not failures:
+            records.append(record)
+    return records, errors
+
+
+def capability_inventory(text, today=None):
+    names, records, errors = [], {}, []
+    for value in re.findall(r'(?im)^\s*Capabilities:\s*(.+)$', text or ''):
+        try:
+            declared = json.loads(value)
+            if not isinstance(declared,list) or not declared or any(not isinstance(n,str) or not n.strip() for n in declared):
+                raise ValueError()
+            names.extend(n.strip() for n in declared)
+        except ValueError:
+            errors.append('Capabilities: needs a nonempty JSON list of acceptance capability IDs')
+    for match in MARKER.finditer(text or ''):
+        try:
+            record = json.loads(match[1])
+        except ValueError:
+            errors.append('mainstream: needs a structured JSON receipt')
+            continue
+        failures = validate_capability(record,today)
+        errors.extend(failures)
+        if not failures:
+            records[record['capability']] = record
+    if not names:
+        errors.append('missing upfront capability inventory')
+    names = list(dict.fromkeys(names))
+    for name in names:
+        if name not in records:
+            errors.append('missing maintained mainstream check for capability '+name)
+    return names, records, errors
+
+
+def config_feature_units(root, landings, now=None):
+    """Join actual landings to their commit receipts; missing history/inventory stays unknown.
+
+    The prior successful landing is the range boundary, including when the new tip is a merge.
+    This prevents one old valid receipt crediting every later landing.
+    """
+    today = date.fromtimestamp(now) if isinstance(now,(int,float)) else date.today()
+    units = []
+    try:
+        common = subprocess.check_output(['git','-C',str(root),'rev-parse','--path-format=absolute','--git-common-dir'],text=True,timeout=5).strip()
+        history = [json.loads(line) for line in (Path(common)/'agent-config-land-history.jsonl').read_text().splitlines()]
+        history = sorted((r for r in history if r.get('result')=='landed' and r.get('sha') and r.get('landed_at')),key=lambda r:r['landed_at'])
+    except (OSError,ValueError,subprocess.SubprocessError):
+        history = []
+    for landing in landings:
+        sha = landing.get('sha') or landing.get('key','')
+        prior = landing.get('previous_sha')
+        if not prior:
+            matching = next((i for i,r in enumerate(history) if r['sha']==sha),None)
+            prior = history[matching-1]['sha'] if matching is not None and matching>0 else None
+        if not re.fullmatch(r'[0-9a-f]{40}',str(sha)) or not re.fullmatch(r'[0-9a-f]{40}',str(prior or '')):
+            units.append(dict(key=str(sha)+':unknown',mainstream_checked=None));continue
+        try:
+            bodies = subprocess.check_output(['git','-C',str(root),'log','--no-merges','--format=%B',str(prior)+'..'+str(sha)],text=True,timeout=5)
+            names, records, errors = capability_inventory(bodies,today)
+        except (OSError,subprocess.SubprocessError):
+            names, records, errors = [], {}, ['history unavailable']
+        if not names:
+            units.append(dict(key=str(sha)+':unknown',mainstream_checked=None))
+        else:
+            units.extend(dict(key=str(sha)+':'+n,mainstream_checked=n in records and not errors) for n in names)
+    return units
+
 JSON_DEPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "imports")
 BREW = re.compile(r'^\s*(?:brew|cask)\s+"([^"]+)"', re.M)
 REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9_.\[\]-]*)", re.M)
@@ -148,7 +289,8 @@ def file_decision(tool: str, ti: dict) -> dict | None:
     path = str(ti.get("file_path", ""))
     name = Path(path).name
     if tool == "Write" and is_utility(path) and not os.path.exists(path):
-        if MARKER.search(ti.get("content", "")):
+        records, failures = capability_records(ti.get("content", ""))
+        if records and not failures:
             return None
         ask = ("a new utility reimplements something a mainstream package or OS facility may already do "
                "(retries, locking, schema checks, scheduling, waiting, process supervision, port allocation, "
@@ -156,7 +298,7 @@ def file_decision(tool: str, ti: dict) -> dict | None:
                "closest one checked and why it does not fit.")
         if CONFIG_REPO.search(path):
             return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <option>, <signal>, <link>` "
-                        f"to the file, then write it again. {GUIDE}.")
+                        f"as structured JSON with capability, option, selected, adoption and maintenance evidence; then write it again. {GUIDE}.")
         return note(f"mainstream-first: {ask} Say which in the reply or PR body. {GUIDE}.")
     if is_manifest(name):
         try:

@@ -745,13 +745,15 @@ def rerun_failed_once(root, suite, what, budget):
                                        suite.stderr + again.stderr)
 
 
-def contract_suite(root, tree, affected=None):
+def contract_suite(root, tree, affected=None, required=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
     (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
     records, a clean pass on the same tree."""
     if os.environ.get("AGENT_LAND_PRELAND") == "full":
         affected = None
+    required = set(required or [])
+    passed = set()
     extra = ["--affected", *affected] if affected else []
     what = "the affected contract criteria" if affected else "the contract suite"
     if not affected:
@@ -773,6 +775,7 @@ def contract_suite(root, tree, affected=None):
         except subprocess.TimeoutExpired:
             fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
+    passed.update(PASS_LINE.findall(suite.stdout))
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         note(f"{what} failed only on children that timed out under load; retrying those criteria once")
         try:
@@ -784,6 +787,12 @@ def contract_suite(root, tree, affected=None):
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
         fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
+    passed.update(PASS_LINE.findall(suite.stdout))
+    missing = required - passed
+    if missing:
+        proof = run_suite(root,*[arg for cid in sorted(missing) for arg in ('--only',cid)],timeout=budget)
+        if proof.returncode or not missing <= set(PASS_LINE.findall(proof.stdout)):
+            fail('acceptance tests lack current-tree named PASS: '+', '.join(sorted(missing)))
     if affected:
         note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
     else:
@@ -860,6 +869,16 @@ def evidence_missing(bodies):
     return " and ".join(wants)
 
 
+def mainstream_errors(bodies):
+    """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('mainstream_first_guard',Path(__file__).resolve().parents[1]/'hooks'/'mainstream-first-guard.py')
+    owner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(owner)
+    return owner.capability_inventory(bodies)
+
+
 def validate(root, remote, reviewed, base):
     """Every check, outside the lock: merge, review hash, KPI/Evidence/Practice lines, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
@@ -880,7 +899,16 @@ def validate(root, remote, reviewed, base):
     import outcome_verification
     if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
         fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
-    contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head)))
+    capabilities, _, errors = mainstream_errors(bodies)
+    if errors:
+        fail('mainstream evidence: '+ '; '.join(errors))
+    acceptance = outcome_verification.acceptance_errors(bodies, root, capabilities)
+    if acceptance:
+        fail('acceptance evidence: '+ '; '.join(acceptance))
+    rows = outcome_verification.acceptance_rows(bodies)
+    test_files = {row[field].partition('#')[0] for row in rows for field in ('test','isolation_test')}
+    contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | test_files),
+                   required={row['catalog'] for row in rows})
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
@@ -896,16 +924,21 @@ def recheck(root, remote, reviewed, base, validated_main):
         return head, review_digest(root, base)  # HEAD already contains main as it is now
     overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
+    import outcome_verification
+    bodies = git(root,'log','--no-merges','--format=%B',f'{base}..{head}')
+    acceptance = outcome_verification.acceptance_rows(bodies)
+    required = {row['catalog'] for row in acceptance}
+    test_files = {row[field].partition('#')[0] for row in acceptance for field in ('test','isolation_test')}
     if overlap:
         note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
              f"running the full suite on the merged tree")
-        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap))
+        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap | test_files),required=required)
     else:
         note(f"main moved ({validated_main[:12]} -> {now_main[:12]}) in other files; re-running the cross-file "
              f"criteria only")
-        extra = [arg for c in CROSS_FILE_CRITERIA for arg in ("--only", c)]
+        extra = [arg for c in sorted(set(CROSS_FILE_CRITERIA) | required) for arg in ("--only", c)]
         suite = run_suite(root, *extra, timeout=suite_timeout(*host_load()))
-        if suite.returncode:
+        if suite.returncode or not required <= set(PASS_LINE.findall(suite.stdout)):
             sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
             fail("the cross-file criteria failed on the merged tree")
     secret_scan(root, base, head)
@@ -930,11 +963,15 @@ def land(root, remote, head, digest, base):
 
     paths = git(root, "diff", "--name-only", base, head, check=False).replace("\n", " ")  # before main moves
     before = git(root, "rev-parse", base)
+    import outcome_verification
+    bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
+    outcome_verification.arm_config_observation(root,head,bodies)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:
         fail(f"the push to {remote}/main was rejected: {pushed.stderr.strip()}. Something landed outside "
              f"the lock; run --diff and land again, never force")
+    confirmed_at = time.time()
     git(root, "fetch", "--quiet", remote, "main")
     if git(root, "rev-parse", base) != head:
         fail(f"{remote}/main does not point at {head[:12]} after the push")
@@ -946,7 +983,7 @@ def land(root, remote, head, digest, base):
     activate_live(root)
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
-    outcome_verification.config_landed(root,head,bodies)
+    outcome_verification.config_landed(root,head,bodies,now=confirmed_at)
     outcome_verification.scan()
     return before
 

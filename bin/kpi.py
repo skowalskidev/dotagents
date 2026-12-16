@@ -15,7 +15,9 @@ Commands:
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
 import argparse
+import importlib.util
 import json
+import math
 import os
 import re
 import statistics
@@ -420,18 +422,208 @@ def trend(days, now=None):
 STATE = Path(__file__).resolve().parent.parent / "state"
 
 
-def _jsonl(path):
-    rows = []
+def _iter_jsonl(path):
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 try:
-                    rows.append(json.loads(line))
+                    row = json.loads(line)
+                    if isinstance(row,dict):
+                        yield row
                 except ValueError:
                     continue
     except OSError:
         pass
-    return rows
+
+def _jsonl(path):
+    return list(_iter_jsonl(path))
+
+
+def config_landing_history(root,since):
+    import config_land_queue
+    if not (root/'.git').exists():
+        return []
+    history = config_land_queue.history(root)
+    # Direct land and marshal land share the same native remote-tracking reflog on this host.
+    # A fetch alone proves neither the time nor the identity of a particular landed change.
+    try:
+        reflog = subprocess.run(['git','-C',str(root),'reflog','show','refs/remotes/origin/main',
+                                 '--since=@'+str(int(since)), '--date=raw','--format=%H %gD %gs'],
+                                capture_output=True,text=True,timeout=5)
+    except (OSError,subprocess.SubprocessError):
+        return history
+    for sha, stamp in re.findall(r'(?m)^([0-9a-f]{40}) refs/remotes/origin/main@\{(\d+) [-+]\d+\} update by push$',reflog.stdout):
+        history.append(dict(result='landed',sha=sha,landed_at=int(stamp)))
+    return history
+
+
+def observation_coverage(landings, now):
+    """A failed criterion can be detected on time. Count the read and its verdict separately."""
+    counts = dict(landed=len(landings), registered=0, onTime=0, late=0, missing=0,
+                  notYetDue=0, unknown=0, failedChecks=0)
+    for row in landings:
+        statuses = set()
+        criteria = row.get('criteria') or [row]
+        counts['registered'] += all(c.get('registered_at') is not None for c in criteria)
+        for criterion in criteria:
+            start, due = row['landed_at'], criterion.get('due_at')
+            registered = criterion.get('registered_at')
+            if due is None or due < start:
+                statuses.add('unknown')
+                continue
+            checks = [c for c in criterion.get('checks', []) if registered is not None and
+                      c.get('evidence') and c.get('result') in ('pass', 'fail') and
+                      isinstance(c.get('at'),(int,float)) and max(start, registered) <= c['at'] <= now]
+            counts['failedChecks'] += sum(c['result'] == 'fail' for c in checks)
+            if any(c['at'] <= due for c in checks):
+                statuses.add('onTime')
+            elif criterion.get('unknown_checks'):
+                statuses.add('unknown')
+            elif checks:
+                statuses.add('late')
+            else:
+                statuses.add('notYetDue' if now < due else 'missing')
+        counts[next(s for s in ('missing','late','unknown','notYetDue','onTime') if s in statuses)] += 1
+    eligible = counts['landed'] - counts['notYetDue']
+    counts['onTimeRatio'] = counts['onTime']/eligible if eligible else None
+    return counts
+
+
+def part_observations(events, since, now, landings=()):
+    """Count scheduled slots, including quiet intervals and time after a missing heartbeat."""
+    watches, samples, failures = {}, {}, {}
+    for event in events:
+        kind = event.get('t')
+        watch = event.get('watch')
+        if kind == 'observation-start':
+            watches.setdefault(watch, {}).update(start=event['epoch'], parts=event['parts'],
+                                                 interval=event['interval_s'], grace=event['grace_s'])
+        elif kind == 'observation-stop':
+            watches.setdefault(watch, {})['end'] = event['epoch']
+        elif kind == 'observation-sample':
+            samples.setdefault((watch, event['part'], event['due_at']), []).append(event)
+        elif kind == 'observation-alert' and since <= event['epoch'] <= now:
+            failures.setdefault(event['incident'], event)
+    for change in landings:
+        for criterion in change.get('criteria') or [change]:
+            for check in [*criterion.get('checks',[]),*criterion.get('smoke_checks',[])]:
+                if check.get('result')=='fail' and check.get('evidence') and since<=check.get('at',0)<=now:
+                    failures.setdefault((change['key'],check['evidence']),dict(epoch=check['at'],failed_at=check.get('event_at'),
+                            part='deploys' if change['key'].startswith('https:') else 'config'))
+    parts = {}
+    for watch, window in watches.items():
+        if 'start' not in window:
+            continue
+        start, period, grace = window['start'], window['interval'], window['grace']
+        if period <= 0 or window.get('end',now)<since or start>now:
+            continue
+        first = max(0, math.ceil((since-start)/period))
+        end = min(now-grace, window.get('end', now))
+        last = math.floor((end-start)/period)
+        for name in window['parts']:
+            stats = parts.setdefault(name, dict(targetSeconds=period, expected=0, onTime=0,
+                                                late=0, unknown=0, missing=0,maxGapSeconds=0))
+            stamps = [max(start,since)]
+            for slot in range(first, last+1):
+                due = start + slot*period
+                checks = [r for r in samples.get((watch, name, due), []) if due <= r['epoch'] <= now]
+                usable = [r for r in checks if r.get('result') in ('pass', 'fail') and r.get('source')]
+                stamps.extend(r['epoch'] for r in usable)
+                if any(r['epoch'] <= due+grace for r in usable):
+                    key = 'onTime'
+                elif usable:
+                    key = 'late'
+                else:
+                    key = 'unknown' if checks else 'missing'
+                stats[key] += 1
+                stats['expected'] += 1
+            stamps.append(min(now,window.get('end',now)))
+            stamps.sort()
+            stats['maxGapSeconds'] = max(stats['maxGapSeconds'],max((b-a for a,b in zip(stamps,stamps[1:])),default=0))
+    for stats in parts.values():
+        stats['onTimeRatio'] = stats['onTime']/stats['expected'] if stats['expected'] else None
+    established = bool(parts)
+    for part in ('queue','workers','hooks','deploys','config-outcomes'):
+        parts.setdefault(part,dict(targetSeconds=300,expected=None,onTime=0,unknown=None,
+                                   missing=None,maxGapSeconds=None,onTimeRatio=None))
+    if not any(p.startswith('balancer/') for p in parts):
+        parts['balancer']=dict(targetSeconds=300,expected=None,onTime=0,unknown=None,
+                               missing=None,maxGapSeconds=None,onTimeRatio=None)
+    def detection(rows):
+        delays = [r['epoch']-r['failed_at'] for r in rows if
+                  isinstance(r.get('failed_at'),(int,float)) and r['failed_at']<=r['epoch']]
+        return dict(incidents=len(rows),known=len(delays),unknown=len(rows)-len(delays),
+                    medianSeconds=statistics.median(delays) if delays else None,maxSeconds=max(delays,default=None))
+    groups = {}
+    for row in failures.values():
+        groups.setdefault(row.get('part','unattributed'),[]).append(row)
+    return dict(byPart=parts,watchInventory='observed windows only' if established else 'unknown',
+                detection=dict(detection(failures.values()),byPart={p:detection(rs) for p,rs in groups.items()}))
+
+
+def adoption_coverage(features):
+    reviewed = sum(f.get('mainstream_checked') is True for f in features)
+    missing = sum(f.get('mainstream_checked') is False for f in features)
+    unknown = len(features)-reviewed-missing
+    return dict(recorded=reviewed, missing=missing, unknown=unknown,
+                recordedRatio=reviewed/(reviewed+missing) if reviewed+missing and not unknown else None)
+
+
+def product_inputs(state, since, now, ledger_paths):
+    """Only reconciled repo/viewer inventory covers a time interval. A missing day stays unknown."""
+    import obligations
+    groups = {}
+    for data in obligations.product_inventories(state):
+        try:
+            # Resolve all hints from native acquisition; never run a service or project command here.
+            group = groups.setdefault((data['repo'],data['viewer']), dict(windows=[],prs={},root=data['root']))
+            for window in data['windows']:
+                if window['through'] < since or window['from'] > now:
+                    continue
+                group['windows'].append((window['from'], window['through']))
+                for pr in window['prs']:
+                    if pr.get('state') == 'MERGED' and pr.get('mergedAt') and pr.get('headRefOid'):
+                        group['prs'][pr['number']] = pr
+        except (ValueError,KeyError,OSError,TypeError):
+            continue
+    roots = {str(Path(p).parent.parent.resolve()) for p in ledger_paths if Path(p).parent.name == '.context'}
+    registered = obligations.registered_product_roots() if state.resolve()==STATE.resolve() else []
+    native_roots = {str(Path(v['root']).resolve()) for v in groups.values()}
+    for root in registered:
+        root = str(root.resolve())
+        if root not in native_roots:
+            # These facts prove individual merges only. They can never fill a coverage window.
+            groups[root,None] = dict(root=root,prs={},windows=[])
+        prs = obligations.product_known_merges(Path(root))
+        for group in groups.values():
+            if str(Path(group['root']).resolve())==root:
+                for pr in prs:
+                    group['prs'].setdefault(pr['number'],pr)
+    roots.discard(str(state.parent.resolve()))
+    known_roots = {str(Path(v['root']).resolve()) for v in groups.values()}
+    uncovered = len(roots - known_roots)
+    landings, features = {}, {}
+    for group in groups.values():
+        cursor = since
+        for start, end in sorted(group['windows']):
+            if start > cursor:
+                break
+            cursor = max(cursor,end)
+        uncovered += cursor < now
+        units, items = obligations.product_units_inputs(Path(group['root']),list(group['prs'].values()),since,now)
+        for unit in units or []:
+            url = unit['key'].rsplit('#',1)[0]
+            change = landings.setdefault(url,dict(key=url,landed_at=unit['landed_at'],criteria=[]))
+            def timed(rows):
+                return [dict(c,event_at=c.get('at'),at=c['detected_at']) for c in rows
+                        if isinstance(c.get('detected_at'),(int,float))]
+            checks = timed(unit.get('checks',[]))
+            change['criteria'].append(dict(unit,checks=checks,smoke_checks=timed(unit.get('smoke_checks',[])),
+                                           unknown_checks=len(checks)!=len(unit.get('checks',[]))))
+        for item in items or []:
+            features[item['key']] = item
+    return list(landings.values()),list(features.values()),dict(scopes=len(groups),uncovered=uncovered,
+            status='complete' if groups and not uncovered else 'partial' if landings else 'unknown')
 
 
 def _gh_pr(repo, pr):
@@ -472,7 +664,14 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
         out["wholeSystem"] = {"prOpenToMergedHoursMedian": round(statistics.median(hours), 1) if hours else None,
                               "merges": len(hours)}
     out["finishLine"] = fl
-    rows = [r for r in _jsonl(state / "orchestrator-log.jsonl") if r.get("at", "") >= since]
+    rows, observation_events = [], []
+    for r in _iter_jsonl(state/'orchestrator-log.jsonl'):
+        recent = r.get('at','') >= since
+        if recent:
+            rows.append(r)
+        if (r.get('t','').startswith('observation-') and
+                (recent or r['t'] in ('observation-start','observation-stop'))):
+            observation_events.append(r)
     per = {}
     for r in rows:
         m = per.setdefault(r.get("machine", "?"), {"working": 0, "idle": 0, "waits": 0})
@@ -519,6 +718,27 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
         except (OSError,ValueError):
             continue
     out['outcomes']=outcome_verification.metrics(asks,records)
+    window_start = now-days*DAY
+    root = state.parent
+    history = config_landing_history(root,window_start)
+    config = outcome_verification.config_observations(history, records, window_start, now)
+    products, features, inventory = product_inputs(state, window_start, now, ledgers)
+    guard_spec = importlib.util.spec_from_file_location('mainstream_first_guard', CODE/'hooks/mainstream-first-guard.py')
+    guard = importlib.util.module_from_spec(guard_spec)
+    guard_spec.loader.exec_module(guard)
+    config_features = guard.config_feature_units(root,config,now) if config else []
+    # A window may begin before the reporting period. Keep its start for quiet/missed slots.
+    cadence = part_observations(observation_events, window_start, now, [*config,*products])
+    product_checks, product_features = observation_coverage(products,now), adoption_coverage(features)
+    if inventory['status']!='complete':
+        product_checks['knownLandingsOnTimeRatio'] = product_checks['onTimeRatio']
+        product_checks['onTimeRatio'] = None
+        product_features['knownFeaturesRecordedRatio'] = product_features['recordedRatio']
+        product_features['recordedRatio'] = None
+    out['observability'] = dict(config=observation_coverage(config,now),products=product_checks,
+                                productInventory=inventory,**cadence)
+    out['buildOnGiants'] = dict(config=adoption_coverage(config_features),products=product_features,
+                                productInventory=inventory)
     return out
 
 

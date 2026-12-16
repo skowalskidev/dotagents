@@ -155,5 +155,85 @@ wake = wake_engine.wake_prompt('fleet')
 check('machine_allocator.py rebalance --event wake' in wake, 'wake omitted automatic fleet load check')
 check(wake_engine.is_wake_prompt(wake, 'fleet'), 'load check changed the infrastructure wake marker')
 
+def test_quiet_owner_ticks_without_tool_events():
+    import time
+    start = time.time()
+    actual = []
+    wake_engine.scheduled_slots(start,0.05,lambda:len(actual)<3,
+                                lambda due:actual.append((due,time.time())))
+    check(len(actual)==3 and actual[2][1]-start>=0.09 and
+          all(at>=due for due,at in actual),'real wall clock supplies three distinct quiet-owner ticks')
+
+
+def test_missing_capacity_breaks_continuous_idle_evidence():
+    row=dict(part='balancer/box',result='pass',values=dict(load_per_vcpu=0.2,eligible=1,available=True))
+    state={}
+    for at in [100,400,700,1000,1300]:
+        state, alert=wake_engine.fleet_incident(row,state,at)
+    check(alert and alert['failed_at']==1000,'idle criterion measured only after continuous eligible work')
+    state,_=wake_engine.fleet_incident(dict(row,result='unknown'),state,1350)
+    state,alert=wake_engine.fleet_incident(row,state,1600)
+    check(alert is None and state['idle_since']==1600,'unavailable input breaks idle duration')
+    _,alert=wake_engine.fleet_incident(dict(row,values={'load_per_vcpu':1.50001}),state,1650)
+    check(alert and alert['failed_at'] is None,'overload alerts without inventing an onset')
+
+
+def test_quiet_tick_only_wakes_verified_existing_dispatch():
+    from unittest import mock
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        state={'watch':'watch'}
+        with mock.patch.object(machine_allocator,'event_session',return_value=(root,root)), \
+             mock.patch.object(machine_allocator,'event_leader',return_value=True), \
+             mock.patch.object(machine_allocator,'pending_event',return_value=None), \
+             mock.patch.object(machine_allocator,'start_event_drainer') as launch, \
+             mock.patch.object(wake_engine,'observer_parent',return_value=None) as parent:
+            wake_engine.request_queued_placement(root,'sid',state,300)
+            check(not launch.called and not (root/'pending').exists(), 'unbound observer cannot wake dispatch')
+            parent.return_value='t1'
+            wake_engine.request_queued_placement(root,'sid',state,300)
+            key=(root/'pending').read_text()
+            check(len(key)==64 and launch.call_args.kwargs=={'clock_event':True}, 'quiet tick delegates to normal claim path')
+            (root/'completed').write_text(key)
+            wake_engine.request_queued_placement(root,'sid',state,300)
+            check(launch.call_count==1,'completed clock event cannot dispatch twice')
+
+
+def test_bound_sampler_entry_runs_without_owner_tool_events():
+    import time
+    from unittest import mock
+    import machine_allocator
+    import worker_liveness
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        (root/'subscription').write_text(str(root))
+        watch='a'*32
+        state=dict(watch=watch,epoch=time.time(),interval_s=0.04,grace_s=0.01,parts=['workers'],parent='t1',birth=10)
+        (root/'observation.json').write_text(json.dumps(state))
+        def native(argv,**_):
+            if argv[1]=='t1':
+                return dict(address='t1',created_ms=10,state='live')
+            return dict(parent='t1',name='obs-'+watch[:16],die_with_parent=True)
+        reads=[]
+        def tick(_root,_sid,_state,due):
+            reads.append((due,time.time(),os.getloadavg()[0]))
+            if len(reads)==3:
+                (root/'subscription').unlink()
+        with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'), \
+             mock.patch.object(machine_allocator,'event_session',return_value=(root,root)), \
+             mock.patch.object(machine_allocator,'event_leader',return_value=True), \
+             mock.patch.object(worker_liveness,'hc_json',side_effect=native), \
+             mock.patch.object(wake_engine,'fleet_tick',side_effect=tick):
+            rc=wake_engine.fleet_command('fleet-watch',root,'sid')
+        check(rc==0 and len(reads)==3 and all(actual>=due and load>=0 for due,actual,load in reads),
+              'bound sampler entry reads real local load on three timer ticks and exits when unsubscribed')
+
+
+test_quiet_owner_ticks_without_tool_events()
+test_missing_capacity_breaks_continuous_idle_evidence()
+test_quiet_tick_only_wakes_verified_existing_dispatch()
+test_bound_sampler_entry_runs_without_owner_tool_events()
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)

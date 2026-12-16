@@ -545,6 +545,433 @@ def pr_delivery_report(row):
             and 'DATA REQUEST' not in text.upper() and not LONG_RUNNING.search(text))
 
 
+def product_root(root):
+    import feature_criteria
+    directory = feature_criteria.common(root)
+    if directory.name != '.git':
+        raise ValueError('product observations require a repository with a primary checkout')
+    return directory.parent.resolve()
+
+
+def product_plan(root, spec, session, recovery=None):
+    """Freeze criterion IDs, expected source/checks and independent telemetry before implementation."""
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not recovery and subprocess.check_output(['git','-C',str(root),'status','--porcelain','--untracked-files=no'],text=True,timeout=5).strip():
+        raise ValueError('register the acceptance plan on the clean baseline before changing tracked files')
+    base = subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'], text=True, timeout=5).strip()
+    if not repo or not session or not re.fullmatch('[0-9a-f]{40}',base):
+        raise ValueError('an identified checkout, commit and native session are required')
+    if not isinstance(spec, dict) or not str(spec.get('owner') or '').strip():
+        raise ValueError('a post-deploy owner is required')
+    criteria = spec.get('criteria')
+    if not isinstance(criteria,list) or not criteria:
+        raise ValueError('register the acceptance criteria before implementation')
+    keys, tests = set(), set()
+    for c in criteria:
+        if not isinstance(c, dict) or any(not isinstance(c.get(k),str) or not c[k].strip()
+                for k in ('id','criterion','test','signal','isolation_test','source','check')):
+            raise ValueError('each criterion needs id, criterion, test, signal, isolation_test, source and check')
+        if c['id'] in keys or not re.fullmatch(r'[\w.-]+',c['id']) or c['test'] == c['isolation_test']:
+            raise ValueError('use distinct criterion IDs and a separate telemetry isolation test')
+        if {c['test'],c['isolation_test']} & tests:
+            raise ValueError('each criterion needs its own attributable test and isolation result')
+        tests.update((c['test'],c['isolation_test']))
+        keys.add(c['id'])
+        if not isinstance(c.get('capabilities'),list) or any(not isinstance(k,str) or not k.strip() for k in c['capabilities']):
+            raise ValueError('enumerate the new capabilities for each criterion (empty for an existing behavior)')
+        for key in ('cadence_seconds','deadline_seconds'):
+            if type(c.get(key)) is not int or c[key] <= 0:
+                raise ValueError('each observation needs a positive cadence and deadline')
+        if c['cadence_seconds'] > c['deadline_seconds']:
+            raise ValueError('observation cadence exceeds deadline')
+        path = Path(c['source']).expanduser()
+        if not path.is_absolute() or (path.exists() and not path.is_file()):
+            raise ValueError('bind a local production JSONL observation source by absolute path')
+        stat = path.stat() if path.exists() else None
+        c.update(source=str(path.resolve()),offset=stat.st_size if stat else 0,
+                 inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None)
+    import feature_criteria
+    baseline = feature_criteria.baseline(root) if not recovery else None
+    if baseline and {c['id']:c['text'] for c in baseline['criteria']} != {c['id']:c['criterion'] for c in criteria}:
+        raise ValueError('observation criteria must cover the accepted feature baseline')
+    root = product_root(root)
+    if recovery:
+        with store_lock(root):
+            missing = store_state(root)[0].get(recovery,{})
+            if (missing.get('source')!='product' or not recovery.startswith('product-missing-')
+                    or missing.get('repo')!=repo or missing.get('criteria')):
+                raise ValueError('expected an outstanding missing-observation plan on this repository')
+            append_locked(root,dict(t='product-recovery',id=recovery,criteria=criteria,owner=spec['owner']))
+        return recovery
+    row = dict(t='open',id='product-'+uuid.uuid4().hex,source='product',session=session,owner=spec['owner'],
+               item='Verify shipped product criteria',next='Bind head at landing, then verify production smoke and real use',
+               repo=repo,base=base,criteria=criteria,pr='')
+    store_add(root,row)
+    register(root/'.context/intent-ledger.md')
+    return row['id']
+
+
+def product_test_artifact(root, spec, head):
+    """Read a bounded head-stamped JUnit report and the named test's actual verdict."""
+    import hashlib
+    import xml.etree.ElementTree as ET
+    path, sep, name = spec.removeprefix('junit:').partition('#')
+    root = Path(root).resolve()
+    artifact = (root/path).resolve()
+    if not sep or not name or not artifact.is_relative_to(root) or not artifact.is_file():
+        return None
+    with artifact.open('rb') as stream:
+        data = stream.read(4*1024*1024+1)
+    if len(data)>4*1024*1024 or b'<!DOCTYPE' in data.upper():
+        return None
+    try:
+        tree = ET.fromstring(data)
+    except ET.ParseError:
+        return None
+    for suite in tree.iter('testsuite'):
+        commits=[p.get('value') for p in suite.findall('properties/property') if p.get('name')=='git.commit']
+        cases=[case for case in suite.findall('testcase') if case.get('name')==name]
+        if commits==[head] and len(cases)==1 and all(cases[0].find(t) is None for t in ('failure','error','skipped')):
+            return hashlib.sha256(data).hexdigest()
+    return None
+
+
+def product_gate(root, repo, pr, head, body, fetch_checks):
+    """Bind the existing plan to an exact PR head, requiring successful named tests and isolation checks."""
+    import monitoring_only
+    match = re.findall(r'^Acceptance plan:\s*(product-[0-9a-f]{32})\s*$',body,re.M)
+    if len(match) != 1:
+        return ['Acceptance: cite the upfront record with Acceptance plan: product-<id>']
+    common = product_root(root)
+    item = store_state(common)[0].get(match[0],{})
+    if (item.get('repo','').lower()!=repo.lower() or monitoring_only.origin_slug(root).lower()!=repo.lower()
+            or item.get('pr') not in ('',str(pr)) or item.get('state')!='open'):
+        return ['Acceptance: upfront plan unavailable for this repository and PR']
+    if (item['base']==head or subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',item['base'],head],
+                                             capture_output=True,timeout=5).returncode):
+        return ['Acceptance: plan baseline must precede the shipping commit']
+    guard = _sibling('capability_guard','../hooks/mainstream-first-guard.py')
+    receipts, errors = guard.capability_records(body)
+    required = {cap for c in item['criteria'] for cap in c['capabilities']}
+    if errors or len(receipts)!=len(required) or {r['capability'] for r in receipts} != required:
+        return ['Acceptance: mainstream receipts must cover exactly the planned capabilities'] + ['Acceptance: '+x for x in errors]
+    # The first native PR commit's parent must match the plan baseline. An extra late commit cannot
+    # turn an implementation already in the PR into an upfront registration.
+    remote = any(not c[k].startswith('junit:') for c in item['criteria'] for k in ('test','isolation_test'))
+    checks = fetch_checks(remote)
+    if (item['base'] not in checks.get('first_parents',[]) or
+            checks.get('first_committed_at',0)<int(item['ts'])):
+        return ['Acceptance: register against the parent of the first PR commit, before implementation']
+    if checks.get('headRefOid')!=head or not isinstance(checks.get('statusCheckRollup'),list):
+        return ['Acceptance: missing check results on the shipping head']
+    errors, proofs = [], {}
+    for c in item['criteria']:
+        for k in ('test','isolation_test'):
+            if c[k].startswith('junit:'):
+                proof = product_test_artifact(root,c[k],head)
+                if proof:
+                    proofs[c[k]]=proof
+                else:
+                    errors.append('Acceptance: '+c['id']+' lacks a successful head-stamped '+c[k])
+                continue
+            matches = [r for r in checks['statusCheckRollup'] if r.get('name')==c[k]]
+            if len(matches)!=1 or matches[0].get('conclusion')!='SUCCESS':
+                errors.append('Acceptance: '+c['id']+' needs successful '+c[k]+' on the shipping head')
+            else:
+                proofs[c[k]]=matches[0].get('detailsUrl') or head
+    if errors:
+        return errors
+    with store_lock(common):
+        current = store_state(common)[0][item['id']]
+        if current.get('pr') not in ('',str(pr)) or current['state']!='open':
+            return ['Acceptance: plan already bound or completed']
+        if current.get('head')!=head or current.get('pr')!=str(pr):
+            append_locked(common,dict(t='product-arm',id=item['id'],pr=str(pr),head=head,receipts=receipts,proofs=proofs))
+    return []
+
+
+def product_observe(root, ident, criterion, offset, *, native=None, background=False):
+    """Consume one fresh production record against a verified merged PR and its promoted commit."""
+    import guarded_rollback
+    import monitoring_only
+    import outcome_verification
+    common = product_root(root)
+    item = store_state(common)[0].get(ident,{})
+    repo = monitoring_only.origin_slug(root)
+    if not repo or item.get('repo')!=repo or not item.get('pr') or not item.get('head'):
+        raise ValueError('expected an armed product observation in the same repository')
+    if native is None:
+        native = guarded_rollback.github(root,'github.read')(['api',f"repos/{repo}/pulls/{item['pr']}"])
+    merged_at = _local(native.get('merged_at'))
+    merge_sha = native.get('merge_commit_sha') or ''
+    if (not merged_at or not re.fullmatch('[0-9a-f]{40}',merge_sha) or native.get('head',{}).get('sha')!=item['head']
+            or native.get('base',{}).get('repo',{}).get('full_name','').lower()!=repo.lower()
+            or str(native.get('number'))!=item['pr']):
+        raise ValueError('matching native merged PR, repository and head required')
+    with store_lock(common,blocking=not background):
+        current = store_state(common)[0][ident]
+        if current.get('head')!=item['head']:
+            raise ValueError('shipping head changed')
+        c = next((x for x in current['criteria'] if x['id']==criterion),None)
+        if not c:
+            raise ValueError('unknown criterion')
+        prior = [e for e in current.get('checks',[]) if e['criterion']==criterion]
+        bound = dict(live_log=c['source'],inode=prior[-1]['inode'] if prior else c['inode'],
+                     device=prior[-1]['device'] if prior else c['device'],
+                     offset=prior[-1]['end'] if prior else c['offset'])
+        if not Path(c['source']).is_file():
+            raise ValueError('production source is unavailable')
+        raw,end,stat = outcome_verification.fresh_record(bound,offset)
+        fact = json.loads(raw)
+        stamp = _local(fact.get('at'))
+        promoted = fact.get('promoted_sha') or ''
+        if (not re.fullmatch('[0-9a-f]{40}',promoted) or (promoted!=merge_sha and subprocess.run(
+                ['git','--no-replace-objects','-C',str(root),'merge-base','--is-ancestor',merge_sha,promoted],
+                capture_output=True,timeout=3).returncode)):
+            raise ValueError('production build must contain the verified native merge commit')
+        if (fact.get('environment')!='production' or fact.get('repo')!=repo or str(fact.get('pr'))!=item['pr']
+                or fact.get('criterion')!=criterion
+                or fact.get('signal')!=c['signal'] or not stamp or not merged_at<=stamp<=time.time()
+                or fact.get('result') not in ('pass','fail') or fact.get('kind') not in ('smoke','real-use')
+                or outcome_verification.TEST_EVIDENCE.search(raw)):
+            raise ValueError('production record lacks matching deployment, criterion, signal, observation or result')
+        if prior and stamp <= prior[-1]['at']:
+            raise ValueError('production observations must follow deployment and smoke in time order')
+        if fact['kind']=='real-use' and (not prior or prior[-1]['result']!='pass' or
+                                        not any(e['kind']=='smoke' and e['result']=='pass' and e['promoted_sha']==promoted for e in prior)):
+            raise ValueError('a successful production smoke must precede real use')
+        import hashlib
+        return append_locked(common,dict(t='product-check',sha256=hashlib.sha256(raw.encode()).hexdigest(),id=ident,criterion=criterion,kind=fact['kind'],
+            result=fact['result'],at=stamp,detected_at=time.time(),end=end,inode=stat.st_ino,device=stat.st_dev,promoted_sha=promoted,evidence=c['source']+'@'+str(offset)))
+
+
+def note_product_merges(root, merged_prs):
+    """Retain unknown external deliveries as agent-owned evidence work on the same product ledger."""
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not repo or not merged_prs:
+        return
+    common = product_root(root)
+    with store_lock(common):
+        items = list(store_state(common)[0].values())
+        for pr in merged_prs:
+            number = str(pr.get('number',''))
+            if (not number.isdigit() or not _local(pr.get('mergedAt')) or not re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or '')
+                    or pr.get('url','').lower()!=f'https://github.com/{repo}/pull/{number}'.lower()):
+                continue
+            merge_sha = (pr.get('mergeCommit') or {}).get('oid') or pr.get('merge_sha')
+            if not re.fullmatch('[0-9a-f]{40}',merge_sha or ''):
+                merge_sha = None
+            arm = next((r for r in items if r.get('source')=='product' and r.get('repo')==repo
+                        and r.get('pr')==number and r.get('head')==pr['headRefOid']),None)
+            if arm:
+                if not arm.get('landed_at') or (merge_sha and not arm.get('merge_sha')):
+                    arm['landed_at']=_local(pr['mergedAt'])
+                    arm['merge_sha']=merge_sha
+                    append_locked(common,dict(t='product-landed',id=arm['id'],landed_at=arm['landed_at'],merge_sha=merge_sha))
+                continue
+            item = dict(t='open',id='product-missing-'+number+'-'+pr['headRefOid'],source='product',session='',
+                        repo=repo,pr=number,head=pr['headRefOid'],owner='orchestrator',criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,
+                        item='Verify externally merged PR #'+number,next='Recover acceptance criteria, run production smoke and real-use checks; premerge evidence unknown')
+            append_locked(common,item)
+            items.append(item)
+    if any(r.get('source')=='product' for r in items):
+        register(common/'.context/intent-ledger.md')
+
+
+def registered_product_roots(deadline=None):
+    """Existing obligation registry, restricted to checkout roots containing product obligations."""
+    roots=set()
+    # Linked checkouts may own the intent markdown while the primary checkout owns the
+    # registered obligation store. The markdown itself need not exist in the primary.
+    try:
+        paths = REGISTRY.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    for ledger in paths:
+        if deadline is not None and time.monotonic()>=deadline:
+            break
+        root=Path(ledger).parent.parent
+        if root not in roots and any(r.get('source')=='product' for r in store_state(root)[0].values()):
+            roots.add(root)
+    return sorted(roots)
+
+
+def product_known_merges(root):
+    """Return only retained, independently confirmed native merge facts, never an arm or a PR verdict."""
+    import datetime as dt
+    result = []
+    for item in store_state(root)[0].values():
+        if (item.get('source')!='product' or not item.get('landed_at') or
+                not re.fullmatch('[0-9a-f]{40}',item.get('merge_sha') or '') or
+                not re.fullmatch('[0-9a-f]{40}',item.get('head') or '')):
+            continue
+        result.append(dict(number=int(item['pr']),state='MERGED',url=f"https://github.com/{item['repo']}/pull/{item['pr']}",
+                           headRefOid=item['head'],mergeCommit={'oid':item['merge_sha']},
+                           mergedAt=dt.datetime.fromtimestamp(item['landed_at'],dt.timezone.utc).isoformat()))
+    return result
+
+
+def product_inventories(state):
+    """Read bounded windows retained by the reconciled native paginated reader."""
+    for path in (Path(state)/'product-merged-inventory').glob('*.json'):
+        try:
+            obj = json.loads(path.read_text())
+            if (obj.get('source')=='github.graphql.paginated-merged-author' and
+                    isinstance(obj['root'],str) and obj['viewer'] and obj['repo'] and isinstance(obj['windows'],list)):
+                yield obj
+        except (OSError,ValueError,KeyError,TypeError):
+            continue
+
+
+def retain_product_inventory(root,repo,viewer,start,end,merged,extra=(),state=None):
+    """Called after read-side pagination/identity checks. Keep original ranges plus actual immutable merge SHAs."""
+    import fcntl
+    import hashlib
+    import atomic_file
+    import monitoring_only
+    import outcome_verification
+    origin = monitoring_only.origin_slug(root)
+    if not viewer or start>=end or not origin or origin.casefold()!=repo.casefold():
+        raise ValueError('merge inventory has no matching verified repository context')
+    if any((pr.get('author') or {}).get('login','').casefold()!=viewer.casefold() for pr in merged):
+        raise ValueError('merged author differs from the verified account')
+    records = {}
+    for pr in [*merged,*extra]:
+        number, sha = pr.get('number'),(pr.get('mergeCommit') or {}).get('oid')
+        if (not isinstance(number,int) or pr.get('state')!='MERGED' or not _local(pr.get('mergedAt'))
+                or not re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or '') or not re.fullmatch('[0-9a-f]{40}',sha or '')
+                or (pr.get('url') or '').casefold()!=f'https://github.com/{repo}/pull/{number}'.casefold()):
+            raise ValueError('merge inventory has incomplete native merge identity')
+        records[number] = {k:pr[k] for k in ('number','url','state','headRefOid','mergedAt','mergeCommit')}
+    principal = product_root(root)
+    folder = (state or outcome_verification.state_path().parent)/'product-merged-inventory'
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    key = hashlib.sha256((repo.casefold()+'\0'+viewer.casefold()).encode()).hexdigest()
+    path = folder/(key+'.json')
+    with open(folder/(key+'.lock'),'a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old = json.loads(path.read_text())['windows'] if path.is_file() else []
+        windows = [w for w in old if w['through']>=end-35*86400 and w['from']!=start]
+        newest = next((w for w in old if w['from']==start and w['through']>=end),None)
+        windows.append(newest or {'from':start,'through':end,'prs':list(records.values())})
+        atomic_file.write_text(path,json.dumps(dict(source='github.graphql.paginated-merged-author',root=str(principal),
+            repo=repo,viewer=viewer,windows=windows)),mode=0o600)
+    note_product_merges(principal,list(records.values()))
+
+
+def product_inventory_gap(root, covered_through, now):
+    """Track a missing daily paginated inventory in the existing owner's private obligation store."""
+    ident = 'product-merged-inventory'
+    with store_lock(root,blocking=False):
+        previous = store_state(root)[0].get(ident,{})
+        fresh = covered_through is not None and now-86400<=covered_through<=now
+        if fresh and previous.get('state')=='open':
+            append_locked(root,dict(t='close',id=ident,evidence='Verified paginated merge inventory through '+str(covered_through)))
+        elif not fresh and previous.get('state')!='open':
+            append_locked(root,dict(t='open',id=ident,source='product-inventory',owner='t1',session='',pr='',
+                                    item='Restore the missing paginated merged PR inventory',
+                                    next='On the next authorized repository read, collect the complete merged PR window and reconcile its missing observations.'))
+
+
+def observe_due_products(root, deadline):
+    """Consume production-emitted records on a background tick. No provider, deploy or smoke execution."""
+    import datetime as dt
+    values=dict(due=0,observed=0,missing=0)
+    result='pass'
+    now=time.time()
+    for item in store_state(root)[0].values():
+        if item.get('source')!='product' or item.get('state')!='open' or not item.get('landed_at'):
+            continue
+        if not item.get('criteria'):
+            values['due']+=1
+            values['missing']+=1
+            continue
+        for c in item['criteria']:
+            history=[r for r in item.get('checks',[]) if r['criterion']==c['id']]
+            last=history[-1] if history else {}
+            if last.get('result')=='pass' and last.get('kind')=='real-use':
+                continue
+            if now<min((last.get('at') or item['landed_at'])+c['cadence_seconds'],item['landed_at']+c['deadline_seconds']):
+                continue
+            values['due']+=1
+            native=dict(number=item['pr'],head=dict(sha=item['head']),base=dict(repo=dict(full_name=item['repo'])),
+                        merged_at=dt.datetime.fromtimestamp(item['landed_at'],dt.timezone.utc).isoformat(),
+                        merge_commit_sha=item.get('merge_sha'))
+            try:
+                path=Path(c['source'])
+                if not native['merge_commit_sha'] or time.monotonic()>=deadline or not path.is_file():
+                    raise ValueError('missing verified merge receipt, time budget or production source')
+                offset=max(last.get('end',c['offset']),item.get('scan',{}).get(c['id'],0))
+                with path.open('rb') as source:
+                    source.seek(offset)
+                    start=offset
+                    hit=False
+                    for _ in range(64):
+                        if time.monotonic()>=deadline:
+                            break
+                        line=source.readline(65537)
+                        if not line.endswith(b'\n'):
+                            break
+                        try:
+                            fact=json.loads(line)
+                        except (ValueError,UnicodeError):
+                            fact=None
+                        if (isinstance(fact,dict) and fact.get('repo')==item['repo'] and str(fact.get('pr'))==item['pr']
+                                and fact.get('criterion')==c['id'] and fact.get('environment')=='production'
+                                and fact.get('signal')==c['signal'] and fact.get('kind') in ('smoke','real-use')):
+                            if fact['kind']=='real-use' and not (history or hit):
+                                offset=source.tell()
+                                continue
+                            record=product_observe(root,item['id'],c['id'],offset,native=native,background=True)
+                            values['observed']+=1
+                            hit=True
+                            if record['result']=='fail':
+                                result='fail'
+                                break
+                            if fact['kind']=='real-use':
+                                break
+                        offset=source.tell()
+                    if offset>start:
+                        store_add(root,dict(t='product-scan',id=item['id'],criterion=c['id'],offset=offset),blocking=False)
+                    if not hit:
+                        values['missing']+=1
+            except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+                values['missing']+=1
+    return dict(result='unknown' if values['missing'] and result!='fail' else result,
+                source='obligations',values=values)
+
+
+def product_units_inputs(root, merged_prs, since, now):
+    """Join the independent merged inventory to the criterion plan and its actual source-offset observations."""
+    if merged_prs is None:
+        return None,None
+    items = store_state(product_root(root))[0].values()
+    guard = _sibling('capability_guard','../hooks/mainstream-first-guard.py')
+    landings,features = [],[]
+    for pr in merged_prs:
+        at = _local(pr.get('mergedAt'))
+        if not at or not since<=at<=now:
+            continue
+        key = pr['url']
+        item = next((r for r in items if r.get('source')=='product' and r.get('head')==pr.get('headRefOid')
+                     and key.lower()==f"https://github.com/{r['repo']}/pull/{r['pr']}".lower()),{})
+        criteria = item.get('criteria',[])
+        for c in criteria or [{}]:
+            unit=key+'#'+c.get('id','unknown')
+            landings.append(dict(key=unit,landed_at=at,registered_at=item.get('armed_at'),
+                due_at=at+c['deadline_seconds'] if c else None,feature_inventory_known=bool(item.get('armed_at')),
+                smoke_checks=[e for e in item.get('checks',[]) if e['criterion']==c['id'] and e['kind']=='smoke'],
+                checks=[e for e in item.get('checks',[]) if e['criterion']==c['id'] and e['kind']=='real-use']))
+        if not item.get('armed_at') or not criteria:
+            features.append(dict(key=key+'#unknown',mainstream_checked=None))
+        for name in sorted({k for c in criteria for k in c['capabilities']}):
+            features.append(dict(key=key+'#'+name,mainstream_checked=any(r['capability']==name and
+                            not guard.validate_capability(r) for r in item.get('receipts',[]))))
+    return landings,features
+
+
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
     items, overrides, report_threads = {}, {}, {}
@@ -580,6 +1007,23 @@ def store_state(root):
                 if r['result'] == 'recurred':
                     item['recurrence'] = r['ts']
             item.update(offset=r['offset'], since=r['ts'])
+        elif t in ('product-arm','product-check','product-recovery','product-landed','product-scan'):
+            item = items.get(r['id'],{})
+            if item.get('source')!='product':
+                continue
+            if t=='product-scan':
+                item.setdefault('scan',{})[r['criterion']]=max(item.get('scan',{}).get(r['criterion'],0),r['offset'])
+            elif t=='product-landed':
+                item.update(landed_at=r['landed_at'],merge_sha=r.get('merge_sha'))
+            elif t=='product-recovery':
+                item.update(criteria=r['criteria'],owner=r['owner'],recovered_at=r['ts'])
+            elif t=='product-arm':
+                item.update(pr=r['pr'],head=r['head'],receipts=r['receipts'],proofs=r['proofs'],armed_at=r['ts'],checks=[])
+            else:
+                item.setdefault('checks',[]).append(r)
+                latest = {e['criterion']:e for e in item['checks']}
+                item['state'] = 'closed' if all(c['id'] in latest and latest[c['id']]['kind']=='real-use'
+                    and latest[c['id']]['result']=='pass' for c in item['criteria']) else 'open'
         elif t == 'answer':
             prefix = 'answer:' + r['session'] + ':'
             overrides[prefix + r['id']] = r
@@ -594,7 +1038,7 @@ def store_state(root):
             hits = ([o for o in items.values() if target == "#" + str(o.get("pr", ""))]
                     if target.startswith("#") else [items[target]] if target in items else [])
             for o in hits:
-                if o.get('source') == 'symptom':
+                if o.get('source') in ('symptom','product'):
                     continue
                 if t == 'block' and o['state'] == 'superseded':
                     continue  # A waiting-state note cannot revive an older delivery report.
@@ -752,7 +1196,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     items, overrides = store_state(root)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session, facts=facts, verify=facts is None)
-    items = {k: o for k, o in items.items() if not session or not o.get("session") or o["session"] == session
+    items = {k: o for k, o in items.items() if o.get('source')=='product' or not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders])
@@ -765,7 +1209,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         """A close or block naming the row's id or its #PR thread, written after the row's last progress, wins: a
         close drops it, a block lists it as blocked until DEFAULT_WITHIN_H later, then it is overdue again."""
         o = overrides.get(d["id"]) or (overrides.get("#" + d["pr"]) if d.get("pr") else None)
-        if d.get("source") != "symptom" and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
+        if d.get("source") not in ("symptom","product") and o and o["t"] != "answer" and o["ts"] >= (d.get("since") or 0):
             if o["t"] == "close":
                 return
             if o.get("session"):
@@ -835,11 +1279,29 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
-        if o.get("source") != "symptom" and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
+        if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED"):
             continue
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
         kind = owner_kind(d["owner"])
+        if o.get('source')=='product':
+            pending = []
+            for c in o.get('criteria',[]):
+                history = [e for e in o.get('checks',[]) if e['criterion']==c['id']]
+                last = history[-1] if history else {}
+                if last.get('result')=='pass' and last.get('kind')=='real-use':
+                    continue
+                start = o.get('landed_at')
+                if start:
+                    due_at = min(start+c['deadline_seconds'],(last.get('at') or start)+c['cadence_seconds'])
+                    pending.append((due_at,c))
+            if pending:
+                due_at,c = min(pending,key=lambda pair:pair[0])
+                d['next'] = f"{c['id']}: {c['check']} ({c['signal']}); next check due {time.strftime('%Y-%m-%d %H:%M %Z',time.localtime(due_at))}"
+                push(d,'overdue' if now>=due_at else 'waiting')
+            else:
+                push(d,'overdue' if o.get('landed_at') else 'waiting')
+            continue
         if kind == "simon":
             push(d, "simon")
         elif o["state"] == "open":
@@ -965,7 +1427,7 @@ class ObligationSnapshot:
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url or "")
             if m:
                 query = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m[1]), json.dumps(m[2]), " ".join(
-                    f"p{n}:pullRequest(number:{n}){{state headRefOid url mergeQueueEntry{{id}} autoMergeRequest{{enabledAt}}}}" for n in numbers[:100]))
+                    f"p{n}:pullRequest(number:{n}){{state headRefOid mergedAt url mergeCommit{{oid}} mergeQueueEntry{{id}} autoMergeRequest{{enabledAt}}}}" for n in numbers[:100]))
                 raw = self.github_read(query)
                 try:
                     repo = ((json.loads(raw or "{}").get("data") or {}).get("repository") or {})
@@ -1028,8 +1490,11 @@ def reconcile_obligations(snapshot, prompt=""):
     """Append fact-backed updates to the existing event store, never edit a human's ledger."""
     root, sid, now = snapshot.root, snapshot.sid, snapshot.now
     changed = []
+    merged = [dict(fact, number=n) for n,fact in snapshot.prs.items() if fact.get('state')=='MERGED' and fact.get('mergedAt')]
+    if merged:
+        note_product_merges(root,merged)
     for r in snapshot.rows:
-        if r.get('source') == 'symptom':
+        if r.get('source') in ('symptom','product'):
             continue
         reports = [(sender, body) for sender, body in handoffs(prompt) if "REPORT TO ORCHESTRATOR:" in body and
                    ((re.search(r"\bitem:\s*" + re.escape(r["id"]) + r"\s*(?:\||$)", body, re.I)) or
@@ -3388,6 +3853,16 @@ def main(argv):
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
     ad.add_argument("--root")
+    product = sub.add_parser("product-plan", help="register upfront criterion, telemetry and postdeploy contracts from JSON")
+    product.add_argument("--file", required=True)
+    product.add_argument("--root")
+    product.add_argument('--recover',help='bind postdeploy checks to an externally merged unknown item; never claims upfront coverage')
+    product.add_argument("--session", required=True)
+    live = sub.add_parser("product-observe", help="verify a criterion against a real promoted-sha production observation")
+    live.add_argument("id")
+    live.add_argument("--criterion",required=True)
+    live.add_argument("--offset",required=True,type=int)
+    live.add_argument("--root")
     symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
     symptom.add_argument("item")
     symptom.add_argument("--surface", required=True)
@@ -3474,6 +3949,17 @@ def main(argv):
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
+    if a.cmd in ('product-plan','product-observe'):
+        try:
+            root = Path(a.root).resolve() if a.root else _root(None)
+            if a.cmd=='product-plan':
+                print(product_plan(root,json.loads(Path(a.file).read_text()),a.session,a.recover))
+            else:
+                print(json.dumps(product_observe(root,a.id,a.criterion,a.offset)))
+            return 0
+        except (OSError,KeyError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+            ap.error(str(exc))
+
     if a.cmd == "context":
         print(quiet_context(a.root, a.session, a.producer, [v for v in sys.stdin.read().splitlines() if v.strip()]))
         return 0

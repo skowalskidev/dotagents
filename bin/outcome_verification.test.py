@@ -256,4 +256,40 @@ class Outcomes(unittest.TestCase):
         self.register()
         with self.assertRaises(ValueError):outcome.register('session','ask','different','later')
 
+    def test_acceptance_native_source_and_isolated_failure(self):
+        test = self.root/'example.test.py'
+        test.write_text('def test_count(): pass\ndef test_logging_failure(): pass\n')
+        suite = self.root/'hooks/config-contract.test.py'
+        suite.parent.mkdir()
+        suite.write_text("CRITERIA=[('count','observed count')]\ndef check_count(): return 'example.test.py'\n")
+        source = self.root/'orchestrator-log.jsonl'
+        source.write_text(json.dumps(dict(t='observation-sample',epoch=90,count=8))+'\n')
+        criterion = dict(id='count',capability='counts',catalog='count',test='example.test.py#test_count',
+                         isolation_test='example.test.py#test_logging_failure',signal='measured count',
+                         source=source.name,check=dict(where={'t':'observation-sample'},field='count',op='ge',value=3),
+                         cadence_seconds=300,deadline_seconds=1800)
+        def body(c):return 'Outcome: reads live counts\nObserve: within 30 minutes\nAcceptance: '+json.dumps([c])
+        self.assertEqual(outcome.acceptance_errors(body(criterion),self.root,['counts']),[])
+        for invalid in (dict(source='../outcomes.json'),dict(test='example.test.py#unseen'),
+                        dict(catalog='other'),dict(cadence_seconds=0)):
+            self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root,['counts']))
+        prepared=outcome.arm_config_observation(self.root,'abc',body(criterion),now=95)
+        self.assertTrue(prepared['staged'])
+        with source.open('a') as fh:
+            fh.write(json.dumps(dict(t='observation-sample',epoch=98,count=100))+'\n')
+        outcome.scan_acceptance(now=99)
+        self.assertEqual(outcome.read()[prepared['id']]['criteria'][0]['checks'],[])
+        row=outcome.config_landed(self.root,'abc',body(criterion),now=100)
+        outcome.scan_acceptance(now=110)
+        self.assertEqual(outcome.read()[row['id']]['criteria'][0]['checks'],[])
+        with source.open('a') as fh:
+            fh.write(json.dumps(dict(t='observation-sample',epoch=115,count=50,mode='fixture'))+'\n')
+            fh.write(json.dumps(dict(t='observation-sample',epoch=155,count=2))+'\n')
+        outcome.scan_acceptance(now=411)
+        parsed=outcome.read()[row['id']]
+        check=parsed['criteria'][0]['checks'][0]
+        self.assertEqual((check['event_at'],check['at'],check['result']),(155,411,'fail'))
+        self.assertEqual(parsed['state'],'reopened')
+        self.assertEqual(parsed['first_due_at'],1900)
+
 if __name__=='__main__':unittest.main()

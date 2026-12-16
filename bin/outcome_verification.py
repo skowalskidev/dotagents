@@ -6,7 +6,9 @@ records from the bound live log, never test results. Existing event hooks and ni
 check deadlines; no daemon or arbitrary execution. Atomic JSON under flock follows atomic_file.py.
 """
 import argparse
+import ast
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import json
@@ -14,6 +16,8 @@ import math
 import os
 from pathlib import Path
 import re
+import stat as stat_module
+import subprocess
 import sys
 import time
 
@@ -48,7 +52,7 @@ def record_id(session, ask):
 
 
 def register(session, ask, outcome, observe, live_log='', required=3, within_h=24,
-             placement=None, now=None, sha='', root='', owner=''):
+             placement=None, now=None, sha='', root='', owner='', prepared=None):
     now = time.time() if now is None else now
     if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
@@ -64,21 +68,26 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
         row = dict(id=ident, session=session, ask=ask, root=root, outcome=outcome, observe=observe,
                    owner=owner or os.environ.get('HC_TERMINAL_ID') or session,
                    sha=sha, registered_at=now, due_at=now+within_h*3600, within_h=within_h,
+                   first_registered_at=now, first_due_at=now+within_h*3600,
                    required=required, successes=0, state='pending', reopened=0, history=[],
                    live_log=str(log) if log else '', offset=0 if placement else (stat.st_size if stat else 0),
                    inode=stat.st_ino if stat else None, device=stat.st_dev if stat else None)
         if placement:
             row['placement'] = placement
+        if prepared:
+            row.update(prepared)
         data[ident] = row
         return dict(row)
 
 
-def reopen(row, reason, now):
+def reopen(row, reason, now, evidence=None):
     row.pop('waiting', None)
     if row['state'] != 'reopened':
         row['reopened'] += 1
-        row.setdefault('history', []).append(dict(result='fail', at=now, reason=reason,
-                                                  after_close=row['state']=='observed'))
+        failure = dict(result='fail', at=now, reason=reason, after_close=row['state']=='observed')
+        if evidence:
+            failure['evidence'] = evidence
+        row.setdefault('history', []).append(failure)
     row.update(state='reopened', successes=0, next='fix the owning source, deploy, then reset the live baseline')
 
 
@@ -107,6 +116,10 @@ def observe(ident, offset, quote, result, now=None):
     now = time.time() if now is None else now
     with transaction() as data:
         row = data[ident]
+        if row.get('staged') or row.get('criteria'):
+            raise ValueError('structured acceptance is decided by its bound native criterion reader')
+        if result not in ('pass','fail'):
+            raise ValueError('a real-use result must be pass or fail')
         if row.get('waiting') and result != 'fail':
             raise ValueError('resume the recorded dependency before observing its outcome')
         if row['state'] == 'reopened':
@@ -116,7 +129,7 @@ def observe(ident, offset, quote, result, now=None):
             raise ValueError('quote must occur in fresh real-use evidence; tests and replays are ineligible')
         row.update(offset=end, inode=stat.st_ino, device=stat.st_dev)
         if result == 'fail':
-            reopen(row, 'intended outcome did not hold: '+quote, now)
+            reopen(row, 'intended outcome did not hold: '+quote, now, row['live_log']+'@'+str(offset))
         else:
             row['successes'] += 1
             row['history'].append(dict(result='pass', at=now, evidence=row['live_log']+'@'+str(offset)))
@@ -142,6 +155,10 @@ def reset(ident, now=None, live_log=None):
                    device=stat.st_dev if stat else None)
         row.pop('observed_at', None)
         row.pop('window_rows', None)
+        for c in row.get('criteria',[]):
+            native = source_path(c['source']).stat()
+            c.update(offset=native.st_size,inode=native.st_ino,device=native.st_dev,cycle_at=now,
+                     next_read_at=now,cycle_due_at=now+c['deadline_seconds'])
         return dict(row)
 
 
@@ -185,8 +202,12 @@ def resume(ident, evidence, now=None, live_log=None):
 def scan(now=None):
     """Observe placement windows on their real events; reopen missed deadlines for nightly learning."""
     now = time.time() if now is None else now
+    if any(r.get('criteria') and not r.get('staged') for r in read().values()):
+        scan_acceptance(now)
     with transaction() as data:
         for row in data.values():
+            if row.get('staged') or row.get('criteria'):
+                continue  # Structured sources are consumed only by the bounded criterion reader.
             if row.get('waiting'):
                 continue  # Human/event time is not a missed real-use opportunity.
             if row['state'] == 'reopened':
@@ -258,11 +279,274 @@ def metadata(bodies):
     return fields
 
 
-def config_landed(root, sha, bodies, now=None):
+NATIVE_SOURCES = {'orchestrator-log.jsonl', 'supervisor/actions.jsonl', 'local-capacity/telemetry.jsonl'}
+
+
+def source_path(source):
+    if source not in NATIVE_SOURCES and not re.fullmatch(r'config-events/events-\d{4}-(?:0[1-9]|1[0-2])\.jsonl', source):
+        raise ValueError('unrecognized native source')
+    root = state_path().parent.resolve()
+    path = root/source
+    if path.resolve() != path:
+        raise ValueError('native source must not cross a symlink')
+    return path
+
+
+def acceptance_rows(bodies):
+    declarations = re.findall(r'^Acceptance:[ \t]*(.+)$', bodies, re.M | re.I)
+    if not declarations:
+        raise ValueError('missing Acceptance: JSON')
+    by_id = {}
+    for line in declarations:
+        rows = json.loads(line)
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('Acceptance must contain one or more criteria')
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'].strip():
+                raise ValueError('each criterion requires an id')
+            if row['id'] in by_id and by_id[row['id']] != row:
+                raise ValueError('conflicting acceptance criterion '+row['id'])
+            by_id[row['id']] = row
+    return list(by_id.values())
+
+
+def acceptance_errors(bodies, root, capabilities):
+    try:
+        rows = acceptance_rows(bodies)
+    except (TypeError, ValueError) as exc:
+        return [str(exc)]
+    root = Path(root).resolve()
+    errors, covered = [], set()
+    test_files = {row[k].partition('#')[0] for row in rows for k in ('test','isolation_test')
+                  if isinstance(row.get(k),str)}
+    tracked = test_files
+    if (root/'.git').exists() and test_files:
+        try:
+            named = subprocess.run(['git','-C',str(root),'ls-tree','-rz','--name-only','HEAD','--',*sorted(test_files)],
+                                   capture_output=True,timeout=5,check=True)
+            tracked = set(os.fsdecode(named.stdout).split('\0'))
+        except (OSError,subprocess.SubprocessError):
+            return ['cannot verify criterion tests on the candidate git tree']
+    try:
+        suite = ast.parse((root/'hooks/config-contract.test.py').read_text())
+        catalogue = next(node.value for node in suite.body if isinstance(node, (ast.AnnAssign, ast.Assign))
+                         and any(isinstance(target,ast.Name) and target.id=='CRITERIA'
+                                 for target in ([node.target] if isinstance(node,ast.AnnAssign) else node.targets)))
+        known = {entry.elts[0].value for entry in catalogue.elts
+                 if isinstance(entry,(ast.Tuple,ast.List)) and isinstance(entry.elts[0],ast.Constant)}
+        functions = {node.name:node for node in suite.body if isinstance(node, ast.FunctionDef)}
+    except (OSError, ValueError, SyntaxError, StopIteration, AttributeError, IndexError):
+        return ['cannot read native acceptance test catalog']
+    for row in rows:
+        try:
+            if any(not isinstance(row.get(k), str) or not row[k].strip()
+                   for k in ('capability', 'signal', 'source', 'test', 'isolation_test', 'catalog')):
+                raise ValueError('requires capability, signal, source, test, isolation_test and catalog')
+            covered.add(row['capability'])
+            name = 'check_'+row['catalog'].replace('-','_')
+            if row['catalog'] not in known or name not in functions:
+                raise ValueError('unknown acceptance test catalog criterion '+row['catalog'])
+            sources = {n.value for n in ast.walk(functions[name]) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
+            for test in ('test', 'isolation_test'):
+                testfile, sep, symbol = row[test].partition('#')
+                path = (root/testfile).resolve()
+                if (testfile not in tracked or not sep or not symbol or root not in path.parents or Path(testfile).is_absolute()
+                        or not path.is_file() or path.stat().st_size > 4*1024*1024
+                        or not re.search(r'(?<!\w)'+re.escape(symbol)+r'(?!\w)', path.read_text(encoding='utf-8'))):
+                    raise ValueError(test+' file#symbol is missing')
+                if testfile == 'hooks/config-contract.test.py':
+                    mapped = name == symbol
+                else:
+                    mapped = testfile in sources or path.name in sources
+                if not mapped:
+                    raise ValueError('catalog '+row['catalog']+' does not map to '+row[test])
+            period, deadline = row.get('cadence_seconds'), row.get('deadline_seconds')
+            if type(period) is not int or type(deadline) is not int or not 300 <= period <= deadline:
+                raise ValueError('require 300 <= cadence_seconds <= deadline_seconds')
+            if not stat_module.S_ISREG(source_path(row['source']).stat().st_mode):
+                raise ValueError('source must be a regular native log')
+            rule = row.get('check')
+            if not isinstance(rule, dict) or rule.get('op') not in ('eq', 'ge', 'le') or 'value' not in rule:
+                raise ValueError('check requires field, op and value')
+            where = rule.get('where')
+            if (not isinstance(where, dict) or not where or not isinstance(rule.get('field'), str)
+                    or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', k)
+                           for k in [*where, rule['field']])
+                    or any(not isinstance(v, (str, float, int, bool)) or (type(v) is float and not math.isfinite(v))
+                           for v in [*where.values(), rule['value']])):
+                raise ValueError('check needs named native fields and scalar filters')
+            if rule['op'] != 'eq' and type(rule['value']) not in (float, int):
+                raise ValueError('ordered check requires a number')
+            discriminator = ('t' if row['source']=='orchestrator-log.jsonl' else
+                             'kind' if row['source'].startswith('config-events/') else 'event')
+            if discriminator not in where or rule['field'] in where:
+                raise ValueError('select a native event type and compare an independent measured field')
+        except (ValueError, OSError, TypeError) as exc:
+            errors.append(row['id']+': '+str(exc))
+    if covered != set(capabilities):
+        errors.append('acceptance criteria must cover every declared capability exactly by name')
+    return errors
+
+
+def event_time(event):
+    for key in ('epoch', 'ts', 'at', 'time'):
+        v = event.get(key)
+        if type(v) in (int, float) and math.isfinite(v):
+            return v
+        if isinstance(v, str):
+            try:
+                d = datetime.datetime.fromisoformat(v.replace('Z','+00:00'))
+                if d.tzinfo:
+                    return d.timestamp()
+            except ValueError:
+                pass
+    return None
+
+
+def event_field(event, key):
+    for part in key.split('.'):
+        if not isinstance(event, dict) or part not in event:
+            return None
+        event = event[part]
+    return event
+
+
+def scan_criterion(criterion, at, limit=32):
+    """Read bounded fresh native records. An empty, malformed or unavailable source proves nothing."""
+    criterion['last_read_at'] = at
+    rule = criterion['check']
+    for _ in range(limit):
+        offset = criterion['offset']
+        try:
+            raw, end, stat = fresh_record(criterion, offset)
+        except (OSError, ValueError) as exc:
+            criterion['read_state'] = str(exc)
+            return
+        criterion.update(offset=end, inode=stat.st_ino, device=stat.st_dev)
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or TEST_EVIDENCE.search(raw):
+            continue
+        ts = event_time(event)
+        if ts is None or not criterion.get('cycle_at',criterion['registered_at']) <= ts <= at:
+            continue
+        if any(type(event_field(event,k)) is not type(v) or event_field(event,k) != v for k,v in rule['where'].items()):
+            continue
+        actual, expected = event_field(event,rule['field']), rule['value']
+        if actual is None:
+            continue
+        if rule['op'] == 'eq':
+            passed = type(actual) is type(expected) and actual == expected
+        elif type(actual) in (int, float) and math.isfinite(actual):
+            passed = actual >= expected if rule['op'] == 'ge' else actual <= expected
+        else:
+            continue
+        check = dict(result='pass' if passed else 'fail', at=at, event_at=ts,
+                     evidence=criterion['source']+'@'+str(offset))
+        criterion.setdefault('checks', []).append(check)
+        criterion['read_state'] = check['result']
+        return
+
+
+def scan_acceptance(now=None, budget_s=1):
+    """Run due checks fairly under a time budget. Retry unknown reads at the declared cadence."""
+    now = time.time() if now is None else now
+    stop = time.monotonic()+budget_s
+    observed, failed = 0, []
+    with transaction() as data:
+        def current(c):
+            return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
+        due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
+                      if not r.get('staged') and not r.get('waiting')
+                      for c in r.get('criteria', []) if r['state'] != 'observed' and
+                      len(current(c)) < r['required'] and c.get('next_read_at',0)<=now),
+                     key=lambda x:x[:3])
+        for scheduled_at, _, _, row, criterion in due:
+            if time.monotonic() >= stop:
+                break
+            count = len(criterion.get('checks',[]))
+            scan_criterion(criterion, now)
+            if len(criterion.get('checks', [])) > count:
+                observed += 1
+                if criterion['checks'][-1]['result']=='fail':
+                    failed.append(criterion['checks'][-1]['event_at'])
+            period = criterion['cadence_seconds']
+            criterion['next_read_at'] = scheduled_at + (int((now-scheduled_at)//period)+1)*period
+            checks = current(criterion)
+            if checks and checks[-1]['result'] == 'fail':
+                reopen(row, 'criterion failed: '+criterion['id'], now, checks[-1]['evidence'])
+            elif (now >= criterion.get('cycle_due_at',criterion['due_at']) and
+                  sum(h['at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<row['required']):
+                reopen(row, 'criterion observation deadline missed: '+criterion['id'], now)
+            elif row['state']=='pending' and all(len(current(c)) >= row['required'] and
+                                                  all(h['result']=='pass' for h in current(c))
+                                                  for c in row['criteria']):
+                row.update(state='observed', observed_at=now, successes=row['required'])
+                row['history'].append(dict(result='observed',at=now))
+    return dict(part='config-outcomes',result='fail' if failed else 'pass' if due and observed==len(due) else 'unknown',
+                source='outcomes',values=dict(due=len(due),observed=observed,missing=len(due)-observed),
+                failed_at=min(failed,default=None))
+
+
+def arm_config_observation(root, sha, bodies, now=None):
     fields = metadata(bodies)
     if set(fields) != {'outcome','observe'}:
         raise ValueError('config changes require Outcome: and Observe: fields')
-    return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now)
+    units = {'minute': 1/60, 'hour': 1, 'day': 24}
+    deadlines = [float(value) * units[unit.lower()] for value, unit in
+                 re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b',
+                            fields['observe'], re.I)]
+    now = time.time() if now is None else now
+    prepared = dict(staged=True,armed_at=now)
+    if re.search(r'^Acceptance:', bodies, re.I|re.M):
+        prepared['criteria'] = []
+        for declaration in acceptance_rows(bodies):
+            path = source_path(declaration['source'])
+            stat = path.stat()
+            prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size,inode=stat.st_ino,
+                                             device=stat.st_dev,registered_at=now,checks=[]))
+    return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
+                    within_h=min(deadlines, default=24),prepared=prepared)
+
+
+def config_landed(root, sha, bodies, now=None):
+    at = time.time() if now is None else now
+    ident = record_id('config',sha)
+    if ident not in read():
+        arm_config_observation(root,sha,bodies,at)
+    with transaction() as data:
+        row = data[ident]
+        if row.get('staged'):
+            row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
+            for c in row.get('criteria',[]):
+                c.update(cycle_at=at, due_at=at+c['deadline_seconds'],next_read_at=at)
+        return dict(row)
+
+
+def config_observations(landings, records, since, now):
+    """Join independently witnessed landings to checks. Repair resets preserve the original window."""
+    by_sha = {row['sha']: row for row in records.values() if row.get('session') == 'config' and row.get('sha')}
+    landed = {}
+    for event in landings:
+        at, sha = event.get('landed_at'), event.get('sha')
+        if event.get('result') == 'landed' and sha and isinstance(at, (float, int)):
+            landed[sha] = min(at, landed.get(sha, at))
+    joined = []
+    for sha, at in landed.items():
+        if not since <= at <= now:
+            continue
+        row = by_sha.get(sha, {})
+        # The direct lander registers before the marshal appends its history. Use the
+        # earlier native landing timestamp when the registration came first.
+        registered = row.get('first_registered_at', row.get('registered_at'))
+        start = row.get('landed_at') or (min(at, registered) if registered is not None else at)
+        due = row.get('first_due_at', start + row.get('within_h', 24) * 3600)
+        joined.append(dict(key=sha, sha=sha, landed_at=start, due_at=due, registered_at=registered, criteria=row.get('criteria'),
+                           checks=[h for h in row.get('history', []) if h.get('evidence') and
+                                   h.get('result') in ('pass', 'fail')]))
+    return joined
 
 
 def metrics(asks, records=None):
@@ -282,7 +566,7 @@ def metrics(asks, records=None):
     return dict(asksDone=len(done),asksObservedBeforeClose=held,
                 observedBeforeCloseRatio=held/len(done) if done else None,
                 asksReopenedAfterClose=reopened,
-                configOutcomesPending=sum(r['session']=='config' and r['state']!='observed' for r in data.values()),
+                configOutcomesPending=sum(r['session']=='config' and not r.get('staged') and r['state']!='observed' for r in data.values()),
                 observedBeforeCloseSloMet=(held==len(done)),reopenedAfterCloseSloMet=(reopened==0))
 
 

@@ -1346,12 +1346,18 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    artifact built.
 2. Exercise the actual change against the deployed environment (§ Prod check after every production
    deploy). Hit the endpoint, load the page, check the logs for the error rate after traffic arrives.
-3. **Observe the intended outcome,** not only the smoke: write one row per merged PR in the plan's live
+3. **Keep each original PR’s observation open across every merge path:** single, batch,
+   merge queue and external merge detection. Before merge require the acceptance plan, current-head
+   criterion tests, failure-isolated background signals and an armed real-use check with owner,
+   source, cadence and deadline. After deploy, join the promoted SHA to its smoke and separate
+   real-use evidence; report both. A merged GitHub state or deploy success alone cannot close it.
+   Reuse the existing obligation ledger; `references/contracts-and-outcomes.md` owns the evidence contract.
+4. **Observe the intended outcome,** not only the smoke: write one row per merged PR in the plan's live
    acceptance list (`references/planning-and-tracking.md` § Runtime asks), whether or not Simon's ask
    named a runtime clause: the outcome the PR exists for, the next real production event that shows it
    (a bot PR that should self-merge merges, a scheduled run posts, a metric moves) and its window. An
    event more than 30 min away gets a timed resume (§ Timed resumes in the same reference), never a wait.
-4. **On a failed smoke or observation, act in this order, unprompted:** for a switched rollout, apply
+5. **On a failed smoke or observation, act in this order, unprompted:** for a switched rollout, apply
    § Guarded rollout before attributing the failure or running its rollback. Run the PR's `Rollback:`
    when the failure harms users or data and the line exists; then open a follow-up fix PR at once with the root
    cause, a regression test that fails on the deployed code, and its own Deploy TLDR, and take it
@@ -1359,7 +1365,7 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    finish-line PR carries `Follow-up fix for #N` and merges under that finish-line order, at most 3
    (`/sk:ship-finish-line-merge-or-close` § Authority); any other fix PR asks `merge #<fix>` the moment
    it is green, never later.
-5. Stop when every row reads `observed` with a production event after the last deploy and every
+6. Stop when every row reads `observed` with a production event after the last deploy and every
    guarded-rollout checkpoint has a verdict or a durable watcher owner and next run.
 
 The order follows canary practice: judge a release on production evidence, roll back on a failed

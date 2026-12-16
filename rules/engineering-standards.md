@@ -1,5 +1,13 @@
 # Engineering standards
 
+## Acceptance criteria and live verification
+
+**DO apply `KPIS.md` to this config and every product or PR built with it.** Before implementation,
+write criteria; before merge, prove their tests, isolate telemetry in the background and arm real-use
+checks with an owner, cadence and deadline. After deploy, verify smoke and each criterion in real use.
+TEST: missing tests, signals or observation plans fail the ship and landing gates; registration alone
+never proves the outcome. How: `references/contracts-and-outcomes.md` § Evidence from plan through real use.
+
 ## Versions — start with the latest stable
 
 **Default to the latest stable versions** of the runtime and deps when scaffolding or adding tooling,

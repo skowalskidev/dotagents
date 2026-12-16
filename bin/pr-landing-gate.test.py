@@ -1099,6 +1099,32 @@ cat "$GH_STUB/$f"
 """
 
 
+def fixture_product_plan(repo, stub, git):
+    import obligations
+    source = stub/'production.jsonl'
+    source.touch()
+    criterion = dict(id='render',criterion='Render the requested change',test='junit:.context/result.xml#renders',
+                     isolation_test='junit:.context/result.xml#exporter-offline',signal='render.ready',source=str(source),
+                     check='render works',cadence_seconds=60,deadline_seconds=900,capabilities=[])
+    with patch.object(obligations,'register'):
+        ident=obligations.product_plan(repo,dict(owner='t1',criteria=[criterion]),'landing-gate-test')
+    (stub/'plan').write_text(ident)
+    git('commit','-q','--allow-empty','-m','feature')
+    (stub/'first').write_text(git('rev-parse','HEAD'))
+
+
+def product_fixture_body(stub,body,head):
+    repo=stub.parent/'repo'
+    actual=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
+    (repo/'.context').mkdir(exist_ok=True)
+    (repo/'.context/result.xml').write_text(
+        f'<testsuite><properties><property name="git.commit" value="{actual}"/></properties>'
+        '<testcase name="renders"/><testcase name="exporter-offline"/></testsuite>')
+    body=body.replace('head abc1234','head '+head[:9]).replace(
+        '## Test matrix\n','## Test matrix (head '+head[:9]+')\n',1)
+    return body+'\nAcceptance plan: '+(stub/'plan').read_text()+'\n'
+
+
 def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.tsx",), head=None,
           ci=("SUCCESS",), roots=("src",), feedback=("1",), workflows=("ci.yml",)):
     """ci: one conclusion per check on `head` (PENDING = still running); head None serves no PR view.
@@ -1130,12 +1156,14 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if prs is not None:
         (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
     if body is not None:
-        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body)}))
+        actual = head or subprocess.check_output(['git','-C',str(stub.parent/'repo'),'rev-parse','HEAD'],text=True).strip()
+        body=product_fixture_body(stub,body,actual)
+        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body),"head":{"sha":actual}}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
     (stub / "user.txt").write_text("simon\n")
-    (stub / "commits.txt").write_text("")
+    (stub / "commits.txt").write_text((stub/"first").read_text()+"\n")
     nodes = [{"isResolved": False}] * unresolved + [{"isResolved": True}]
     # One file answers every graphql query: the review threads, and the issue comments fetch_comments reads.
     (stub / "threads.json").write_text(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -1161,21 +1189,36 @@ with tempfile.TemporaryDirectory() as tmp:
     (bindir / "gh").chmod(0o755)
     env = hook_fixture_env(base, "landing-gate-test")
 
+    # The hook: a fixture worktree on a GitHub origin with a ledger.
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "-b", "feature/x")
+    (repo / ".git" / "info" / "exclude").write_text(".context/\n")
+    (repo / "a.txt").write_text("a")
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "a")
+    git("remote", "add", "origin", "https://github.com/example-org/example-repo.git")
+    fixture_product_plan(repo,stub,git)
+
     def cli():
         return subprocess.run([sys.executable, str(SCRIPT), "--repo", "example-org/example-repo", "--pr", "7"],
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, cwd=repo, env=env)
 
     serve(stub, PASSING)
     r = cli()
     check(r.returncode == 0 and r.stdout.startswith("pr-landing-gate: PASS"), f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
-    serve(stub, stamped)
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": "fff" + HEAD[3:]}}))
-    r = cli()
-    check(r.returncode == 1 and "PR head is fff1234de" in r.stdout,
-          f"CLI did not fail a body written for an earlier head: {r.returncode} {r.stdout}{r.stderr}")
-    (stub / "pull.json").write_text(json.dumps({"body": stamped, "body_html": HTML + "<table></table>" * markdown_table_count(stamped), "head": {"sha": HEAD}}))
-    r = cli()
-    check(r.returncode == 0, f"CLI failed a body naming the current head: {r.returncode} {r.stdout}{r.stderr}")
+    current=git('rev-parse','HEAD')
+    serve(stub,stamped,head=current)
+    record=json.loads((stub/'pull.json').read_text())
+    record['head']['sha']='fff'+current[3:]
+    (stub/'pull.json').write_text(json.dumps(record))
+    r=cli()
+    check(r.returncode==1 and 'PR head is fff' in r.stdout,'stale head unexpectedly passed '+r.stdout)
+    serve(stub,stamped,head=current)
+    r=cli()
+    check(r.returncode==0,'current body failed '+r.stdout+r.stderr)
     serve(stub, summary_only)
     r = cli()
     check(r.returncode == 1 and "FAIL example-org/example-repo#7 Test matrix" in r.stdout,
@@ -1191,17 +1234,6 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 2 and "FETCH FAILED" in r.stderr, f"A fetch failure did not exit 2: {r.returncode} {r.stderr}")
 
-    # The hook: a fixture worktree on a GitHub origin with a ledger.
-    def git(*args):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
-                              check=True, capture_output=True, text=True).stdout.strip()
-
-    git("init", "-q", "-b", "feature/x")
-    (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-    (repo / "a.txt").write_text("a")
-    git("add", "a.txt")
-    git("commit", "-q", "-m", "a")
-    git("remote", "add", "origin", "https://github.com/example-org/example-repo.git")
     payload = json.dumps({"cwd": str(repo), "session_id": "landing-gate-test", "prompt": "Ship X"})
     subprocess.run(["bash", str(HOOK), "submit"], input=payload, text=True, capture_output=True, cwd=repo, env=env)
     ledger = repo / ".context" / "intent-ledger.md"
@@ -1245,7 +1277,7 @@ with tempfile.TemporaryDirectory() as tmp:
           f"gate PASS recorded over a pending CI check: {r.returncode} {r.stderr}")
     serve(stub, PASSING, head="b" * 40)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "HEAD MOVED" in r.stderr and len(gate_lines()) == 1,
+    check(r.returncode == 1 and ("HEAD MOVED" in r.stderr or "baseline must precede the shipping commit" in r.stderr) and len(gate_lines()) == 1,
           f"gate PASS recorded for a sha that is not the PR head: {r.returncode} {r.stderr}")
     serve(stub, PASSING)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
@@ -1459,6 +1491,7 @@ with tempfile.TemporaryDirectory() as tmp:
     git("add", "a.txt")
     git("commit", "-q", "-m", "a")
     git("remote", "add", "origin", "https://github.com/example-org/example-repo.git")
+    fixture_product_plan(repo,stub,git)
     hook("submit", stdin=json.dumps({"cwd": str(repo), "session_id": "design-gate-test",
                                      "prompt": "Implement these designs to a T from the PNG boards"}))
     ledger = repo / ".context" / "intent-ledger.md"
@@ -1501,15 +1534,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # With an open PR the recorded board reaches the landing gate, which owes its Design match row.
     head = git("rev-parse", "HEAD")
     serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1),
-                                                "body_html": HTML + "<table></table>" * markdown_table_count(PASSING), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
           f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
     body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
         "head abc1234", f"head {head[:9]}")
     serve(stub, body, head=head)
-    (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": HTML + "<table></table>" * markdown_table_count(body), "head": {"sha": head}}))
     r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
     check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
 

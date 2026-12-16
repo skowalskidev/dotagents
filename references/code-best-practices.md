@@ -36,10 +36,17 @@ in part, built on, with our code only for the missing part; (4) our own code.
 Record one line: option, adoption signal from its own repo or registry (stars, weekly downloads,
 official or OS backing, a release this year), primary link, verdict.
 **NUMBER:** one search, at most 5 minutes. Adoption floor: official or OS backing, or about 1,000 stars,
-or about 1M weekly (npm) / monthly (PyPI) downloads; below it, name why in the same line.
-**Where the line goes:** a new script under the config repo's `bin/`, `hooks/` or `scripts/` carries it as
-a `mainstream:` comment with a link (the guard denies the write without one); elsewhere it goes in the
-commit or PR body.
+or about 1M weekly (npm) / monthly (PyPI) downloads. Refuse below-floor or unmaintained selections; a named reason for a departure does not waive this floor.
+**Where the receipt goes:** a new config script carries a `mainstream:` JSON comment; every new
+capability is declared in the acceptance plan and gets the same receipt in its commit or PR body.
+The existing guard owns `validate_capability`, shared by ship and landing gates. Record `capability`,
+`option`, `selected`, `adoption` (kind, value and primary HTTPS source; registry downloads include
+`npm-weekly` or `pypi-monthly`), and `maintenance` (release/activity date within 365 days and primary source).
+An official or OS-backed option names its backer. When `selected` differs, add `reason` and
+`selected_evidence` meeting the same adoption and maintenance requirements. A URL alone is insufficient.
+These are receipts of the mandatory primary-source research, not proof that the guard fetched a URL.
+Declare every capability in `Capabilities: ["id"]` for config landings; the product acceptance plan
+provides the product denominator. Missing inventories stay unknown in metrics; gates refuse new omissions.
 **Stdlib-only config scripts:** `~/.agents` Python runs with no pip dependencies (`dotfiles/Brewfile`
 is the dependency list), so a package that fits only through pip is cited, not imported: keep the stdlib
 code and name the package whose semantics it copies. A Homebrew CLI that fits goes in the Brewfile.
@@ -61,8 +68,7 @@ the burden is on justifying the deviation from the popular default.
 TEST: every package removed in a diff names its blocker and the resolutions tried, and no own code
 replaces a feature the kept package already does (the fix for a health-data package swapped for a
 hand-written native bridge over a version-pin clash a one-line bump would clear, reversed two weeks later).
-TEST: every new config-repo script holds a `mainstream:` line with a link; every new dependency in a PR
-names its signal. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
+TEST: each declared new capability has a valid maintained mainstream receipt; URL-only markers, missing capabilities and low-adoption or unmaintained selected alternatives fail the gate. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
 
 ## Code quality
 

@@ -29,7 +29,23 @@ FAILS = []
 # Every landing commit carries a KPI line, an Evidence block and a Practice line (config-land-check.py validate).
 FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: none found: fixture\n"
                 "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit\n\nOutcome: fixture is usable.\nObserve: next real use within 24 hours.")
+# The changed landing guarantee requires the capability inventory, not just a URL marker.
+from datetime import date
+FIXTURE_MAINSTREAM = dict(capability='fixture',option='Git',selected='Git',
+                         adoption=dict(kind='official',value='Git project',source='https://git-scm.com/docs'),
+                         maintenance=dict(at=date.today().isoformat(),source='https://git-scm.com/downloads'))
+FIXTURE_BODY += '\nCapabilities: ["fixture"]\nmainstream: '+json.dumps(FIXTURE_MAINSTREAM)
+FIXTURE_ACCEPTANCE = [dict(id='fixture',capability='fixture',catalog='stub-criterion',test='hooks/fixture-acceptance.test.py#test_fixture',
+                          isolation_test='hooks/fixture-acceptance.test.py#test_isolation',signal='fixture real use',
+                          source='orchestrator-log.jsonl',check=dict(where={'t':'acceptance'},field='ok',op='eq',value=True),
+                          cadence_seconds=300,deadline_seconds=86400)]
+FIXTURE_BODY += '\nAcceptance: '+json.dumps(FIXTURE_ACCEPTANCE)
+
 STUB_SUITE = """import os, sys, time
+CRITERIA = [('stub-criterion','fixture acceptance')]
+def check_stub_criterion():
+    return 'hooks/fixture-acceptance.test.py'
+
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
 n = 0
@@ -52,7 +68,7 @@ if bad and "--affected" not in sys.argv:
     code = 1 if os.path.exists(bad) else 0
 if code == 1 and not os.environ.get("STUB_SUITE_SILENT"):
     print("FAIL  stub-criterion", file=sys.stderr)  # the real suite names each failing criterion
-if code == 0 and os.environ.get("STUB_SUITE_PASS_ROWS"):
+if code == 0:
     print("PASS  stub-criterion")
 sys.exit(code)
 """
@@ -86,6 +102,7 @@ class Repo:
             git(self.config, "config", key, value)
         (self.config / "hooks").mkdir()
         (self.config / "hooks" / "config-contract.test.py").write_text(STUB_SUITE)
+        (self.config / 'hooks' / 'fixture-acceptance.test.py').write_text('def test_fixture(): pass\ndef test_isolation(): pass\n')
         (self.config / "dotfiles").mkdir()
         (self.config / "dotfiles" / "secret-scan.sh").write_text("exit 0\n")
         git(self.config, "add", "-A")
@@ -106,6 +123,10 @@ class Repo:
         if not capacity.exists():
             capacity.mkdir(mode=0o700)
             (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
+        outcomes = self.tmp / 'observations' / 'outcomes.json'
+        outcomes.parent.mkdir(exist_ok=True)
+        (outcomes.parent/'orchestrator-log.jsonl').touch(exist_ok=True)
+        env['AGENT_OUTCOME_STATE'] = str(outcomes)
         env.update(AGENT_LAND_CAPACITY_ROOT=str(capacity), LOCAL_CAPACITY_PRESSURE_JSON=str(capacity / "pressure.json"))
         env.update(HOME=str(self.home), AGENT_IDENTITY_FILE=str(home_id), AGENT_LAND_SKIP_REMOTES="1",
                    AGENT_LAND_POST_MERGE="off", AGENT_LAND_QOS="off", AGENT_LAND_SUITE_HOST="local",
@@ -1123,8 +1144,33 @@ def test_landing_requires_bounded_outcome_and_observe_fields():
         check(Path(tmp,'outcomes.json').stat().st_mode & 0o777 == 0o600,'private outcome record permissions')
 
 
+def test_mainstream_receipt_and_upfront_inventory_are_required():
+    names, records, errors = mod.mainstream_errors(FIXTURE_BODY)
+    check(names == ['fixture'] and 'fixture' in records and not errors,'valid mainstream receipt failed')
+    for body in ('mainstream: https://example.test/',
+                 FIXTURE_BODY.replace('Capabilities: ["fixture"]','Capabilities: ["fixture","missing"]'),
+                 FIXTURE_BODY.replace('"kind": "official"','"kind": "stars"').replace('"value": "Git project"','"value": 23')):
+        check(bool(mod.mainstream_errors(body)[2]),'weak mainstream record passed')
+
+
+def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
+    from unittest import mock
+    with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
+         mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'suite_host',return_value=None), \
+         mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'no rows','')) as run:
+        try:
+            mod.contract_suite('/tmp','tree',affected=['x'],required={'specific-criterion'})
+            check(False,'exit zero without named acceptance PASS was credited')
+        except SystemExit:
+            check(run.call_count==2,'missing named proof did not get exactly one targeted check')
+    with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
+         mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'PASS  specific-criterion','')) as run:
+        mod.contract_suite('/tmp','tree',affected=['x'],required={'specific-criterion'})
+        check(run.call_count==1,'matching current-tree PASS was rerun')
+
+
 def main():
-    tests = [test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

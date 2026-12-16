@@ -919,6 +919,15 @@ def prepare_launch(args):
     if not row or row.get('worker'):
         print('claim is no longer awaiting launch')
         return 1
+    parent = None
+    if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1':
+        import scheduled_tasks
+        parent = scheduled_tasks.observer_parent(Path.cwd(),row.get('event_session'))
+        if not parent:
+            if not row.get('launch_attempted'):
+                return release_claim(rows,row,'clock-triggered claim has no verified native orchestrator parent')
+            print('clock-triggered claim has no verified native orchestrator parent')
+            return 1
     name = slug(row['label']) + '-' + args.claim[:10]
     if row.get('launch_attempted'):
         print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
@@ -962,7 +971,7 @@ def prepare_launch(args):
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
-                                     priority=row['priority'], label=row['label'], reason=None, parent=None,
+                                     priority=row['priority'], label=row['label'], reason=None, parent=parent,
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
     if use_root:

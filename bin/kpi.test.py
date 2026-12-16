@@ -193,5 +193,62 @@ with tempfile.TemporaryDirectory() as tmp:
         result=kpi.units(state=st,now=110)['outcomes']
         check(result['observedBeforeCloseRatio']==1,'read-only remote proof reaches the same per-ask KPI join')
 
+def test_observation_denominator_and_failed_native_reads():
+    real = dict(result='fail',at=160,evidence='live@140')
+    rows = [dict(key='one',landed_at=100,registered_at=101,due_at=180,checks=[real]),
+            dict(key='two',landed_at=100,registered_at=None,due_at=200,checks=[]),
+            dict(key='three',landed_at=100,registered_at=101,due_at=400,checks=[]),
+            dict(key='four',landed_at=100,criteria=[dict(registered_at=100,due_at=180,checks=[real]),
+                                                    dict(registered_at=101,due_at=150,checks=[real])])]
+    result = kpi.observation_coverage(rows,300)
+    check(result['landed']==4 and result['onTime']==1 and result['late']==1 and
+          result['missing']==1 and result['notYetDue']==1 and result['onTimeRatio']==1/3,
+          'every due landed change needs each criterion read, including failures, in its original window')
+    check(kpi.adoption_coverage([{'mainstream_checked':True},{'mainstream_checked':False}])['recordedRatio']==0.5
+          and kpi.adoption_coverage([{'mainstream_checked':None}])['recordedRatio'] is None,
+          'feature inventory preserves missing checks and unknown legacy coverage')
+
+
+def test_observation_frequency_and_native_failure_latency():
+    watch='w'
+    start=dict(t='observation-start',watch=watch,epoch=100,parts=['queue'],interval_s=300,grace_s=60)
+    sample=dict(t='observation-sample',watch=watch,part='queue',due_at=100,epoch=120,result='fail',source='native')
+    event=dict(sample,t='observation-event',due_at=400,epoch=420)
+    unknown=dict(sample,result='unknown',due_at=700,epoch=730)
+    alert=dict(t='observation-alert',incident='i',epoch=120,failed_at=105)
+    data=kpi.part_observations([start,sample,sample,event,unknown,alert,dict(alert,incident='j',failed_at=None)],100,800)
+    stats=data['byPart']['queue']
+    check(stats['expected']==3 and stats['onTime']==1 and stats['missing']==1 and stats['unknown']==1,
+          'duplicate and event-triggered reads do not cover missing scheduled slots')
+    check(data['detection']['medianSeconds']==15 and data['detection']['unknown']==1,
+          'detection latency uses actual onset and explicit unknowns')
+
+
+def test_partial_product_merge_inventory_and_owned_repair():
+    import monitoring_only
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        state=root/'state'
+        merged=dict(number=6,url='https://github.com/ex/repo/pull/6',author={'login':'owner'},state='MERGED',
+                    headRefOid='a'*40,mergeCommit={'oid':'b'*40},mergedAt='1970-01-01T00:02:40+00:00')
+        with mock.patch.object(monitoring_only,'origin_slug',return_value='ex/repo'), \
+             mock.patch.object(obligations,'product_root',return_value=root), \
+             mock.patch.object(obligations,'REGISTRY',root/'registry'):
+            obligations.retain_product_inventory(root,'ex/repo','owner',100,200,[merged],state=state)
+            products,features,cov=kpi.product_inputs(state,90,205,[])
+            check(len(products)==1 and cov['status']=='partial' and features[0]['mainstream_checked'] is None,
+                  'a verified merged window retains actual missing registrations and uncovered time')
+            check(len(obligations.product_known_merges(root))==1,'native merged fact survives independently of a prior arm')
+            obligations.product_inventory_gap(root,None,200)
+            obligations.product_inventory_gap(root,None,210)
+            opens=[r for r in obligations.store_rows(root) if r.get('source')=='product-inventory']
+            check(len(opens)==1 and opens[0]['owner']=='t1','stale inventory produces one owned repair')
+            obligations.product_inventory_gap(root,210,212)
+            check(obligations.store_state(root)[0][opens[0]['id']]['state']=='closed','an actual fresh paginated read clears that repair')
+
+
+test_observation_denominator_and_failed_native_reads()
+test_observation_frequency_and_native_failure_latency()
+test_partial_product_merge_inventory_and_owned_repair()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

@@ -129,7 +129,9 @@ current, reconcile against it.
    per item or fix (`references/research.md` § Judge cadence), routing its gaps back here as one batch.
    Before the first push of this work's commits, an adopted PR's branch included, run
    `references/planning-and-tracking.md` § Gap sweep before the first push.
-6. Observability + failure handling; never fail silently, no dead-end states.
+6. Apply `references/contracts-and-outcomes.md` § Evidence from plan through real use to every
+   criterion: upfront criteria, current-head tests, isolated background signals, mainstream receipts
+   and armed real-use checks. Missing evidence fails the work and ship gate; post-deploy proof follows deployment.
 7. Review before the heavy gate: `/sk:ship-review` over the whole diff, with step 8's criterion judges in
    the same fan-out, and fix its confirmed findings.
 8. **Prove the ask with the end report** (`/sk:ship-report-and-ensure-correct-user-system-journey`) — the user journey, the system

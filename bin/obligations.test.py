@@ -33,6 +33,95 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
+def product_observation_contract():
+    import datetime as dt
+    import json
+    import subprocess
+    import time
+    import guarded_rollback
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp, patch.object(ob,'register'):
+        root=Path(temp)
+        def git(*args):
+            return subprocess.check_output(['git','-C',temp,'-c','user.name=Test','-c','user.email=t@example.test',*args],text=True).strip()
+        git('init','-q','-b','feature')
+        git('remote','add','origin','https://github.com/o/r.git')
+        git('commit','-q','--allow-empty','-m','baseline')
+        base=git('rev-parse','HEAD')
+        source=root/'observations.jsonl'
+        source.touch()
+        c=dict(id='render',criterion='Rendering completes while telemetry fails',test='render acceptance',
+               isolation_test='render exporter outage',signal='render.completed',source=str(source),
+               check='verify rendered surface',cadence_seconds=60,deadline_seconds=900,capabilities=[])
+        ident=ob.product_plan(root,dict(owner='t1',criteria=[c]),'session')
+        git('commit','-q','--allow-empty','-m','implemented')
+        head=git('rev-parse','HEAD')
+        body='Acceptance plan: '+ident
+        checks=dict(headRefOid=head,first_committed_at=int(time.time()),first_parents=[base],statusCheckRollup=[
+            dict(name=name,conclusion='SUCCESS') for name in (c['test'],c['isolation_test'])])
+        check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(checks,first_parents=[head]))),'late product plan could pass')
+        check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(checks,statusCheckRollup=checks['statusCheckRollup'][:1]))),
+              'shipping gate passed without per-behavior isolation evidence')
+        check(not ob.product_gate(root,'o/r',7,head,body,lambda _:checks),'current-head checks did not arm product plan')
+        now=time.time()
+        at=lambda n: dt.datetime.fromtimestamp(n,dt.timezone.utc).isoformat()
+        merged=dict(number=7,headRefOid=head,mergedAt=at(now-1),url='https://github.com/o/r/pull/7')
+        ob.note_product_merges(root,[merged])
+        ob.store_add(root,dict(t='close',id='#7',evidence='merged'))
+        item=lambda:ob.store_state(root)[0][ident]
+        check(item()['state']=='open','merged PR prematurely closed postdeploy obligation')
+        git('commit','-q','--allow-empty','-m','merge')
+        merged_sha=git('rev-parse','HEAD')
+        git('commit','-q','--allow-empty','-m','batched deployment')
+        promoted=git('rev-parse','HEAD')
+        native=dict(number=7,head=dict(sha=head),base=dict(repo=dict(full_name='o/r')),merged_at=at(now-1),merge_commit_sha=merged_sha)
+        def emit(kind,**changes):
+            fact=dict(environment='production',repo='o/r',pr=7,promoted_sha=promoted,signal='render.completed',
+                      criterion='render',result='pass',kind=kind,at=at(time.time()))
+            with source.open('a') as out:
+                offset=out.tell()
+                out.write(json.dumps(dict(fact,**changes))+'\n')
+            return offset
+        def rejected(kind,**changes):
+            try: ob.product_observe(root,ident,'render',emit(kind,**changes))
+            except ValueError: return True
+            return False
+        with patch.object(guarded_rollback,'github',return_value=lambda argv:native):
+            check(rejected('real-use'),'real use closed product before smoke')
+            check(rejected('smoke',promoted_sha=head),'PR head was accepted as deployed merge SHA')
+            ob.product_observe(root,ident,'render',emit('smoke'))
+            check(item()['state']=='open','smoke alone closed real use')
+            ob.product_observe(root,ident,'render',emit('real-use'))
+            check(item()['state']=='closed','matching source-backed real-use observation did not close')
+            ob.product_observe(root,ident,'render',emit('real-use',result='fail'))
+            check(item()['state']=='open','subsequent failed live criterion did not reopen product')
+        ob.note_product_merges(root,[dict(merged,mergeCommit={'oid':merged_sha})])
+        emit('smoke')
+        emit('real-use')
+        # Tick after the cadence, using only the already-observed native merge receipt.
+        with patch.object(guarded_rollback,'github',side_effect=AssertionError('timer made a service call')), patch.object(
+                ob.time,'time',return_value=now+120):
+            tick=ob.observe_due_products(root,time.monotonic()+3)
+        check(tick['result']=='pass' and tick['values']['observed']==2 and item()['state']=='closed',
+              'background tick failed to consume actual source records for batched promotion')
+        units,_=ob.product_units_inputs(root,[merged],now-20,time.time())
+        check(len(units)==1 and units[0]['feature_inventory_known'] and len(units[0]['checks'])==3,'actual outcome checks missing from denominator')
+        external=dict(merged,number=8,url='https://github.com/o/r/pull/8')
+        ob.note_product_merges(root,[external,external])
+        external_rows=[r for r in ob.store_rows(root) if r.get('pr')=='8']
+        check(len(external_rows)==1 and external_rows[0]['source']=='product','unknown external merge was dropped or duplicated')
+        units,_=ob.product_units_inputs(root,[external],now-20,time.time())
+        check(units[0]['feature_inventory_known'] is False and units[0]['registered_at'] is None,'unknown external coverage counted')
+        ob.product_plan(root,dict(owner='t1',criteria=[c]),'session',external_rows[0]['id'])
+        units,_=ob.product_units_inputs(root,[external],now-20,time.time())
+        check(units[0]['registered_at'] is None and not units[0]['feature_inventory_known'],'postmerge recovery minted upfront coverage')
+
+if sys.argv[1:]==['--product-only']:
+    product_observation_contract()
+    print("\n".join(FAILS) or f"product-observations: PASS ({CHECKS} checks)")
+    sys.exit(bool(FAILS))
+
+
 LEDGER = """## 2026-12-03T09:00:00Z · ask · session s1
 start the skill once you're done with it
 ## 2026-12-03T09:40:00Z · reconcile
@@ -1546,7 +1635,9 @@ def needs_you_contract():
             check(ob.main(['status','--root',str(root),'--session',sid])==0, 'full status retains its existing interface and no readiness probe')
         path_patch.stop()
 
+
 needs_you_contract()
+product_observation_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

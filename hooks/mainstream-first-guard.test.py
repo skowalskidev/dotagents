@@ -8,6 +8,8 @@ marked utility, tests, an edit to an existing script, unchanged manifests, a cap
 """
 
 import json
+from datetime import date, timedelta
+import importlib.util
 import os
 import subprocess
 import sys
@@ -16,6 +18,18 @@ from pathlib import Path
 
 GUARD = Path(__file__).parent / "mainstream-first-guard.py"
 FAILS = []
+spec = importlib.util.spec_from_file_location('mainstream_first_guard', GUARD)
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+
+def receipt(**changes):
+    record = dict(capability='retry',option='Python stdlib',selected='Python stdlib',
+                  adoption=dict(kind='official',value='Python Software Foundation',source='https://docs.python.org/3/library/'),
+                  maintenance=dict(at=date.today().isoformat(),source='https://www.python.org/downloads/'))
+    record.update(changes)
+    return record
+
 
 
 def run(payload) -> dict:
@@ -49,7 +63,24 @@ def main() -> int:
         expect("new config utility, no marker", run(w(cfg / "retry.py", "import time\n")), "deny", "mainstream:")
         expect("new config hook, no marker", run(w(Path(td) / ".agents/hooks/x-guard.py", "x")), "deny")
         expect("marker with link", run(w(cfg / "retry.py",
-               "# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity; stdlib-only here\n")), "silent")
+               "# mainstream: "+json.dumps(receipt())+"\n")), "silent")
+        expect("URL-only marker does not prove adoption",run(w(cfg / "retry.py", "# mainstream: unknown, https://example.test/\n")),"deny")
+        low=receipt(adoption=dict(kind='stars',value=23,source='https://github.com/example/fixture'))
+        expect("niche selected option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(low))),"deny")
+        departure=receipt(selected='tiny rewrite',reason='looks faster',selected_evidence=low)
+        expect("departure reason cannot permit niche",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(departure))),"deny")
+        old=receipt(maintenance=dict(at=(date.today()-timedelta(days=366)).isoformat(),source='https://example.test/releases'))
+        expect("unmaintained option refused",run(w(cfg / "retry.py", "# mainstream: "+json.dumps(old))),"deny")
+        for value,allowed in ((999,False),(1000,True),(float('inf'),False),(float('nan'),False)):
+            record=receipt(adoption=dict(kind='stars',value=value,source='https://github.com/example/fixture'))
+            if bool(guard.validate_capability(record))==allowed: FAILS.append('star floor incorrect')
+        inv='Capabilities: ["retry","queue"]\nmainstream: '+json.dumps(receipt())
+        names,records,errors=guard.capability_inventory(inv)
+        if len(names)!=2 or len(records)!=1 or not errors: FAILS.append('missing capability escaped denominator')
+        import unittest.mock
+        with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[OSError('no history')]):
+            units=guard.config_feature_units('.', [dict(sha='a'*40)])
+            if units!=[dict(key='a'*40+':unknown',mainstream_checked=None)]: FAILS.append('missing history reported checked')
         expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "deny")
         expect("test file", run(w(cfg / "retry.test.py", "x")), "silent")
         expect("existing script rewrite", run(w(cfg / "old.py", "print(2)\n")), "silent")
