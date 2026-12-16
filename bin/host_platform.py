@@ -570,10 +570,11 @@ def load(cpu_history=False):
     if linux:
         steal = average['cpu_average_steal_percent']  # sustained provider contention uses the sampled interval
     idle = smoothed_idle(idle) if idle is not None else None
+    import time
     memory = memory_capacity(info if linux else None)
     result = {'load_per_core': avg[0] / cores, 'load5_per_core': avg[1] / cores,
             'load15_per_core': avg[2] / cores,
-            **memory,
+            **memory, 'ram_sampled_at': time.time(),
             'steal_percent': steal, 'cpu_instant_steal_percent': raw_steal,
             'cpu_idle_percent': idle,
             'psi_cpu_some10': _psi_some10('cpu'),
@@ -585,7 +586,6 @@ def load(cpu_history=False):
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None
     result['cpu_busy_percent'] = max(0.0, 100 - raw_idle - (raw_steal or 0)) if raw_idle is not None else None
     if cpu_history:
-        import time
         from machine_status import native_history
         result['sampled_at'] = time.time()
         result['cpu_history'] = history if history is not None else native_history(result['sampled_at'], memory.get('ram_gib'), cpu_only=True)

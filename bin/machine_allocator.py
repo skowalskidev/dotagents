@@ -268,14 +268,15 @@ def apply_reservations(data, loads, now_ts):
             charge(load, hw)
 
 
-def charge(load, hw):
+def charge(load, hw, *, reserve_ram=True):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
     and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
     load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 12)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
-    if load.get('mem_available_gib') is not None:
+    if reserve_ram and type(load.get('mem_available_gib')) in (int,float):
+        load.setdefault('measured_mem_available_gib',load['mem_available_gib'])
         load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
 
 
@@ -293,10 +294,25 @@ def reserve(placements, now_ts, task=None, label=None):
                'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
                'priority': (task or {}).get('priority'), 'boundary': (task or {}).get('boundary')}
               for p in placements if p.get('os')])
-    # Existing live placement events advance due outcome windows; no process or synthetic dispatch.
-    if not (os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE')):
-        import outcome_verification
-        outcome_verification.scan()
+    schedule_outcome_scan()
+
+
+def schedule_outcome_scan():
+    """Coalesce native placement evidence reads off the reservation and worker-start paths."""
+    if os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE'):
+        return
+    folder = Path(__file__).resolve().parent
+    try:
+        # Start through exec: the one-shot collector must never inherit a launch/reservation
+        # lock into its forked monitor. prompt_hook owns the worker limit and 30s timeout.
+        proc = subprocess.Popen([sys.executable,str(folder/'prompt_hook.py'),'--defer','--',
+                                 sys.executable,str(folder/'outcome_verification.py'),'scan'],
+                                cwd=folder.parent, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        with proc.stdin as stream:
+            stream.write(b'{}')
+    except (OSError,subprocess.SubprocessError):
+        pass  # The placement event remains available to the next scheduled scan.
 
 
 def _write_rows(path, rows):
@@ -527,9 +543,15 @@ def probe_load(machine):
     value, fixed = _fixture(machine, 'load')
     if fixed:
         return value
+    started = time.time()
     if machine.get('local'):
-        return host_platform.load(cpu_history=True) if machine.get('cpu_credit_policy') else host_platform.load()
-    return _remote(machine, '--load-json-cpu-history' if machine.get('cpu_credit_policy') else '--load-json')
+        reading = host_platform.load(cpu_history=True) if machine.get('cpu_credit_policy') else host_platform.load()
+    else:
+        reading = _remote(machine, '--load-json-cpu-history' if machine.get('cpu_credit_policy') else '--load-json')
+    if reading:
+        # Older hosts also execute a fresh native read in this request.
+        reading.setdefault('ram_sampled_at',started)
+    return reading
 
 
 def audit_stale(machine, now_ts=None):
@@ -926,6 +948,15 @@ def thrash_reason(load, machine=None):
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
     t = thresholds()
+    sampled = load.get('ram_sampled_at')
+    if sampled is not None and (type(sampled) not in (float,int) or not math.isfinite(sampled)
+                                or not -5 <= time.time()-sampled <= 60):
+        return 'available RAM sample is stale or invalid; refresh native load'
+    physical = load.get('measured_mem_available_gib',load.get('mem_available_gib'))
+    if sampled is not None and physical is None:
+        return 'native available RAM sample unavailable; refresh native load'
+    if physical is not None and (type(physical) not in (float,int) or not math.isfinite(physical) or physical < 0):
+        return 'invalid native available RAM sample; refresh native load'
     level = load.get('memory_pressure_level') or 0
     if level >= 2:
         return 'macOS memory pressure %s; queue heavy work' % ('critical' if level >= 4 else 'warn')
@@ -937,7 +968,11 @@ def thrash_reason(load, machine=None):
         return 'swap paging %.1f MiB/s, at or over %s (memory thrash)' % (swap, t['busy_swap_mib_s'])
     floor = memory_floor_gib(machine, load)
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < floor:
-        return 'available RAM %.1f GiB under %g' % (load['mem_available_gib'], floor)
+        projected = load['mem_available_gib']
+        if physical != projected:
+            return ('available RAM %.1f GiB measured; %.1f GiB committed plus %g GiB floor exceeds it'
+                    % (physical,physical-projected,floor))
+        return 'available RAM %.1f GiB under %g' % (projected, floor)
     return None
 
 
@@ -1085,7 +1120,7 @@ def stretch(machine, load):
 # fill_*: `fill` resumes a parked (paused or queued) task only when its machine stays free with headroom to spare
 # (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got free capacity at any moment ... within
 # reason to keep things moving but don't overoptimise"; evidence: the 4-core box at 67% idle, 0.36 per core for hours
-# while five paused workers waited on a manual "resume heavy"). fill_reserve_slots: slots kept free beyond the one
+# while five paused workers waited on a manual "resume heavy"). fill_reserve_slots: CPU slots kept free beyond the one
 # the resumed task takes, so a running priority worker is never slowed. fill_window_min_s / fill_window_max_s:
 # hysteresis, free on two reads at least min apart with no read gap over max, so a passing dip never starts work.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
@@ -1468,7 +1503,7 @@ def fill_window_path():
 
 def fill_reason(machine, load, machines):
     """Why a machine cannot take one more parked task now, or None: it must stay under every busy line (budget,
-    steal, idle, thrash, overload) after charging the resumed task AND fill_reserve_slots more, so priority work
+    steal, idle, thrash, overload) after charging the resumed task and preserving fill_reserve_slots of CPU capacity, so priority work
     already running there keeps its room; the orchestrator also stays under its core cap."""
     if not load or not machine.get('audit'):
         return 'unreachable'
@@ -1476,8 +1511,11 @@ def fill_reason(machine, load, machines):
     if not hw.get('cores'):
         return 'no hardware audit'
     after = dict(load)
-    for _ in range(1 + int(thresholds()['fill_reserve_slots'])):
-        charge(after, hw)
+    charge(after, hw)
+    for _ in range(int(thresholds()['fill_reserve_slots'])):
+        # Spare scheduling capacity protects running work. Only actual candidates
+        # and pending launches consume the RAM budget; the kernel floor stays free.
+        charge(after, hw, reserve_ram=False)
     why = busy_reason(machine, after) or overload_reason(machine, after)
     if why:
         return 'no headroom with %d reserve slot(s): %s' % (thresholds()['fill_reserve_slots'], why)
@@ -2779,7 +2817,8 @@ def migration_log():
 
 
 def load_snapshot(loads):
-    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'reserved_workers',
+    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
+              'ram_sampled_at', 'reserved_workers',
               'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
               'swap_used_percent')
     return {name: {k: reading[k] for k in fields if k in reading} if reading else None

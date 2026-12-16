@@ -222,6 +222,8 @@ class SSHTransport(unittest.TestCase):
              mock.patch.object(alloc.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, json.dumps(load), '')) as run:
             loads, changed = alloc.live_loads({'machines':[bad,good]})
             self.assertIsNone(loads['bad'])
+            sample_at=loads['good'].pop('ram_sampled_at')
+            self.assertLess(abs(alloc.time.time()-sample_at),5)
             self.assertEqual(loads['good'], load)
             self.assertEqual(changed, [])
             self.assertEqual(run.call_count, 1)
@@ -1245,6 +1247,43 @@ class FillFreeCapacity(unittest.TestCase):
         picks, notes, _ = self.decide(self.FREE_BOX, [row], window, 1130)
         self.assertEqual(picks, [])
         self.assertIn('provider missing', notes['box'])
+
+    def test_small_server_fill_charges_the_candidate_and_existing_reservations_once(self):
+        import copy
+        machine=copy.deepcopy(LINUX)
+        machine.update(dedicated=True,role='worker')
+        machine['audit']['hardware']['ram_gib']=7.1
+        reading=dict(self.FREE_BOX, ram_gib=7.1,mem_available_gib=5.3,cpu_idle_percent=85,load_per_core=.05)
+        self.assertIsNone(alloc.fill_reason(machine,reading,[machine]))
+        row=self.row('ready','high')
+        loads={'box':reading}
+        _,_,window=alloc.fill_decision([machine],loads,[row],[],{},1000)
+        picks,_,_=alloc.fill_decision([machine],loads,[row],[],window,1121)
+        self.assertEqual([p['to'] for p in picks],['box'])
+        self.assertEqual(reading['mem_available_gib'],5.3)
+        alloc.charge(reading,machine['audit']['hardware'])
+        rejected=alloc.fill_reason(machine,reading,[machine])
+        self.assertIn('5.3 GiB measured',rejected)
+        self.assertIn('8.0 GiB committed',rejected)
+        self.assertNotIn('-2.7',rejected)
+
+    def test_failed_background_scan_leaves_existing_placement_available(self):
+        import outcome_verification
+        with mock.patch.dict(os.environ,{'AGENT_ALLOCATOR_PROBE_FIXTURE':'','AGENT_ALLOCATOR_HERDR_FIXTURE':''}), \
+             mock.patch.object(outcome_verification,'scan',side_effect=AssertionError('foreground scan')), \
+             mock.patch.object(alloc.subprocess,'Popen',side_effect=OSError('unavailable')) as spawn:
+            alloc.schedule_outcome_scan()
+            self.assertTrue(spawn.call_args.kwargs['close_fds'])
+            self.assertIn('--defer',spawn.call_args.args[0])
+
+    def test_stale_or_invalid_native_ram_never_makes_a_machine_free(self):
+        for sample in (dict(mem_available_gib=-2.7),dict(mem_available_gib=float('nan')),
+                       dict(mem_available_gib=5.3,ram_sampled_at=800),
+                       dict(mem_available_gib=5.3,ram_sampled_at=1200)):
+            with self.subTest(sample=sample),mock.patch.object(alloc.time,'time',return_value=1000):
+                why=alloc.fill_reason(LINUX,dict(self.FREE_BOX,**sample),[LINUX])
+                self.assertRegex(why,'stale|invalid')
+        self.assertIsNotNone(alloc.fill_reason(LINUX,dict(self.FREE_BOX,mem_available_gib=0.8),[LINUX]))
 
     def test_reservation_arithmetic_keeps_exact_backlog_ceiling(self):
         for load, allowed in ((7, True), (7.001, False)):

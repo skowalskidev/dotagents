@@ -157,7 +157,8 @@ def main() -> int:
         check(".agents" not in listed, "discovery leaves ~/.agents to config-land-check")
 
         # 6. Unreachable remote: the hook still returns inside the 2 s budget (fetch is backgrounded).
-        sh(env, "git", "-C", str(w2), "remote", "set-url", "origin", "ssh://git@10.255.255.1/x.git")
+        sh(env, "git", "-C", str(w2), "remote", "set-url", "origin", str(home / "missing-remote.git"))
+        logs = home / ".state/agents/repo-freshness/log.jsonl"
         _, took = hook(w2, env)
         check(took < 2.0, f"hook does not wait on the network (took {took:.2f})")
 
@@ -165,6 +166,17 @@ def main() -> int:
         r = subprocess.run([sys.executable, str(ENGINE), "hook"], input=json.dumps({"cwd": str(work)}),
                            env={**env, "AGENT_REPO_FRESHNESS": "off"}, capture_output=True, text=True)
         check(r.stdout == "" and r.returncode == 0, "AGENT_REPO_FRESHNESS=off is silent")
+
+        # The hook returns before the final background Git operations. Its completion record
+        # follows both fixture refreshes, so temporary repositories are safe to remove.
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            events = [json.loads(line) for line in logs.read_text().splitlines()] if logs.exists() else []
+            if any(e.get('repo') == str(w2.resolve()) and e.get('fetch') for e in events):
+                break
+            time.sleep(.05)
+        else:
+            check(False, "unreachable fixture remote produced no background completion")
 
     print("FAIL" if FAILURES else "ok: repo_freshness")
     return 1 if FAILURES else 0
