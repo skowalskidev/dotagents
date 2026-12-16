@@ -51,8 +51,8 @@ and flagged as blocking.**
   that unmistakable and stops a reviewer approving a half-updated diff. It goes back to ready only in
   Step 5, once the assembly holds and every blocking dependency is tracked. If it was already draft,
   leave it and note so.
-- At final merge prep (or to integrate a named required stack dependency), merge current master into each
-  branch of the stack, bottom first; never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
+- Before final merge prep, integrate only the named required parent head into its dependent branch.
+  At final merge prep, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
   § Force-pushing a shared PR branch). Tag restore points first; a half-finished merge is the worst mid-state. When a later fix lands on a BASE branch, restacking
   the branches above it is clean if the edits sit on different lines — verify the merge kept BOTH
   intents (the base fix and each upper branch's own changes).

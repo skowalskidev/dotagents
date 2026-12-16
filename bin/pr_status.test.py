@@ -69,17 +69,26 @@ class Coverage(unittest.TestCase):
     def test_collect_unions_scopes_and_deduplicates(self):
         today = {**pr(27), "state": "MERGED", "mergedAt": "2026-12-13T18:00:00Z"}
         yesterday = {**pr(28), "state": "MERGED", "mergedAt": "2026-12-13T10:00:00Z"}
-        def read(cli, root, *args):
+        def read(cli, root, *args, **kwargs):
             if args[0] == "repo":
                 return {"nameWithOwner": "org/repo"}
             if args[1] == "user":
                 return {"login": "owner"}
             return {"data": {"repository": {"pullRequest": pr(26)}}}
-        with patch.object(ps, "gh_json", side_effect=read), patch.object(ps, "search", side_effect=[
-                [pr(n) for n in range(1, 25)], [pr(24), pr(25)], [today, yesterday]]):
+        from types import SimpleNamespace
+        with patch("monitoring_only.origin_slug",return_value="org/repo"), patch("guarded_rollback.github",return_value=SimpleNamespace(login="owner",environment={"ROUTE":"verified"})), patch.object(ps, "gh_json", side_effect=read), patch.object(ps, "search", side_effect=[
+                [pr(n) for n in range(1, 25)], [pr(24), pr(25)], [today, yesterday]]) as searched:
             data = ps.collect("gh", Path("."), None, [24, 26], NOW)
+        self.assertTrue(all(call.args[-1] == {"ROUTE":"verified"} for call in searched.call_args_list))
+        self.assertIn("author:owner", searched.call_args_list[0].args[2])
         self.assertEqual(data["authored_open"], list(range(1, 25)))
         self.assertEqual([r["number"] for r in data["prs"]], list(range(1, 28)))
+
+    def test_foreign_repository_is_refused_before_resolving_credentials(self):
+        with patch("monitoring_only.origin_slug",return_value="org/repo"),patch("guarded_rollback.github") as route:
+            with self.assertRaisesRegex(ValueError,"canonical GitHub origin"):
+                ps.collect("gh", Path("."), "other/repo", [], NOW)
+            route.assert_not_called()
 
 
 class States(unittest.TestCase):
@@ -116,7 +125,7 @@ class States(unittest.TestCase):
                    annotations=dict(totalCount=0,nodes=[]))
             def observe(text):
                 (root/'log').write_text(text)
-                return ps.job_base_diagnostic(str(cli),root,'o/r',c,time.monotonic()+2)
+                return ps.job_base_diagnostic(str(cli),root,'o/r',c,time.monotonic()+2,{})
             base='2026-12-16T00:00:00.001Z ##[error]main is not an ancestor of HEAD\n'
             self.assertTrue(observe(base+'##[error]Process completed with exit code 1.'))
             self.assertFalse(observe(base+'##[error]permission denied'))
@@ -137,7 +146,8 @@ class States(unittest.TestCase):
             fact=dict(headRefOid=oid,commits={'nodes':[{'commit':dict(oid=oid,statusCheckRollup=rollup)}]})
             response=json.dumps({'data':{'r0':{'p':fact}}})
             with patch.object(ps.subprocess,'run',return_value=subprocess.CompletedProcess([],0,response)) as gh:
-                ps.observe_base_failures('gh','.',[p],2)
+                ps.observe_base_failures('gh','.',[p],2,repo='o/r',env={'ROUTE':'selected'})
+                self.assertEqual(gh.call_args.kwargs['env'],{'ROUTE':'selected'})
                 self.assertLessEqual(gh.call_args.kwargs['timeout'],2)
             return p
         p=classify(['main is not an ancestor','Process completed with exit code 1.'])
@@ -145,6 +155,16 @@ class States(unittest.TestCase):
         p['commits']={'nodes':[{'commit':{'statusCheckRollup':{'state':'FAILURE'}}}]}
         state,ci,*_=ps.status(p,{'head':head,'ready':True,'gate':'PASS'},NOW)
         self.assertEqual((state,ci),('awaiting merge prep (needs main merge at merge time)','fail'))
+        for fields,label in (({'reviewDecision':'CHANGES_REQUESTED'},'being built: address review changes'),
+                             ({'autoMergeRequest':{'enabledAt':'now'}},'merging')):
+            actual, red, *_ = ps.status(dict(p,**fields),{},NOW)
+            self.assertEqual((actual,red),(label+' (needs main merge at merge time)','fail'))
+        with patch.object(ps.subprocess,'run',side_effect=AssertionError('foreign diagnostic read')):
+            foreign=dict(p,url='https://github.com/other/repo/pull/1')
+            foreign.pop('baseFailureChecks',None)
+            ps.observe_base_failures('gh','.',[foreign],2,repo='o/r',env={'ROUTE':'selected'})
+            self.assertNotIn('baseFailureChecks',foreign)
+
         for candidate in (classify(['main is not an ancestor','permission denied']),
                           classify(['Authentication failed']),classify(['main is not an ancestor'],oid='b'*40),
                           classify(['main is not an ancestor'],other=dict(name='unit',conclusion='FAILURE'))):

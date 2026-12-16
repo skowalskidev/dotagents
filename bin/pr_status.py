@@ -26,8 +26,8 @@ QUERY = """query($search: String!, $endCursor: String) {
 }""" % FIELDS
 
 
-def gh_json(cli, root, *args):
-    result = subprocess.run([cli, *args], cwd=root, text=True, capture_output=True, timeout=120)
+def gh_json(cli, root, *args, env=None):
+    result = subprocess.run([cli, *args], cwd=root, env=env, text=True, capture_output=True, timeout=120)
     if result.returncode:
         # Avoid printing provider responses or credential-bearing CLI stderr.
         raise RuntimeError(f"GitHub read failed ({result.returncode}); check the resolved connector route")
@@ -37,9 +37,9 @@ def gh_json(cli, root, *args):
     return data
 
 
-def search(cli, root, query):
+def search(cli, root, query, env=None):
     pages = gh_json(cli, root, "api", "graphql", "--paginate", "--slurp",
-                    "-f", "query=" + QUERY, "-f", "search=" + query)
+                    "-f", "query=" + QUERY, "-f", "search=" + query, env=env)
     rows, expected = {}, None
     for page in pages:
         if page.get("errors"):
@@ -77,7 +77,7 @@ def base_diagnostic(check):
                 for m in errors))
 
 
-def job_base_diagnostic(cli, root, repo, check, deadline):
+def job_base_diagnostic(cli, root, repo, check, deadline, env):
     """Read at most 128 KiB of one failed GitHub Actions job, sharing the diagnostic deadline."""
     link = re.fullmatch(r'https://github\.com/' + re.escape(repo) + r'/actions/runs/\d+/job/(\d+)',
                         check.get('detailsUrl') or '')
@@ -90,7 +90,7 @@ def job_base_diagnostic(cli, root, repo, check, deadline):
         return False
     buf = bytearray()
     with subprocess.Popen([cli,'api',f'repos/{repo}/actions/jobs/{link[1]}/logs'],cwd=str(root),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
         try:
             with selectors.DefaultSelector() as poll:
                 poll.register(proc.stdout, selectors.EVENT_READ)
@@ -120,7 +120,7 @@ def job_base_diagnostic(cli, root, repo, check, deadline):
             all(BASE_ERROR.fullmatch(m) or re.fullmatch(r'Process completed with exit code 1\.?',m) for m in messages))
 
 
-def observe_base_failures(cli, root, prs, timeout):
+def observe_base_failures(cli, root, prs, timeout, *, repo, env):
     """One bounded read of failed heads. Retain only a verified diagnosis, never job logs."""
     if timeout < .5:
         return
@@ -131,7 +131,8 @@ def observe_base_failures(cli, root, prs, timeout):
         if not (any(select_work(c) for c in failed) or ('statusCheckRollup' not in pr and ci_state(pr)=='fail')):
             continue
         link = re.fullmatch(r'https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)', pr.get('url') or '')
-        if link and re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or ''):
+        if (link and (link[1]+'/'+link[2]).casefold() == repo.casefold() and link[3] == str(pr.get('number'))
+                and re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or '')):
             refs.append((pr,link.groups()))
     if not refs:
         return
@@ -143,7 +144,7 @@ def observe_base_failures(cli, root, prs, timeout):
              for i,(_, (owner,name,number)) in enumerate(refs)]
     try:
         out = subprocess.run([cli,'api','graphql','-f','query={'+' '.join(parts)+'}'],cwd=str(root),
-                             capture_output=True,text=True,timeout=min(3,timeout))
+                             capture_output=True,text=True,env=env,timeout=max(.01,deadline-time.monotonic()))
         reply = json.loads(out.stdout) if out.returncode == 0 else {}
         if reply.get('errors'):
             return
@@ -159,7 +160,8 @@ def observe_base_failures(cli, root, prs, timeout):
                 continue
             failed = failed_checks({'statusCheckRollup': checks})
             if (failed and all(select_work(c) for c in failed) and
-                    all(base_diagnostic(c) or job_base_diagnostic(cli,root,owner+'/'+name,c,deadline) for c in failed)):
+                    all(re.fullmatch(r'https://github\.com/'+re.escape(repo)+r'/actions/runs/\d+/job/\d+',c.get('detailsUrl') or '',re.I)
+                        and (base_diagnostic(c) or job_base_diagnostic(cli,root,repo,c,deadline,env)) for c in failed)):
                 ids = {c.get('detailsUrl') for c in failed}
                 if None in ids or '' in ids:
                     continue
@@ -172,13 +174,28 @@ def observe_base_failures(cli, root, prs, timeout):
         return
 
 
+def matches_repo(pr, repo):
+    return (isinstance(pr,dict) and str(pr.get('number','')).isdigit() and
+            str(pr.get('url','')).casefold() == f"https://github.com/{repo}/pull/{pr['number']}".casefold())
+
+
 def collect(cli, root, repo, session_prs, now):
-    repo = gh_json(cli, root, "repo", "view", *([repo] if repo else []),
-                   "--json", "nameWithOwner")["nameWithOwner"]
-    login = gh_json(cli, root, "api", "user")["login"]
-    authored = search(cli, root, f"repo:{repo} is:pr is:open author:{login}")
-    reviewing = search(cli, root, f"repo:{repo} is:pr is:open review-requested:{login}")
-    merged = search(cli, root, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}")
+    import guarded_rollback
+    import monitoring_only
+    import shutil
+    origin = monitoring_only.origin_slug(root)
+    if not origin or repo and repo.casefold() != origin.casefold():
+        raise ValueError("PR inventory requires the checkout's canonical GitHub origin")
+    if cli != 'gh' and shutil.which(cli) != shutil.which('gh'):
+        raise ValueError("PR inventory requires the resolved GitHub CLI")
+    repo = origin
+    route = guarded_rollback.github(root, 'github.read', deadline=time.monotonic()+120)
+    login, env = route.login, route.environment
+    authored = search(cli, root, f"repo:{repo} is:pr is:open author:{login}", env)
+    reviewing = search(cli, root, f"repo:{repo} is:pr is:open review-requested:{login}", env)
+    merged = search(cli, root, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}", env)
+    if not all(matches_repo(pr,repo) for pr in authored+reviewing+merged):
+        raise RuntimeError("PR inventory returned a row outside the verified repository")
     merged = [pr for pr in merged if datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00"))
               .astimezone(now.tzinfo).date() == now.date()]
     rows = {pr["number"]: pr for pr in authored + reviewing + merged}
@@ -188,12 +205,12 @@ def collect(cli, root, repo, session_prs, now):
             owner, name = repo.split("/", 1)
             query = 'query { repository(owner: %s, name: %s) { pullRequest(number: %d) { %s } } }' % (
                 json.dumps(owner), json.dumps(name), number, FIELDS)
-            data = gh_json(cli, root, "api", "graphql", "-f", "query=" + query)
+            data = gh_json(cli, root, "api", "graphql", "-f", "query=" + query, env=env)
             pr = data["data"]["repository"]["pullRequest"]
-            if not pr:
+            if not pr or not matches_repo(pr,repo) or pr["number"] != number:
                 raise RuntimeError(f"Session PR #{number} could not be read")
             rows[number] = pr
-    observe_base_failures(cli, root, [p for p in rows.values() if p.get('state')=='OPEN'], 3)
+    observe_base_failures(cli, root, [p for p in rows.values() if p.get('state')=='OPEN'], 3, repo=repo, env=env)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
             "review_requested": sorted(pr["number"] for pr in reviewing),
@@ -228,14 +245,19 @@ def status(pr, evidence, now):
         label = "blocked: " + proof["blocked_reason"]
     elif pr.get("isDraft"):
         label = "draft parked"
-    elif ci == "fail" and pr.get("baseFailureChecks"):
-        label = "awaiting merge prep"
-    elif ci == "fail":
+    elif ci == "fail" and not pr.get("baseFailureChecks"):
         label = "being built: fix failing CI"
     elif pr.get("autoMergeRequest") or proof.get("merging"):
         label = "merging" + (" (waiting on CI)" if ci == "pending" else "")
     elif pr.get("reviewDecision") == "CHANGES_REQUESTED":
         label = "being built: address review changes"
+    elif ci == "fail" and pr.get("baseFailureChecks"):
+        if proof.get("remaining"):
+            label = "being built: " + proof["remaining"]
+        elif pr.get("reviewDecision") == "REVIEW_REQUIRED":
+            label = "awaiting required review"
+        else:
+            label = "awaiting merge prep"
     elif proof.get("ready") and proof.get("gate") == "PASS" and ci == "pass":
         label = f"ready for your word: `merge #{pr['number']}`"
     else:

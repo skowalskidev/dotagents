@@ -696,7 +696,15 @@ def complete_landed_delta(cwd, original):
         return False
 
 
-def github(cwd, capability="github.write"):
+def github(cwd, capability="github.write", *, deadline=None):
+    import time
+    def budget(seconds):
+        if deadline is None:
+            return seconds
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired("GitHub route", seconds)
+        return min(seconds,left)
     import connector_registry as cr
     if capability not in ("github.read", "github.write"):
         raise ValueError("unsupported GitHub capability")
@@ -717,14 +725,14 @@ def github(cwd, capability="github.write"):
             continue
         # Named profile is a GitHub login, not GH_CONFIG_DIR. Consume its key without echoing it.
         token = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", profile],
-                               env=base, capture_output=True, text=True, timeout=15)
+                               env=base, capture_output=True, text=True, timeout=budget(15))
         if token.returncode or not token.stdout.strip():
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: named GitHub login unavailable")
             continue
         env = dict(base, GH_TOKEN=token.stdout.strip())
         if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
             continue
-        identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=15)
+        identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=budget(15))
         try:
             login = json.loads(identity.stdout).get("login") if identity.returncode == 0 else None
         except ValueError:
@@ -738,7 +746,7 @@ def github(cwd, capability="github.write"):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
             if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
                 raise RuntimeError("GitHub route is in its connector quiet window")
-            got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+            got = subprocess.run(["gh", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=budget(30))
             cr.record(provider, route_id, "fail" if got.returncode else "ok", cwd,
                       reason="guarded rollback: scoped GitHub operation " + ("failed" if got.returncode else "succeeded"))
             if got.returncode:
@@ -747,6 +755,7 @@ def github(cwd, capability="github.write"):
                 return json.loads(got.stdout)
             except ValueError:
                 return got.stdout.strip()
+        run.login = login
         run.environment = env
         run.route = {"provider": provider, "route": route_id}
         return run

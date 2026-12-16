@@ -119,10 +119,39 @@ def provider_hold(agent):
     return bool(quota_resume.soft_stop(agent))
 
 
+def generated_repair(row):
+    brief = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
+    if not (row.get('refilled') or row.get('source_id')):
+        return None
+    return re.match(r'(?:Continue|Repair) PR (?:https://github\.com/([\w.-]+/[\w.-]+)/pull/|#)(\d+)\b',brief,re.I)
+
+
 def obsolete_refresh(row):
-    original = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
-    return bool((row.get('refilled') or row.get('source_id')) and
-                'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates' in original)
+    match = generated_repair(row)
+    if not match:
+        return False
+    brief = row['brief'].split('\nOriginal assignment:',1)[0]
+    return ('merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates' in brief or
+            bool(re.search(r'failing check [^.\n:]*\bSelect work\b[^.\n:]*: fix it and push',brief,re.I)))
+
+
+def cached_repair_hold(row):
+    """Keep direct dispatch local; discovery replaces stale generated instructions with the current assignment."""
+    match = generated_repair(row)
+    if not match or 'select work' not in row['brief'].split('\nOriginal assignment:',1)[0].casefold():
+        return False
+    root = row.get('cwd') or row.get('project_root')
+    if not root:
+        return False
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not repo or match[1] and match[1].casefold() != repo.casefold():
+        return True
+    cache = read_pr_cache(root, repo)
+    if not cache.get('ok') or not 0 <= time.time()-cache.get('at',0) < PR_CACHE_TTL_S:
+        return False
+    pr = next((p for p in cache['prs'] if str(p['number'])==match[2]),None)
+    return not pr or (not pr_work(pr) if row['brief'].startswith('Continue PR ') else not pr_repair(pr))
 
 
 def select(rows, machines, loads, ts, record=False, require_headroom=False):
@@ -144,8 +173,8 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
         task['platform'] = worker_launch.platform_need(argparse.Namespace(
             needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
             brief=task.get('brief') or task['label']))
-        if obsolete_refresh(task):
-            reason = 'base refresh deferred until merge prep'
+        if obsolete_refresh(task) or cached_repair_hold(task):
+            reason = 'generated assignment awaits current discovery; base drift is deferred until merge prep'
         elif task.get('discovery_hold'):
             reason = task['discovery_hold']
         elif task.get('constraints_pending'):
@@ -307,7 +336,20 @@ def log_line(text):
 
 def _pr_cache(root):
     import hashlib
-    return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(root).encode()).hexdigest()[:12])
+    return workers_path().with_name('queue-prs-%s.json' % hashlib.sha1(str(Path(root).resolve()).encode()).hexdigest()[:12])
+
+
+def read_pr_cache(root, repo):
+    import pr_status
+    try:
+        cache = json.loads(_pr_cache(root).read_text())
+        if (isinstance(cache,dict) and isinstance(cache.get('prs'),list) and repo and cache.get('repo','').casefold() == repo.casefold()
+                and (not cache.get('prs') or cache.get('viewer'))
+                and all(pr_status.matches_repo(p, repo) for p in cache.get('prs',[]))):
+            return cache
+    except (OSError, ValueError, KeyError, TypeError,AttributeError):
+        pass
+    return {}
 
 
 def open_prs(root, timeout=20, fresh=False):
@@ -317,22 +359,29 @@ def open_prs(root, timeout=20, fresh=False):
     fixture = os.environ.get('WORK_QUEUE_PRS')
     if fixture is not None:
         return json.loads(fixture) if fixture.strip() else []
+    import guarded_rollback
+    import monitoring_only
+    import pr_status
+    deadline = time.monotonic() + timeout
+    repo = monitoring_only.origin_slug(root)
     cache = _pr_cache(root)
-    try:
-        held = json.loads(cache.read_text())
-    except (OSError, ValueError):
-        held = {}
-    if not fresh and held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+    held = read_pr_cache(root, repo)
+    if not fresh and held and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', [])
     why = ''
-    deadline = time.monotonic() + timeout
     try:
-        out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
+        if not repo:
+            raise ValueError("no verified GitHub origin")
+        route = guarded_rollback.github(root, 'github.read', deadline=deadline)
+        if held.get('viewer') != route.login:
+            held = {}
+        out = subprocess.run(['gh', 'pr', 'list', '--repo', repo, '--author', route.login, '--state', 'open', '--limit', '50', '--json',
                               'number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid'], cwd=str(root),
-                             capture_output=True, text=True, timeout=max(0.5, timeout))
+                             env=route.environment,capture_output=True,text=True,timeout=max(.01,deadline-time.monotonic()))
         if out.returncode == 0 and out.stdout.strip():
             prs = json.loads(out.stdout)
-            import pr_status
+            if not all(pr_status.matches_repo(p,repo) for p in prs):
+                raise ValueError("PR list contains rows outside the verified origin")
             old = {p.get('number'):p for p in held.get('prs',[])}
             unresolved = []
             for p in prs:
@@ -344,18 +393,18 @@ def open_prs(root, timeout=20, fresh=False):
                     p['baseFailureChecks'] = prior['baseFailureChecks']
                 else:
                     unresolved.append(p)
-            pr_status.observe_base_failures('gh',root,unresolved,deadline-time.monotonic())
-            held = {'at': time.time(), 'ok': True, 'prs': prs}
+            pr_status.observe_base_failures('gh',root,unresolved,deadline-time.monotonic(),repo=repo,env=route.environment)
+            held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
         else:
-            why = 'exit %s: %s' % (out.returncode, (out.stderr or '').strip()[:160])
+            why = 'exit %s' % out.returncode
     except subprocess.TimeoutExpired:
         why = 'timed out after %.1f s' % timeout
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RuntimeError) as e:
         why = str(e)[:160]
     if why:
         log_line('open_prs %s: gh pr list %s; using the last good list (%d PRs) for %d s'
                  % (root, why, len(held.get('prs', [])), PR_CACHE_TTL_S))
-        held = {'at': time.time(), 'ok': False, 'prs': held.get('prs', [])}
+        held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo)
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(held))
@@ -452,7 +501,7 @@ def all_done(rows):
 
 def needs_refill(rows):
     return all_done([r for r in rows if r.get('state', 'queued') != 'queued'
-                     or (r.get('boundary') and not r.get('constraints_pending') and not obsolete_refresh(r))])
+                     or (r.get('boundary') and not r.get('constraints_pending') and not obsolete_refresh(r) and not cached_repair_hold(r))])
 
 
 def refill(rows, work, ts, boundary=None):

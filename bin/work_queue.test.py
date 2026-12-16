@@ -853,7 +853,7 @@ class PromptHookBudget(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertLess(took, 9.0, 'the hook passed its 10 s timeout with gh stubbed slow')
         log = (self.tmp / 'work-queue-hook.log').read_text()
-        self.assertIn('gh pr list timed out', log)
+        self.assertIn('no verified GitHub origin', log)
         again, took2 = self.hook()
         self.assertLess(took2, 3.0, 'a failed gh read was retried inside its cache window')
         self.assertEqual(again.returncode, 0, again.stderr)
@@ -866,10 +866,12 @@ class PromptHookBudget(unittest.TestCase):
             self.assertIn('machine_allocator.py rebalance --event wake', out.stdout)
 
     def test_a_cached_pr_list_keeps_the_stalled_verdict_and_nudge(self):
-        prs = [{'number': 2116, 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False}]
+        prs = [{'number': 2116, 'url':'https://github.com/fixture/project/pull/2116', 'mergeStateStatus': 'DIRTY', 'statusCheckRollup': [{'name':'unit','conclusion':'FAILURE'}], 'isDraft': False}]
+        subprocess.run(['git','init','-q',str(self.tmp)],check=True)
+        subprocess.run(['git','-C',str(self.tmp),'remote','add','origin','https://github.com/fixture/project.git'],check=True)
         os.environ['AGENT_MACHINE_REGISTRY'] = self.env['AGENT_MACHINE_REGISTRY']
         try:
-            wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs}))
+            wq._pr_cache(self.tmp).write_text(json.dumps({'at': __import__('time').time(), 'ok': True, 'prs': prs,'repo':'fixture/project','viewer':'fixture-user'}))
         finally:
             os.environ['AGENT_MACHINE_REGISTRY'] = str(_T / 'machines.json')
         out, took = self.hook()
@@ -916,6 +918,43 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
         self.assertFalse(wq.queue_reminder([obsolete]))
         wq.refill([obsolete],[('old','Repair the failed unit test')],100)
         self.assertFalse(wq.obsolete_refresh(obsolete))
+
+    def test_generated_selector_dispatch_waits_for_discovery_and_preserves_explicit_work(self):
+        repo='fixture/project'
+        link='https://github.com/'+repo+'/pull/42'
+        check=dict(name='Select work',conclusion='FAILURE',detailsUrl='https://github.com/'+repo+'/actions/runs/1/job/2')
+        pr=dict(number=42,title='fix',url=link,headRefOid='a'*40,statusCheckRollup=[check])
+        generated=dict(row('#42 fix'),refilled=True,cwd='/fixture',brief='Continue PR '+link+' (fix) in its isolated checkout. failing check Select work: fix it and push.')
+        explicit=dict(generated,label='manual assignment',refilled=False)
+        placed=lambda rows:wq.take_next(rows,{},'box',machines=MACHINES,loads={'mac':LOAD,'box':LOAD},hold=False,reserve=False)[0]
+        cache=dict(ok=True,at=__import__('time').time(),prs=[dict(pr,baseFailureChecks=[check['detailsUrl']])])
+        with patch('monitoring_only.origin_slug',return_value=repo),patch.object(wq,'read_pr_cache',return_value=cache),patch.object(wq,'provider_hold',return_value=False):
+            self.assertIsNone(placed([generated]))
+            self.assertIsNotNone(placed([explicit]))
+            wq.refill([generated],[wq.pr_assignment(pr,{})[:2]],100,'work')
+            self.assertIn('Do not merge main',generated['brief'])
+            self.assertIsNone(placed([generated]))
+            cache['prs']=[pr]
+            self.assertIsNotNone(placed([generated]))
+        self.assertIn('fix it and push',wq.pr_repair(dict(pr,statusCheckRollup=[dict(name='unit',conclusion='FAILURE')])))
+
+    def test_queue_diagnostic_passes_verified_repo_profile_and_deadline(self):
+        from types import SimpleNamespace
+        repo='fixture/project'
+        pr=dict(number=42,url='https://github.com/'+repo+'/pull/42')
+        scope=SimpleNamespace(login='verified-user',environment={'ROUTE':'fixture'})
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), patch('monitoring_only.origin_slug',return_value=repo), patch(
+                'guarded_rollback.github',return_value=scope) as session, patch.object(wq,'_pr_cache',return_value=Path(temp)/'cache'), patch(
+                'pr_status.observe_base_failures') as diagnosis, patch.object(wq.subprocess,'run',return_value=subprocess.CompletedProcess([],0,json.dumps([pr]),'')) as gh:
+            os.environ.pop('WORK_QUEUE_PRS',None)
+            self.assertEqual(wq.open_prs(temp,fresh=True),[pr])
+            self.assertEqual(gh.call_args.kwargs['env'],scope.environment)
+            self.assertIn('verified-user',gh.call_args.args[0])
+            self.assertEqual(diagnosis.call_args.kwargs,dict(repo=repo,env=scope.environment))
+            self.assertEqual(session.call_args.args,(temp,'github.read'))
+            gh.return_value=subprocess.CompletedProcess([],0,json.dumps([dict(pr,url='https://github.com/other/repo/pull/42')]),'')
+            self.assertIsNone(wq.open_prs(temp,fresh=True))
+            self.assertEqual(diagnosis.call_count,1)
 
     def test_selector_only_drift_waits_for_merge_other_failures_remain_actionable(self):
         check=dict(name='Select work',conclusion='FAILURE',detailsUrl='u')
