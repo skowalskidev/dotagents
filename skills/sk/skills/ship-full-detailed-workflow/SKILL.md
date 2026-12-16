@@ -19,6 +19,8 @@ commit-when-done, track-every-task, ask before booting a browser), `living-plan.
 **Safe to run on several branches at once.** Each run writes ONLY its own branch and its own PR +
 tickets; a fix that belongs to another PR is handed to that owner via
 `/sk:ship-check-merge-readiness`'s cross-owner discipline, never applied across branches.
+DO apply `references/git-pr-deploy.md` § Task-owned temporary refs when creating or retiring review
+or train refs. Cleanup carries only this run's creation receipts; never sweep a shared namespace.
 
 **DON'T run any stage per feedback message while Simon is in draft mode, feedback after a shipped
 batch included** (`references/workflow-loops.md` § Draft mode): this harness runs once, after his exit

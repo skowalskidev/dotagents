@@ -3615,6 +3615,18 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
     process = (ROOT / 'rules/process.md').read_text()
     cleanup = (ROOT / 'skills/sk/skills/meta-cleanup-worktrees/SKILL.md').read_text()
     git_rules = (ROOT / 'references/git-pr-deploy.md').read_text()
+    temp_refs = run([sys.executable, str(ROOT / 'bin/task_refs.test.py')])
+    check(temp_refs.returncode == 0, 'Task-owned temporary-ref regressions:\n' + temp_refs.stdout + temp_refs.stderr)
+    check('### Task-owned temporary refs' in git_rules and 'task_refs.py --repo' in git_rules
+          and 'expected-old check' in git_rules and 'A prefix is shared storage, not ownership' in git_rules,
+          'Shared temporary-ref creation/cleanup lost receipt or expected-tip ownership')
+    for relative in ('skills/sk/skills/meta-cleanup-worktrees/SKILL.md',
+                     'skills/sk/skills/ship-full-detailed-workflow/SKILL.md'):
+        check('Task-owned temporary refs' in (ROOT / relative).read_text(),
+              relative + ' lost temporary-ref lifecycle routing')
+    media = (ROOT / 'skills/sk/skills/ship-screenshot-changes/SKILL.md').read_text()
+    check('never prune a namespace' in media and 'recorded refs' in media,
+          'Image-ref cleanup lost exact creation inventory')
     check('created or adopted by this task' in process and 'not a' in process
           and 'repo-wide purge' in process and 'zero owned refs or paths' in process,
           'Task closure lost owned-scope or disposition accounting')

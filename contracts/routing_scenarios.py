@@ -213,6 +213,7 @@ SCENARIOS: list[dict] = [
     #
     # meta-orchestrator-all-sessions-and-machines — the top-level role over every Herdr session; it dispatches
     # and reports, never builds. Discriminator: the whole FLEET of sessions, not one task's plan.
+    {"phrase": "be the orchestrator and resume the paused queue after the priorities are ready", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "be the orchestrator", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what is waiting on me", "expect": "meta-orchestrator-all-sessions-and-machines"},
     {"phrase": "what are all my sessions doing", "expect": "meta-orchestrator-all-sessions-and-machines"},

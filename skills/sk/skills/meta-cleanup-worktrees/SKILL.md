@@ -43,6 +43,8 @@ permission to delete an archive from its archived status. Distinguish these oper
 - **Task-owned ref-only closure:** apply `references/git-pr-deploy.md` § Task-owned ref-only closure
   in any repository. This narrow current-branch exception preserves the current workspace;
   whole-workspace exclusions and Conductor's app archive flow remain in force.
+- **Temporary refs:** apply that catalog's § Task-owned temporary refs for creation receipts and
+  exact-owner cleanup. A namespace prefix never proves ownership, including `refs/tmp/*`.
 - **Workspace/branch lifecycle:** follow Steps 1–6 and the full merged/clean gate; app-managed
   workspace archiving remains user-controlled through Conductor.
 - **Disk/cache pruning:** first measure the WHOLE requested root with `du -sk`, then each top-level

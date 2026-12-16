@@ -708,6 +708,21 @@ def uses_queue(payload):
     return any(m in tail for m in ('work_queue.py', 'QUEUE NEXT', 'machine_allocator.py', 'worker_launch.py'))
 
 
+def queue_reminder(rows):
+    """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
+    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
+                     key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
+    if not pending:
+        return ''
+    labels = '; '.join('%s (%s, %s)' % (r['label'], r.get('priority', 'normal'),
+                                       r.get('state', 'queued')) for r in pending[:5])
+    extra = f'; +{len(pending) - 5} queued items' if len(pending) > 5 else ''
+    return ('QUEUE NEXT: ' + labels + extra + '. Run python3 ~/.agents/bin/work_queue.py check --apply now. '
+            'Priority triage reorders authorized work: resume the next eligible paused item without asking '
+            'Simon once higher-priority agent work drains. The command retains quota, capacity and named '
+            'human-only holds.')
+
+
 def hook(payload):
     ev = payload.get('hook_event_name')
     if ev == 'UserPromptSubmit':
@@ -756,12 +771,17 @@ def hook(payload):
                        'fed from one queue); relay each READY or BLOCKED report to Simon in this reply.')
         # Local queue reminders are guidance. Live refill remains an explicit check --apply action.
         if uses_queue(payload):
-            if any(r.get('state', 'queued') in alloc.FILLABLE for r in rows) and not consumed:
-                out.append('Check fleet capacity: python3 ~/.agents/bin/work_queue.py check --apply')
+            if (any(r.get('state', 'queued') in alloc.FILLABLE for r in rows)
+                    and not consumed and not prompt.startswith('SESSION WAKE [')):
+                out.append(queue_reminder(rows))
         text = obligations.quiet_context(obligations._root(payload.get('cwd')),
             str(payload.get('session_id') or ''), 'work-queue', out)
         if prompt.startswith('SESSION WAKE ['):
-            text = ('Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake now.\n' + text).strip()
+            # A wake is a fresh scheduling event. Never hide the same unfinished queue behind quiet_context.
+            wake = ['Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake now.']
+            if uses_queue(payload):
+                wake.append(queue_reminder(rows))
+            text = '\n'.join(x for x in wake + [text] if x)
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
     return ''
 
@@ -1027,6 +1047,10 @@ def main(argv=None):
             import obligations
             commands = (['python3 ~/.agents/bin/machine_allocator.py rebalance --event wake']
                         if prompt.startswith('SESSION WAKE [') else [])
+            if prompt.startswith('SESSION WAKE [') and uses_queue(payload):
+                reminder = queue_reminder(alloc.read_parked())
+                if reminder:
+                    commands.append(reminder)
             for sender, message in obligations.handoffs(prompt):
                 report = parse_report(sender, message)
                 if report:

@@ -41,6 +41,11 @@ Use `bin/herdr_update.py` from the existing nightly job and Linux cleanup timer;
 `references/remote-machine-setup.md` § Automatic Herdr updates. Preserve live workers and package
 ownership. Run `python3 bin/herdr_update.test.py` after changing updater, scheduler or health wiring.
 
+## Temporary Git refs
+
+Use `bin/task_refs.py` and `references/git-pr-deploy.md` § Task-owned temporary
+refs. Run `python3 bin/task_refs.test.py` after changes. Preserve other tasks' refs in shared clones.
+
 ## Shell runtime
 
 Use `bin/node-runtime.zsh` through the shell wiring in README.md. Run

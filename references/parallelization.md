@@ -820,6 +820,12 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
   TEST: `work_queue.test.py` dispatches an owner's queued
   fix to the cooler capable machine and retains queued rows when no machine can take them.
+- **DO resume priority-paused work as soon as higher-priority agent work drains**, including when the
+  higher item is READY and waits only for Simon. Keep every paused item in the queue; each wake emits
+  its named `QUEUE NEXT` reminder even when unchanged. Run `work_queue.py check --apply` and act on its
+  next eligible item in the same turn, without a new resume question. Preserve explicit human holds,
+  quota and capacity checks. Compose reset/triage wakes from `references/usage-limits.md` § Priority
+  triage at a reset. TEST: `bin/work_queue.test.py PriorityResume`.
 - **DO queue portable tasks while a machine is in setup.** `set-state ready` hands its next fitting
   task out in the same event, with no worker-finish event or capacity-window delay. It retains quota,
   capacity, platform and boundary checks; setup machines keep ordinary tasks queued. Act on its

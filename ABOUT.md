@@ -20,6 +20,9 @@ Dispatch and hand-back advisories flag merge-completion waits.
 Consolidation closes superseded PRs as soon as the pushed replacement opens, keeps their branches,
 and transfers existing merge orders and holds. Closed PRs leave the standing-order report.
 
+Temporary Git refs carry creation receipts. Cleanup removes only that task's unchanged refs and
+preserves other sessions' review refs in the shared clone.
+
 Existing-stack phone previews run in the orchestrator turn with one bounded helper, using private
 Tailscale Serve routes and a Next-only restart. Scoped teardown restores the local API URL.
 

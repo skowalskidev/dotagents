@@ -984,6 +984,29 @@ or claim workspace storage reclaimed by deleting a ref.
 TEST: a merged current task branch can disappear while its workspace stays intact; another session's
 branch and any post-merge unique work remain protected, and every scoped ref has a disposition.
 
+### Task-owned temporary refs
+
+DO create each local temporary ref through `python3 ~/.agents/bin/task_refs.py --repo <checkout>
+--owner <task-id> create <full-ref> <pinned-sha>` before using it for review, a train or verification.
+The helper creates only an absent exact ref, enables its reflog and records its owner and expected
+OID outside the project. Linked worktrees share the same repository receipt; an existing ref is
+never adopted by matching its prefix, name or current OID. Git's private `refs/worktree`,
+`refs/bisect` and `refs/rewritten` namespaces are excluded from this shared-receipt path.
+
+DO retire those refs with the same repo/owner and `cleanup`; review `list` first. Keep every
+`retained:` result open with its reason. The helper deletes only successfully created receipts at
+their recorded OIDs with Git's expected-old check. A moved, locked or incomplete-creation ref stays,
+as does a symbolic ref observed at precheck. Git's atomic check covers the OID, not a same-OID
+direct-to-symbolic replacement between precheck and delete; `--no-deref` preserves that ref's target.
+Do not renew a receipt from the current tip to make deletion pass.
+DON'T feed `for-each-ref`, `refs/tmp/*`, a namespace glob or another task's inventory into deletion.
+A prefix is shared storage, not ownership. Older unrecorded refs remain for a separately authorized
+exact-ref review; branch and remote disposal retain their gates above.
+TEST: `bin/task_refs.test.py` preserves 15 other owners' refs, an unrecorded ref, a changed tip and
+a racing writer while removing only the task's unchanged temporary ref and preserving its workspace.
+Sources: [Git update-ref](https://git-scm.com/docs/git-update-ref),
+[Azure expected-old ref updates](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/refs/update-refs?view=azure-devops-rest-7.1).
+
 ## Deployment tracking
 
 - Keep a running list of everything that must be applied at deploy time — prod configs, indexes, rules, functions, env vars — so nothing is missed when shipping.
