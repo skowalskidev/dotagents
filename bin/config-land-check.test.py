@@ -340,36 +340,401 @@ def test_a_criterion_the_host_fails_is_decided_here():
 
 
 def test_host_hand_backs_start_here_while_the_host_runs():
-    """A criterion the host handed back last time starts here before the host run returns; only a new
-    hand-back runs here afterwards; a criterion the host now passes leaves the list."""
-    events = []
-    real_remote, real_local, real_host = mod.remote_suite, mod.local_suite, mod.suite_host
-    try:
-        mod.suite_host = lambda: "box"
-
-        def remote(root, host, extra, timeout):
-            time.sleep(0.3)
-            events.append("remote-done")
-            return subprocess.CompletedProcess(["ssh"], 1, "PASS  a\nFAIL  fonts\nSKIP  sim: needs macos\nFAIL  ruby\n", "")
+    """The actual selector drives immediate overlap and a newly reported remote failure still runs here."""
+    from threading import Event
+    ready = Event()
+    first = "skills-frontmatter-is-portable"
+    fresh = "repro-readme-counts-are-live"
+    retired = "cap"
+    unrelated = "session-performance-and-capacity"
+    real_local = mod.local_suite
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        args = ["--only", "skills-frontmatter", "--only", "repro-readme"]
+        cache.write_text(json.dumps({"criteria": [retired, first, unrelated, "unknown-old-id"]}))
+        calls = []
 
         def local(root, *extra, timeout):
-            only = tuple(extra[i + 1] for i, a in enumerate(extra) if a == "--only")
-            events.append(("local", only))
-            return subprocess.CompletedProcess(["here"], 0, "".join(f"PASS  {c}\n" for c in only), "")
-        mod.remote_suite, mod.local_suite = remote, local
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Repo(tmp)
-            gaps = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir")) / mod.HOST_GAPS
-            gaps.write_text(json.dumps({"criteria": ["sim", "fonts", "a"]}))
-            r = mod.run_suite(str(repo.config), timeout=60)
-            kept = json.loads(gaps.read_text())["criteria"]
-        check(r.returncode == 0, f"overlap: every hand-back passed here but the run failed: {r.stdout}")
-        check(events[:2] == [("local", ("sim", "fonts", "a")), "remote-done"],
-              f"overlap: the known hand-backs did not start here before the host run returned: {events}")
-        check(events[2:] == [("local", ("ruby",))], f"overlap: only the new hand-back should run here after: {events}")
-        check(kept == ["sim", "fonts", "ruby"], f"overlap: the gap list did not drop the host-passed one or add the new: {kept}")
-    finally:
-        mod.remote_suite, mod.local_suite, mod.suite_host = real_remote, real_local, real_host
+            if "--selection-json" in extra:
+                return real_local(root, *extra, timeout=timeout)
+            preview = real_local(root, *extra, "--selection-json", timeout=timeout)
+            ids = json.loads(preview.stdout)["selected"]
+            calls.append(ids)
+            ready.set()
+            return subprocess.CompletedProcess(extra, 0, "".join(f"PASS  {cid}\n" for cid in ids), "")
+
+        def remote(root, host, extra, timeout):
+            check(set(extra[1::2]) == {first, fresh} and set(extra[::2]) == {"--only-id"},
+                  "the remote execution must use exactly the collected request")
+            check(ready.wait(10), "the cached reference check did not overlap the remote run")
+            return subprocess.CompletedProcess([], 1, f"SKIP  {first}: requires platform\n", f"FAIL  {fresh}\n")
+
+        with patch.object(mod, "suite_host", return_value="fixture"), patch.object(mod, "remote_suite", remote), \
+             patch.object(mod, "local_suite", local):
+            result = mod._suite_under_lock(str(repo.config), args, 30)
+        check(result.returncode == 0 and calls == [[first], [fresh]],
+              f"retry scope or new remote-only failure lost: {calls}, {result.stderr}")
+        kept = json.loads(cache.read_text())["criteria"]
+        check(kept == [first, unrelated, fresh], f"obsolete IDs persisted or unrelated valid IDs were lost: {kept}")
+        row = json.loads((repo.config / "state/orchestrator-log.jsonl").read_text())
+        check(row["t"] == "landing_reference_criteria" and row["scope_difference"] == row["unresolved"] == 0
+              and row["requested"] == row["observed"] == row["selected"] == row["required_here"] == 2
+              and row["cached_requested"] == 1,
+              "reference receipt did not measure both cached and fresh criterion output")
+
+
+def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
+    real_local = mod.local_suite
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        failed = repo.config / ".git" / "failure-fixture.json"
+        cid = "repro-readme-counts-are-live"
+        unrelated = "session-performance-and-capacity"
+        failed.write_text(json.dumps({"failed": [cid]}))
+        initial = failed.read_bytes()
+        cache.write_text(json.dumps({"criteria": [unrelated, "cap"]}))
+
+        def collect_only(root, *extra, timeout):
+            assert "--selection-json" in extra, f"empty overlap started local checks: {extra}"
+            return real_local(root, *extra, timeout=timeout)
+        def remote_pass(root, host, extra, timeout):
+            ids = extra[1::2] if extra else catalog
+            return subprocess.CompletedProcess([], 0, "".join(f"PASS  {c}\n" for c in ids), "")
+
+        with patch.dict(os.environ, AGENT_CONTRACT_CACHE=str(failed)), \
+             patch.object(mod, "suite_host", return_value="fixture"), patch.object(mod, "local_suite", collect_only), \
+             patch.object(mod, "remote_suite", side_effect=remote_pass) as remote:
+            for args in (["--only", "repro-readme"], ["--affected", "unrelated-fixture-input.zzz"], ["--last-failed"]):
+                result = mod._suite_under_lock(str(repo.config), args, 30)
+                check(result.returncode == 0, f"valid selection failed: {result.stderr}")
+            check(remote.call_args.args[2] == ["--only-id", cid], "remote retry lost this checkout's failure scope")
+            check(failed.read_bytes() == initial, "read-only selection changed the caller's failure cache")
+            check(not (repo.config / "state/orchestrator-log.jsonl").exists(), "a collection-only run claimed real use")
+            # An obsolete substring can match several public --only results and no exact cached ID.
+            broad = real_local(str(repo.config), "--selection-json", "--only", "cap", timeout=30)
+            narrow = real_local(str(repo.config), "--selection-json", "--only-id", "cap", timeout=30)
+            check(len(json.loads(broad.stdout)["selected"]) > 1 and not json.loads(narrow.stdout)["selected"],
+                  "collection confused public substring selection and stored criterion identity")
+            catalog = json.loads(broad.stdout)["catalog"]
+            cache.write_text(json.dumps({"criteria": catalog}))
+            result = mod._suite_under_lock(str(repo.config), [], 30)
+            check(result.returncode == 0 and remote.call_args.args[2] == [],
+                  "a cache covering the entire catalog duplicated the full suite or changed its scope")
+            check(cid not in json.loads(cache.read_text())["criteria"],
+                  "a current criterion the remote now passes remained in the gap cache")
+            timed_out = subprocess.CompletedProcess([], mod.EXIT_LOAD_TIMEOUT, "", f"FAIL  {cid}\n")
+            with patch.object(mod, "run_suite", return_value=subprocess.CompletedProcess([], 0, f"PASS  {cid}\n", "")) as retry:
+                recovered = mod.retry_load_timeout(str(repo.config), timed_out, 30)
+                check(recovered.returncode == 0 and retry.call_args.args[1:] == ("--only-id", cid),
+                      "a named timeout retry used stale failure-cache contents")
+
+
+def test_protocol_attempts_require_complete_current_verdicts():
+    """Exercise selection, distributed adjudication, retries and historical probes at their native boundaries."""
+    import contextlib
+    first, platform = "skills-frontmatter-is-portable", "session-performance-and-capacity"
+    args = mod.criterion_args([first, platform], True)
+    real_local = mod.local_suite
+
+    def result(code, out="", err=""):
+        return subprocess.CompletedProcess([], code, out, err)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        receipt = repo.config / "state/orchestrator-log.jsonl"
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        def collect(root, *extra, timeout):
+            assert "--selection-json" in extra, f"unexpected local execution {extra}"
+            return real_local(root, *extra, timeout=timeout)
+
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", collect):
+            for output in (result(0, f"PASS  {first}\n"), result(0, f"PASS  {first}\nPASS  {platform}\nPASS  retired\n"),
+                           result(0, f"PASS  {first}\nPASS  {platform}\n", f"FAIL  {first}\n"),
+                           result(1, f"PASS  {platform}\n", f"FAIL  {first}\nFAIL  {first}\n"),
+                           result(75), result(0, f"PASS  {platform}\n", f"FAIL  {first}\n")):
+                with patch.object(mod, "remote_suite", return_value=output):
+                    run = mod._suite_under_lock(root, args, 10)
+                check(run.returncode != 0 and not mod.failed_criteria(run, root),
+                      f"invalid evidence passed or supplied rollback culprits: {output}")
+                check(json.loads(receipt.read_text().splitlines()[-1])["scope_difference"] > 0,
+                      "a malformed remote batch generated clean observation credit")
+            with patch.object(mod, "run_suite", return_value=result(0, f"PASS  {first}\n")) as stale:
+                run = mod.retry_load_timeout(root, result(75), 10)
+                check(run.returncode != 0 and not stale.called, "unnamed protocol timeout trusted the stale cache")
+            for output in (result(0, f"PASS  {first}\n"), result(1, "", f"FAIL  {first}\n"),
+                           result(0, f"PASS  {first}\nSKIP  {platform}: unavailable\n")):
+                with patch.object(mod, "_worktree_at", return_value=contextlib.nullcontext(root)), \
+                     patch.object(mod, "run_suite", return_value=output):
+                    try:
+                        mod.failing_at(root, "revision", [first, platform])
+                        check(False, "a historical probe cleared the revision using incomplete evidence")
+                    except mod.Unattributed:
+                        pass
+        initial = result(75, f"SKIP  {platform}: requires macos\n", f"FAIL  {first}\n")
+        def local(root, *extra, timeout):
+            if "--selection-json" in extra:
+                return collect(root, *extra, timeout=timeout)
+            assert set(extra[1::2]) == {first, platform}, "a retry dropped the unresolved platform hand-back"
+            return next(reference)
+        reference = iter([initial, result(0, f"PASS  {first}\nSKIP  {platform}: unavailable\n")])
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", local), \
+             patch.object(mod, "remote_suite", return_value=initial), \
+             patch.object(mod, "run_suite", side_effect=lambda r, *e, timeout: mod._suite_under_lock(r, e, timeout)):
+            run = mod._suite_under_lock(root, args, 10)
+            retried = mod.retry_load_timeout(root, run, 10)
+            check(run.returncode == 75 and retried.returncode != 0 and not mod.failed_criteria(retried, root),
+                  "a recovered timeout concealed an unverified platform obligation or assigned blame")
+        cache.unlink(missing_ok=True)
+        both_fail = result(1, "", f"FAIL  {first}\nFAIL  {platform}\n")
+        only_platform_fails = result(1, f"PASS  {first}\n", f"FAIL  {platform}\n")
+        reference = iter([both_fail, only_platform_fails])
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", local), \
+             patch.object(mod, "remote_suite", return_value=both_fail), \
+             patch.object(mod, "run_suite", side_effect=lambda r, *e, timeout: mod._suite_under_lock(r, e, timeout)):
+            run = mod._suite_under_lock(root, args, 10)
+            retried = mod.rerun_failed_once(root, run, "ordinary assertions", 10)
+            check(retried.returncode == 1 and mod.failed_criteria(retried, root) == [platform]
+                  and f"FAIL  {first}" in retried.stderr,
+                  "the previous failure must survive as diagnostics only when attributing the retry")
+
+
+def test_reference_scope_fallback_and_foreign_outer_verdict():
+    from threading import Event
+    first, fresh = "skills-frontmatter-is-portable", "repro-readme-counts-are-live"
+    args = mod.criterion_args([first, fresh], True)
+    real_local = mod.local_suite
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        script = repo.config / "hooks/config-contract.test.py"
+        script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        receipt = repo.config / "state/orchestrator-log.jsonl"
+        for remote_result, foreign in ((None, False), (subprocess.CompletedProcess([], 1, "", "transport broke"), False),
+                                       (subprocess.CompletedProcess([], 1, "", f"FAIL  {first}\nFAIL  {fresh}\n"), True)):
+            cache.write_text(json.dumps({"criteria": [first]}))
+            started, remote_done, first_done = Event(), Event(), Event()
+            calls = []
+            def local(root, *extra, timeout):
+                if "--selection-json" in extra:
+                    return real_local(root, *extra, timeout=timeout)
+                ids = list(extra[1::2])
+                calls.append(ids)
+                out = "".join(f"PASS  {cid}\n" for cid in ids)
+                if ids == [first]:
+                    started.set()
+                    assert remote_done.wait(5)
+                    if foreign:
+                        out += "PASS  retired\n"
+                    first_done.set()
+                else:
+                    assert first_done.is_set() and ids == [fresh], "overlapping fallback cache writers"
+                    out += "      -> nested output\n         FAIL  nested-id\n"
+                return subprocess.CompletedProcess([], 0, out, "")
+            def remote(*unused):
+                assert started.wait(5)
+                remote_done.set()
+                return remote_result
+            with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "remote_suite", remote), \
+                 patch.object(mod, "local_suite", local):
+                run = mod._suite_under_lock(root, args, 10)
+            row = json.loads(receipt.read_text().splitlines()[-1])
+            check(calls == [[first], [fresh]], "fallback duplicated the speculative reference share")
+            check(row["requested"] == 2 and row["observed"] == (3 if foreign else 2)
+                  and (row["scope_difference"] > 0) == foreign, f"wrong observation for actual outer verdicts: {row}")
+            check((run.returncode != 0) == foreign and not mod.failed_criteria(run, root),
+                  "a foreign outer verdict cleared the run or supplied rollback blame")
+
+
+def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed():
+    first, fresh = "skills-frontmatter-is-portable", "session-performance-and-capacity"
+    selected = [first, fresh]
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        (repo.config / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
+        cache = repo.config / ".git" / mod.HOST_GAPS
+        receipt = repo.config / "state/orchestrator-log.jsonl"
+        for mode in ("fallback", "hand-back", "optional", "twice"):
+            cache.write_text(json.dumps({"criteria": [] if mode == "fallback" else [first]}))
+            expired = selected if mode == "fallback" else [first if mode == "optional" else fresh]
+            calls = []
+            def local(r, *args, timeout):
+                ids = [args[i + 1] for i, arg in enumerate(args) if arg == "--only-id"] or selected
+                if "--selection-json" in args:
+                    return subprocess.CompletedProcess([], 0, json.dumps({"catalog": selected, "selected": ids}), "")
+                calls.append((ids, timeout))
+                if ids == expired and (timeout == 10 or mode == "twice"):
+                    raise subprocess.TimeoutExpired(["fixture"], timeout)
+                return subprocess.CompletedProcess([], 0, "".join(f"PASS  {cid}\n" for cid in ids), "")
+            def remote(r, host, args, timeout):
+                if mode == "fallback":
+                    return None
+                ids = args[1::2] if args else selected
+                red = mode != "optional" and fresh in ids
+                return subprocess.CompletedProcess([], int(red),
+                    "".join(f"PASS  {cid}\n" for cid in ids if cid != fresh or not red),
+                    f"FAIL  {fresh}\n" if red else "")
+            with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "remote_suite", remote), \
+                 patch.object(mod, "local_suite", local), patch.object(mod, "suite_timeout", return_value=10), \
+                 patch.object(mod, "run_suite", side_effect=lambda r, *e, timeout: mod._suite_under_lock(r, e, timeout)) as dispatched:
+                try:
+                    mod.contract_suite(root, "tree", affected=["fixture"])
+                    passed = True
+                except SystemExit:
+                    passed = False
+            row = json.loads(receipt.read_text().splitlines()[-1])
+            check(passed == (mode != "twice"), f"{mode}: incorrect final verdict, calls {calls}")
+            if mode == "optional":
+                check(dispatched.call_count == 1 and row["observed"] == 0 and row["scope_difference"] > 0,
+                      "a redundant expiry must stay observable without repeating the complete remote pass")
+            else:
+                check(dispatched.call_count == 2 and dispatched.call_args.args[1:] == tuple(mod.criterion_args(expired, True))
+                      and [budget for ids, budget in calls if ids == expired] == [10, 20],
+                      f"{mode}: expired reference did not retry its exact scope once at double budget: {calls}")
+
+
+def test_mixed_reference_timeout_cannot_revert_a_landing():
+    from contextlib import nullcontext
+    first, fresh = "skills-frontmatter-is-portable", "session-performance-and-capacity"
+    ids = [first, fresh]
+    result = subprocess.CompletedProcess
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        (repo.config / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
+        newest = git(root, "rev-parse", "HEAD")
+        batch = [{"sha": newest, "before": "before"}]
+        def local(r, *args, timeout):
+            selected = [args[i+1] for i, arg in enumerate(args) if arg == "--only-id"] or ids
+            if "--selection-json" in args:
+                return result([], 0, json.dumps({"catalog": ids, "selected": selected}), "")
+            if first in selected and fresh in selected:
+                return result([], 1, "", f"FAIL  {first}\nLOAD-TIMEOUT  {first}\nFAIL  {fresh}\n")
+            return result([], 75 if selected == [first] else 1, "", f"FAIL  {selected[0]}\n")
+        def remote(r, host, args, timeout):
+            return result([], 1, "", f"FAIL  {first}\nFAIL  {fresh}\n")
+        def dispatch(r, *args, timeout):
+            if r == "base-root":
+                selected = args[1::2]
+                return result([], 1, f"PASS  {first}\n" if first in selected else "", f"FAIL  {fresh}\n")
+            return mod._suite_under_lock(r, args, timeout)
+        # Repeat the same two partitions, then allow the native host-gap cache to combine them on retry.
+        for stable_gaps in (True, False):
+            (repo.config / ".git" / mod.HOST_GAPS).write_text(json.dumps({"criteria": [first]}))
+            gaps = patch.object(mod, "host_gaps", return_value=[first]) if stable_gaps else nullcontext()
+            with gaps, patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "local_suite", local), \
+                 patch.object(mod, "remote_suite", remote), patch.object(mod, "run_suite", side_effect=dispatch), \
+                 patch.object(mod, "_worktree_at", side_effect=lambda r, sha: nullcontext(root if sha == newest else "base-root")), \
+                 patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "auto_revert") as revert, \
+                 patch.object(mod, "report") as report:
+                code = mod.verify_landings(root, "fixture", batch, 1)
+            check(code == 75 and not revert.called and report.call_args.args[1]["result"] == "unknown",
+                  f"mixed timeout assigned rollback blame: stable_gaps={stable_gaps}, code={code}, revert={revert.call_args}")
+
+
+def test_timeout_then_one_assertion_has_no_rollback_confirmation():
+    from contextlib import nullcontext
+    cid = "skills-frontmatter-is-portable"
+    result = subprocess.CompletedProcess
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        root = str(repo.config)
+        newest = git(root, "rev-parse", "HEAD")
+        for timed_first in (True, False):
+            first = result([], 75 if timed_first else 1, "", f"FAIL  {cid}\n" +
+                           (f"LOAD-TIMEOUT  {cid}\n" if timed_first else ""))
+            reference = iter([first, result([], 1, "", f"FAIL  {cid}\n")])
+            def local(r, *args, timeout):
+                if "--selection-json" in args:
+                    return result([], 0, json.dumps({"catalog": [cid], "selected": [cid]}), "")
+                return next(reference)
+            def dispatch(r, *args, timeout):
+                if r == "base-root":
+                    return result([], 0, f"PASS  {cid}\n", "")
+                return mod._suite_under_lock(r, args, timeout)
+            with patch.object(mod, "suite_host", return_value="box"), \
+                 patch.object(mod, "remote_suite", return_value=None), patch.object(mod, "local_suite", local), \
+                 patch.object(mod, "run_suite", side_effect=dispatch), \
+                 patch.object(mod, "_worktree_at", side_effect=lambda r, sha: nullcontext(root if sha == newest else "base-root")), \
+                 patch.object(mod, "supports_exact_ids", return_value=True), \
+                 patch.object(mod, "recorded_suite_pass", return_value=None), \
+                 patch.object(mod, "auto_revert", return_value="revert-proof") as revert, \
+                 patch.object(mod, "report") as report:
+                code = mod.verify_landings(root, "fixture", [{"sha": newest, "before": "before"}], 1)
+            check((code, revert.call_count, report.call_args.args[1]["result"]) ==
+                  ((75, 0, "unknown") if timed_first else (1, 1, "fail")),
+                  "one assertion after a timeout supplied rollback confirmation, or two assertions lost it")
+
+
+def test_post_merge_expiry_retry_uses_original_budget():
+    from contextlib import nullcontext
+    cid = "skills-frontmatter-is-portable"
+    expired = subprocess.CompletedProcess([], 75, "", "whole reference process expired")
+    expired.criterion_verdicts = {cid: "EXPIRED"}
+    passed = subprocess.CompletedProcess([], 0, f"PASS  {cid}\n", "")
+    with patch.object(mod, "_worktree_at", return_value=nullcontext("fixture")), \
+         patch.object(mod, "supports_exact_ids", return_value=True), \
+         patch.object(mod, "suite_timeout", side_effect=[40, 20]) as budget, \
+         patch.object(mod, "run_suite", side_effect=[expired, passed]) as run:
+        output = mod.full_suite_at("fixture", "revision")
+    check(output.returncode == 0 and budget.call_count == 1 and
+          [call.kwargs["timeout"] for call in run.call_args_list] == [40, 80],
+          "post-merge recomputed a lower budget instead of doubling the original expiry budget")
+
+
+def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes():
+    import contextlib
+    import io
+    from unittest.mock import Mock
+    spec = importlib.util.spec_from_file_location("fixture_contract_suite", HERE.parent / "hooks/config-contract.test.py")
+    native = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native)
+    def check_reference():
+        if fail_check:
+            native.check(False, "child summary\nPASS  reference\nFAIL  foreign")
+    host = Mock()
+    host.has.return_value = False
+    host.reason.return_value = "platform unavailable"
+    criteria = [("reference", "fixture"), ("platform", "requires platform")]
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, fixture_contract_suite=native), \
+         patch.object(sys, "argv", ["fixture"]), patch.object(native.inspect, "getmembers", return_value=[
+             ("check_reference", check_reference), ("check_platform", lambda: None)]), \
+         patch.multiple(native, CRITERIA=criteria, CRITERION_IDS=["reference", "platform"], REQUIRES={"platform": "macos"}), \
+         patch.object(native, "host_platform", return_value=host), patch.object(native, "clean_tree", return_value="tree"), \
+         patch.object(native, "record_clean_pass") as record, \
+         patch.dict(os.environ, AGENT_CONTRACT_CACHE=str(Path(tmp) / "cache"), AGENT_CONFIG_SUITE_JOBS="1"):
+        for fail_check in (False, True):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = native.main()
+            check(code == int(fail_check) and not record.called, "a skipped obligation recorded a reusable full pass")
+            result = subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
+            evidence = mod.CriterionRun(result, ["reference", "platform"])
+            check(evidence.difference == 0 and evidence.verdicts == {
+                "reference": "FAIL" if fail_check else "PASS", "platform": "SKIP"},
+                  "the native runner leaked a nested verdict through its outer protocol")
+
+        # A mixed native batch retains the timeout marker beside the ordinary FAIL for existing consumers.
+        host.has.return_value = True
+        mixed = [("reference", ["child expired"], True, 0.1), ("platform", ["assertion"], False, 0.1)]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(native, "run_criteria", return_value=mixed), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = native.main()
+        evidence = mod.CriterionRun(subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue()),
+                                    ["reference", "platform"])
+        check(code == 1 and evidence.difference == 0 and evidence.verdicts == {"reference": "TIMEOUT", "platform": "FAIL"},
+              f"mixed native output lost the timeout identity: {err.getvalue()}")
 
 
 def test_suites_run_on_a_remote_linux_machine_unless_local():
@@ -980,7 +1345,7 @@ def test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass():
     with patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'0 pass / 0 fail\n','')) as again:
         result = mod.rerun_failed_once(HERE.parent,sample,'test',5)
     check(result.returncode != 0, 'a retry selecting zero criteria passed without the actual failure reporting PASS')
-    check(again.call_args.args[1:] == ('--only',real), 'retry selected a nested test diagnostic')
+    check(again.call_args.args[1:] == ('--only-id', real), 'retry must select only the exact failed criterion')
 
 
 def test_load_timeout_criteria_are_retried_alone():
@@ -1206,6 +1571,7 @@ def test_confirmed_landing_survives_unavailable_telemetry():
 def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
     from unittest import mock
     with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
+         mock.patch.object(mod,'supports_exact_ids',return_value=True), \
          mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'suite_host',return_value=None), \
          mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'no rows','')) as run:
         try:
@@ -1213,6 +1579,8 @@ def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
             check(False,'exit zero without named acceptance PASS was credited')
         except SystemExit:
             check(run.call_count==2,'missing named proof did not get exactly one targeted check')
+            check(run.call_args.args[1:]==('--only-id','specific-criterion'),
+                  'mandatory acceptance fallback expanded its exact criterion selection')
     with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
          mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'PASS  specific-criterion','')) as run:
         mod.contract_suite('/tmp','tree',affected=['x'],required={'specific-criterion'})
@@ -1220,7 +1588,12 @@ def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
 
 
 def main():
-    tests = [test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs,
+    tests = [test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+             test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
+             test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
+             test_mixed_reference_timeout_cannot_revert_a_landing,
+             test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
+             test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,

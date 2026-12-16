@@ -553,6 +553,7 @@ REQUIRES: dict[str, str] = {
 }
 
 CRITERION_IDS = [cid for cid, _ in CRITERIA]
+CONTRACT_SELECTION_PROTOCOL = 1
 
 # --------------------------------------------------------------------------------------
 # Helpers
@@ -5317,6 +5318,10 @@ def main() -> int:
                     help="run only the criteria the last run recorded as failed (all when none)")
     ap.add_argument("--affected", nargs="+", metavar="FILE",
                     help="run only the criteria a change to these repo-relative files can break (the pre-land run)")
+    ap.add_argument("--only-id", action="append", default=[], metavar="ID",
+                    help="intersect the selection with these exact criterion IDs (repeatable)")
+    ap.add_argument("--selection-json", action="store_true",
+                    help="print the catalog and selected IDs without running checks or writing results")
     args = ap.parse_args()
     module = sys.modules[__name__]
     checks = {n[len("check_"):]: fn for n, fn in inspect.getmembers(module, inspect.isfunction)
@@ -5339,12 +5344,20 @@ def main() -> int:
     cache = last_failed_path()
     selected, why = select_criteria(args.only, args.last_failed, cache)
     if args.affected:
-        selected = [c for c in selected if c in affected_criteria(args.affected, checks)]
+        affected = set(affected_criteria(args.affected, checks))
+        selected = [c for c in selected if c in affected]
         why = (why + "; " if why else "") + f"--affected {len(args.affected)} file(s)"
+    if args.only_id:
+        exact = set(args.only_id)
+        selected = [c for c in selected if c[0] in exact]
+        why = (why + "; " if why else "") + f"--only-id {' '.join(args.only_id)}"
+    if args.selection_json:
+        print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected]}))
+        return 0
     if not selected:
         print(f"no criterion matches ({why})", file=sys.stderr)
         return 2
-    full = is_full_selection(selected, args.only)
+    full = is_full_selection(selected, args.only or args.only_id)
     tree_before = clean_tree() if full else ""
     if why:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")
@@ -5372,8 +5385,10 @@ def main() -> int:
         if messages:
             failed_ids.append(cid)
             print(f"FAIL  {cid}\n      {statements[cid]}", file=sys.stderr, flush=True)
+            if load:
+                print(f"LOAD-TIMEOUT  {cid}", file=sys.stderr, flush=True)
             for msg in messages:
-                print(f"      -> {msg}", file=sys.stderr, flush=True)
+                print("      -> " + "\n         ".join(msg.splitlines()), file=sys.stderr, flush=True)
         else:
             print(f"PASS  {cid}", flush=True)
     write_durations(cache, seen)
@@ -5390,7 +5405,7 @@ def main() -> int:
           f"\n{len(CRITERIA) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
           f"({len(CRITERIA)} criteria)")
     if not failed_ids:
-        if full:
+        if full and not skipped:
             record_clean_pass(tree_before)
         return 0
     if set(failed_ids) <= load_timeouts:
