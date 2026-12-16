@@ -1016,6 +1016,16 @@ line.
 
 ### Reports from a worker on another machine
 
+DO recover unanswered worker asks at every session wake with `obligations.py prompt-context`.
+Its inbox scan reads up to 2,000 available history lines from every owned live agent, eight bounded
+reads at a time. It records explicit `Action needed (<parent>)`, `DATA REQUEST:` and parent-addressed
+asks above the last line. Native hc ticket and re-dispatch messages enter the same durable store without
+a READY marker. Serve each request, reply to its verified sender, then close its item with the reply
+receipt. A later status, PR merge or mention to Simon never acknowledges the request. Incomplete
+history reads remain visible for recovery; inspect those terminals rather than claiming a clean inbox.
+TEST: repeated wakes retain each unanswered ask once; an explicitly closed ask stays closed when its
+old screen returns (the fix for a worker request left unanswered for hours).
+
 `hc` refuses a cross-machine send from a worker, so a remote worker cannot push into the Orchestrator's
 terminal. DO use the pull path the data broker already uses: the worker prints one line starting
 `REPORT TO ORCHESTRATOR:` (the outcome, sha or PR link, and what waits on whom) as its last output.

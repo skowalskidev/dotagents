@@ -1233,5 +1233,41 @@ with tempfile.TemporaryDirectory() as tmp:
         check(intake.fast_submit(dict(payload,prompt="<hc from='peer'>do the work</hc>")) is None,
               "rich peer and pasted inputs retain their existing classification path")
 
+# 16 Dec: a parent missed ticket/data asks for hours because neither was a READY handoff.
+with tempfile.TemporaryDirectory() as d:
+    inbox_root = Path(d)
+    messages = ('Action needed (t1): provide the ticket id', 'DATA REQUEST: two bounded log reads',
+                'Which ticket covers #1940?', 'please re-dispatch the owner', 't1: provide the missing input')
+    for i, body in enumerate(messages):
+        wire = '<hc from="box/t' + str(i) + '">' + body + '</hc>'
+        check(bool(ob.record_handoffs(inbox_root, wire, 'inbox')), 'plain request captured: '+body)
+        check(not ob.record_handoffs(inbox_root, wire, 'inbox'), 'request delivery deduplicated: '+body)
+    check(not ob.handoffs('<hc from="worker">3 of 9 screenshots completed</hc>'), 'ordinary progress stays quiet')
+    check(not ob.handoffs('> <hc from="worker">ticket please</hc>'), 'quoted request is not native intake')
+    snap = ob.ObligationSnapshot(inbox_root, 'inbox', 't1', now=T)
+    check(len(snap.rows)==5 and all(r.get('worker_request') and not r.get('pr') for r in snap.rows),
+          'requests retain separate lifecycles beside referenced PRs')
+    ob.settle_report_deliveries(snap, 'box/t0 and box/t2 have been mentioned to Simon')
+    check(len(snap.rows)==5, 'mentioning a sender is no request acknowledgement')
+    snap.terms = [dict(address='box/t0',parent='t1',state='live',agent='claude-code'),
+                  dict(address='box/t1',parent='t1',state='live',agent='codex'),
+                  dict(address='box/t9',parent='other',state='live',agent='claude-code')]
+    calls = []
+    def inbox_read(command, limit=1.0):
+        calls.append(command)
+        text = ('earlier output\n\nAction needed (t1): a scrolled-past ask\n\n'
+                'more output\n\ncurrent unrelated final line')
+        return json.dumps(dict(text=text,complete=True))
+    snap.read = inbox_read
+    first = ob.scan_worker_requests(snap)
+    check(len(first)==2 and all('--lines' in c and '2000' in c for c in calls),
+          'wake inspects each owned full available history, including asks above the last line')
+    check(not ob.scan_worker_requests(snap), 'repeated wakes do not duplicate requests')
+    ob.store_add(inbox_root, dict(t='close',id=first[0]['id'],session='inbox',evidence='hc reply receipt'))
+    check(not ob.scan_worker_requests(snap), 'acknowledged scrollback does not reopen the request')
+    snap.read = lambda *a, **k: json.dumps(dict(text='partial',complete=False))
+    ob.scan_worker_requests(snap)
+    check(snap.inbox_missed==['box/t0','box/t1'], 'incomplete history remains visible for manual recovery')
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
