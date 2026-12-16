@@ -193,5 +193,103 @@ with tempfile.TemporaryDirectory() as tmp:
         result=kpi.units(state=st,now=110)['outcomes']
         check(result['observedBeforeCloseRatio']==1,'read-only remote proof reaches the same per-ask KPI join')
 
+def test_observation_denominator_and_failed_native_reads():
+    real = dict(result='fail',at=160,evidence='live@140')
+    rows = [dict(key='one',landed_at=100,registered_at=101,due_at=180,checks=[real]),
+            dict(key='two',landed_at=100,registered_at=None,due_at=200,checks=[]),
+            dict(key='three',landed_at=100,registered_at=101,due_at=400,checks=[]),
+            dict(key='four',landed_at=100,criteria=[dict(registered_at=100,due_at=180,checks=[real]),
+                                                    dict(registered_at=101,due_at=150,checks=[real])])]
+    result = kpi.observation_coverage(rows,300)
+    check(result['landed']==4 and result['onTime']==1 and result['late']==1 and
+          result['missing']==1 and result['notYetDue']==1 and result['onTimeRatio']==1/3,
+          'every due landed change needs each criterion read, including failures, in its original window')
+    multi=dict(rows[0],required=3,checks=[dict(real,window_id=0),dict(real,window_id=0),dict(real,window_id=1)])
+    check(kpi.observation_coverage([multi],300)['missing']==1,'duplicate windows cannot satisfy a three-read contract')
+    multi['checks'].append(dict(real,window_id=2))
+    check(kpi.observation_coverage([multi],300)['onTime']==1,'all three distinct windows satisfy coverage')
+    check(kpi.observation_coverage([multi],170)['onTimeRatio'] is None,'early reads do not advance denominator')
+    delayed=dict(landed_at=0,registered_at=0,due_at=3600,required=3,
+                 checks=[dict(result='pass',evidence=str(n),event_at=100+300*n,at=3500,
+                              window_id=n,due_at=300*(n+1)) for n in range(3)])
+    measured=kpi.observation_coverage([delayed],4000)
+    check(measured['onTimeRatio']==0 and measured['late']==1 and measured['completedByFinalDeadline']==1,
+          'three delayed reads completing before final deadline missed all three individual cadence windows')
+    check(kpi.adoption_coverage([{'mainstream_checked':True},{'mainstream_checked':False}])['recordedRatio']==0.5
+          and kpi.adoption_coverage([{'mainstream_checked':None}])['recordedRatio'] is None,
+          'feature inventory preserves missing checks and unknown legacy coverage')
+
+
+def test_observation_frequency_and_native_failure_latency():
+    watch='w'
+    start=dict(t='observation-start',watch=watch,epoch=100,parts=['queue'],interval_s=300,grace_s=60)
+    sample=dict(t='observation-sample',watch=watch,part='queue',due_at=100,epoch=120,result='fail',source='native')
+    event=dict(sample,t='observation-event',due_at=400,epoch=420)
+    unknown=dict(sample,result='unknown',due_at=700,epoch=730)
+    alert=dict(t='observation-alert',incident='i',epoch=120,failed_at=105)
+    data=kpi.part_observations([start,sample,sample,event,unknown,alert,dict(alert,incident='j',failed_at=None)],100,800)
+    ghost=kpi.part_observations([start],100,4000)
+    check(ghost['unknownWatchEnds']==1 and ghost['byPart']['queue']['expected']<=3,'missing native end has bounded unknown coverage')
+    stats=data['byPart']['queue']
+    check(stats['expected']==3 and stats['onTime']==1 and stats['missing']==1 and stats['unknown']==1,
+          'duplicate and event-triggered reads do not cover missing scheduled slots')
+    check(data['detection']['medianSeconds']==15 and data['detection']['unknown']==1,
+          'detection latency uses actual onset and explicit unknowns')
+
+    incident=dict(id='receipt-id',failed_at=110,detected_at=120)
+    deploy=dict(sample,part='deploys',incidents=[incident])
+    alert=dict(alert,part='deploys',source_incidents=[incident])
+    checkrow=dict(at=120,event_at=110,result='fail',evidence='broker:receipt-id',sha256='receipt-id')
+    signal=kpi.part_observations([start,deploy,alert],100,200,[dict(key='https://example.org/pr',checks=[checkrow])])
+    check(signal['detection']['incidents']==1 and signal['detection']['medianSeconds']==10,
+          'source incident shared by sample, alert and product check is counted once')
+
+
+def test_partial_product_merge_inventory_and_owned_repair():
+    import monitoring_only
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        state=root/'state'
+        merged=dict(number=6,url='https://github.com/ex/repo/pull/6',author={'login':'owner'},state='MERGED',
+                    headRefOid='a'*40,mergeCommit={'oid':'b'*40},mergedAt='1970-01-01T00:02:40+00:00')
+        with mock.patch.object(monitoring_only,'origin_slug',return_value='ex/repo'), \
+             mock.patch.object(obligations,'product_root',return_value=root), \
+             mock.patch.object(obligations,'REGISTRY',root/'registry'):
+            obligations.retain_product_inventory(root,'ex/repo','owner',100,200,[merged],state=state)
+            import scheduled_tasks
+            with mock.patch.object(obligations,'refresh_product_inventories',create=True,return_value={'unknown':0}), mock.patch.object(obligations,'registered_product_roots',return_value=[]), \
+                 mock.patch('outcome_verification.state_path',return_value=state/'outcomes.json'):
+                check(not obligations.product_known_merges(root),'status request waited on the project ledger')
+                sampled=scheduled_tasks.deployed_reading()
+            check(sampled['result']=='unknown' and sampled['values']['missing']==1,
+                  'scheduled inventory recovery failed to expose externally merged PR missing a plan')
+            products,features,cov=kpi.product_inputs(state,90,205,[])
+            check(len(products)==1 and cov['status']=='partial' and features[0]['mainstream_checked'] is None,
+                  'a verified merged window retains actual missing registrations and uncovered time')
+            products,_,fresh=kpi.product_inputs(state,100,200.5,[])
+            check(fresh['status']=='complete' and fresh['observedThrough']==200 and fresh['unobservedTailSeconds']==0.5
+                  and len(products)==1,'a completed native second provides a denominator with the fractional tail explicit')
+            check(kpi.product_inputs(state,100,499,[])[2]['status']=='complete','normal between-tick lag removed the denominator')
+            check(kpi.product_inputs(state,100,599,[])[2]['status']=='partial','a stale or disabled reader claimed current coverage')
+            cached=list(obligations.product_inventories(state))
+            other=dict(cached[0],viewer='another',windows=[dict(cached[0]['windows'][0],through=150,prs=[])])
+            with mock.patch.object(obligations,'product_inventories',return_value=[*cached,other]):
+                common,_,coverage=kpi.product_inputs(state,100,210,[])
+            check(coverage['status']=='complete' and coverage['observedThrough']==150 and not common,
+                  'a merge outside the shared verified cutoff leaked into a multi-scope ratio')
+            _,_,missing=kpi.product_inputs(state,100,200.5,[root/'absent/.context/intent-ledger.md'])
+            check(missing['status']!='complete' and missing['observedThrough'] is None,'missing product root counted as covered')
+            check(len(obligations.product_known_merges(root))==1,'native merged fact survives independently of a prior arm')
+            obligations.product_inventory_gap(root,None,200)
+            obligations.product_inventory_gap(root,None,210)
+            opens=[r for r in obligations.store_rows(root) if r.get('source')=='product-inventory']
+            check(len(opens)==1 and opens[0]['owner']=='t1','stale inventory produces one owned repair')
+            obligations.product_inventory_gap(root,210,212)
+            check(obligations.store_state(root)[0][opens[0]['id']]['state']=='closed','an actual fresh paginated read clears that repair')
+
+
+test_observation_denominator_and_failed_native_reads()
+test_observation_frequency_and_native_failure_latency()
+test_partial_product_merge_inventory_and_owned_repair()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

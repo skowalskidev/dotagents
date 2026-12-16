@@ -647,6 +647,20 @@ with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
     try:worker_launch.remote_parent('t1',ended_parent)
     except ValueError:pass
     else:check(False,'finished native supervisor authorized a new worker')
+# A separate subscribed orchestrator is allowed only through the shared observer's native proof.
+import scheduled_tasks
+with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
+    def secondary_parent(cmd,**kw):
+        if cmd[1:3]==['get','t9']:
+            return subprocess.CompletedProcess(cmd,0,json.dumps(dict(address='t9',created_ms=91,state='live')),'')
+        return parent_fixture(cmd,**kw)
+    with mock.patch.object(scheduled_tasks,'observer_parent',return_value=None) as proof:
+        try:worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))
+        except ValueError:pass
+        else:check(False,'unsigned secondary scope authorized a native parent')
+        proof.return_value='t9'
+        check(worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))==('dispatch-core/t9',91,'t9'),
+              'verified shared observer could not use the subscribed native parent')
 # Execute the actual read-only preflight program against local fixture files, with no model calls.
 def execute_probe(cmd, **kw):
     assert cmd[:2] == ['hc','exec']
