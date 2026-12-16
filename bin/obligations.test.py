@@ -1389,7 +1389,7 @@ def needs_you_contract():
         check(ob.eligible_needs(rows, asks, dict(cache, at=ready-1), [], ready+2) == ([], True),
               'a fresh-TTL observation predating the handback cannot establish readiness')
         evt = dict(hook_event_name='PostToolUse', session_id=sid, cwd=str(root), tool_name='Bash',
-                   tool_input={'command':'git push origin test'})
+                   tool_input={'command':'git -C /tmp/project push origin test'})
         import prompt_hook
         with patch.dict(os.environ, {'AGENT_ROLE':'orchestrator', 'AGENT_DELEGATED_WORKER':'0'}), patch.object(
                 prompt_hook,'deferred_context',return_value='') as defer, patch.object(prompt_hook,'take_ready',return_value='') as drain:
@@ -1410,6 +1410,14 @@ def needs_you_contract():
             observed = ob.needs_observations(root,sid,rows)
             check(ob.eligible_needs(rows,asks,observed,[],ready+2)[0] == items and
                   obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
+        check(bool(view(inputs=asks+[(ready+1,sid,'Can you show me the status of #2116?', 'q')])[0]),
+              'a native status question preserves the open feedback action')
+        for kind in ('merge','close'):
+            release = dict(rows[0],needs_you=dict(rows[0]['needs_you'],kind=kind))
+            bot=dict(f,comments=dict(pageInfo=dict(hasPreviousPage=False), nodes=[
+                dict(updatedAt='2026-12-15T11:05:00Z',url='https://example.test/ci',author={'login':'ci-bot'})]))
+            check(bool(ob.eligible_needs([release],asks,dict(cache,prs={num:bot}),[],ready+3)[0]),
+                  'CI bot comment preserves green '+kind+' word')
         feedback = rows[0]['needs_you']
         fb = dict(f, mergeStateStatus='DIRTY', mergeable='CONFLICTING')
         check(bool(view(fb)[0]), 'routine base conflict alone does not invalidate substantive feedback')
@@ -1428,9 +1436,9 @@ def needs_you_contract():
         work = dict(id='work-'+ask, item=source, source='request', session=sid)
         ob.store_add(root,dict(work,t='open',ts=ready-5,owner='orchestrator'))
         check(ob.needs_source_matches(work,asks[0],root) and
-              ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root) and
+              not ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root) and
               not ob.needs_source_matches(work,(ready,sid,'Choose a release date','ask-other'),root),
-              'captured native work and a traced fork match only their exact typed ask')
+              'captured native work matches its exact ask without conferring eligibility on an unrelated child')
         with patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'):
             cmd = argparse.Namespace(**dict(opts,ask_id=None,comment_url='https://github.com/test/repo/pull/2116#issuecomment-1'))
             try:
@@ -1465,11 +1473,30 @@ def needs_you_contract():
         stop=dict(hook_event_name='Stop',session_id=sid,cwd=str(root),last_assistant_message=rendered)
         with patch.object(outcome_verification,'stop_problem',return_value='blocked'),patch.object(ob,'_root',return_value=root):
             check('block' in ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)), 'blocked final never acknowledges an offered footer')
-        ob.acknowledge_needs_footer(root,sid,'Prior answer\n'+rendered)
+        with patch.object(outcome_verification,'stop_problem',return_value=''),patch.object(ob,'_root',return_value=root):
+            check(not ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)),
+                  'a sibling may still veto an otherwise clean Stop without consuming the footer')
+        native=root/'receipt.jsonl'
+        final=dict(type='assistant',sessionId=sid,timestamp=at,message=dict(stop_reason='end_turn',content=rendered))
+        user=dict(type='user',sessionId=sid,timestamp='2026-12-15T11:04:00Z',uuid='uuid-human',origin={'kind':'human'},
+                  turnOrigin='human',promptSource='typed',message={'role':'user','content':'What next?'})
+        evt=dict(hook_event_name='UserPromptSubmit',session_id=sid,prompt='What next?',transcript_path=str(native))
+        correction=dict(user,origin={'kind':'hook'},message={'role':'user','content':'Stop hook feedback: revise reply'})
+        native.write_text('\n'.join(map(json.dumps,(final,correction,user)))+'\n')
+        ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
+        check(bool(ob.needs_footer(root,sid,rendered)), 'a rejected final preceding native hook correction cannot acknowledge delivery')
+        native.write_text('\n'.join(map(json.dumps,(final,user)))+'\n')
+        ob.receipt_after_input(root,sid,dict(evt,prompt='SESSION WAKE [timer]'),ob.latest_final(native,sid))
+        check(bool(ob.needs_footer(root,sid,rendered)), 'wake or unmatched synthetic prompt cannot receipt a footer')
+        ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
         check(not ob.needs_footer(root,sid,rendered), 'native delivered footer silences identical list')
         empty = ob.needs_text([])
         check(ob.needs_footer(root,sid,empty) == empty, 'removal is surfaced once as a changed empty list')
-        ob.acknowledge_needs_footer(root,sid,empty)
+        codex = [dict(type='session_meta',payload={'id':sid}),
+                 dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=empty)),
+                 dict(type='event_msg',timestamp=at,payload=dict(type='user_message',message='What next?'))]
+        native.write_text('\n'.join(map(json.dumps,codex))+'\n')
+        ob.receipt_after_input(root,sid,evt,None)
         check(not ob.needs_footer(root,sid,empty), 'verified empty sentinel remains quiet')
         decision = dict(rows[0], id='release', pr='', owner='Simon', item='Choose release date',
                         needs_you=dict(kind='decision', ready_at=ready+1, link='https://example.test/plan',

@@ -2225,7 +2225,7 @@ def needs_post_tool(payload):
     if 'needs-you' in command:
         return ''
     safe = dict(session_id=sid, cwd=cwd, hook_event_name='PostToolUse')
-    relevant = (bool(re.search(r'\b(?:git push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'
+    relevant = (bool(re.search(r'''\b(?:git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|[^\s;|&]+))*\s+push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'''
                                r'obligations\.py (?:handback|close|block)|decision_ledger\.py|pr-landing-gate)', command))
                 or ('github' in tool and any(term in tool for term in ('pull', 'check', 'review', 'comment', 'merge'))))
     argv = [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--root', cwd, '--session', sid, '--changed']
@@ -2259,8 +2259,6 @@ def hook(payload):
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
             return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
-        if 'Needs you' in said and sid and needs_driver(payload):
-            acknowledge_needs_footer(_root(payload.get('cwd')), sid, said)
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
@@ -2315,6 +2313,7 @@ def prompt_context(payload):
             findings.extend((topic + text, topic + ": " + text) for text in items)
     footer = ''
     if needs_driver(payload):
+        receipt_after_input(root, sid, payload, prior)
         rows, unknown = needs_view(root, sid, refresh=None)
         footer = needs_footer(root, sid, needs_text(rows, unknown))
         if footer:
@@ -2920,11 +2919,8 @@ def needs_source_matches(row, ask, root):
     if row.get('pr'):
         return str(row['pr']) in user_pr_refs(text, root)
     work_id = 'work-' + ask_id_
-    parent = row
-    if row.get('parent_ask_id') == ask_id_:
-        parent = store_state(root)[0].get(work_id, {})
-    native_work = (parent.get('id') == work_id and parent.get('source') == 'request' and
-                   parent.get('session') == session and parent.get('item') == text)
+    native_work = (row.get('id') == work_id and row.get('source') == 'request' and
+                   row.get('session') == session and row.get('item') == text)
     return (native_work or ask_id_ == row['id'] or
             bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
 
@@ -3093,23 +3089,24 @@ def eligible_needs(rows, asks, cache, decisions, now):
                     f.get('mergeStateStatus') not in ('CLEAN', 'HAS_HOOKS') or
                     f.get('reviewDecision') in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED')):
                 continue
-            groups = [f.get('comments'), f.get('reviews')]
-            groups += [r.get('comments') for r in (f.get('reviews') or {}).get('nodes', [])]
-            if any(not isinstance(g, dict) or not isinstance(g.get('nodes'), list) or (g.get('pageInfo') or {}).get('hasPreviousPage') is not False
-                   for g in groups):
-                unknown = True
-                continue
-            notes = [note for group in groups for note in group['nodes']]
-            stamps = [(_stamp(c.get('updatedAt') or c.get('createdAt') or c.get('submittedAt') or ''), c.get('url'))
-                      for c in notes]
-            if (any(not ts or ts > p['ready_at'] for ts, url in stamps) or
-                    (p.get('comment_url') and not any(url == p['comment_url'] for ts, url in stamps))):
-                unknown = True
-                continue
-            if any(ts > p['ready_at'] and n in user_pr_refs(text, row.get('root') or '.') and
-                   re.search(r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b', text, re.I)
-                   for ts, _, text, _ in asks):
-                continue
+            if kind == 'feedback':
+                groups = [f.get('comments'), f.get('reviews')]
+                groups += [r.get('comments') for r in (f.get('reviews') or {}).get('nodes', [])]
+                if any(not isinstance(g, dict) or not isinstance(g.get('nodes'), list) or (g.get('pageInfo') or {}).get('hasPreviousPage') is not False
+                       for g in groups):
+                    unknown = True
+                    continue
+                notes = [note for group in groups for note in group['nodes']]
+                stamps = [(_stamp(c.get('updatedAt') or c.get('createdAt') or c.get('submittedAt') or ''), c.get('url'))
+                          for c in notes]
+                if (any(not ts or ts > p['ready_at'] for ts, url in stamps) or
+                        (p.get('comment_url') and not any(url == p['comment_url'] for ts, url in stamps))):
+                    unknown = True
+                    continue
+                if any(ts > p['ready_at'] and not question_only(text) and n in user_pr_refs(text, row.get('root') or '.') and
+                       re.search(r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b', text, re.I)
+                       for ts, _, text, _ in asks):
+                    continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
             continue
@@ -3216,6 +3213,69 @@ def needs_text(rows, unknown=False):
     return '\n'.join(lines)
 
 
+def receipt_after_input(root, sid, payload, prior):
+    """An offered footer is delivered only after a later, matching native human turn."""
+    path = payload.get('transcript_path')
+    prompt = str(payload.get('prompt') or '').strip()
+    if not (context_directory(root, sid) / 'needs-you-offered').is_file():
+        return
+    if (not path or payload.get('hook_event_name') != 'UserPromptSubmit' or not prompt or
+            own_words(prompt) != prompt or not unanswered_input(payload, expected=prompt)):
+        return
+    if prior:
+        if 'Needs you' not in prior[1]:
+            return
+        # A sibling Stop hook can append a correction after a rejected final. Do not
+        # cross that frame or an intervening user turn to acknowledge the rejected text.
+        saw_input = False
+        for raw in native_tail(path):
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                return
+            if row.get('sessionId') != sid or row.get('isSidechain'):
+                continue
+            message = row.get('message') or {}
+            if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
+                if saw_input and _transcript_index().content_text(message.get('content')) == prior[1]:
+                    acknowledge_needs_footer(root, sid, prior[1])
+                return
+            if row.get('type') in ('attachment', 'user', 'system'):
+                if saw_input:
+                    return
+                saw_input = True
+        return
+    # Codex final-answer frames use a session-bound rollout rather than Claude's sessionId.
+    try:
+        with open(path, encoding='utf-8') as stream:
+            meta = json.loads(stream.readline())
+        if meta.get('type') != 'session_meta' or meta['payload'].get('id') != sid:
+            return
+        saw_input = False
+        for raw in native_tail(path):
+            row = json.loads(raw)
+            frame = row.get('payload') or {}
+            if ((frame.get('type') == 'message' and frame.get('role') == 'user') or
+                    frame.get('type') == 'user_message'):
+                content = frame.get('message') or _transcript_index().content_text(frame.get('content'))
+                if content.strip() != prompt:
+                    return
+                saw_input = True
+                continue
+            if row.get('type') == 'event_msg' and frame.get('type') == 'task_complete':
+                if saw_input:
+                    acknowledge_needs_footer(root, sid, frame.get('last_agent_message') or '')
+                return
+            if (frame.get('phase') == 'final_answer' and frame.get('type') in ('message', 'agent_message')
+                    and frame.get('role', 'assistant') == 'assistant'):
+                final = frame.get('message') or _transcript_index().content_text(frame.get('content'))
+                if saw_input:
+                    acknowledge_needs_footer(root, sid, final or '')
+                return
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
 def acknowledge_needs_footer(root, sid, delivered):
     """A native final may acknowledge the exact offered footer, without refreshing any facts."""
     import atomic_file
@@ -3233,12 +3293,10 @@ def acknowledge_needs_footer(root, sid, delivered):
         pass
 
 
-def needs_footer(root, sid, rendered, delivered=''):
+def needs_footer(root, sid, rendered):
     """Delivery receipts contain presentation fingerprints only."""
     import atomic_file
     import hashlib
-    if delivered:
-        acknowledge_needs_footer(root, sid, delivered)
     path = context_directory(root, sid) / 'needs-you-delivered'
     digest = hashlib.sha256(rendered.encode()).hexdigest()
     try:
