@@ -1884,11 +1884,16 @@ def scan_worker_requests(snapshot):
 
 def same_screen_request(recorded, current):
     """Match the complete recorded request, allowing wrapping and later lines, never a word prefix."""
-    tokens = recorded.split()
-    if not tokens:
-        return False
-    pattern = r'^\s*' + r'\s+'.join(re.escape(token) for token in tokens) + r'(?=[^\S\n]*\n|[^\S\n]*$)'
-    return bool(re.match(pattern, current))
+    markers = list(SCREEN_REQUEST.finditer(recorded))
+    parts = [recorded[m.start():markers[i+1].start() if i+1<len(markers) else len(recorded)].split('\n\n',1)[0]
+             for i,m in enumerate(markers)] if markers else [recorded]
+    for part in parts:
+        tokens = part.split()
+        if tokens:
+            pattern = r'^\s*' + r'\s+'.join(re.escape(token) for token in tokens) + r'(?=[^\S\n]*\n|[^\S\n]*$)'
+            if re.match(pattern, current):
+                return True
+    return False
 
 
 SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`

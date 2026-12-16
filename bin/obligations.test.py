@@ -1300,6 +1300,11 @@ with tempfile.TemporaryDirectory() as d:
     before = len(ob.store_rows(inbox_root))
     check(not ob.scan_worker_requests(snap) and len(ob.store_rows(inbox_root))==before,
           'answered broker history cannot create a new request or repeated closure')
+    check(ob.same_screen_request('READY: PR #1940\nAction needed (t1): choose the window',
+                                 'Action needed (t1): choose the window'),
+          'native mixed-report preamble does not create a duplicate screen request')
+    check(ob.same_screen_request('Read needed\n'+data, data),
+          'native data-request preamble still matches the delivered broker acknowledgement')
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
