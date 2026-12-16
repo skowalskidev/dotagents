@@ -442,6 +442,8 @@ SCENARIOS: list[dict] = [
 # It catches the class of bug that cost a whole session once already: a matcher that looks right and
 # silently never matches the tool the session actually uses (`mcp__conductor__AskUserQuestion`).
 HOOK_ROUTING: list[dict] = [
+    {'event': 'WorktreeCreate', 'tool': None, 'expect': ['native_worktrees.py']},
+    {'event': 'WorktreeRemove', 'tool': None, 'expect': ['native_worktrees.py']},
     {"event": "PreToolUse", "tool": "Bash",
      "expect": ["work-resource-guard.sh",
                 "background-process-guard.py", "secret-echo-guard.py",

@@ -46,6 +46,12 @@ ownership. Run `python3 bin/herdr_update.test.py` after changing updater, schedu
 Use `bin/task_refs.py` and `references/git-pr-deploy.md` § Task-owned temporary
 refs. Run `python3 bin/task_refs.test.py` after changes. Preserve other tasks' refs in shared clones.
 
+## Native worktree lifecycle
+
+Use `bin/native_worktrees.py` for Claude's paired WorktreeCreate/WorktreeRemove hooks. Run
+`python3 bin/native_worktrees.test.py` and `python3 bin/agent_runtime.test.py` after adapter changes.
+Keep native trust and approval policy intact; Codex omits these Claude-only events.
+
 ## Shell runtime
 
 Use `bin/node-runtime.zsh` through the shell wiring in README.md. Run

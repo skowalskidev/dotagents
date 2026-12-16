@@ -494,8 +494,9 @@ gatelist_check() {
 }
 
 # landing_check BRANCH SHA — 0 when the branch has no open PR on a GitHub origin, or when
-# bin/pr-landing-gate.py passes on that PR AND bin/pr-ci-wait.py --once finds every check on SHA
-# succeeded or skipped. A head that defines no CI workflow (pr-ci-wait exit 7) passes the CI leg on
+# bin/pr-landing-gate.py passes on that PR AND bin/pr-ci-wait.py --once finds terminal/acceptable
+# checks on SHA plus executed validation; skipped required jobs and known metadata-only
+# checks never establish execution. A head with no CI workflow (pr-ci-wait exit 7) passes the CI leg on
 # the gatelist note for SHA instead, and sets NO_CI_REASON for the record. Otherwise prints why and
 # fails, so `gate PASS` records nothing. A PR that cannot be looked up or fetched fails: a fetch
 # failure never passes. No reason text bypasses red CI.

@@ -483,6 +483,43 @@ with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
     rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
 check(rc == 0 and result.get('on') == 'laptop', f'setup verification cannot start before ready: {result}')
 
+# Both providers receive the safe form before any task text, including repeated/recovery briefs.
+for provider in ('openai', 'anthropic'):
+    state, run = fake_hc(True)
+    request = args('here')
+    with mock.patch.object(worker_launch, 'order', return_value=[provider]), \
+            mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+    delivered = state['runs'][0][-1] if state['runs'] else ''
+    check(rc == 0 and delivered.startswith(worker_launch.FILESYSTEM_BRIEF),
+          f'{provider} worker missed delete-path preflight: {result}')
+    check('"${VAR:?}"' in delivered and 'inspect exact task-owned targets' in delivered,
+          f'{provider} worker received no concrete ownership/empty-value protection')
+    recovered = worker_launch.filesystem_brief(delivered + '\nRecovery: continue the task')
+    check(recovered.count(worker_launch.FILESYSTEM_BRIEF) == 1 and recovered.endswith('continue the task'),
+          'recovery duplicated the rule or dropped the new instruction')
+
+with tempfile.TemporaryDirectory(prefix='worker-cleanup-fixture-') as folder:
+    root = Path(folder)
+    owned, peer = root / 'owned', root / 'peer'
+    owned.mkdir()
+    peer.mkdir()
+    for directory in (owned, peer):
+        (directory / 'frame.png').write_text('fixture')
+    command = 'rm -f "${OUT:?}"/*.png'
+    for value in ('', None):
+        env = dict(os.environ)
+        env.pop('OUT', None)
+        if value is not None:
+            env['OUT'] = value
+        result = subprocess.run(['bash', '-c', command], env=env, capture_output=True, text=True)
+        check(result.returncode != 0 and (owned / 'frame.png').exists() and (peer / 'frame.png').exists(),
+              'empty or unset delete variable reached a removal')
+    result = subprocess.run(['bash', '-c', command], env={**os.environ, 'OUT': str(owned)},
+                            capture_output=True, text=True)
+    check(result.returncode == 0 and not (owned / 'frame.png').exists() and (peer / 'frame.png').exists(),
+          'guarded cleanup failed or removed peer output')
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

@@ -504,6 +504,28 @@
           }
         ]
       }
+    ],
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/native_worktrees.py",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/native_worktrees.py",
+            "timeout": 120
+          }
+        ]
+      }
     ]
   },
   "worktree": {

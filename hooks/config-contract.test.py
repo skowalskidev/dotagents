@@ -92,6 +92,7 @@ TRACKED_SKILL_PLUGINS = ("sk",)
 # --------------------------------------------------------------------------------------
 
 CRITERIA: list[tuple[str, str]] = [
+    ("native-worktrees-keep-external-owned-checkouts", "Native isolated workers use the external task root, preserve caller HEAD and setup files, retain changed or foreign work, and keep Claude-only lifecycle events out of Codex."),
     ("guarded-rollback-keeps-native-proof", "Automatic rollback requires source-bound HARD/SRM evidence, native deployment ownership, exact reverse trees and the unchanged pinned merge bar."),
 
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
@@ -3608,6 +3609,20 @@ def check_connector_capability_before_auth() -> None:
                      'playback time advances', 'expected first and last states',
                      'private signed URLs out of', 'HTTP 200'):
         check(required in media, 'Media verification lost: ' + required)
+
+
+def check_native_worktrees_keep_external_owned_checkouts() -> None:
+    result = run([sys.executable, str(ROOT / 'bin/native_worktrees.test.py')])
+    check(result.returncode == 0, 'Native worktree lifecycle regressions:\n' + result.stdout + result.stderr)
+    wiring = json.loads((ROOT / 'settings.json').read_text())['hooks']
+    for event in ('WorktreeCreate', 'WorktreeRemove'):
+        check(any('native_worktrees.py' in hook.get('command', '')
+                  for group in wiring.get(event, []) for hook in group.get('hooks', [])),
+              event + ' lost the shared external-root adapter')
+    runtime = (ROOT / 'bin/agent_runtime.py').read_text()
+    excluded = runtime.split('CLAUDE_ONLY_EVENTS =', 1)[-1].split('\n\n', 1)[0]
+    check('WorktreeCreate' in excluded and 'WorktreeRemove' in excluded,
+          'Claude lifecycle hooks leaked into unsupported Codex event schemas')
 
 
 def check_branch_cleanup_closes_owned_inventory() -> None:

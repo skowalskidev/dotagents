@@ -204,6 +204,10 @@ run as hooks and still apply. TEST: a fresh Codex space shows `high` in its stat
 The native instruction file remains active when hooks have not run. A changed definition in a
 project's own hooks can require another native review.
 
+Claude's paired worktree lifecycle hooks use `bin/native_worktrees.py` at the canonical external
+root; `references/parallelization.md` owns their setup and cleanup contract. WorktreeCreate and
+WorktreeRemove are Claude-only events, omitted from Codex projection without adding a native schema.
+
 The dispatcher reads the shared event wiring, preserves block/ask decisions, maps native shell and
 agent tools, and extracts every apply_patch source/destination for the shared edit guards.
 Its own native context replaces Claude's connector precheck, whose auth cache describes Claude only.

@@ -31,6 +31,17 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/native_worktrees.py": {
+        "mission": "Native isolated agents edit their task checkout without entering protected project configuration paths or losing work during cleanup.",
+        "purpose": "Claude worktree lifecycle adapter to the canonical external root with exact ownership receipts.",
+        "criteria": [
+            "Create from the caller checkout's actual HEAD under the canonical external root; return one absolute path on stdout and diagnostics only on stderr. Reject traversal, symlink roots and foreign existing paths.",
+            "Copy only project-local regular files that match .worktreeinclude and are gitignored, using Git's matcher. Keep contents out of output and preserve caller repository identity.",
+            "Preserve native original-object reads and repository-program isolation across checkout and status: neutralize local filters, hooks and fsmonitor; refuse unsafe conditional/LFS/transport config, disable lazy fetch, and retain trusted global drivers without changing repository config.",
+            "Remove only receipt-owned unchanged clean worktrees with unchanged creation copies. Keep unique, dirty, untracked, unknown ignored and foreign work; use nonforced Git removal and expected-old branch deletion.",
+            "Exercise real throwaway Git repositories in bin/native_worktrees.test.py. Register paired Claude lifecycle hooks and omit both events from Codex projection, preserving all native trust and approval checks.",
+        ],
+    },
     "bin/task_refs.py": {
         "mission": "A task retires its temporary Git refs without deleting another session's review or recovery state.",
         "purpose": "Create exact local temporary refs with private ownership receipts and expected-old cleanup.",
@@ -361,6 +372,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A queue claim supplies its freshly scored, constrained reservation through the internal launch call; CLI launches still place themselves. Preserve project/provider boundary checks, native liveness and original constraints in recovery receipts (queue and launcher tests).",
             "Registry, SSH and Herdr aliases resolve one registered machine; translate caller-home or tilde cwd before remote origin reads, preserving already-remote paths. An ordinary helper reference to ~/.agents never imposes macOS; native tools and home-config edits still do. Every registered remote alias/path fixture launches through the real allocator without weakening boundary or health checks (worker_launch.test.py).",
             "Inject the complete destination-boundary catalog into worker briefs and sync work metadata before remote dispatch; never send personal catalogs, keys or executable recipes.",
@@ -713,7 +725,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/ci_checks.py": {
         "mission": "A superseded CI check never determines the head's current status.",
         "purpose": "Shared newest check identity selection and passed conclusions for the CI waiter.",
-        "criteria": ["Selects newest entries by workflow and name, keeps pending reruns pending and preserves status contexts; bin/pr-ci-wait.test.py covers these outcomes."],
+        "criteria": ["Selects newest entries by workflow and name, keeps pending reruns pending and preserves status contexts; bin/pr-ci-wait.test.py covers these outcomes.",
+                     "Recognize explicit PR metadata, title, body and description checks by bounded labels; preserve successful code tests whose names include metadata (bin/pr-ci-wait.test.py)."],
     },
     "bin/ship_evidence.py": {
         "mission": "Readiness reports read recorded ship evidence consistently without a Git command gate.",
@@ -721,16 +734,16 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Retains head, tier, timestamp and fence semantics; hooks/ready-claim-guard.test.py covers missing, blocked and passing records."],
     },
     "bin/pr-ci-wait.py": {
-        "mission": "Simon never waits on CI that will not start, because a CI wait after a push names a conflicting PR or a missing run at once instead of reading no checks as done.",
+        "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
         "purpose": "Waits on a pull request's CI for one head sha and exits with a distinct code per outcome.",
         "criteria": [
             "Exit 3 printing CONFLICTING and the merge-the-base-in instruction when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
             "Exit 4 with the merge state when no workflow run and no check exists for the head sha within --start-min (default 10); an empty check list never passes.",
-            "Pass only after every check and every newest run per workflow is terminal on two consecutive polls and each --require check exists; judge checks through latest_checks imported from bin/ci_checks.py.",
-            "Print one line with the sha, counts by state and failing check names; exit 0 when all succeeded, skipped or neutral, 1 on any other conclusion, 5 when the head moved off --sha, 6 on its own --timeout-min (default 50).",
+            "Pass only after every check and newest run is terminal on two polls, each --require check finishes SUCCESS, and successful validation beyond known metadata exists; share newest-check and metadata interpretation through ci_checks.py.",
+            "Print the sha, counts, failing checks and successful validation names. Permit nonapplicable skipped or neutral checks beside executed validation; fail other conclusions, reject moved heads and retain the 50-minute timeout.",
             "Retry a transient gh 5xx or network error up to 4 attempts; any other gh failure exits 2.",
             "Accept --sha as 7-40 hex characters (exit 2 otherwise); an abbreviated --sha that prefixes the PR head is not a move, and every later read uses the full head sha.",
-            "--once reads the PR and its checks a single time through the same helpers: 1 when any check failed or was cancelled (even with others running), else 6 while a check, run or --require check is pending, 4 with no run, 3 conflicting, 5 head moved, 0 all green.",
+            "Use the same execution proof for --once and waiting: metadata-only, all-skipped, neutral-only and skipped required jobs stay pending. Preserve failure precedence, head pinning, no-run detection and no-workflow local-gatelist substitution (bin/pr-ci-wait.test.py).",
             "Exit 7 printing NO WORKFLOWS at once, waiting or --once, when the head sha shows no run and no check and its .github/workflows holds no .yml or .yaml file (a 404 counts as none); any other failure of that lookup exits 2, never 7.",
             "Python 3.9+, standard library only; keep bin/pr-ci-wait.test.py passing under /usr/bin/python3.",
         ],
@@ -3579,7 +3592,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
-            "The existing obligations Stop check refuses explicit done and implicit landed/tests-green completion without an observed verdict; explicit pending real-use verification, questions, drops and supersedes pass. Existing next-input context shows the live owner its pending count or reopened follow-up. KPIS.md targets observed-before-close coverage at 100 percent and reopened-after-close count at zero (outcome_verification.test.py).",
+            "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
+            "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
         ],
     },
     "bin/kpi.py": {

@@ -1168,6 +1168,12 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
       `node -e`);
     - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
 
+    `worker_launch.py` prepends the shared delete-path rule to every provider's brief, including
+    recovery dispatches. Inspect exact task-owned targets first; use literal paths or quote each
+    delete-path expansion as `"${VAR:?}"`. Native removal review remains active.
+    TEST: `bin/worker_launch.test.py` checks both providers, idempotent recovery briefs and an
+    empty-variable shell control that leaves the owned and peer fixtures intact.
+
     Those shapes caused most of the approval prompts on the server on 2026-12-03 (`cd <worktree> && python3
     - <<EOF`, `node -e`, `git -C <worktree> diff`).
   - Simon, 2026-12-03: "ensure remote etc agents are not blocked by permissions"; a server worker had sat
@@ -1261,9 +1267,39 @@ and heavy work holds a native-slot lease (`bin/native-slot.sh`); a second machin
 DO put env files a new worktree needs in the project's `.worktreeinclude` through a project PR, never by
 hand-copying `.env` files.
 DO retire each worktree when its branch merges or closes, through `/sk:meta-cleanup-worktrees` on that root.
-Optional: a Claude Code `WorktreeCreate` hook that points `--worktree` at this root, only when Claude
-itself should create these worktrees; Claude's own cleanup then no longer covers them (it manages
-`.claude/worktrees` only), so the cleanup skill does.
+DO use the paired Claude `WorktreeCreate` / `WorktreeRemove` adapter in `bin/native_worktrees.py`
+for native isolation, including isolated subagents. It starts at the actual caller HEAD, returns an
+external path and applies the project's `.worktreeinclude` through Git's ignore matcher. Names carry
+a repository/session suffix, so equal native names from separate sessions cannot share a checkout.
+Native trust and permission checks stay active. A direct `EnterWorktree` into an existing external
+path can still require human approval; do not suppress that approval or auto-answer it.
+DO let native removal delete only the receipt-owned unchanged clean checkout; dirty files, unique
+commits, unknown ignored files and changed setup copies stay for `/sk:meta-cleanup-worktrees`.
+Claude keeps custom subagent worktrees after their agents finish, so apply that same normal cleanup
+gate at task closure. Codex has no equivalent lifecycle events; its adapter omits these Claude hooks.
+TEST: `bin/native_worktrees.test.py` covers caller HEAD, include patterns, receipt ownership,
+stdout, path escapes and preservation; `bin/agent_runtime.test.py` rejects fictitious native events.
+
+DO keep the adapter's Git bootstrap inside its fixed local command set and scoped configuration.
+Preserve native original-object and repository-program safeguards on creation and cleanup alike:
+
+| Git execution family | Bootstrap boundary |
+|---|---|
+| Repository/worktree/include filters | Neutralize every local driver's clean, smudge, process and required fields; preserve trusted global/system drivers |
+| Local conditional includes and LFS transfer/extension programs | Refuse before checkout; never edit repository config to clear the refusal |
+| Default/custom Git hooks and fsmonitor | Disable only for the helper's Git commands |
+| Partial-clone lazy fetch, transport and credential programs | Disable lazy fetch and all Git protocols; refuse local program selectors |
+| Submodule custom update and recursion | Run no submodule update command; disable recursive checkout |
+| Pager and automatic maintenance | Use no-pager; disable automatic maintenance and GC |
+| Editors, signers, aliases, diff/textconv/merge tools, alternate-ref commands | Unreachable from the fixed bootstrap command set |
+| Replacement refs and inherited Git context/config overrides | Pin original objects; discard inherited context/config-pair injection |
+
+TEST: `bin/native_worktrees.test.py` uses throwaway marker programs for filters, hooks, fsmonitor
+and a missing-object remote; markers remain absent, local config bytes remain unchanged, local LFS
+pointers stay intact and a trusted global driver still works. Native guarantees:
+[Claude worktree filters](https://code.claude.com/docs/en/worktrees#git-lfs-files-are-pointer-files-in-a-worktree-claude-code-created),
+[Git config scopes](https://git-scm.com/docs/git-config#SCOPES) and
+[Git execution environment](https://git-scm.com/docs/git#_environment_variables).
 Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
 for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
 folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),
