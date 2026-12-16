@@ -150,6 +150,14 @@ def with_source_brief(brief, source):
     return brief
 
 
+def clean_generated_source(row):
+    """Upgrade recalled source instructions on older queue rows, retaining their primary assignment."""
+    if generated_repair(row):
+        primary, marker, source = row['brief'].partition('\nOriginal assignment:')
+        if marker:
+            row['brief'] = with_source_brief(primary, source)
+
+
 def cached_repair_hold(row):
     """Keep direct dispatch local; discovery replaces stale generated instructions with the current assignment."""
     match = generated_repair(row)
@@ -175,6 +183,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     for r in pending:
+        clean_generated_source(r)
         task = dict(r)
         named = worker_launch.named_provider(r.get('brief'))
         reason = None
@@ -1012,6 +1021,7 @@ def prepare_launch(args):
               f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
               f'After verifying it is absent, run work_queue.py reclaim --claim {args.claim} --confirmed-absent.')
         return 1
+    clean_generated_source(row)
     machines = machines_by_name()
     ts = now_ts()
     path = alloc.reservations_path()

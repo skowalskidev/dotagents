@@ -271,6 +271,31 @@ class ClaimedLaunch(unittest.TestCase):
         self.args = argparse.Namespace(claim='claim123')
         wq.write([self.row])
 
+    def test_persisted_composite_and_preexisting_claim_clean_only_generated_source(self):
+        # Serialized output from ff24e274^ discovery after DIRTY becomes CLEAN with a failing unit check.
+        primary = 'Continue PR #2116 (feature) in its isolated checkout. failing check unit: fix it and push.'
+        obsolete = 'Continue PR #2116 (feature) in its isolated checkout. merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates.'
+        requirement = 'Implement search, integrate the named stack parent now and refresh main at final prep.'
+        original = primary+'\nOriginal assignment: '+obsolete+'\nOriginal assignment: '+requirement
+        persisted = dict(self.row, source_id='p/pr/2116', refilled=True, brief=original)
+        loads = {'box':dict(LOAD),'mac':dict(LOAD)}
+        direct, _, why = wq.select([dict(persisted,state='queued')],MACHINES,loads,100)
+        self.assertIsNotNone(direct,why)
+        expected=primary+'\nOriginal assignment: '+requirement
+        self.assertEqual(direct['brief'],expected)
+        user, _, why = wq.select([dict(persisted,state='queued',source_id=None,refilled=False)],MACHINES,loads,100)
+        self.assertEqual(user['brief'],original,why)
+        held, _, why = wq.select([dict(persisted,state='queued',brief=obsolete+'\nOriginal assignment: '+requirement)],MACHINES,loads,100)
+        self.assertIsNone(held,why)
+        wq.write([persisted])
+        def start(args, *, placement, before_start):
+            self.assertEqual(args.brief,'Provider: codex\n'+expected)
+            before_start()
+            return 0,{'address':'t1'}
+        with patch('worker_launch.launch',side_effect=start):
+            self.assertEqual(wq.cmd_launch(self.args),0)
+        self.assertEqual(wq.alloc.read_parked()[0]['brief'],expected)
+
     def test_native_brief_selects_mac_and_supplies_platform_to_launcher(self):
         self.row.update(machine=None, brief='Run xcodebuild for the fix', where='any')
         wq.write([self.row])
