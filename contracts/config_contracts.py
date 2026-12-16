@@ -1204,6 +1204,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A frontend defect is diagnosed from what the running page actually does, not from reading the source and guessing.",
         "purpose": "Diagnosing a running frontend in a real browser.",
         "criteria": [
+            "Before provider-dependent walks, preflight credentials the local stack actually loads with one permitted non-billable auth-only read per relevant key; report source names and statuses without values, distinguish auth from microphone failure, and retain feature-level proof.",
             "Every browser operation runs in Chrome for Testing, never Simon's everyday Chrome; a state he is to click is seeded there, 1 window per viewport.",
             "A preview Simon asks to try opens in the test browser by default (fresh profile, his device viewport, the journey start, hydration checked); a URL is never the hand-over.",
             "Owns co-pilot visibility: headed Chrome for Testing from first to last step, verified visible before step 1, including zero-new-input walks; headless scripts and screenshots cannot substitute for the live walk.",
