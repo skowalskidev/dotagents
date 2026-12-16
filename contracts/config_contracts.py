@@ -50,7 +50,8 @@ CONTRACTS: dict[str, dict] = {
     "contracts/prompt_hooks.json": {
         "mission": "Every registered producer keeps an explicit prompt-intake mode.",
         "purpose": "List foreground and deferred prompt callbacks for both native hosts.",
-        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable."],
+        "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
+                     "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
@@ -2067,6 +2068,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
             "A reported symptom keeps its exact report and check owner until a corroborated diagnosis and consecutive distinct live observations close it; a recurrence reopens it and excludes pre-recurrence records. Reassignment preserves the count and diagnosis. Recorded human cancellation retires verification separately from recovery. Test-only close receipts cannot hide it. A premature fixed claim produces deduplicated intake context and blocks a completion hand-back until live proof (bin/obligations.test.py).",
             "An active merge order remains open in platform wait on a fresh matching-head queue entry or auto-merge request; ejection, head drift or missing evidence restores its actionable next step. The wait does not grant merge permission (bin/obligations.test.py).",
             "Its Stop handler checks a missing human answer and a completion claim with no observed-outcome verdict; progress and information-only replies finish quietly. Delegated workers retain the same outcome check without writing the supervisor ledger.",
