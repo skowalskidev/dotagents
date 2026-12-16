@@ -61,7 +61,7 @@ def call(argv, json_result=True):
 
 def probe(machine, mode):
     argv = ['hc', 'exec'] + (['--on', machine] if machine else [])
-    return call(argv + ['--', 'python3', '-c', PROBE, mode, str(Path.cwd())])
+    return call(argv + ['--', 'python3', '-c', PROBE, mode, ''])
 
 
 def spaces():
@@ -113,11 +113,21 @@ def record_terminals(row):
 def idle_login(row):
     for _, _, panes in row['shape']:
         for terminal, _ in panes:
-            addr, d = login_terminal(row, terminal)
+            addr = address(row['machine'], terminal)
+            receipt = row.get('terminals', {}).get(addr)
+            d = call(['hc', 'get', addr, '--json'])
+            if not receipt or d.get('address') != addr:
+                return False
+            if d.get('state') == 'finished':
+                if (d.get('created_ms') != receipt[0][0] or d.get('identity') != receipt[0][2]
+                        or d.get('parent') or d.get('turn') != receipt[1] or d.get('foreground')
+                        or d.get('argv') != ['claude','/login']):
+                    return False
+                continue
             status = d.get('status')
             status = status.get('state') if isinstance(status, dict) else status
             receipt = row.get('terminals', {}).get(addr)
-            if not receipt or birth(d) != receipt[0] or d['turn'] != receipt[1] or status not in ('idle', 'done'):
+            if d.get('state') != 'live' or d.get('parent') or d.get('argv') != ['claude','/login'] or birth(d) != receipt[0] or d['turn'] != receipt[1] or status not in ('idle', 'done'):
                 return False
     return True
 
@@ -169,6 +179,8 @@ def open_space(machine, label, folder, focus, remember):
     if isinstance(returned,str) and returned and returned not in ids:
         row['id'] = returned
         remember(row)
+    else:
+        raise Held('Creation returned no new space ID; matching spaces remain unowned: ' + label)
     for _ in range(8):
         new = [s for s in spaces() if s['id'] not in ids and s.get('name') == name and
                (s.get('machine') or '') == machine and s.get('folder') == folder]
@@ -241,56 +253,138 @@ def mismatch(text, target, ident):
     return (source,dest,selected[0]) if len(selected)==1 else None
 
 
-def sweep(target, verified, ident):
-    moved=[]
-    pending=[]
-    for t in call(['hc','ls','--json'])['terminals']:
-        addr=t.get('address','')
-        machine=addr.split('/')[0] if '/' in addr else ''
-        if machine not in verified or t.get('agent')!='claude-code' or t.get('state')!='live' or not t.get('parent'):
+# The remote interpreter selects the same registered profile and config home as the worker.
+# Keep account status and git origin inside the process, returning only a boolean.
+WORKER_VERIFY = """import os, pathlib, sys, json, subprocess
+sys.path.insert(0,str(pathlib.Path.home()/'.agents'/'bin'))
+import boundaries
+cwd,profile,declared,target=sys.argv[1:]
+os.chdir(cwd)
+origin=boundaries.origin(cwd)
+ident=boundaries.identity()
+home=boundaries.login_home(profile,'claude',ident)
+env=dict(os.environ)
+if not origin or boundaries.matching(origin,cwd,ident)!=[profile] or home!=declared or boundaries.profiles(ident)[profile]['class']!='work':
+ print('false');sys.exit()
+if home: env['CLAUDE_CONFIG_DIR']=home
+elif env.get('CLAUDE_CONFIG_DIR'): print('false');sys.exit()
+r=subprocess.run(['claude','auth','status'],capture_output=True,text=True,env=env,timeout=10)
+d=json.loads(r.stdout)
+print(json.dumps(r.returncode==0 and d.get('loggedIn') is True and d.get('authMethod')=='claude.ai' and str(d.get('email','')).casefold()==target))
+"""
+
+
+def worker_context(d, proof, ident):
+    profile = (d.get('labels') or {}).get('profile')
+    profiles = boundaries.profiles(ident)
+    for email in proof[:2]:
+        if [k for k,v in profiles.items() if v['class']=='work' and email.casefold() in v['emails']] != [profile]:
+            return None
+    fg = d.get('foreground') or {}
+    cwd = fg.get('cwd')
+    if (not cwd or not os.path.isabs(cwd) or cwd != d.get('cwd') or not fg.get('pid')
+            or not fg.get('argv')):
+        return None
+    argv = list(d.get('argv') or [])
+    if len(argv) < 4 or argv[:2] != ['env','AGENT_DELEGATED_WORKER=1']:
+        return None
+    args = argv[2:]
+    home = ''
+    if args[0].startswith('CLAUDE_CONFIG_DIR='):
+        home = args.pop(0).partition('=')[2]
+        if not os.path.isabs(home):
+            return None
+    if len(args) != 2 or os.path.basename(args[0]) != 'claude-launch.py':
+        return None
+    foreground = fg['argv']
+    native = fg.get('name') == 'claude' and os.path.basename(foreground[0]) == 'claude'
+    interpreter = r'python(?:3(?:[.]\d+)?)?'
+    launcher = (re.fullmatch(interpreter, str(fg.get('name','')).casefold()) and
+                re.fullmatch(interpreter, os.path.basename(foreground[0]).casefold()) and
+                os.path.isabs(args[0]) and foreground[1:] == args)
+    return (cwd, profile, home) if native or launcher else None
+
+
+def exact_screen(addr):
+    read = call(['hc','read',addr,'--lines','0','--json'])
+    if read.get('complete') is True and read.get('how') == 'screen':
+        return read.get('text') or ''
+    return ''
+
+
+def sweep(target, verified, ident, attempts=None, save=lambda: None):
+    attempts = {} if attempts is None else attempts
+    moved, pending = [], list(attempts)
+    for terminal in call(['hc','ls','--json'])['terminals']:
+        addr = terminal.get('address','')
+        machine = addr.split('/')[0] if '/' in addr else ''
+        if machine not in verified or terminal.get('agent') != 'claude-code' or terminal.get('state') != 'live' or not terminal.get('parent'):
             continue
-        viewport = screen(addr)
-        proof = mismatch(viewport,target,ident)
-        if not proof:
-            if 'this session belongs to another account' in ' '.join(viewport.casefold().split()):
-                pending.append(addr)
-            continue
-        baseline = native_identity(addr)
-        acted=False
-        def matching_worker():
-            latest = next((x for x in call(['hc','ls','--json'])['terminals'] if x.get('address') == addr), {})
-            if (latest.get('agent') != 'claude-code' or latest.get('state') != 'live' or
-                    not t.get('parent') or latest.get('parent') != t['parent']):
-                return None
-            detail = native_identity(addr)
-            if birth(detail) != birth(baseline) or detail.get('parent') != t['parent'] or detail.get('name') != t.get('name'):
-                return None
-            return detail
-        for _ in range(4):
-            if not matching_worker():
-                break
-            fresh=mismatch(screen(addr),target,ident)
-            if not fresh or fresh[:2]!=proof[:2]:
-                break
-            key='enter' if fresh[2]==2 else ('down' if fresh[2]<2 else 'up')
-            call(['hc','keys',addr,key],False)
-            if key=='enter':
-                # Re-read the live terminal; a retained picker or blank viewport is unconfirmed.
-                after=screen(addr).strip()
-                detail=matching_worker() or {}
-                status=detail.get('status')
-                if isinstance(status,dict):
-                    status=status.get('state')
-                continued=(status=='working' or re.search(
-                    r'(?im)^session copied to '+re.escape(target)+r'(?: and continued)?[.!]?$',after))
-                if (continued and after and 'This session belongs to another account' not in after and
-                        bool(detail) and
-                        not re.search(r'(?i)error|failed|denied',after)):
+        try:
+            baseline = native_identity(addr)
+            status = baseline.get('status') if isinstance(baseline.get('status'),dict) else {}
+            viewport = exact_screen(addr)
+            if addr in attempts:
+                previous = attempts[addr]
+                if (birth(baseline)==previous['birth'] and baseline.get('parent')==previous['parent'] and
+                        baseline.get('screen')=='exact' and status.get('state') in ('idle','working','done') and
+                        re.fullmatch(r'Session copied to '+re.escape(target)+r'(?: and continued)?[.!]?',viewport.strip(),re.I)):
                     moved.append(addr)
-                    acted=True
-                break
-        if not acted:
+                    pending.remove(addr)
+                    del attempts[addr]
+                    save()
+                continue
+            proof = mismatch(viewport, target, ident)
+            if not proof and status.get('kind') != 'auth' and 'this session belongs to another account' not in ' '.join(viewport.casefold().split()):
+                continue
             pending.append(addr)
+            def stamp(d):
+                return [birth(d),d.get('parent'),d.get('name'),d.get('turn'),d.get('foreground'),
+                        d.get('argv'),d.get('labels'),d.get('status_ms'),d.get('cwd'),d.get('status')]
+            def same_worker(d):
+                live = call(['hc','ls','--json'])['terminals']
+                return (any(t.get('address')==addr and t.get('state')=='live' and t.get('agent')=='claude-code'
+                            and t.get('parent')==terminal['parent'] for t in live)
+                        and d.get('name')==terminal.get('name') and d.get('parent')==terminal['parent']
+                        and birth(d)==birth(baseline))
+            if (not proof or status.get('state')!='blocked' or status.get('kind')!='auth' or
+                    baseline.get('reported') is not True or baseline.get('screen')!='exact' or
+                    not baseline.get('status_ms') or type(baseline.get('turn')) is not int):
+                continue
+            context = worker_context(baseline,proof,ident)
+            if not context:
+                continue
+            for _ in range(4):
+                verify = ['hc','exec'] + (['--on',machine] if machine else [])
+                if call(verify + ['--','python3','-c',WORKER_VERIFY,*context,target]) is not True:
+                    break
+                detail = native_identity(addr)
+                if not same_worker(detail) or stamp(detail)!=stamp(baseline) or detail.get('screen')!='exact' or detail.get('reported') is not True:
+                    break
+                fresh = mismatch(exact_screen(addr),target,ident)
+                last = native_identity(addr)
+                if (not fresh or fresh[:2] != proof[:2] or stamp(last)!=stamp(baseline)
+                        or last.get('screen')!='exact' or last.get('reported') is not True):
+                    break
+                key = 'enter' if fresh[2]==2 else ('down' if fresh[2]<2 else 'up')
+                if key=='enter':
+                    attempts[addr] = dict(birth=birth(baseline),parent=terminal['parent'])
+                    save()
+                call(['hc','keys',addr,key],False)
+                if key=='enter':
+                    after = native_identity(addr)
+                    if (same_worker(after) and worker_context(after,proof,ident)==context and after.get('screen')=='exact' and
+                            (after.get('status') or {}).get('state') in ('working','idle','done') and
+                            re.fullmatch(r'Session copied to '+re.escape(target)+r'(?: and continued)?[.!]?',
+                                         exact_screen(addr).strip(),re.I)):
+                        moved.append(addr)
+                        pending.remove(addr)
+                        del attempts[addr]
+                        save()
+                    break
+        except (Held, OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            if addr not in pending:
+                pending.append(addr)
     return moved,pending
 
 
@@ -334,6 +428,7 @@ def main(argv=None):
         if a.action=='verify':
             print('Machine | Claude account | Verification')
         for machine,label in machines.items():
+            reported = False
             try:
                 if machine not in reached:
                     raise Held('disconnected')
@@ -341,24 +436,29 @@ def main(argv=None):
                 folder=result.get('folder')
                 account=result.get('account')
                 row=state['owned'].get(machine)
-                live=owned(row,save) if row else None
                 if a.action=='verify':
                     valid = isinstance(account, str) and re.fullmatch(EMAIL, account)
                     shown = account if valid else 'signed out' if account == '' else 'unavailable'
                     verdict = ('MATCH' if valid and account.casefold() == target else
                                'MISMATCH' if valid or account == '' else 'UNKNOWN')
                     print(f"{label} | {shown} | {verdict}")
-                    if isinstance(account,str) and account.casefold()==target:
+                    reported = True
+                    if verdict == 'MATCH':
+                        verified.add(machine)
+                    live = owned(row,save) if row else None
+                    if verdict == 'MATCH':
                         if live:
                             if not idle_login(row):
                                 raise Held('Login terminal has active or unverified work; retained '+row['name'])
-                            do('space.close',id=row['id'],confirmed=True)
+                            if owned(row,save):
+                                do('space.close',id=row['id'],confirmed=True)
                         state['owned'].pop(machine,None)
-                        verified.add(machine)
                         save()
                         continue
                     if account is None or (account and not re.fullmatch(EMAIL,account)):
                         continue
+                else:
+                    live = owned(row,save) if row else None
                 if not folder or not os.path.isabs(folder):
                     raise Held('no confirmed trusted project folder')
                 if live:
@@ -388,9 +488,11 @@ def main(argv=None):
                 else:
                     print(label+' | login space opened; sign-in prompt unconfirmed')
             except (Held,OSError,ValueError,KeyError,subprocess.TimeoutExpired) as exc:
+                if a.action=='verify' and not reported:
+                    print(label+' | unavailable | UNKNOWN')
                 print(label+' | '+(str(exc) if isinstance(exc,Held) else 'native verification unavailable'))
         if a.action=='verify':
-            moved,pending=sweep(target,verified,boundaries.identity())
+            moved,pending=sweep(target,verified,boundaries.identity(),state.setdefault('copy_attempts',{}),save)
             print('Workers moved: '+(', '.join(moved) or 'none'))
             if pending:
                 print('Unconfirmed: '+', '.join(pending))

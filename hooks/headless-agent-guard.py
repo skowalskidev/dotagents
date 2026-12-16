@@ -177,13 +177,34 @@ def visible_login(command, kind):
         return False
 
 
+def surface_agent(command, m):
+    # Exclude display metadata when the action has one complete structured argv.
+    tail = command[m.end():]
+    try:
+        args = shlex.split(tail)
+        if len(args) == 1:
+            opts = json.loads(args[0])
+            if 'task' in opts:
+                return AGENT_WORD.search(tail)
+            argv = opts['argv']
+        elif len(args) % 2 == 0 and '--task' not in args[::2] and all(k.startswith('--') for k in args[::2]) and args[::2].count('--argv') == 1:
+            argv = json.loads(args[args.index('--argv') + 1])
+        else:
+            return AGENT_WORD.search(tail)
+        if isinstance(argv,list) and all(isinstance(v,str) for v in argv):
+            return any(AGENT_WORD.search(v) for v in argv)
+    except (IndexError, KeyError, TypeError, ValueError):
+        pass
+    return AGENT_WORD.search(tail)
+
+
 def parentless_launch(command):
     """How this command starts a claude/codex terminal with no parent, or ""."""
     if TOP_LEVEL_OK in command:
         return ""
     m = HERDR_NEW.search(command)
     if (m and ('"argv"' in command.replace("'", '"') or "--argv" in command)
-            and AGENT_WORD.search(command[m.end():]) and not visible_login(command.strip(), m.group(1))):
+            and surface_agent(command, m) and not visible_login(command.strip(), m.group(1))):
         return f"`herdr-app do {m.group(1)}` starts the agent in a new space or tab"
     if not HC_RUN.search(command):
         return ""

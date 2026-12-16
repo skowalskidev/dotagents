@@ -15,7 +15,7 @@ import claude_login as login
 
 A='old@example.test'
 B='new@example.test'
-IDENT={'workClaudeLogins':[A,B],'personalEmail':'someone@home.test'}
+IDENT={'workOrgMatch':'example.test:team/', 'workClaudeLogins':[A,B],'personalEmail':'someone@home.test'}
 MENU=['Exit','Change login','Copy to '+B+' and continue',"Continue and don't ask again"]
 
 
@@ -59,6 +59,8 @@ class Flow(unittest.TestCase):
         self.calls.append(cmd)
         if cmd[:2]==['hc','exec']:
             m=cmd[3] if '--on' in cmd else ''
+            if login.WORKER_VERIFY in cmd:
+                return self.accounts[m] == cmd[-1] and cmd[-4:-1] == ['/project','work','']
             self.assertEqual(cmd[-5:-2],['python3','-c',login.PROBE])
             return {'folder':'/local/.agents' if self.trusted else None,'account':self.accounts[m]}
         if cmd[:2]==['herdr-app','ls']:
@@ -82,7 +84,8 @@ class Flow(unittest.TestCase):
                 self.waiting=True
             return ''
         if cmd[:2]==['hc','read']:
-            return self.screens.get(cmd[2], 'Select login method' if self.waiting else 'Welcome back')
+            text = self.screens.get(cmd[2], 'Select login method' if self.waiting else 'Welcome back')
+            return dict(complete=True, how='screen', text=text) if '--json' in cmd else text
         if cmd[:2]==['hc','ls']:
             return dict(terminals=self.rows)
         if cmd[:2]==['hc','get']:
@@ -92,7 +95,13 @@ class Flow(unittest.TestCase):
             base=dict(address=addr,created_ms=50,pid=400,identity='native-'+addr,state='live',
                       argv=['claude','/login'],turn=self.login_turn,status=dict(state=self.login_status))
             if r:
-                base.update(name=r['name'],parent=r['parent'],argv=['claude'])
+                text = self.screens.get(addr, '')
+                status = ('permission' if text.startswith('Allow') else 'auth' if text.startswith('This session') else None)
+                base.update(name=r['name'],parent=r['parent'],argv=['env','AGENT_DELEGATED_WORKER=1','/bin/claude-launch.py','task'],
+                            reported=True,labels={'profile':'work'},status_ms=50,screen='exact',cwd='/project',
+                            foreground=dict(name='claude',argv=['claude'],pid=440,cwd='/project'),
+                            status=dict(state='blocked' if status else 'working',kind=status))
+                base.update(r.get('detail', {}))
             return base
         if cmd[:2]==['hc','keys']:
             addr,key=cmd[2:]
@@ -178,16 +187,101 @@ class Flow(unittest.TestCase):
                    for i in range(1,5)]
         self.screens=dict(zip([r['address'] for r in self.rows],[menu(0),'Allow this permission?',menu(0).replace(A,'nobody@home.test'),
                                                                menu(0)+'\nAllow this permission?']))
+        self.accounts['box']=B
         moved,pending=login.sweep(B,{'box'},IDENT)
         self.assertEqual((moved,pending),(['box/t1'],['box/t3','box/t4']))
         self.assertEqual([c[2:] for c in self.calls if c[:2]==['hc','keys']],
                          [['box/t1','down'],['box/t1','down'],['box/t1','enter']])
         self.assertIsNone(login.mismatch(menu(0),B,dict(IDENT,personalEmail=A)))
-        with patch.object(login,'screen',side_effect=[menu(2),'Permission required','Permission required',
-                                                       'Permission required','Permission required']):
+        self.rows=self.rows[:1]
+        self.screens['box/t1']=menu(2)
+        with patch.object(login,'exact_screen',side_effect=[menu(2),'Permission required']):
             self.calls=[]
             self.assertEqual(login.sweep(B,{'box'},IDENT),([],['box/t1']))
             self.assertFalse(any(c[:2]==['hc','keys'] for c in self.calls))
+
+    def test_worker_mismatched_profile_current_account_or_native_prompt_prevents_input(self):
+        addr='box/t8'
+        self.screens[addr]=menu(2)
+        for extra,account in [({'labels':{'profile':'personal'}},B),
+                              ({'status':{'state':'working'}},B),
+                              ({'status':{'state':'blocked','kind':'permission'}},B),
+                              ({'screen':'inexact'},B),
+                              ({'argv':['env','AGENT_DELEGATED_WORKER=1','CLAUDE_CONFIG_DIR=/other','/bin/claude-launch.py','task']},B),
+                              ({},A)]:
+            with self.subTest(extra=extra,account=account):
+                self.accounts['box']=account
+                self.calls=[]
+                self.rows=[dict(address=addr,name='worker',parent='t0',agent='claude-code',state='live', detail=extra)]
+                self.assertEqual(login.sweep(B,{'box'},IDENT),([], [addr]))
+                self.assertFalse(any(c[:2]==['hc','keys'] for c in self.calls))
+        self.rows[0]['detail']={}
+        self.screens[addr]='This session is from another Claude account'
+        self.assertEqual(login.sweep(B,{'box'},IDENT),([], [addr]))
+
+    def test_python_foreground_must_be_the_exact_recorded_worker_launcher(self):
+        self.accounts['box']=B
+        addr='box/t9'
+        for executable, brief, expected in (('/bin/claude-launch.py','task',True),
+                                            ('/other/claude-launch.py','task',False),
+                                            ('/bin/other.py','task',False),
+                                            ('/bin/claude-launch.py','changed',False)):
+            with self.subTest(executable=executable,brief=brief):
+                self.screens[addr]=menu(2)
+                self.calls=[]
+                fg=dict(name='Python',pid=440,cwd='/project',argv=['/usr/bin/python3',executable,brief])
+                self.rows=[dict(address=addr,name='worker',parent='t0',agent='claude-code',state='live',
+                                detail={'foreground':fg})]
+                self.assertEqual(login.sweep(B,{'box'},IDENT),([addr],[]) if expected else ([],[addr]))
+                self.assertEqual(any(c[:2]==['hc','keys'] for c in self.calls),expected)
+
+    def test_capture_change_before_input_and_unrelated_working_after_enter(self):
+        addr='box/t8'
+        self.accounts['box']=B
+        self.rows=[dict(address=addr,name='worker',parent='t0',agent='claude-code',state='live')]
+        self.screens[addr]=menu(2)
+        def changed(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            if cmd[:2]==['hc','read'] and sum(c[:2]==['hc','read'] for c in self.calls)>1:
+                self.rows[0]['detail']={'status_ms':80}
+            return result
+        with patch.object(login,'call',side_effect=changed):
+            self.assertEqual(login.sweep(B,{'box'},IDENT),([], [addr]))
+            self.assertFalse(any(c[:2]==['hc','keys'] for c in self.calls))
+        self.rows[0].pop('detail')
+        def working(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            if cmd[:2]==['hc','keys']:
+                self.screens[addr]='Working on the task'
+            return result
+        with patch.object(login,'call',side_effect=working):
+            self.assertEqual(login.sweep(B,{'box'},IDENT),([], [addr]))
+
+    def test_no_creation_id_never_adopts_and_closes_concurrent_space(self):
+        def call(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            return '{}' if cmd[:3]==['herdr-app','do','space.new'] else result
+        with patch.object(login,'call',side_effect=call):
+            self.assertEqual(self.invoke('open','--account',B)[0],1)
+        self.assertEqual(json.loads((self.dir/'claude-login.json').read_text())['owned'],{})
+        self.accounts=dict.fromkeys(self.accounts,B)
+        self.invoke('verify')
+        self.assertEqual(len(self.native),2)
+
+    def test_close_rechecks_shape_after_identity_and_reports_all_accounts(self):
+        self.invoke('open','--account',B)
+        self.accounts=dict.fromkeys(self.accounts,B)
+        def call(cmd,json_result=True):
+            result=self.call(cmd,json_result)
+            if cmd[:3]==['hc','get','t1']:
+                self.native[0]['tabs'].append(dict(id='foreign',name='new work',terminals=[]))
+            elif cmd[:3]==['hc','get','box/t1']:
+                result.update(state='finished',pid=None,status=None,foreground=None)
+            return result
+        with patch.object(login,'call',side_effect=call):
+            rc,out=self.invoke('verify')
+        self.assertEqual((rc,out.count(' | MATCH')), (1,2))
+        self.assertEqual([s['machine'] for s in self.native],[''])
 
     def test_verify_retains_unhandled_worker_for_retry(self):
         self.invoke('open','--account',B)

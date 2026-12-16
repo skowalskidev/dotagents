@@ -96,6 +96,7 @@ with tempfile.TemporaryDirectory() as d:
     must_pass.append(('visible native Claude login JSON', 'herdr-app do space.new '+shlex.quote(json.dumps(login))))
     flags = """herdr-app do space.new --machine box --folder /home/test/.agents --name 'Login box' --tab claude-login --focus false --argv '["claude","/login"]'"""
     must_pass.append(('visible native Claude login flags', flags))
+    must_pass.append(('pane title alone is not an agent', '''herdr-app do space.new --name 'claude notes' --argv '["bash"]' '''))
     must_fire.append(('worker parent guard also parses --argv', flags.replace('/login','implement task')))
     must_fire.append(('login exception has no task', flags+' --task "write code"'))
     for name, cmd in must_fire:

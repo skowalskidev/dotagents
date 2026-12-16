@@ -77,7 +77,10 @@ CONTRACTS: dict[str, dict] = {
     "bin/claude_login.py": {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
-        "criteria": ["Only recorded targets, verified trusted folders and owned spaces qualify. Select only the exact same-boundary account-copy option on a freshly observed native worker picker. Exercise offline fake Herdr and Claude fixtures."],
+        "criteria": [
+            "Report one account verdict per host. Close a verified login space only with its native creation ID, unchanged contents, and an idle or finished login-only terminal receipt.",
+            "Each key requires an exact reported native auth picker, unchanged foreground and birth, both accounts in one declared work profile, and a fresh target-account probe in the worker checkout and home. Uncertain outcomes remain pending.",
+        ],
     },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
