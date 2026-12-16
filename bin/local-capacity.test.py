@@ -316,7 +316,7 @@ class GateTests(unittest.TestCase):
              mock.patch.object(gate, "cpu_idle_percent", return_value=30):
             with self.assertRaises(gate.Busy) as refused:
                 gate.acquire(self.root, "beta", os.getpid(), None)
-        self.assertIn("exceeds 1.5 x 8 logical cores with CPU idle 30% below 35%", str(refused.exception))
+        self.assertIn("1-minute load 17.0 exceeds 1.5 x 8 logical cores", str(refused.exception))
         self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
 
     def test_a_lease_already_in_the_second_file_still_counts_with_no_migration(self):
@@ -543,8 +543,9 @@ class GateTests(unittest.TestCase):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
         with mock.patch.object(gate.sys, "platform", "linux"):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
-        # 15% raw idle plus 22.5% background-QoS work admits: the incident's mediaanalysisd load no longer defers
-        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
+        # Reclaimable CPU helps below the backlog ceiling. Above it, new work still waits.
+        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 12.0, 8, None))[1])
+        self.assertIn('1-minute load 15.0 exceeds', gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
 
     def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
@@ -1877,8 +1878,8 @@ class PriorityTests(unittest.TestCase):
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
         io_wait = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual(io_wait.returncode, 0, io_wait.stdout)
-        self.assertTrue(io_wait.stdout.startswith("GO idle=57% (min 20) load=200.0"), io_wait.stdout)
+        self.assertEqual(io_wait.returncode, gate.BUSY, io_wait.stdout)
+        self.assertIn("1-minute load 200.0 exceeds 1.5 x 8 logical cores", io_wait.stdout)
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
@@ -2312,7 +2313,7 @@ class PriorityAllowanceTests(unittest.TestCase):
 
     def test_priority_progresses_under_cpu_contention(self):
         gate.prioritize(self.root, "primary", 30, False)
-        for idle, load in ((5, 0), (2, 300)):
+        for idle, load in ((5, 0), (2, 12)):
             marker = Path(self.tmp.name) / "completed"
             with mock.patch.object(gate, "cpu_idle_percent", return_value=idle), \
                  mock.patch.object(gate, "simulator_pressure", return_value=(load, 8)):
@@ -2320,6 +2321,13 @@ class PriorityAllowanceTests(unittest.TestCase):
             self.assertTrue(marker.exists())
             marker.unlink()
             self.assertFalse(any(gate.read_state(self.root, slot=s) for s in gate.SLOTS))
+
+        with mock.patch.object(gate, "cpu_idle_percent", return_value=2), \
+             mock.patch.object(gate, "simulator_pressure", return_value=(300, 8)), \
+             mock.patch.object(gate, "launch_granted") as launch:
+            with self.assertRaisesRegex(gate.Busy, "1-minute load 300.0 exceeds"):
+                self.run_payload()
+            launch.assert_not_called()
 
     def test_allowed_live_payload_survives_transient_priority_state_lock(self):
         gate.prioritize(self.root, "primary", 30, False)
