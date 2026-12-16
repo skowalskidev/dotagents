@@ -385,7 +385,8 @@ def dispatch(address, text, **kwargs):
     import machine_allocator as alloc
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
-    guard = alloc.start_order_guard(machine['name']) if machine and not pending else nullcontext(True)
+    guard = nullcontext(True) if pending else alloc.start_order_guard(
+        machine['name'] if machine else None, native_address=address)
     with guard as allowed:
         if not allowed:
             return {'delivered':False,'address':address,'next':'source quiet; route the task through fleet placement'}

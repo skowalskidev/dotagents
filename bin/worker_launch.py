@@ -964,6 +964,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                 error = {}
             if not isinstance(error,dict):
                 error = {}
+            if error.get('kind') == 'spawn_failed' and not native and getattr(args, 'required_provider', None):
+                return 1, {'name':args.name,'error':reason,'spawn_refused':True}
             if error.get('kind') != 'spawn_failed' or native:
                 return 1, {'name':args.name,'error':reason or 'native start unverified; reconcile existing claim'}
         if ok:

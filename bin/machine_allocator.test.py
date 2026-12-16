@@ -170,6 +170,16 @@ class SleepQuiet(unittest.TestCase):
         with mock.patch.object(wl,'state_dir',return_value=Path(self.tmp.name)):
             self.assertFalse(wl.dispatch('bedroom/t2','next',run=run)['delivered'])
             self.assertFalse(calls)
+            import machine_allocator as native
+            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('quiet-core',501)]) as probe:
+                self.assertFalse(wl.dispatch('renamed/t2','next',run=run)['delivered'])
+                self.assertEqual([c.args[1] for c in probe.call_args_list],[None,'renamed'])
+            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),None]):
+                self.assertFalse(wl.dispatch('unresolved/t2','next',run=run)['delivered'])
+            self.assertFalse(calls)
+            with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('server-core',501)]):
+                self.assertTrue(wl.dispatch('server-route/t2','next',run=run)['delivered'])
+            calls.clear()
             alloc.apply_sleep_order(dict(quiet=False,ordered_at=101,event_id='wake'),self.fleet,self.aliases,
                                    push=lambda *a,**k:True)
             self.assertTrue(wl.dispatch('bedroom/t2','next',run=run)['delivered'])
@@ -354,6 +364,60 @@ class SleepQuiet(unittest.TestCase):
         with native.start_order_guard('laptop') as allowed:
             self.assertFalse(allowed)
 
+    def test_awake_publication_during_completed_sleep_cleanup(self):
+        import concurrent.futures, threading, uuid
+        import worker_liveness
+        root=Path(self.tmp.name)
+        sid=str(uuid.uuid4())
+        directory=alloc.event_session(root,sid)[1]
+        payload=dict(prompt='goodnight',cwd=str(root),session_id=sid,hook_event_name='UserPromptSubmit',
+                     transcript_path=str(root/'native.jsonl'))
+        worker=dict(self.laptop,local=True)
+        hub=dict(MAC,role='orchestrator',local=False,herdr='lead')
+        compared, wrote_or_contended = threading.Event(),threading.Event()
+        publisher = threading.local()
+        flock = alloc.fcntl.flock
+        def observed_flock(fd,operation):
+            if getattr(publisher,'active',False) and operation == alloc.fcntl.LOCK_EX:
+                try:
+                    flock(fd,operation | alloc.fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    wrote_or_contended.set()
+            return flock(fd,operation)
+        read=alloc.read_quiet
+        count=0
+        def race(path):
+            nonlocal count
+            current=read(path)
+            if path==directory/'sleep-submit.json':
+                count+=1
+                if count==2:
+                    compared.set()
+                    self.assertTrue(wrote_or_contended.wait(3))
+            return current
+        with mock.patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'0','HC_TERMINAL_ID':'t2','CODEX_THREAD_ID':sid}), \
+                mock.patch.object(worker_liveness,'hc_json',return_value=dict(address='t2',created_ms=7,state='live',
+                                  cwd=str(root),argv=['codex'])),mock.patch.object(alloc,'start_event_drainer'), \
+                mock.patch.object(alloc,'read_registry',return_value={'machines':[hub,worker]}), \
+                mock.patch.object(alloc.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'ok','')):
+            self.assertTrue(alloc.capture_sleep_reference(payload))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool, mock.patch.object(alloc,'read_quiet',side_effect=race), \
+                    mock.patch.object(alloc.fcntl,'flock',side_effect=observed_flock):
+                old=pool.submit(alloc.sleep_submit_status,root,sid,directory)
+                self.assertTrue(compared.wait(3))
+                def submit_awake():
+                    publisher.active=True
+                    result=alloc.capture_sleep_reference(dict(payload,prompt="I’m awake"))
+                    wrote_or_contended.set()
+                    return result
+                new=pool.submit(submit_awake)
+                self.assertEqual(old.result(timeout=4),0)
+                self.assertTrue(new.result(timeout=4))
+            self.assertEqual(read(directory/'sleep-submit.json')['expect'],'awake')
+            self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+            self.assertFalse((directory/'sleep-submit.json').exists())
+
     def test_handover_census_real_git_and_native_argv(self):
         """Run native argument vectors, Git transfer, proven pickup and a launch-first crash against two homes."""
         import hashlib, types
@@ -385,9 +449,9 @@ class SleepQuiet(unittest.TestCase):
         git(root,'clone','-b','main',origin,dest)
         source_addr='bedroom/t2'; dest_addr='always-on/t3'
         source_term=dict(address='t2',agent='codex',state='live',status='working',name='source',
-                         turn=1,created_ms=17,parent='t5',cwd=str(source),labels={'profile':'example'})
+                         turn=1,created_ms=17,parent='t5',cwd=str(source),labels={'profile':'example','launch_id':'source-launch'})
         source_receipt=dict(address='t2',created_ms=17,parent='t5',native_parent='t5',cwd=str(source),
-                            needs='linux',provider='openai',profile='example',boundary='work',queue_constraints={})
+                            needs='linux',provider='openai',profile='example',launch_id='source-launch',boundary='work',queue_constraints={})
         import scheduled_tasks, worker_liveness, work_queue
         scope = types.SimpleNamespace(root=str(source),session='clock-scope')
         _, ownerdir=native.event_session(source,scope.session)
@@ -472,8 +536,10 @@ class SleepQuiet(unittest.TestCase):
             if cmd[1]=='ls':
                 return completed(cmd,{'terminals':[dict(v,address=a) for a,v in term.items()]})
             if cmd[1]=='send':
-                if cmd[2:4]==['--json',dest_addr]:
-                    suffix = '.cancelled' if 'cancelled' in cmd[-1] else '.accepted'
+                if dest_addr in cmd:
+                    self.assertEqual(cmd[2:6],['--json','--if','idle',dest_addr])
+                    self.assertEqual(term[dest_addr]['status'],'idle')
+                    suffix = '.cancelled' if ('cancelled' in cmd[-1] or 'completed the task' in cmd[-1]) else '.accepted'
                     self.assertTrue(Path(term[dest_addr]['cwd'],'.context/resume.md'+suffix).exists())
                     return completed(cmd,dict(turn=1,status='idle',started=True))
                 assert cmd[2:6]==['--json','--if','working',source_addr]
@@ -498,6 +564,10 @@ class SleepQuiet(unittest.TestCase):
                     raise work_queue.ReconcileDeadline()
                 return completed(cmd)
             if cmd[1]=='run':
+                if crash.pop('lost',False):
+                    raise subprocess.TimeoutExpired(cmd,60)
+                if crash.pop('refused',False):
+                    return completed(cmd, {'error':{'kind':'spawn_failed'}},1)
                 labels={k:v for i,x in enumerate(cmd) if x=='--label' for k,v in [cmd[i+1].split('=',1)]}
                 term[dest_addr]=dict(address='t3',created_ms=31,turn=1,status='working',state='live',agent='codex',
                     name=cmd[cmd.index('--name')+1],parent='hub/t1',cwd=cmd[cmd.index('--cwd')+1],labels=labels)
@@ -530,7 +600,8 @@ class SleepQuiet(unittest.TestCase):
                     self.assertEqual(rc,75,res)
                     return rc,res
                 self.assertEqual(rc,1,res)
-                self.assertIn('unavailable',res['error'])
+                if not res.get('spawn_refused'):
+                    self.assertIn('unavailable',res['error'])
                 return rc,res
         with contextlib.ExitStack() as api:
             api.enter_context(mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'tc','AGENT_HOME':str(root),'HOME':str(root),
@@ -556,7 +627,18 @@ class SleepQuiet(unittest.TestCase):
             api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
             api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
             switch.record(address=source_addr, source_birth=1, step='closed', sleep_order='previous-night',pickup_verified=True)
+            legacy = dict(source_receipt)
+            del legacy['profile']
+            src_receipt.write_text(json.dumps(legacy))
+            source_term['status']='blocked'
+            self.assertEqual(switch.cmd_sleep_handover(scope),75)
+            self.assertFalse((homes['bedroom']/'.agents/state/quota/acks/t2').exists())
+            source_term['status']='working'
             self.assertEqual(switch.cmd_sleep_handover(scope),75)  # fresh checkpoint requested
+            profile_proof = json.loads(src_receipt.with_suffix('.17.profile.json').read_text())
+            self.assertEqual((profile_proof['launch_id'],profile_proof['profile'],profile_proof['boundary']),
+                             ('source-launch','example','work'))
+            self.assertEqual(json.loads(src_receipt.read_text()),legacy)
             ack = homes['bedroom']/'.agents/state/quota/acks/t2'
             valid_ack = ack.read_text()
             ack.write_text('CHECKPOINTED obsolete /old/.context/resume.md')
@@ -587,6 +669,27 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(next(iter(switch.sleep_rows(order).values()))['step'],'prepared')
             self.assertNotIn(dest_addr,term)
             destination_admitted=True
+            original_advance = switch.advance
+            def crash_admitted(row,step,**facts):
+                original_advance(row,step,**facts)
+                if facts.get('start_state') == 'admitted':
+                    raise work_queue.ReconcileDeadline()
+            with mock.patch.object(switch,'advance',side_effect=crash_admitted), self.assertRaises(work_queue.ReconcileDeadline):
+                switch.cmd_sleep_handover(scope)
+            self.assertNotIn(dest_addr,term)
+            crash['refused'] = True
+            self.assertEqual(switch.cmd_sleep_handover(scope),75)
+            self.assertEqual(next(iter(switch.sleep_rows(order).values()))['start_state'],'refused')
+            self.assertNotIn(dest_addr,term)
+            if getattr(self,'ambiguous_start',False):
+                crash['lost']=True
+                for _ in range(4):
+                    self.assertEqual(switch.cmd_sleep_handover(scope),75)
+                unresolved=next(iter(switch.sleep_rows(order).values()))
+                self.assertEqual((unresolved['step'],unresolved['retained_owner']),('launch-held',source_addr))
+                self.assertNotIn(dest_addr,term)
+                self.assertFalse(held)
+                return
             self.assertEqual(switch.cmd_sleep_handover(scope),75)  # destination starts, no pickup yet
             order=alloc.read_quiet(alloc.quiet_order_path());row=next(iter(switch.sleep_rows(order).values()))
             self.assertIn(dest_addr,term)
@@ -601,7 +704,7 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(row['native_parent'],'hub/t1')
             self.assertEqual(row['source_supervisor'],'bedroom/t5')
             self.assertEqual(len([a for a in term if a.startswith('always-on/')]),1)
-            def reconcile_clock():
+            def reconcile_clock(expected=0):
                 spawn=mock.Mock()
                 process=types.SimpleNamespace(Popen=spawn,DEVNULL=subprocess.DEVNULL)
                 with mock.patch.object(scheduled_tasks,'subprocess',process):
@@ -613,7 +716,7 @@ class SleepQuiet(unittest.TestCase):
                 # Run the clock's emitted CLI through its normal argument parser in the disposable transport.
                 with mock.patch.dict(os.environ,spawn.call_args.kwargs['env']), \
                         mock.patch.object(work_queue,'reconcile_event',return_value={'held':'no queue work'}):
-                    self.assertEqual(work_queue.main(command[2:]),0)
+                    self.assertEqual(work_queue.main(command[2:]),expected)
             def pickup():
                 local=homes['always-on']/'.agents/state/worker-launches'/(hashlib.sha256(b't3').hexdigest()+'.json')
                 with mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t3'}),mock.patch.object(switch,'detail',return_value=term[dest_addr]), \
@@ -621,6 +724,17 @@ class SleepQuiet(unittest.TestCase):
                     return switch.cmd_pickup(types.SimpleNamespace(note=row['target_note'],head=row['source_head'],
                          branch=row['source_branch'],launch_id=row['launch_id'],challenge=row['challenge']))
             self.assertEqual(pickup(),75)
+            term[dest_addr]['status'] = 'idle'
+            def change_destination_after_intent(row,step,**facts):
+                original_advance(row,step,**facts)
+                if step=='kill-requested':
+                    git(checkout,'switch','-c','diverged-after-pickup')
+            with mock.patch.object(switch,'advance',side_effect=change_destination_after_intent):
+                self.assertEqual(switch.cmd_sleep_handover(scope),75)
+            self.assertEqual(git(checkout,'branch','--show-current'),'diverged-after-pickup')
+            self.assertFalse(held)
+            self.assertEqual(native.read_parked()[0]['worker'],source_addr)
+            git(checkout,'switch','work')
             if getattr(self,'cancel_before_kill',False):
                 # Stop exactly after persisting closing, before the native kill-requested phase.
                 original_advance=switch.advance
@@ -634,6 +748,10 @@ class SleepQuiet(unittest.TestCase):
                 alloc.apply_sleep_order(dict(quiet=False,ordered_at=101,event_id='cancel-wake'),self.fleet,self.aliases,
                                         push=lambda *a,**k:True)
                 self.assertTrue(switch.pending_sleep_handover())
+                term[dest_addr]['status']='blocked'
+                reconcile_clock(expected=75)
+                self.assertTrue(switch.pending_sleep_handover())
+                term[dest_addr]['status']='idle'
                 reconcile_clock()
                 self.assertFalse(switch.pending_sleep_handover())
                 old=next(iter(switch.sleep_rows(order).values()))
@@ -677,6 +795,19 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual(pickup(),75)
             self.assertEqual(native.read_parked()[0]['worker'],source_addr)
             self.assertEqual(held,[source_addr])
+            if getattr(self,'complete_after_retirement',False):
+                with mock.patch.object(native,'probe_load',return_value=None), mock.patch.object(
+                        work_queue,'take_next',return_value=(None,'idle: fixture',[],{})):
+                    self.assertEqual(work_queue.main(['report','--worker',source_addr,'--status','done']),0)
+                self.assertFalse(native.read_parked())
+                crash['release']=False
+                self.assertEqual(switch.cmd_sleep_handover(scope),0)
+                self.assertEqual(pickup(),76)
+                completed = next(iter(switch.sleep_rows(order).values()))
+                self.assertEqual(completed['step'],'source-completed')
+                self.assertEqual(completed['completed_claims'],[['claim-1','resume this job',None]])
+                self.assertFalse(Path(str(row['target_note'])+'.accepted').exists())
+                return
             if getattr(self,'wake_after_retirement',False):
                 # This new shell uses the old display ID. It is outside the agent census and must survive.
                 term[source_addr]=dict(address='t2',name='new-shell',agent='shell',created_ms=81,state='live')
@@ -689,6 +820,10 @@ class SleepQuiet(unittest.TestCase):
                 self.assertTrue(switch.pending_sleep_handover())
                 reconcile_clock()
             else:
+                term[dest_addr]['status']='blocked'
+                self.assertEqual(switch.cmd_sleep_handover(scope),75)
+                self.assertIn('accepting',next(iter(switch.sleep_rows(order).values()))['held'])
+                term[dest_addr]['status']='idle'
                 self.assertEqual(switch.cmd_sleep_handover(scope),0)
             self.assertEqual(held,[source_addr])
             self.assertEqual(pickup(),0)
@@ -707,6 +842,14 @@ class SleepQuiet(unittest.TestCase):
             self.assertEqual((census['census'],census['verified_push_pickup'],census['remaining']),(1,1,0))
             self.assertTrue(census['owners_verified'])
 
+
+    def test_ambiguous_start_retains_original_without_retry(self):
+        self.ambiguous_start = True
+        self.test_handover_census_real_git_and_native_argv()
+
+    def test_source_completion_before_queue_transfer(self):
+        self.complete_after_retirement = True
+        self.test_handover_census_real_git_and_native_argv()
 
     def test_wake_cancels_pre_retirement_candidate_on_actual_clock(self):
         self.cancel_before_kill=True
@@ -746,6 +889,14 @@ class SleepQuiet(unittest.TestCase):
             held=next(iter(switch.sleep_rows(old).values()))
             self.assertEqual((held['step'],held['retained_owner'],held['paused_successor']),('retirement-held','bedroom/t2','server/t3'))
             self.assertFalse(switch.pending_sleep_handover(awake))
+            switch.record(**base,step='kill-requested',pickup_verified=True)
+            with mock.patch.object(switch,'retirement_route',side_effect=switch.Held('source unavailable')):
+                for pending in (True,True,False):
+                    self.assertEqual(switch.finish_retirements({}),pending)
+            held=next(iter(switch.sleep_rows(old).values()))
+            self.assertEqual((held['step'],held['retained_owner'],held['paused_successor']),
+                             ('retirement-held','bedroom/t2','server/t3'))
+
 
     def test_verified_retirement_finishes_release_after_wake(self):
         self.wake_after_retirement=True

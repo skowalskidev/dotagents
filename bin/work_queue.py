@@ -319,7 +319,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             with alloc.migration_log() as (_, append):
                 append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'], source_id=r.get('source_id'), source_generation=r.get('source_generation'),
                             status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
-                            actual_s=max(0, ts - r.get('started_at', ts))))
+                            claim=claim_key(r), actual_s=max(0, ts - r.get('started_at', ts))))
         if status == 'done':
             rows = [x for x in rows if x is not r]
         else:
@@ -970,8 +970,18 @@ def transfer_owner(move):
         machine = alloc.machine_alias(alloc.read_registry(),move['destination'])
         if not machine:
             raise ValueError('successor queue machine unavailable')
+        completed = []
         for claim in move['claims']:
             hits = [r for r in rows if claim_key(r) == claim and r.get('state') in ('running','waiting-human','paused')]
+            if not hits and claim[0]:
+                # report consumes the row under this same queue lock and journals
+                # the exact claim before writing the queue. An absent row alone proves nothing.
+                with alloc.migration_log() as (history, _):
+                    done = any(event.get('t') == 'queue-report' and event.get('status') == 'done'
+                               and event.get('claim') == claim and event.get('worker') == source for event in history)
+                if done:
+                    completed.append(claim)
+                    continue
             if len(hits) != 1 or hits[0].get('worker') not in (source,successor):
                 raise ValueError('original queue claim changed before successor release')
             row = hits[0]
@@ -986,10 +996,13 @@ def transfer_owner(move):
                     successor_birth=move['successor_birth'],source_supervisor=move['source_supervisor'],
                     source_supervisor_birth=move['source_supervisor_birth'],supervisor=move['native_parent'],
                     supervisor_birth=move['supervisor_birth']))
+        if completed and len(completed) == len(move['claims']):
+            return completed
         if not move.get('source_reused'):
             workers.pop(source,None)
         workers.pop(successor,None)
         write(rows,workers)
+        return completed
 
 
 def cmd_report(args):

@@ -786,7 +786,7 @@ def route_identity(machine, native, run, deadline):
         return None
     try:
         if native is None:
-            argv = ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
+            argv = ROUTE_PROBE if machine.get('local') else ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
         else:
             argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
         result = run(argv,capture_output=True,text=True,timeout=min(remaining,6))
@@ -2128,7 +2128,7 @@ def hold_pushed_path():
 
 
 @contextmanager
-def start_order_guard(name):
+def start_order_guard(name, *, native_address=None):
     """The hub cannot accept a sleep order between this final check and native start."""
     path = quiet_order_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2136,9 +2136,32 @@ def start_order_guard(name):
         fcntl.flock(lock, fcntl.LOCK_SH)
         order = read_quiet(path)
         source_order = read_quiet(heavy_hold_file().with_name('sleep-order.json'))
-        orders = [r for r in (order,source_order) if r.get('machine') == name]
-        latest = max(orders,key=lambda r:r['ordered_at']) if orders else {}
-        yield not quiet_active(latest)
+        latest = {}
+        for record in (order, source_order):
+            machine = record.get('machine')
+            if machine and record.get('ordered_at', 0) >= latest.get(machine, {}).get('ordered_at', 0):
+                latest[machine] = record
+        for machine, record in latest.items():
+            if not quiet_active(record):
+                continue
+            if machine == name:
+                yield False
+                return
+            if native_address is not None:
+                # A native alias may change before the registry has been synchronized.
+                # During quiet, only a positively distinct endpoint can take fresh work.
+                source = machine_alias(read_registry(), machine)
+                if not source:
+                    yield False
+                    return
+                deadline = time.monotonic() + 6
+                route = native_address.rpartition('/')[0]
+                original = route_identity(source,None,subprocess.run,deadline)
+                actual = route_identity(source if route else {'local':True},route or None,subprocess.run,deadline)
+                if not original or not actual or original == actual:
+                    yield False
+                    return
+        yield True
 
 
 def receive_quiet():
@@ -3576,9 +3599,18 @@ def capture_sleep_reference(payload):
     ref = dict(session=sid, cwd=str(root), transcript=payload.get('transcript_path') or '',
                submitted=time.time(), turn_id=payload.get('turn_id') or '', terminal=terminal, terminal_birth=native['created_ms'],
                digest=hashlib.sha256(text.encode()).hexdigest(), expect='sleep' if sleep_intent(text,0)['quiet'] else 'awake')
-    _write_rows(directory / 'sleep-submit.json', ref)
+    ref['generation'] = uuid.uuid4().hex
+    with sleep_reference_lock(directory):
+        _write_rows(directory / 'sleep-submit.json', ref)
     start_event_drainer(root, sid, directory)
     return 'Sleep placement received; the fleet reconciler is verifying this native input.'
+
+
+@contextmanager
+def sleep_reference_lock(directory):
+    with (directory / 'sleep-submit.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def sleep_submit_status(root, sid, directory):
@@ -3606,8 +3638,10 @@ def sleep_submit_status(root, sid, directory):
     result = subprocess.run(cmd + flags, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=125)
     _write_rows(directory / 'sleep-result.json', dict(at=now(), status=result.returncode,
                 outcome=result.stdout[-1200:], source=source['name']))
-    if result.returncode == 0 and read_quiet(path) == ref:
-        path.unlink(missing_ok=True)
+    if result.returncode == 0:
+        with sleep_reference_lock(directory):
+            if read_quiet(path) == ref:
+                path.unlink(missing_ok=True)
     return result.returncode
 
 

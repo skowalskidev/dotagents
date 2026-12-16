@@ -336,6 +336,8 @@ def sleep_rows(order=None):
 
 
 def advance(row, step, **facts):
+    if step != row.get('step'):
+        row.pop('held_checks',None)
     row.update(step=step, **facts)
     record(**{k:v for k,v in row.items() if k != 'at'})
 
@@ -345,9 +347,43 @@ def target_receipt(address):
     code = ("import sys,json; from pathlib import Path;sys.path.insert(0,str(Path.home()/'.agents/bin'));"
             "import worker_launch as w; r=json.loads(w.receipt_path(sys.argv[1]).read_text());"
             "keys='address created_ms parent native_parent cwd provider profile on needs boundary queue_constraints launch_id'.split();"
-            "print(json.dumps({k:r.get(k) for k in keys}))")
+            "print(json.dumps({k:r[k] for k in keys if k in r}))")
     result = hc('exec','--on',machine_of(address),'--','python3','-c',code,local)
     return json.loads(result.stdout) if result.returncode == 0 else {}
+
+
+def upgrade_receipt_profile(address, birth):
+    """Record original profile provenance without rewriting a replaceable terminal receipt."""
+    import atomic_file
+    import worker_launch as wl
+    local = address.rsplit('/',1)[-1]
+    if not re.fullmatch(r't[0-9a-z]+',local):
+        raise ValueError('profile migration requires a native terminal address')
+    native = detail(address)
+    path = wl.receipt_path(address)
+    receipt = json.loads(path.read_text())
+    labels = native.get('labels') or {}
+    profile = labels.get('profile')
+    status = native.get('status')
+    agent = native.get('agent') or (status.get('app') if isinstance(status,dict) else None)
+    if (not birth or native.get('address') not in (local,address) or native.get('created_ms') != birth
+            or native.get('state') != 'live' or receipt.get('address') != address or receipt.get('created_ms') != birth
+            or not profile or receipt.get('profile') not in (None,profile) or receipt.get('boundary') not in ('work','personal')
+            or not receipt.get('launch_id') or receipt['launch_id'] != labels.get('launch_id')
+            or not receipt.get('native_parent') or receipt['native_parent'] != native.get('parent')
+            or not receipt.get('cwd') or receipt['cwd'] != native.get('cwd')
+            or KIND.get(receipt.get('provider')) != agent):
+        raise ValueError('original profile, boundary or native birth cannot be proven')
+    # Birth-qualified sidecar cannot overwrite a replacement terminal's launch receipt.
+    proof = {k:receipt[k] for k in ('address','created_ms','launch_id','boundary','native_parent','cwd','provider')}
+    proof['profile'] = profile
+    migrated = path.with_suffix('.'+str(birth)+'.profile.json')
+    if migrated.exists():
+        if json.loads(migrated.read_text()) != proof:
+            raise ValueError('existing migration evidence differs; preserve it for the owner')
+    else:
+        atomic_file.write_text(migrated,json.dumps(proof),mode=0o600)
+    return proof
 
 
 class MissingLaunchReceipt(ValueError):
@@ -361,12 +397,26 @@ def owner_receipt(address, native):
         receipt = json.loads(worker_launch.receipt_path(address).read_text())
     except (ValueError,OSError):
         receipt = {}
-    if receipt.get('created_ms') != native.get('created_ms'):
+    hub_receipt = bool(native.get('created_ms') and receipt.get('created_ms') == native['created_ms'])
+    if not hub_receipt:
         receipt = target_receipt(address)
     if not receipt or receipt.get('created_ms') != native.get('created_ms'):
         raise MissingLaunchReceipt('native launch receipt unavailable')
+    if 'profile' not in receipt and receipt.get('boundary') in ('personal','work'):
+        # Perform an explicit migration on the original host. Never infer the old
+        # login from the project's current mapping. Older peers simply hold.
+        if hub_receipt:
+            proof = upgrade_receipt_profile(address,native['created_ms'])
+        else:
+            result = hc('exec','--on',machine_of(address),'--','python3','.agents/bin/subscription_switch.py',
+                        'receipt-profile-migrate','--terminal',name,'--birth',str(native['created_ms']))
+            proof = json.loads(result.stdout) if not result.returncode else {}
+        if (proof.get('profile') and proof.get('address') == receipt.get('address')
+                and all(proof.get(k) == receipt.get(k) for k in ('created_ms','launch_id','boundary','native_parent','cwd','provider'))):
+            receipt = dict(receipt, profile=proof['profile'], profile_migration='original native label and receipt')
     directory = native.get('cwd') or (native.get('foreground') or {}).get('cwd')
-    if (receipt.get('address') not in (name,address) or not native.get('created_ms')
+    if (not receipt.get('profile') or receipt.get('boundary') not in ('work','personal')
+            or receipt.get('address') not in (name,address) or not native.get('created_ms')
             or receipt.get('created_ms') != native['created_ms'] or not native.get('parent')
             or native['parent'] != receipt.get('native_parent') or not receipt.get('parent')
             or not directory or receipt.get('cwd') != directory
@@ -508,12 +558,14 @@ def launch_sleep_successor(row, profile, boundary, platform, constraints, scope)
     def before_native_start(context):
         if (context['native_parent'],context['parent_birth']) != (row['native_parent'],row['supervisor_birth']):
             raise Held('admitted supervisor changed before native start')
-        advance(row,'launching',launch_context=context)
+        advance(row,'launching',launch_context=context,start_state='admitted',start_checks=0)
     args.persist_start = before_native_start
-    code,result = wl.launch(args, parent_scope=scope)
+    code,result = wl.launch(args, parent_scope=scope, before_start=lambda:advance(row,'launching',start_state='inflight'))
     if code or not result.get('address'):
         if row['step']=='prepared':
             raise Held('destination admission held: '+str(result.get('error') or 'retry native placement'))
+        if result.get('spawn_refused'):
+            advance(row,'launching',start_state='refused')
         raise Held('successor start unconfirmed; reconcile the native launch ID')
     return result['address']
 
@@ -589,12 +641,38 @@ def cmd_pickup(args):
             if (not owns_checkout(detail(local)) or git('branch','--show-current') != args.branch
                     or git('rev-parse','HEAD') != args.head or hashlib.sha256(path.read_bytes()).hexdigest() != data['note_digest']):
                 raise ValueError('successor, checkout or handover note changed while waiting for release')
+            if accepted.get('completed_claims'):
+                print('Already completed by the original worker; omit these queue claims:',json.dumps(accepted['completed_claims']))
             atomic_file.write_text(Path(str(path)+'.resumed'),json.dumps(data),mode=0o600)
             return 0
         if expired:
             print('Pickup paused under the original supervisor; wait for the fleet release.')
             return 75
         time.sleep(2)
+
+
+def retry_absent_start(row,data):
+    """Retry the same admitted identity only when no native start might still arrive."""
+    if retirement_route(data,row['destination']) != row['destination_route']:
+        raise Held('cannot verify the destination of the original native start')
+    listing = hc('exec','--on',row['destination'],'--','hc','ls','--all','--json')
+    entries = json.loads(listing.stdout).get('terminals') if not listing.returncode else None
+    if not isinstance(entries,list):
+        raise Held('complete destination inventory unavailable; supervisor retains the launch')
+    for entry in entries:
+        local = entry.get('address') if isinstance(entry,dict) else None
+        if not isinstance(local,str) or not re.fullmatch(r't[0-9a-z]+',local):
+            raise Held('incomplete destination terminal identity; supervisor retains the launch')
+        current = detail(row['destination']+'/'+local)
+        if (current.get('address') not in (local,row['destination']+'/'+local) or not current.get('created_ms')
+                or current.get('state') not in ('live','finished')):
+            raise Held('incomplete destination native detail; supervisor retains the launch')
+        if current.get('name') == row['successor_name'] or (current.get('labels') or {}).get('launch_id') == row['launch_id']:
+            return False
+    if row.get('start_state') not in ('admitted','refused'):
+        raise Held('native start may still arrive; supervisor verifies its launch ID before any retry')
+    advance(row,'prepared',start_state='absent')
+    return True
 
 
 def successor_proof(row):
@@ -637,6 +715,57 @@ def successor_proof(row):
     return address,native['created_ms']
 
 
+def destination_checkpoint(row):
+    """Read native target-local ownership, Git and note together before retirement."""
+    code = ("import sys,json;from pathlib import Path;sys.path.insert(0,str(Path.home()/'.agents/bin'));"
+            "import subscription_switch as s;s.check_pickup_checkout(json.load(sys.stdin))")
+    evidence = dict(pickup=pickup_record(row),note=row['target_note'],parent=row['native_parent'],
+                    origin=row['source_origin'],profile=row['profile'],provider=row['to'])
+    result = subprocess.run([hc_bin(),'exec','--on',row['destination'],'-i','--','python3','-c',code],
+                            input=json.dumps(evidence),capture_output=True,text=True,timeout=90,env=quota_resume.child_env())
+    if result.returncode:
+        raise Held('destination checkout, pushed revision, note or receipt changed; retain both workers')
+
+
+def check_pickup_checkout(evidence):
+    import hashlib
+    import worker_launch as wl
+    pickup = evidence['pickup']
+    note = Path(evidence['note']).resolve(strict=True)
+    cwd = note.parent.parent
+    receipt = json.loads(wl.receipt_path(pickup['terminal']).read_text())
+    fields = dict(address=pickup['terminal'],created_ms=pickup['birth'],launch_id=pickup['launch_id'],
+                  native_parent=evidence['parent'],cwd=str(cwd),profile=evidence['profile'],provider=evidence['provider'])
+    if (any(receipt.get(k) != v for k,v in fields.items()) or note.parent.name != '.context'
+            or json.loads(Path(str(note)+'.picked-up').read_text()) != pickup
+            or hashlib.sha256(note.read_bytes()).hexdigest() != pickup['note_digest']):
+        raise ValueError('destination pickup ownership or note differs')
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(cwd),*args],text=True,timeout=15).strip()
+    branch, head = pickup['branch'], pickup['head']
+    if (git('branch','--show-current') != branch or git('rev-parse','HEAD') != head
+            or git('remote','get-url','origin') != evidence['origin']
+            or git('rev-parse','--symbolic-full-name','@{upstream}') != 'refs/remotes/origin/'+branch
+            or git('rev-parse','@{upstream}') != head or git('status','--porcelain')
+            or git('ls-remote','--exit-code','origin','refs/heads/'+branch).split() != [head,'refs/heads/'+branch]):
+        raise ValueError('destination Git checkout or pushed revision differs')
+
+
+def checked_send(address,birth,message,*,allow_working=False,before_send=None):
+    native = detail(address)
+    status = status_state(native)
+    if (native.get('address') not in (address,address.rsplit('/',1)[-1]) or native.get('created_ms') != birth
+            or native.get('state') != 'live' or status not in (('idle','working') if allow_working else ('idle',))):
+        raise Held('native recipient is not accepting this notice; supervisor preserves its current turn')
+    if before_send:
+        before_send()
+    result = hc('send','--json','--if',status,address,message)
+    response = json.loads(result.stdout or '{}') if not result.returncode else {}
+    if type(response.get('turn')) is not int:
+        raise Held('conditional native send unconfirmed; supervisor verifies recipient before retry')
+    return response
+
+
 def pickup_record(row):
     return dict(challenge=row['challenge'],launch_id=row['launch_id'],birth=row['successor_birth'],
                 terminal=row['successor'].rsplit('/',1)[-1],note_digest=row['note_digest'],
@@ -665,7 +794,7 @@ def retirement_route(data, host):
 def pending_cancellations(order):
     import machine_allocator as alloc
     active = order.get('event_id') if alloc.quiet_active(order) else None
-    before_retirement = ('seen','requesting','asked','checkpointed','prepared','launching','launched','awaiting-pickup','closing')
+    before_retirement = ('seen','requesting','asked','checkpointed','prepared','launching','launch-held','launched','awaiting-pickup','closing')
     return [r for r in sleep_rows().values() if r['sleep_order'] != active and r['step'] in before_retirement
             and (r['step'] != 'closing' or r.get('before_kill_request'))]
 
@@ -680,7 +809,7 @@ def cancel_released_orders(data,order):
     for row in pending_cancellations(order):
         holder = row.get('successor') or row.get('successor_name')
         try:
-            if row['step'] in ('launching','launched','awaiting-pickup','closing'):
+            if row['step'] in ('launching','launch-held','launched','awaiting-pickup','closing'):
                 if retirement_route(data,row['destination']) != row['destination_route']:
                     raise Held('successor route changed')
                 stamp = dict(order=row['sleep_order'],source=row['address'],source_birth=row['source_birth'],
@@ -694,11 +823,12 @@ def cancel_released_orders(data,order):
                 parked = hc('exec','--on',row['destination'],'--','cat',row['target_note']+'.parked')
                 if parked.returncode == 0 and row.get('successor_birth') and json.loads(parked.stdout) == pickup_record(row):
                     successor_proof(row)
-                    result = hc('send','--json',row['successor'],
+                    if row.get('cancel_notice_started'):
+                        raise Held('cancellation notice outcome unknown; preserve the parked successor')
+                    checked_send(row['successor'],row['successor_birth'],
                                 'The fleet cancelled this handover. Preserve the checkout and end the paused worker. '
-                                'The original worker retains the queue claim.')
-                    if result.returncode or type(json.loads(result.stdout or '{}').get('turn')) is not int:
-                        raise Held('paused successor cancellation notice pending')
+                                'The original worker retains the queue claim.',
+                                before_send=lambda:advance(row,row['step'],cancel_notice_started=True))
             advance(row,'cancelled',pickup_verified=False,retained_owner=row['address'],paused_successor=holder,
                     next_action='Original worker retains the claim. The recorded successor supervisor verifies its birth and preserves unique work before closing the paused terminal.')
         except (Held,KeyError,ValueError,OSError,subprocess.SubprocessError) as exc:
@@ -750,8 +880,30 @@ def finish_retirements(data):
                             source=row['address'],source_birth=row['source_birth'])
             if row['step'] == 'retired':
                 successor_proof(row)
-                work_queue.transfer_owner(row)
-                advance(row,'assigned')
+                if row.get('source_origin'):
+                    destination_checkpoint(row)
+                completed = work_queue.transfer_owner(row)
+                advance(row,'assigned',completed_claims=completed)
+            completed = row.get('completed_claims') or []
+            if completed and len(completed) == len(row['claims']):
+                # Completion consumed the source claim while the successor was
+                # parked. Publish cancellation, never permission to redo the task.
+                cancel = dict(order=row['sleep_order'],source=address,source_birth=row['source_birth'],
+                              challenge=row['challenge'],launch_id=row['launch_id'])
+                if write_target_stamp(row,'.cancelled',cancel).returncode:
+                    raise Held('completed source claim; successor cancellation receipt pending')
+                parked = hc('exec','--on',row['destination'],'--','cat',row['target_note']+'.parked')
+                if not parked.returncode and json.loads(parked.stdout) == expected['pickup']:
+                    if row.get('completed_notice_started'):
+                        raise Held('completion notice outcome unknown; preserve the parked successor')
+                    checked_send(row['successor'],row['successor_birth'],
+                                 'The original worker completed the task. Preserve the checkout and finish this parked worker.',
+                                 before_send=lambda:advance(row,row['step'],completed_notice_started=True))
+                advance(row,'source-completed',retained_owner=row['native_parent'],
+                        next_action='The source completed the original queue claim; its parked successor preserves the checkout.')
+                continue
+            if completed:
+                expected['completed_claims'] = completed
             accepted = row['target_note']+'.accepted'
             previous = hc('exec','--on',row['destination'],'--','cat',accepted)
             prior = None if previous.returncode else json.loads(previous.stdout)
@@ -759,6 +911,8 @@ def finish_retirements(data):
                 if prior is not None and prior != expected['pickup']:
                     raise Held('existing successor release belongs to a different checkpoint')
                 successor_proof(row)
+                if row.get('source_origin'):
+                    destination_checkpoint(row)
                 if write_target_stamp(row,'.accepted',expected).returncode:
                     raise Held('verified successor release pending')
             parked = hc('exec','--on',row['destination'],'--','cat',row['target_note']+'.parked')
@@ -770,10 +924,10 @@ def finish_retirements(data):
                 successor_proof(row)
                 message = ('Your sleep handover has been released. If still paused, run '+pickup_command(row)+
                            ' once and continue only on success. If you already resumed, keep your current work.')
-                advance(row,'notifying')
-                sent = hc('send','--json',row['successor'],message)
-                if sent.returncode or type(json.loads(sent.stdout or '{}').get('turn')) is not int:
-                    raise Held('parked successor notification outcome unconfirmed')
+                # Record uncertain delivery before the native conditional send, so a
+                # lost response never leads to a repeated submission.
+                checked_send(row['successor'],row['successor_birth'],message,
+                             before_send=lambda:advance(row,'notifying'))
             advance(row,'closed')
             import machine_allocator as alloc
             alloc.log_rows([dict(t='sleep-handover-retired',at=alloc.now(),order=row['sleep_order'],
@@ -782,12 +936,21 @@ def finish_retirements(data):
         except (Held,KeyError,ValueError,OSError,subprocess.SubprocessError) as exc:
             message = str(exc) if isinstance(exc,(ValueError,Held)) else type(exc).__name__
             attempts = row.get('held_checks',0)+1
-            if row['step']=='notifying' and attempts >= 3:
+            import machine_allocator as alloc
+            current_order = alloc.read_quiet(alloc.quiet_order_path())
+            released = current_order.get('event_id') != row['sleep_order'] or not alloc.quiet_active(current_order)
+            if released and row['step'] in ('closing','kill-requested','kill-sent') and attempts >= 3:
+                advance(row,'retirement-held',held=message,retained_owner=row['address'],
+                        paused_successor=row.get('successor'),held_checks=attempts,
+                        next_action='Original supervisor verifies the saved source route and birth. Preserve both checkouts and leave the successor parked.')
+            elif row['step'] in ('retired','notifying','assigned') and attempts >= 3:
                 advance(row,'release-held',held=message,retained_owner=row['successor'],held_checks=attempts,
-                        next_action='Successor owns the queue claim. Its supervisor verifies the parked worker and its release receipt before continuing.')
+                        next_action='The successor supervisor verifies the recorded queue disposition and parked terminal before continuing.')
             else:
-                advance(row,row['step'],held=message,held_checks=attempts,
-                        next_action='Verify the saved source and destination routes and births before releasing the recorded successor.')
+                holder = row['successor'] if row['step'] in ('retired','assigned','notifying') else row['address']
+                advance(row,row['step'],held=message,held_checks=attempts,retained_owner=holder,
+                        paused_successor=row.get('successor'),
+                        next_action='The recorded supervisor verifies the source retirement, queue claim and parked successor before release.')
     return bool(pending_retirements())
 
 
@@ -800,14 +963,9 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         if row['step'] == 'seen':
             advance(row,'requesting',challenge=uuid.uuid4().hex,asked_turn=info.get('turn'))
         with active_sleep(order):
-            status = status_state(info)
-            condition = ['--if',status] if status in ('working','idle') else []
-            sent = hc('send','--json',*condition,address,checkpoint_request(row))
-            if sent.returncode:
-                raise Held('checkpoint send pending')
-            result = json.loads(sent.stdout or '{}')
-            sent_turn = result.get('turn')
-            busy = result.get('status',status) == 'working'
+            result = checked_send(address,row['source_birth'],checkpoint_request(row),allow_working=True)
+            sent_turn = result['turn']
+            busy = result.get('status',status_state(info)) == 'working'
         advance(row,'asked',sent_turn=sent_turn,sent_while_working=busy)
         raise Held('waiting for the challenged checkpoint')
     if row['step'] == 'asked':
@@ -836,11 +994,13 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         parents = supervisor_binding(row,info,receipt,scope)
         with active_sleep(order):
             target_note = install_checkpoint(payload,row['destination'])
-        advance(row,'prepared',target_note=target_note,source_head=payload['head'],source_branch=payload['branch'],
+        advance(row,'prepared',target_note=target_note,source_head=payload['head'],source_branch=payload['branch'],source_origin=payload['origin'],
                 note_digest=hashlib.sha256(payload['note'].encode()).hexdigest(),launch_id=uuid.uuid4().hex,
                 successor_name='sleep-'+row['challenge'][:16],profile=profile,destination_route=retirement_route(data,row['destination']),
                 source_route=retirement_route(data,machine_of(address)),**parents)
     live_supervisors(row)
+    if row['step'] == 'launching':
+        retry_absent_start(row,data)
     if row['step'] == 'prepared':
         profile,boundary,platform,constraints = destination_task(row,receipt,payload,target,data)
         with active_sleep(order):
@@ -856,9 +1016,9 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         parked = hc('exec','--on',row['destination'],'--','cat',row['target_note']+'.parked')
         late = dict(phase='receipt',challenge=row['challenge'],launch_id=row['launch_id'],terminal=successor.rsplit('/',1)[-1],birth=birth)
         if not row.get('receipt_prompted') and parked.returncode == 0 and json.loads(parked.stdout)==late:
-            advance(row,row['step'],receipt_prompted=True)
-            hc('send','--json',successor,'Your native receipt is ready. From the transferred checkout run '+
-               pickup_command(row,900)+' once. On cancellation, preserve the checkout and finish this worker.')
+            checked_send(successor,birth,'Your native receipt is ready. From the transferred checkout run '+
+               pickup_command(row,900)+' once. On cancellation, preserve the checkout and finish this worker.',
+               before_send=lambda:advance(row,row['step'],receipt_prompted=True))
         raise Held('awaiting successor pickup from its recorded supervisor')
     expected = pickup_record(row)
     if json.loads(pickup.stdout) != expected:
@@ -881,9 +1041,21 @@ def sleep_step(order,row,term,info,receipt,target,data,scope):
         import machine_allocator as alloc
         if not alloc.quiet_active(order):
             raise Held('sleep interval ended before source retirement')
+        if destination_route != row['destination_route'] or source_route != row['source_route']:
+            raise Held('handover endpoint changed before retirement')
+        # Older in-flight rows reconstruct the origin only from the fresh source proof.
+        if row.get('source_origin',current_payload['origin']) != current_payload['origin']:
+            raise Held('original source repository changed before retirement')
+        row['source_origin'] = current_payload['origin']
         advance(row,'closing',before_kill_request=True,pickup_verified=True,claims=claims,
                 source_route=source_route,destination_route=destination_route)
         advance(row,'kill-requested')
+        try:
+            successor_proof(row)
+            destination_checkpoint(row)
+        except (Held,KeyError,ValueError,OSError,subprocess.SubprocessError):
+            advance(row,'awaiting-pickup',pickup_verified=False)
+            raise
         final = detail(address)
         if (not alloc.quiet_active(order) or final.get('created_ms') != row['source_birth']
                 or final.get('turn') != row['checkpoint_turn']
@@ -951,7 +1123,12 @@ def cmd_sleep_handover(args):
                     destination=destination,to=next(p for p,k in KIND.items() if k==term['agent']),step='seen')
             if key not in known:
                 advance(row,'seen')
-            if row['step'] in ('closed','kill-sent','retired','assigned','notifying','release-held','retirement-held'):
+            if row['step']=='launch-held':
+                # A late matching birth can be recovered. A held start is never reissued.
+                if not wl.bound_terminal(row['successor_name'],row['destination'],row['launch_id'],subprocess.run):
+                    continue
+                advance(row,'launching',start_state='inflight',start_checks=0)
+            if row['step'] in ('closed','source-completed','kill-requested','kill-sent','retired','assigned','notifying','release-held','retirement-held'):
                 continue
             try:
                 prior = ordinary.get(address,{})
@@ -966,18 +1143,23 @@ def cmd_sleep_handover(args):
                 sleep_step(order,row,dict(term,address=address),info,receipt,target,data,scope)
             except (Held, ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
                 reason = str(exc) if isinstance(exc,(ValueError,Held)) else type(exc).__name__+': verify source checkpoint and destination'
-                advance(row,row['step'],held=reason)
+                attempts = row.get('start_checks',0) + 1 if row['step']=='launching' else 0
+                step = 'launch-held' if attempts >= 3 else row['step']
+                advance(row,step,held=reason,start_checks=attempts,retained_owner=address,
+                        next_action=('Original supervisor verifies the saved native launch identity and both checkouts before retrying.'
+                                     if attempts else 'The original supervisor verifies the checkpoint and recorded reason before proceeding.'))
                 print(address+': '+reason)
         pending_releases = finish_retirements(data)
         known = sleep_rows(order)
         closed = sum(row['step']=='closed' and bool(row.get('pickup_verified')) for row in known.values())
-        remaining = len(known)-closed
+        completed = sum(row['step']=='source-completed' for row in known.values())
+        remaining = len(known)-closed-completed
         gate_delivered = not order['delivery_pending']
         complete = gate_delivered and not remaining
         alloc.log_rows([dict(t='sleep-handover-census',at=alloc.now(),source=source['name'],order=order['event_id'],
-                             census=len(known),observed=len(visible),verified_push_pickup=closed,remaining=remaining,
+                             census=len(known),observed=len(visible),verified_push_pickup=closed,completed_source_claims=completed,remaining=remaining,
                              gate_delivered=gate_delivered,complete=complete,owners_verified=complete and closed>0)])
-        print(f'Sleep handover: {closed} verified, {remaining} retained, gate delivered={gate_delivered}.')
+        print(f'Sleep handover: {closed} verified, {completed} already completed, {remaining} retained, gate delivered={gate_delivered}.')
         if complete:
             path=alloc.quiet_order_path()
             with open(str(path)+'.lock','a') as file:
@@ -1262,6 +1444,10 @@ def main(argv=None) -> int:
     p.add_argument('--ack-wait',type=int,default=1800)
     p.add_argument('--pickup-wait',type=int,default=900)
     p.set_defaults(fn=cmd_rebalance)
+    p = sub.add_parser('receipt-profile-migrate',help='verify and stamp an existing native worker’s original profile')
+    p.add_argument('--terminal',required=True)
+    p.add_argument('--birth',required=True,type=int)
+    p.set_defaults(fn=lambda args:print(json.dumps(upgrade_receipt_profile(args.terminal,args.birth))) or 0)
     p = sub.add_parser('sleep-ack',help='acknowledge the checkpoint from its working native turn')
     p.add_argument('--challenge',required=True)
     p.add_argument('--birth',required=True,type=int)

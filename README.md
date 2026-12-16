@@ -19,11 +19,19 @@ Your accounts live only in the untracked overlay (`identity.local.json`) and the
 For sleep handover, set the optional `sleepPlacement` object in the orchestrator's
 `identity.local.json`. Its `source` and `destination` are registered worker aliases,
 and `timeZone` is your IANA timezone for an explicitly named morning time. Use the
-three fields in `identity.example.json`. Install the current config on both workers.
+three fields in `identity.example.json`. Update the source and destination workers
+before enabling the orchestrator. For a running worker with an older launch receipt,
+the source runs `subscription_switch.py receipt-profile-migrate` to record its original
+native profile, launch ID, birth and receipt boundary. An unverifiable worker stays
+with its original supervisor.
 From the home machine, run `python3 ~/.agents/bin/decision_ledger.py relay-key-sync`
 and verify the source reports `synced`. The quiet gate uses this shared signing key.
 A native “Goodnight” closes new work on the source and starts checkpointed transfers.
 “I’m awake” releases placement. A qualified morning time releases it at that instant.
+The handover checks the source birth and turn before retirement. Its native kill accepts a
+terminal address without a birth or turn condition, so the last check and kill are
+separate operations. The queue moves only after the source core independently
+confirms retirement. A held handover names the supervisor responsible for both checkouts.
 Inspect pending transfers with `python3 ~/.agents/bin/subscription_switch.py sleep-handover`.
 
 ## On Claude Code on the web (cloud)
