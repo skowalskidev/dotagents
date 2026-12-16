@@ -93,7 +93,7 @@ def job_checks(repo: str, runs: list) -> list:
             jobs = [{"name": r.get("name") or "a run", "status": r.get("status") or "queued"}]
         for j in jobs:
             checks.append({"__typename": "CheckRun", "name": j.get("name") or "a job",
-                           "workflowName": r.get("workflowName") or "",
+                           "workflowName": r.get("workflowName") or "", "event": r.get("event") or "",
                            "status": str(j.get("status") or "").upper(),
                            "conclusion": str(j.get("conclusion") or "").upper(),
                            "completedAt": j.get("completedAt") or "", "startedAt": j.get("startedAt") or ""})
@@ -111,7 +111,7 @@ def status_checks(repo: str, sha: str) -> list:
 
 def read_runs(repo: str, sha: str) -> list:
     return gh_json(["run", "list", "--repo", repo, "--commit", sha, "--limit", "100",
-                    "--json", "databaseId,status,conclusion,workflowName,name"]) or []
+                    "--json", "databaseId,status,conclusion,workflowName,name,event"]) or []
 
 
 def workflow_count(repo: str, sha: str) -> int:
@@ -157,7 +157,7 @@ def latest_runs(runs: list) -> list:
     """The newest run per workflow: a rerun or a superseding push replaces the older run."""
     newest: dict = {}
     for r in runs:
-        key = r.get("workflowName") or r.get("name") or ""
+        key = (r.get("workflowName") or r.get("name") or "", r.get("event") or "")
         if key not in newest or int(r.get("databaseId") or 0) > int(newest[key].get("databaseId") or 0):
             newest[key] = r
     return list(newest.values())
@@ -271,7 +271,7 @@ def wait(args: argparse.Namespace) -> int:
             sha = head  # every read below needs the full id: gh run list --commit matches no prefix
         runs = latest_runs(read_runs(args.repo, sha))
         checks = latest_checks(job_checks(args.repo, runs) + status_checks(args.repo, sha)
-                               if pr.get("checksFromJobs") else pr.get("statusCheckRollup") or [])
+                               if pr.get("checksFromJobs") else pr.get("statusCheckRollup") or [], sha)
         now = time.monotonic()
         missing: list = []
         if not runs and not checks:

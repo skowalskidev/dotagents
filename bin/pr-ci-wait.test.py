@@ -135,6 +135,13 @@ def main() -> int:
              {"pr": [pr([check("test", conclusion="CANCELLED", t="2026-11-12T09:00:00Z"),
                          check("test", t="2026-11-12T10:00:00Z")])], "runs": [runs("completed")]},
              [], 0, "1 checks (1 success)")
+    run_case("an older running attempt cannot hold a completed rerun",
+             {"pr": [pr([check("test"), check("test", status="IN_PROGRESS", t="2026-11-12T09:00:00Z")])],
+              "runs": [runs("completed")]}, ["--once"], 0, "1 checks (1 success)")
+    run_case("green on another commit cannot clear a failed current attempt",
+             {"pr": [pr([check("test", conclusion="FAILURE", t="2026-11-12T09:00:00Z"),
+                         dict(check("test"), headSha="b" * 40)])], "runs": [runs("completed")]},
+             ["--once"], 1, "failing: ci / test")
     run_case("a required check not yet registered holds the wait",
              {"pr": [pr([check("meta")])], "runs": [runs("completed")]},
              ["--require", "preflight", "--timeout-min", "0.002"], 6, "required check not seen: preflight")

@@ -69,6 +69,25 @@ class Coverage(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "GraphQL errors"):
             ps.search(route, "query")
 
+    def test_native_queue_rollup_uses_complete_current_head_and_checked_author(self):
+        route = Mock(login='owner')
+        head = 'a' * 40
+        def collect(oid=head, count=1, author='owner', repo='org/repo'):
+            check = dict(id='check', name='test', status='COMPLETED', conclusion='SUCCESS')
+            commit = dict(oid=oid, statusCheckRollup=dict(state='SUCCESS', contexts=dict(totalCount=count, nodes=[check])))
+            item = dict(pr(1), headRefOid=head, author=dict(login=author), commits=dict(nodes=[dict(commit=commit)]))
+            route.graphql.return_value = [dict(data=dict(viewer=dict(login='owner'), search=dict(issueCount=1, nodes=[item])))]
+            return ps.authored_check_rollups(route, repo)[0]
+        self.assertEqual(collect()['checkRollupHead'], head)
+        for candidate in (collect(oid='b'*40), collect(count=2)):
+            self.assertEqual(candidate['statusCheckRollup'], [])
+            self.assertNotIn('checkRollupState', candidate)
+        for fields in (dict(author='other'), dict(repo='other/repo')):
+            with self.assertRaisesRegex(RuntimeError, 'verified account or repository'):
+                collect(**fields)
+        mismatched = dict(pr(1), commits=dict(nodes=[dict(commit=dict(oid='elsewhere', statusCheckRollup=dict(state='SUCCESS')))]))
+        self.assertEqual(ps.ci_state(mismatched), 'unknown / no checks')
+
     def test_collect_unions_scopes_and_deduplicates(self):
         today = {**pr(27), "state": "MERGED", "mergedAt": "2026-12-13T18:00:00Z"}
         yesterday = {**pr(28), "state": "MERGED", "mergedAt": "2026-12-13T10:00:00Z"}

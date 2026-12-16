@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_allocator as alloc  # noqa: E402
+import pr_status  # noqa: E402
 
 IDLE_MIN = 10
 DONE_RE = re.compile(r"done, preserved:|\bdone\b|\bfinished\b|\bcomplete[d]?\b", re.I)
@@ -161,20 +162,26 @@ def clean_generated_source(row):
 def cached_repair_hold(row):
     """Keep direct dispatch local; discovery replaces stale generated instructions with the current assignment."""
     match = generated_repair(row)
-    if not match or 'select work' not in row['brief'].split('\nOriginal assignment:',1)[0].casefold():
+    primary = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
+    if not match or not re.search(r'\bfailing checks?\b', primary, re.I):
         return False
     root = row.get('cwd') or row.get('project_root')
     if not root:
         return False
     import monitoring_only
     repo = monitoring_only.origin_slug(root)
-    if not repo or match[1] and match[1].casefold() != repo.casefold():
+    if not repo:
+        return bool(match[1]) or 'select work' in primary.casefold()
+    if match[1] and match[1].casefold() != repo.casefold():
         return True
     cache = read_pr_cache(root, repo)
-    if not cache.get('ok') or not 0 <= time.time()-cache.get('at',0) < PR_CACHE_TTL_S:
+    if not cache:
         return False
+    if not cache.get('ok') or not 0 <= time.time()-cache.get('at',0) < PR_CACHE_TTL_S:
+        return True
     pr = next((p for p in cache['prs'] if str(p['number'])==match[2]),None)
-    return not pr or (not pr_work(pr) if row['brief'].startswith('Continue PR ') else not pr_repair(pr))
+    why = pr_repair(pr) if pr else None
+    return not why or why not in primary
 
 
 def select(rows, machines, loads, ts, record=False, require_headroom=False):
@@ -198,7 +205,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
             needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
             brief=task.get('brief') or task['label']))
         if obsolete_refresh(task) or cached_repair_hold(task):
-            reason = 'generated assignment awaits current discovery; base drift is deferred until merge prep'
+            reason = 'generated assignment awaits current discovery'
         elif task.get('discovery_hold'):
             reason = task['discovery_hold']
         elif task.get('constraints_pending'):
@@ -364,7 +371,6 @@ def _pr_cache(root):
 
 
 def read_pr_cache(root, repo):
-    import pr_status
     try:
         cache = json.loads(_pr_cache(root).read_text())
         if (isinstance(cache,dict) and isinstance(cache.get('prs'),list) and repo and cache.get('repo','').casefold() == repo.casefold()
@@ -377,21 +383,20 @@ def read_pr_cache(root, repo):
 
 
 def open_prs(root, timeout=20, fresh=False):
-    """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else one `gh pr list`, cached
-    PR_CACHE_TTL_S per repo whether it succeeded or failed (a failure keeps the last good list). A read that fails or
-    passes `timeout` returns that last good list, or [], and logs why."""
+    """This account's open PRs in the session's repo: WORK_QUEUE_PRS (JSON) in tests, else the authenticated head rollups, cached
+    PR_CACHE_TTL_S per repo on success or failure. A failed refresh retains the previous snapshot for diagnostics
+    and presents no actionable PRs until a successful read."""
     fixture = os.environ.get('WORK_QUEUE_PRS')
     if fixture is not None:
         return json.loads(fixture) if fixture.strip() else []
     import guarded_rollback
     import monitoring_only
-    import pr_status
     deadline = time.monotonic() + timeout
     repo = monitoring_only.origin_slug(root)
     cache = _pr_cache(root)
     held = read_pr_cache(root, repo)
     if not fresh and held and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
-        return held.get('prs', [])
+        return held.get('prs', []) if held.get('ok') else []
     why = ''
     try:
         if not repo:
@@ -408,7 +413,7 @@ def open_prs(root, timeout=20, fresh=False):
             prior = old.get(p.get('number'),{})
             failures = pr_status.failed_checks(p)
             ids = {c.get('detailsUrl') for c in failures}
-            if (prior.get('baseFailureChecks') and prior.get('headRefOid') == p.get('headRefOid') and
+            if (prior.get('baseFailureChecks') and p.get('headRefOid') and prior.get('headRefOid') == p['headRefOid'] and
                     all(pr_status.select_work(c) for c in failures) and set(prior['baseFailureChecks']) == ids):
                 p['baseFailureChecks'] = prior['baseFailureChecks']
             else:
@@ -420,7 +425,7 @@ def open_prs(root, timeout=20, fresh=False):
     except (OSError, ValueError, RuntimeError) as e:
         why = str(e)[:160]
     if why:
-        log_line('open_prs %s: gh pr list %s; using the last good list (%d PRs) for %d s'
+        log_line('open_prs %s: GitHub PR inventory %s; holding cached facts (%d PRs) for %d s'
                  % (root, why, len(held.get('prs', [])), PR_CACHE_TTL_S))
         held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo)
     try:
@@ -428,12 +433,41 @@ def open_prs(root, timeout=20, fresh=False):
         cache.write_text(json.dumps(held))
     except OSError:
         pass
-    return None if fresh and not held['ok'] else held['prs']
+    return held['prs'] if held['ok'] else (None if fresh else [])
+
+
+def check_window(prs):
+    """Compare the queue's selected failures to GitHub's own state on the very same commit."""
+    heads = []
+    mismatches = 0
+    for pr in prs:
+        head = pr.get('headRefOid') or ''
+        native = pr.get('checkRollupState')
+        if (not re.fullmatch(r'[0-9a-f]{40}', head) or pr.get('checkRollupHead') != head or
+                native not in ('SUCCESS', 'FAILURE', 'ERROR')):
+            continue
+        selected = pr_status.latest_checks(pr.get('statusCheckRollup') or [], head)
+        if not selected or not all(c.get('id') and (c.get('createdAt') or c.get('startedAt'))
+                                   and (c.get('state') in ('SUCCESS', 'FAILURE', 'ERROR') or
+                                        (c.get('status') == 'COMPLETED' and c.get('conclusion'))) for c in selected):
+            continue
+        failures = pr_status.failed_checks(pr)
+        mismatch = bool(failures) != (native != 'SUCCESS')
+        mismatches += int(mismatch)
+        heads.append(dict(pr=pr['number'], head=head, native=native,
+                          selected=[dict(id=c['id'], at=c.get('createdAt') or c['startedAt']) for c in selected],
+                          failed=[c['id'] for c in failures]))
+    if not heads:
+        return None
+    row = dict(t='queue-check-window', source='github-head-rollup', at=alloc.now(), heads=heads)
+    # An incomplete window can expose a disagreement but cannot verify the whole read.
+    if mismatches or len(heads) == len(prs):
+        row['mismatches'] = mismatches
+    return row
 
 
 def pr_repair(pr):
     """Base drift remains a final-step concern. Only independent failures need a worker."""
-    import pr_status
     failures = pr_status.failed_checks(pr)
     confirmed = set(pr.get('baseFailureChecks') or [])
     failures = [c for c in failures if not (pr_status.select_work(c) and c.get('detailsUrl') in confirmed)]
@@ -529,8 +563,10 @@ def refill(rows, work, ts, boundary=None):
     for label, brief in work:
         if label in have:
             old = have[label]
-            if old.get('state')=='queued' and old.get('refilled') and not old.get('source_id') and obsolete_refresh(old):
-                old['brief'] = brief
+            if old.get('state')=='queued' and old.get('refilled') and not old.get('source_id') and (
+                    obsolete_refresh(old) or cached_repair_hold(old)):
+                _, marker, original = old['brief'].partition('\nOriginal assignment:')
+                old['brief'] = with_source_brief(brief, original) if marker else brief
             continue
         rows.append({'label': label, 'state': 'queued', 'priority': 'normal', 'machine': None, 'worker': None,
                      'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': boundary, 'refilled': True})
@@ -1340,6 +1376,10 @@ def prepare_reconcile(args):
     prs = [] if unknown else open_prs(root, timeout=5, fresh=True)
     if prs is None:
         unknown = 'fresh project PR read unavailable'
+    # The background reconciler already journals its result. Retain only its actual
+    # fresh read for comparison after the queue lock and dispatch have finished.
+    if (not unknown and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
+        args.check_snapshot[:] = prs
     notes = [unknown] if unknown else []
     rows, workers = alloc.read_parked(), read_workers()
     # Only queue-pick receipts identify unstarted manual claims. A native name or completed
@@ -1447,6 +1487,7 @@ def cmd_reconcile(args):
         raise ReconcileDeadline()
     started_at = time.monotonic()
     passes = []
+    args.check_snapshot = []
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         signal.setitimer(signal.ITIMER_REAL, 55)
@@ -1476,8 +1517,17 @@ def cmd_reconcile(args):
         signal.signal(signal.SIGALRM, previous)
     if getattr(args, 'drain_capacity', False):
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
-    alloc.log_rows([dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
-                         elapsed_s=round(time.monotonic() - started_at, 2), **result)])
+    journal = [dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
+                    elapsed_s=round(time.monotonic() - started_at, 2), **result)]
+    try:
+        observation = check_window(args.check_snapshot)
+        if observation:
+            for head in observation.pop('heads'):
+                journal.append(dict(t='queue-check-head', event_id=args.event_id, at=observation['at'], **head))
+            journal.append(dict(observation, event_id=args.event_id))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass  # Missing observation metadata leaves the acceptance window unknown.
+    alloc.log_rows(journal)
     print(json.dumps(result) if args.json else result.get('result') or json.dumps(result))
     return 75 if result.get('retryable') else 0
 
