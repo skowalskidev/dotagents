@@ -1305,6 +1305,12 @@ with tempfile.TemporaryDirectory() as d:
           'native mixed-report preamble does not create a duplicate screen request')
     check(ob.same_screen_request('Read needed\n'+data, data),
           'native data-request preamble still matches the delivered broker acknowledgement')
+    combined = 'Action needed (t1): provide the ticket id\n'+data
+    mixed_request = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+combined+'</hc>', 'inbox')[0]
+    snap.read = lambda *a, **k: json.dumps(dict(text=combined+'\n\nDATA RESULT: logs delivered',complete=True))
+    ob.scan_worker_requests(snap)
+    check(any(r['id']==mixed_request['id'] for r in snap.rows),
+          'broker logs never close the separate ticket ask bundled in the same native message')
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

@@ -1862,6 +1862,7 @@ def scan_worker_requests(snapshot):
                         # does not become a fresh parent request on every history scan.
                         for row in known:
                             if (row.get('from') == sender and 'DATA REQUEST:' in row.get('report', '')
+                                    and broker_request_only(row['report'])
                                     and active.get(row['id'], {}).get('state') == 'open'
                                     and same_screen_request(row['report'], paragraph)):
                                 store_add(snapshot.root, dict(t='close', id=row['id'], session=snapshot.sid,
@@ -1894,6 +1895,13 @@ def same_screen_request(recorded, current):
             if re.match(pattern, current):
                 return True
     return False
+
+
+def broker_request_only(text):
+    """A broker result cannot acknowledge a ticket or other parent ask in the same envelope."""
+    markers = list(SCREEN_REQUEST.finditer(text))
+    return bool(markers and not WORKER_REQUEST.search(text[:markers[0].start()])
+                and all(text[m.start():].lstrip().startswith('DATA REQUEST:') for m in markers))
 
 
 SHOW_MAX = 8  # OVERDUE lines injected per prompt; the rest are counted and listed by `open`
