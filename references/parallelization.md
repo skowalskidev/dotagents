@@ -208,6 +208,8 @@ state. TEST: every message names one change and one action, and none is a status
 
 ## Place tasks across machines
 
+Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
+
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
 and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
@@ -251,9 +253,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (macOS warn/critical kernel
-  pressure, Linux PSI memory, swap paging at or over `busy_swap_mib_s`, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
-  machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+  under `busy_idle_percent`; load over 1.5 per vCPU; steal) or thrash (macOS warn/critical kernel
+  pressure, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
+  machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
@@ -297,9 +299,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** takes the highest expected throughput with headroom, the orchestrator included, ahead of the worker-first
-    tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
-    cap does not stop high work there) and `place` prints a `yield:` line for it.
+  - **high** and **live** use capable servers first. Rank by usable capacity, which favors the stronger server when both have room.
+    Use the Mac for platform requirements or when the servers lack headroom. Explicit placement still obeys the backlog and memory gates.
   - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
@@ -509,12 +510,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). An overloaded machine (run queue
-  over twice its vCPU count on Linux, or twice its busy line with measured idle CPU under 5% on macOS) also takes nothing new, except Mac-only native work,
-  which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
-  `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). All machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
+  capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
-  that memory failure and uses a Linux load above twice vCPUs to verify general work queues and holds native work until
+  that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
   paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
@@ -561,20 +560,20 @@ regressions replay a worker at five times its core count beside a cool capable w
     `--boundary` and the repo disagree. A work repo's worker never runs on a personal subscription, nor the
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
-- **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
-  `/proc/stat` delta), macOS kernel memory pressure warn/critical, swap paging at or over 4 MiB/s (swap in use alone never counts: it stays full for hours after a squeeze), Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
-  Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
-  at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
+- **Busy:** All platforms queue new work above 1.5 one-minute load per logical CPU, including native and priority work.
+  Kernel memory pressure, Linux memory stalls and short available RAM also defer dispatch. High swap use with adequate RAM is normal.
+  Active swap paging at the configured rate defers work even with ample available RAM. At each event, unpinned queued work can move to a capable server with room.
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
-  logical vCPUs x (1 - CPU steal fraction). Free capacity subtracts the greater of measured CPU use
+  logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
+  Rank current CPU utilization from the live probe. Keep the historical CPU headline and sustained-steal measurements separate.
   Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
   charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,
   native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or Linux load over twice the vCPU count. Swap occupancy alone never defers; low available
+  or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
@@ -847,7 +846,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
-  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by the registered machine count;
+  Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by audited slot capacity and the shared deadline;
   no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by
   project and stable PR/obligation identity, and uses the existing claim-and-launch path for eligible work.

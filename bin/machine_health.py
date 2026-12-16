@@ -42,7 +42,7 @@ def findings(rows):
             add('memory-headroom', 'available %.2f GiB' % available)
         if (mem.get('memory_pressure_level') or 0) >= 2 or (row.get('load_probe', {}).get('psi_memory_some10') or 0) >= 20:
             add('memory-pressure', 'native pressure or PSI at admission warning')
-        if (row.get('swap_percent') or 0) >= 95:
+        if available is not None and available < max(1, (total or 0) * 0.1) and (row.get('swap_percent') or 0) >= 95:
             add('swap-headroom', 'swap %.1f%% used' % row['swap_percent'])
         if (row.get('disk_percent') or 0) >= 90 or (row.get('inode_percent') or 0) >= 95:
             add('disk-headroom', 'disk or inode reserve below its threshold')
