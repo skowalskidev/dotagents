@@ -1312,5 +1312,108 @@ with tempfile.TemporaryDirectory() as d:
     check(any(r['id']==mixed_request['id'] for r in snap.rows),
           'broker logs never close the separate ticket ask bundled in the same native message')
 
+# One derived inbox, exercising the actual obligation journal, typed ask, observation and CLI paths.
+def needs_you_contract():
+    import argparse
+    import contextlib
+    import datetime
+    import io
+    import json
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / '.context').mkdir()
+        sid, num, head = 'driver', '2116', 'a' * 40
+        source = 'Please revisit PR #2116 and show me the revised screenshot.'
+        at = '2026-12-15T11:00:00Z'
+        ask = ob.ask_id(ob._stamp(at), source)
+        ledger = root / '.context/intent-ledger.md'
+        ledger.write_text(f'## {at} · ask · session {sid}\n```\n{source}\n```\n')
+        ready = ob._stamp(at) + 60
+        opts = dict(id='proof1', session=sid, kind='feedback', ask_id=ask, comment_url=None,
+                    head=head, link='https://example.test/screenshot', changed='The empty state now explains the fix.',
+                    inspect='second screenshot', option=[], recommend=None)
+        ob.store_add(root, dict(t='open', id='proof1', session=sid, source='handoff', ts=ready-2,
+                                owner='t1', pr=num, item='Recheck empty state', next='review screenshots'))
+        with patch.object(ob, '_now', return_value=ready), patch.object(ob, 'refresh_needs_in_background'):
+            ob.add_needs_handback(root, argparse.Namespace(**opts))
+        rows, asks = ob.needs_candidates(root, sid)
+        check(len(rows) == 1 and rows[0]['needs_you']['ask_id'] == ask, 'real handback binds a typed feedback source')
+        f = dict(state='OPEN', isDraft=False, headRefOid=head, mergeable='MERGEABLE', mergeStateStatus='CLEAN',
+                 url='https://github.com/test/repo/pull/2116', viewer='viewer',
+                 commits={'nodes':[{'commit':{'statusCheckRollup':{'state':'SUCCESS'}}}]})
+        cache = dict(at=ready+1, prs={num:f}, workers=[])
+        def view(pr=None, workers=None, orders=(), inputs=None):
+            return ob.eligible_needs(rows, asks if inputs is None else inputs, dict(cache, workers=workers or [],
+                                     prs={num: f if pr is None else pr}), orders, ready+2)
+        items, incomplete = view()
+        rendered = ob.needs_text(items, incomplete)
+        check(len(items) == 1 and opts['changed'] in rendered and opts['inspect'] in rendered and 'reviewed #2116' in rendered,
+              'feedback handback renders specific change, inspection link and reply')
+        for overrides in ({'state':'CLOSED'}, {'state':'MERGED'}, {'autoMergeRequest':{'enabledAt':'now'}},
+                          {'mergeQueueEntry':{'id':'entry'}}, {'standing':True}, {'headRefOid':'b'*40},
+                          {'commits':{'nodes':[{'commit':{'statusCheckRollup':{'state':'PENDING'}}}]}},
+                          {'commits':{'nodes':[{'commit':{'statusCheckRollup':{'state':'FAILURE'}}}]}}):
+            check(not view(dict(f, **overrides))[0], 'needs-you excludes PR state ' + str(overrides))
+        check(not view(workers=[dict(pr=num)])[0], 'active worker excludes the ready item')
+        check(not view(orders=[dict(pr=num, action='merge', status='pending')])[0], 'signed merge word suppresses prompt')
+        check(view(dict(f, commits={'nodes':[]})) == ([], True), 'unknown CI cannot report an empty verified list')
+        check(view(inputs=asks+[(ready+1,sid,'When is #2116 ready?', 'id')])[0],
+              'a mere human mention leaves the current action')
+        check(not view(inputs=asks+[(ready+1,sid,'reviewed #2116','id')])[0], 'exact later human reply clears this generation')
+        check(ob.eligible_needs(rows, asks, dict(cache, at=ready-1), [], ready+2) == ([], True),
+              'a fresh-TTL observation predating the handback cannot establish readiness')
+        evt = dict(hook_event_name='PostToolUse', session_id=sid, cwd=str(root), tool_name='Bash',
+                   tool_input={'command':'git push origin test'})
+        import prompt_hook
+        with patch.dict(os.environ, {'AGENT_ROLE':'orchestrator', 'AGENT_DELEGATED_WORKER':'0'}), patch.object(
+                prompt_hook,'deferred_context',return_value='') as defer, patch.object(prompt_hook,'take_ready',return_value='') as drain:
+            advice = json.loads(ob.hook(evt))['hookSpecificOutput']
+            check(advice['hookEventName']=='PostToolUse' and '--refresh' not in advice['additionalContext']
+                  and defer.call_args.kwargs['budget'] <= 30, 'native tool defers refresh and suggests only a local final read')
+            check(ob.hook(dict(evt,tool_input={'command':'pwd'})) == '' and drain.call_count==1 and
+                  ob.hook(dict(evt,agent_id='worker')) == '' and defer.call_count==1, 'ordinary tool only drains and delegated tools stay quiet')
+            check(ob.hook(dict(evt,tool_input={'command':'obligations.py needs-you --changed'})) == '' and
+                  drain.call_count==1, 'local final footer read does not recurse')
+        from unittest.mock import Mock
+        import monitoring_only, decision_ledger
+        obs = Mock()
+        obs.github_read.return_value=json.dumps({'data':{'viewer':{'login':'Viewer'},'repository':{'p2116':dict(f)}}})
+        obs.read.return_value=json.dumps({'terminals':[]})
+        with patch.object(ob,'ObligationSnapshot',return_value=obs), patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'), patch.object(
+                decision_ledger,'policy_states',return_value={}), patch.object(monitoring_only,'spec_for',return_value=(None,'none')), patch.object(ob,'_now',return_value=ready+1):
+            observed = ob.needs_observations(root,sid,rows)
+            check(ob.eligible_needs(rows,asks,observed,[],ready+2)[0] == items and
+                  obs.github_read.call_args.kwargs['capability']=='github.read', 'bounded routed PR and native inventory observations feed the real projection')
+        feedback = rows[0]['needs_you']
+        fb = dict(f, mergeStateStatus='DIRTY', mergeable='CONFLICTING')
+        check(bool(view(fb)[0]), 'routine base conflict alone does not invalidate substantive feedback')
+        f['reviews'] = {'nodes':[{'author':{'login':'viewer'}, 'url':'review','submittedAt':'2026-12-15T11:02:00Z',
+                                  'state':'APPROVED', 'commit':{'oid':head}}]}
+        check(bool(view()[0]), 'same-account agent review cannot dismiss the native human action')
+        cache_path = ob.context_directory(root,sid)/'needs-you-observations.json'
+        cache_path.parent.mkdir(parents=True,exist_ok=True)
+        cache_path.write_text(json.dumps(cache))
+        with patch.object(ob,'_now',return_value=ready+2), patch.object(ob,'_root',return_value=root):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ob.main(['needs-you','--root',str(root),'--session',sid,'--changed'])
+            check(out.getvalue().strip() == rendered, 'real changed CLI reads the existing obligation and cached observations')
+        check(ob.needs_footer(root,sid,rendered) == rendered, 'queued presentation never consumes actual delivery')
+        ob.acknowledge_needs_footer(root,sid,'Prior answer\n'+rendered)
+        check(not ob.needs_footer(root,sid,rendered), 'native delivered footer silences identical list')
+        empty = ob.needs_text([])
+        check(ob.needs_footer(root,sid,empty) == empty, 'removal is surfaced once as a changed empty list')
+        ob.acknowledge_needs_footer(root,sid,empty)
+        check(not ob.needs_footer(root,sid,empty), 'verified empty sentinel remains quiet')
+        decision = dict(rows[0], id='release', pr='', owner='Simon', item='Choose release date',
+                        needs_you=dict(kind='decision', ready_at=ready+1, link='https://example.test/plan',
+                                       options={'Monday release':'normal QA','Friday release':'early launch'},recommend='Monday release'))
+        sorted_rows,_ = ob.eligible_needs([rows[0],decision],asks,cache,[],ready+2)
+        check([r['id'] for r in sorted_rows] == ['release','proof1'] and 'Recommend Monday release' in ob.needs_text(sorted_rows),
+              'true decision shows options, recommendation and exact words, newest ready first')
+
+needs_you_contract()
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

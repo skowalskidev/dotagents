@@ -1015,6 +1015,31 @@ class RuntimeTests(unittest.TestCase):
         with patch('quota_resume.post_notice',return_value=''):
             self.assertEqual(runtime.hook('PostToolUse', payload)[1], 2)
 
+    def test_installed_attention_notice_on_native_tool_result_is_advisory(self):
+        configured = json.loads((Path(__file__).resolve().parents[1] / 'settings.json').read_text())
+        groups = [g for g in configured['hooks']['PostToolUse'] if any(
+            h.get('command') == '$HOME/.agents/bin/obligations.py hook' for h in g['hooks'])]
+        self.assertEqual(len(groups), 1)
+        self.assertNotIn('matcher', groups[0])
+        marker = self.base / 'sibling'
+        groups.append({'hooks': [self.stub_hook(marker=marker)]})
+        self.write('settings.json', {'hooks': {'PostToolUse': groups}})
+        payload = {'cwd': str(self.cwd), 'session_id': 's', 'tool_name': 'exec_command',
+                   'tool_input': {'cmd': 'git status'}}
+        with patch('obligations.hook', return_value=json.dumps({'hookSpecificOutput':
+                {'additionalContext': 'Changed footer'}})) as notice:
+            result, rc = runtime.hook('PostToolUse', payload)
+            self.assertEqual(rc, 0)
+            self.assertEqual(result['hookSpecificOutput'], dict(hookEventName='PostToolUse',
+                                                               additionalContext='Changed footer'))
+            self.assertEqual(notice.call_count, 1)
+            self.assertEqual(notice.call_args.args[0]['tool_name'], 'Bash')
+        marker.unlink()
+        with patch('obligations.hook', side_effect=OSError), patch('syslog.syslog') as local_log:
+            self.assertEqual(runtime.hook('PostToolUse', payload), ({}, 0))
+            local_log.assert_called_once()
+        self.assertTrue(marker.exists())
+
     def test_tool_hook_timeout_names_native_event(self):
         for event in ('PreToolUse','PostToolUse'):
             self.configure_hook(event, self.stub_hook())
