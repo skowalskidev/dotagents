@@ -949,15 +949,20 @@ class PromptHookBudget(unittest.TestCase):
                              capture_output=True, text=True, env=self.env, timeout=40)
         return out, time.monotonic() - start
 
-    def test_a_slow_gh_fails_open_under_budget_logs_and_is_not_retried_for_five_minutes(self):
+    def test_unverified_origin_fails_open_under_hook_budget(self):
         out, took = self.hook()
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertLess(took, 9.0, 'the hook passed its 10 s timeout with gh stubbed slow')
         log = (self.tmp / 'work-queue-hook.log').read_text()
         self.assertIn('no verified GitHub origin', log)
-        again, took2 = self.hook()
-        self.assertLess(took2, 3.0, 'a failed gh read was retried inside its cache window')
-        self.assertEqual(again.returncode, 0, again.stderr)
+    def test_failure_cache_prevents_a_second_provider_attempt(self):
+        with patch.dict(os.environ,self.env), patch('monitoring_only.origin_slug',return_value='fixture/project'), patch(
+                'guarded_rollback.github',side_effect=subprocess.TimeoutExpired('fixture gh',2)) as provider:
+            self.assertEqual(wq.open_prs(self.tmp,timeout=2),[])
+            self.assertIn('timed out', (self.tmp/'work-queue-hook.log').read_text())
+            self.assertEqual(wq.open_prs(self.tmp,timeout=2),[])
+            provider.assert_called_once()
+            self.assertFalse(wq.read_pr_cache(self.tmp,'fixture/project')['ok'])
 
     def test_existing_session_wake_runs_fresh_allocator_check_each_time(self):
         self.payload['prompt'] = 'SESSION WAKE [s]: reconcile workers'
@@ -1027,7 +1032,7 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
         pr=dict(number=42,title='fix',url=link,headRefOid='a'*40,statusCheckRollup=[check])
         generated=dict(row('#42 fix'),refilled=True,cwd='/fixture',brief='Continue PR '+link+' (fix) in its isolated checkout. failing check Select work: fix it and push.')
         explicit=dict(generated,label='manual assignment',refilled=False)
-        placed=lambda rows:wq.take_next(rows,{},'box',machines=MACHINES,loads={'mac':LOAD,'box':LOAD},hold=False,reserve=False)[0]
+        placed=lambda rows:wq.take_next(rows,{},'box',machines=MACHINES,loads={'mac':dict(LOAD),'box':dict(LOAD)},hold=False,reserve=False)[0]
         cache=dict(ok=True,at=__import__('time').time(),prs=[dict(pr,baseFailureChecks=[check['detailsUrl']])])
         with patch('monitoring_only.origin_slug',return_value=repo),patch.object(wq,'read_pr_cache',return_value=cache),patch.object(wq,'provider_hold',return_value=False):
             self.assertIsNone(placed([generated]))
