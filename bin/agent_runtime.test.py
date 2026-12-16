@@ -24,6 +24,38 @@ registry = runtime.connector_registry
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_older_hook_interpreter_selects_supported_python_and_preserves_invocation(self):
+        system=Path('/usr/bin/python3')
+        if not system.is_file():
+            self.skipTest('system python unavailable')
+        with tempfile.TemporaryDirectory() as tmp:
+            script=Path(tmp)/'native-entry.py'
+            script.write_text('import sys,os,json\nsys.path.insert(0,'+repr(str(SOURCE.parent))+')\n'
+                              'from agent_runtime import ensure_native_python\nensure_native_python()\n'
+                              'print(json.dumps([sys.version_info[:2],sys.dont_write_bytecode,sys.argv[1:],'
+                              'os.environ["RUNTIME_MARK"],os.getcwd()]))\n')
+            env=dict(os.environ,PATH=os.pathsep.join(['/usr/bin','/bin',str(Path(sys.executable).parent)]),
+                     RUNTIME_MARK='preserve')
+            result=subprocess.run([str(system),'-B',str(script),'two words','--literal'],env=env,cwd=tmp,
+                                  text=True,capture_output=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stderr)
+            version,no_cache,args,marker,cwd=json.loads(result.stdout)
+            self.assertGreaterEqual(version,[3,11])
+            self.assertTrue(no_cache)
+            self.assertEqual((args,marker,Path(cwd).resolve()),(['two words','--literal'],'preserve',Path(tmp).resolve()))
+            help_run=subprocess.run([str(system),'-B',str(SOURCE),'--help'],env=env,cwd=tmp,
+                                    text=True,capture_output=True,timeout=15)
+            self.assertEqual(help_run.returncode,0,help_run.stderr)
+            self.assertIn('policy-hook',help_run.stdout)
+
+    def test_missing_supported_python_reports_prerequisite_and_never_launches(self):
+        with patch.object(runtime.sys,'version_info',(3,9,6)),patch.object(runtime,'installed_pythons',return_value=['old']), \
+             patch.object(runtime.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','')), \
+             patch.object(runtime.os,'execv') as launch:
+            with self.assertRaisesRegex(SystemExit,r'Python 3\.11\+ with tomllib'):
+                runtime.ensure_native_python()
+        launch.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='agent-runtime-test-')
         self.addCleanup(self.temp.cleanup)
