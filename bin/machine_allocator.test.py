@@ -1029,6 +1029,45 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual(sample()['queue']['values']['queued'],0)
 
 
+    def test_sampler_journals_sparse_native_load_and_holds_admission(self):
+        import worker_liveness
+        host = alloc.host_platform
+        with mock.patch.object(host,'_cpu_times',return_value=[10]*8), mock.patch.object(host,'swap_pages',return_value=None):
+            _, idle, _ = host._linux_cpu(interval=0)
+        self.assertIsNone(idle)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            registry, fixture = root/'machines.json', root/'load.json'
+            machine = dict(LINUX, local=True)
+            registry.write_text(json.dumps({'machines':[machine]}))
+            (root/'parked.json').write_text('[]')
+            order = root/'sleep-order.json'
+            with mock.patch.dict(os.environ, {'AGENT_MACHINE_REGISTRY':str(registry), 'AGENT_HOST_LOAD_FIXTURE':str(fixture),
+                                               'AGENT_ALLOCATOR_PROBE_FIXTURE':'', 'AGENT_HEAVY_HOLD_FILE':str(root/'hold')}), \
+                 mock.patch.object(worker_liveness,'hc_json') as hc, mock.patch.object(alloc,'log_rows') as journal:
+                for cpu, ram, per_core, census in ((idle,8,.2,True), (idle,8,1.9,False), (80,None,.2,True)):
+                    with self.subTest(cpu=cpu, ram=ram, per_core=per_core, census=census):
+                        fixture.write_text(json.dumps(dict(cores=4, cpu_idle_percent=cpu, mem_available_gib=ram,
+                                                           load_per_core=per_core, ram_sampled_at=time.time())))
+                        hc.return_value = {'terminals':[]} if census else {}
+                        for quiet in (True, False):
+                            order.write_text(json.dumps(dict(machine='box', quiet=quiet, ordered_at=1)))
+                            journal.reset_mock()
+                            readings = {r['part']:r for r in alloc.observation_readings(root)}
+                            host_row = readings['balancer/box']
+                            self.assertEqual(host_row['result'], 'fail' if per_core>1.5 else 'unknown')
+                            self.assertIn('cpu_percent' if cpu is None else 'free_ram_gib',host_row['missing_signals'])
+                            self.assertFalse(readings['fleet']['values']['all_machine_signals'])
+                            if quiet:
+                                receipt, = journal.call_args.args[0]
+                                self.assertEqual((receipt['t'],receipt['machine'],receipt['quiet'],receipt['free']),
+                                                 ('cap','box',True,False))
+                                self.assertEqual(host_row['values']['eligible'],0)
+                            else:
+                                journal.assert_not_called()
+                                self.assertIsNone(host_row['values']['available'])
+                                self.assertIsNone(host_row['values']['eligible'])
+
     def test_sampler_verifies_distinct_remote_paths_in_one_connection(self):
         import shlex
         import worker_launch

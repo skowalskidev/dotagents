@@ -2635,11 +2635,11 @@ def observation_readings(root, publish=None):
             if admission != 'ready':
                 values.update(available=False, eligible=0, eligible_here=0, eligible_ids=[])
             values_by_name[name] = values
-            # Reserve and admission calculations require a full native load. Sparse values
-            # still reach the clock before any slow checkout or peer, including measured overload.
-            capacity_loads[name] = live if all(finite(values[k]) for k in
-                                               ('cores','cpu_percent','load_per_vcpu','free_ram_gib')) else None
-            loads[name] = capacity_loads[name] if active is not None else None
+            # The native capacity journal accepts partial host readings. Queue admission
+            # requires every physical signal and the worker census for this machine.
+            capacity_loads[name] = live or None
+            loads[name] = live if all(finite(values[k]) for k in
+                                      ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks')) else None
             if publish:
                 publish(reading(name, dict(values)))
 
