@@ -55,6 +55,7 @@ feeds queue-stall monitoring. A changed head needs a fresh diff review and check
 """
 
 import argparse
+import concurrent.futures
 import contextlib
 import datetime as dt
 import fcntl
@@ -623,21 +624,57 @@ def criterion_args(ids, exact):
     return [arg for cid in ids for arg in (option, cid)]
 
 
-def run_cached_criteria(root, expected, selected, catalog, timeout):
-    """Report what the reference runner actually checked in its cached share."""
-    result = local_suite(root, *criterion_args(expected, True), timeout=timeout)
-    output = result.stdout + "\n" + result.stderr
-    observed = catalog.intersection(PASS_LINE.findall(output) + FAIL_LINE.findall(output) + SKIP_LINE.findall(output))
-    row = {"t": "landing_cached_criteria", "at": now_iso(), "requested": len(expected),
-           "observed": len(observed), "scope_difference": len(observed.symmetric_difference(expected) | (observed - selected))}
+OUTER_VERDICT = re.compile(r"(?:(PASS|FAIL)  ([a-z0-9-]+)|SKIP  ([a-z0-9-]+):.*)")
+
+
+class CriterionRun:
+    """Evidence from one invocation. Nested diagnostics in the protocol runner are indented."""
+    def __init__(self, result, expected):
+        self.result = result
+        self.verdicts = {}
+        self.difference = 0
+        self.has_outer_line = False
+        for line in (result.stdout + "\n" + result.stderr).splitlines():
+            if not line.startswith(("PASS  ", "FAIL  ", "SKIP  ")):
+                continue
+            self.has_outer_line = True
+            match = OUTER_VERDICT.fullmatch(line)
+            if match:
+                status, cid, skipped = match.groups()
+                cid = cid or skipped
+                self.difference += cid in self.verdicts
+                self.verdicts[cid] = status or "SKIP"
+            else:
+                self.difference += 1
+        self.difference += len(set(expected).symmetric_difference(self.verdicts))
+        has_fail = "FAIL" in self.verdicts.values()
+        self.difference += result.returncode not in ((1, EXIT_LOAD_TIMEOUT) if has_fail else (0,))
+
+
+def suite_result(runs, verdicts, code):
+    """Keep both streams for diagnostics, with only the adjudicated verdicts available for attribution."""
+    result = subprocess.CompletedProcess(runs[-1].args, code, "\n".join(r.stdout for r in runs),
+                                        "\n".join(r.stderr for r in runs))
+    result.criterion_verdicts = verdicts
+    if not verdicts:
+        result.stderr += "\nNo complete, consistent criterion verdicts for the requested selection.\n"
+    return result
+
+
+def record_reference_scope(root, runs, selected, early, required, invalid_remote, unresolved):
+    row = {"t": "landing_reference_criteria", "at": now_iso(),
+           "selected": len(selected), "cached_requested": len(early), "required_here": len(required),
+           "unresolved": unresolved, "invalid_remote": bool(invalid_remote),
+           "requested": sum(len(ids) for ids, _ in runs),
+           "observed": sum(len(run.verdicts) for _, run in runs),
+           "scope_difference": sum(run.difference for _, run in runs) + int(invalid_remote) + unresolved}
     try:
         path = os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as stream:
             stream.write(json.dumps(row) + "\n")
     except OSError as exc:
-        note(f"could not record cached criterion scope: {exc.strerror}")
-    return result
+        note(f"could not record reference criterion scope: {exc.strerror}")
 
 
 def record_host_gaps(root, here, host_passed, catalog=None):
@@ -658,75 +695,121 @@ def _suite_under_lock(root, extra, timeout):
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
     host = suite_host()
-    if not host:
-        note('suite path: local (no remote suite host selected)')
-        return local_suite(root, *extra, timeout=timeout)
-    cached = host_gaps(root)
-    exact = supports_exact_ids(root)
-    catalog = None
-    early = []
-    if exact and (cached or "--last-failed" in extra):
-        # Resolve the caller's filters on this checkout before a worker can change its failure cache.
-        # Collection shares the runner's selector and does not execute criteria or write cache files.
-        plan = local_suite(root, *extra, "--selection-json", timeout=timeout)
-        if plan.returncode:
-            return plan
-        selection = json.loads(plan.stdout)
-        catalog = set(selection["catalog"])
-        selected = selection["selected"]
-        gaps = set(cached)
-        early = [cid for cid in selected if cid in gaps]
-        if set(early) == catalog:
-            early = []  # never start a speculative full suite
-        if "--last-failed" in extra:
-            if not selected:
-                return subprocess.CompletedProcess(plan.args, 2, "", "no criterion matches --last-failed\n")
-            # A disposable remote worktree has its own (empty) failure cache.
-            extra = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
-                     else criterion_args(selected, exact))
-    pool = early_run = None
-    if early:
-        import concurrent.futures
-        pool = concurrent.futures.ThreadPoolExecutor(1)
-        early_run = pool.submit(run_cached_criteria, root, early, set(selected), catalog, timeout)
+    if not supports_exact_ids(root):
+        return legacy_suite(root, host, extra, timeout)
+
+    # Freeze affected paths, substring filters and this checkout's failure cache once.
+    plan = local_suite(root, *extra, "--selection-json", timeout=timeout)
+    if plan.returncode:
+        return suite_result([plan], {}, plan.returncode)
     try:
-        remote = remote_suite(root, host, extra, timeout)
-        if remote is None:
-            note(f'suite path: local fallback; remote {host} unavailable')
-            return local_suite(root, *extra, timeout=timeout)
-        if getattr(remote,'preparation_failure',False):
-            return remote
-        skipped = SKIP_LINE.findall(remote.stdout)
-        failed = failed_criteria(remote, root)
-        if remote.returncode and not failed:
-            note(f'suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict')
-            return local_suite(root, *extra, timeout=timeout)  # the host's run broke without naming a criterion
-        here = list(dict.fromkeys(skipped + failed))
-        record_host_gaps(root, here, PASS_LINE.findall(remote.stdout), catalog)
-        if not here:
-            return remote
-        # The Mac is the reference environment: a criterion that fails on the host (another Ruby, no system fonts)
-        # is decided by its run here (2026-12-03: two criteria failed only on the server and blocked a landing).
-        runs = []
-        if early_run is not None:
-            try:
-                runs.append(early_run.result())
-            except subprocess.TimeoutExpired:
-                pass
-        decided = {c for r in runs for c in PASS_LINE.findall(r.stdout) + failed_criteria(r, root)}
-        rest = [c for c in here if c not in decided]
-        if rest:
-            runs.append(local_suite(root, *criterion_args(rest, exact), timeout=timeout))
-        passed = {c for r in runs for c in PASS_LINE.findall(r.stdout)}
-        rc = 0 if all(c in passed for c in here) else (
-            EXIT_LOAD_TIMEOUT if any(r.returncode == EXIT_LOAD_TIMEOUT for r in runs) else 1)
-        shown = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stdout)
-        shown_err = FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", remote.stderr)
-        return subprocess.CompletedProcess(remote.args, rc, shown + "\n[here]\n" + "\n".join(r.stdout for r in runs),
-                                           shown_err + "".join(r.stderr for r in runs))
-    finally:
-        if pool is not None:
-            pool.shutdown(wait=True)
+        selection = json.loads(plan.stdout)
+        catalog_ids, selected = selection["catalog"], selection["selected"]
+        for ids in (catalog_ids, selected):
+            if (not isinstance(ids, list) or not ids or
+                    not all(isinstance(cid, str) and re.fullmatch(r"[a-z0-9-]+", cid) for cid in ids) or
+                    len(set(ids)) != len(ids)):
+                raise ValueError("invalid or empty criterion list")
+        catalog = set(catalog_ids)
+        requested = {extra[i + 1] for i, arg in enumerate(extra) if arg == "--only-id"}
+        if not requested <= set(selected) <= catalog:
+            raise ValueError("requested criteria absent from selection")
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        plan.stderr += f"\ninvalid criterion selection: {exc}"
+        return suite_result([plan], {}, 2)
+
+    # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
+    args = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
+            else criterion_args(selected, True))
+    gaps = set(host_gaps(root)) if host else set()
+    early = [cid for cid in selected if cid in gaps]
+    if set(early) == catalog:
+        early = []  # never start a speculative full suite
+
+    def local(ids, options):
+        try:
+            result = local_suite(root, *options, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # A partition that never finished has no per-criterion verdict.
+            if not host:
+                raise
+            result = subprocess.CompletedProcess(options, EXIT_LOAD_TIMEOUT, "", "reference subprocess timed out")
+        return CriterionRun(result, ids)
+
+    required = list(selected)
+    verdicts, diagnostics, references = {}, [], []
+    invalid_remote = False
+    with concurrent.futures.ThreadPoolExecutor(1) if early else contextlib.nullcontext() as pool:
+        first = pool.submit(local, early, criterion_args(early, True)) if early else None
+        if host:
+            remote = remote_suite(root, host, args, timeout)
+            if remote is None:
+                note(f"suite path: local fallback; remote {host} unavailable")
+            else:
+                diagnostics.append(remote)
+                evidence = CriterionRun(remote, selected)
+                if getattr(remote, "preparation_failure", False):
+                    invalid_remote = True
+                elif not evidence.difference:
+                    verdicts.update(evidence.verdicts)
+                    required = [cid for cid in selected if verdicts[cid] != "PASS"]
+                    record_host_gaps(root, required, set(selected) - set(required), catalog)
+                elif remote.returncode not in (0, EXIT_LOAD_TIMEOUT) and not evidence.has_outer_line:
+                    note(f"suite path: local fallback; remote {host} exited {remote.returncode} without a criterion verdict")
+                else:
+                    invalid_remote = True
+        else:
+            note("suite path: local (no remote suite host selected)")
+        if first:
+            references.append((early, first.result()))
+        started_ids = set(early)
+        remaining = [cid for cid in required if cid not in started_ids]
+        if remaining and not invalid_remote:
+            options = args if remaining == selected else criterion_args(remaining, True)
+            references.append((remaining, local(remaining, options)))
+
+    required_set = set(required)
+    timeout_ids = set()
+    for _, run in references:
+        diagnostics.append(run.result)
+        for cid, status in run.verdicts.items():
+            if cid in required_set:
+                verdicts[cid] = status
+                if status == "FAIL" and run.result.returncode == EXIT_LOAD_TIMEOUT:
+                    timeout_ids.add(cid)
+    if host and (references or invalid_remote):
+        reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
+        unresolved = len((required_set | started_ids) - reference_passes)
+        record_reference_scope(root, references, selected, early, required, invalid_remote, unresolved)
+    if invalid_remote or any(run.difference for _, run in references):
+        return suite_result(diagnostics, {}, 1)
+    failed = {cid for cid, status in verdicts.items() if status == "FAIL"}
+    unresolved = any(status != "PASS" for status in verdicts.values())
+    code = EXIT_LOAD_TIMEOUT if failed and failed == timeout_ids else int(unresolved)
+    return suite_result(diagnostics, verdicts, code)
+
+
+def legacy_suite(root, host, extra, timeout):
+    """Historical suites accept substring selectors only and have no collection protocol."""
+    if not host:
+        return local_suite(root, *extra, timeout=timeout)
+    remote = remote_suite(root, host, extra, timeout)
+    if remote is not None and getattr(remote, "preparation_failure", False):
+        return remote
+    if remote is None or (remote.returncode and not failed_criteria(remote, root)):
+        note(f"suite path: local fallback; remote {host} unavailable or exited without a criterion verdict")
+        return local_suite(root, *extra, timeout=timeout)
+    here = list(dict.fromkeys(SKIP_LINE.findall(remote.stdout) + failed_criteria(remote, root)))
+    record_host_gaps(root, here, PASS_LINE.findall(remote.stdout))
+    if not here:
+        return remote
+    reference = local_suite(root, *criterion_args(here, False), timeout=timeout)
+    passed = set(PASS_LINE.findall(reference.stdout))
+    code = 0 if set(here) <= passed else (reference.returncode or 1)
+    def shown(text):
+        return FAIL_LINE.sub(lambda m: "HOST-FAIL " + m.group(1) + " (decided by the run here)", text)
+    return subprocess.CompletedProcess(remote.args, code, shown(remote.stdout) + "\n[here]\n" + reference.stdout,
+                                       shown(remote.stderr) + "\n" + reference.stderr)
 
 
 class Deferred(Exception):
@@ -785,28 +868,45 @@ def rerun_failed_once(root, suite, what, budget):
     """Rerun only the criteria a pre-land run named as failed, once, as post-merge does: a load flake passes,
     a real break fails again. Passes only when every one of them reports PASS on the rerun (2026-12-03: three
     landings in a row failed on timing tests in criteria their diffs did not touch, under Mac load)."""
-    failed = failed_criteria(suite, root)
-    if not failed:
-        return suite  # an unattributed failure never turns into an empty or broad retry
-    note(f"{what} failed {', '.join(failed)}; rerunning those once")
-    try:
-        again = run_suite(root, *criterion_args(failed, supports_exact_ids(root)), timeout=budget)
-    except subprocess.TimeoutExpired:
+    verdicts = getattr(suite, "criterion_verdicts", None)
+    wanted = ([cid for cid, status in verdicts.items() if status != "PASS"]
+              if verdicts is not None else failed_criteria(suite, root))
+    if not wanted:
         return suite
-    passed = set(re.findall(r"^PASS  ([a-z0-9-]+)$", again.stdout, re.M))
-    if again.returncode == 0 and set(failed) <= passed:
-        note(f"rerun passed: {', '.join(failed)} (a flake on the first run)")
+    note(f"{what} has unresolved criteria {', '.join(wanted)}; rerunning those once")
+    exact = supports_exact_ids(root)
+    try:
+        again = run_suite(root, *criterion_args(wanted, exact), timeout=budget)
+    except subprocess.TimeoutExpired:
+        return suite_result([suite], {}, EXIT_LOAD_TIMEOUT)
+    if exact:
+        current = exact_verdicts(again, wanted)
+        if (verdicts is not None and any(status == "FAIL" and verdicts[cid] != "FAIL"
+                                              for cid, status in current.items())):
+            # A previous platform SKIP is not a confirming failure for rollback.
+            current = {}
+        unresolved = not current or any(status != "PASS" for status in current.values())
+        return suite_result([suite, again], current, again.returncode or int(unresolved))
+    passed = set(PASS_LINE.findall(again.stdout))
+    if not again.returncode and set(wanted) <= passed:
         return again
-    return subprocess.CompletedProcess(again.args, again.returncode or 1, suite.stdout + "\n[rerun]\n" + again.stdout,
-                                       suite.stderr + again.stderr)
+    current = {cid: "FAIL" for cid in failed_criteria(again, root) if cid in wanted}
+    return suite_result([suite, again], current, again.returncode or 1)
+
+
+def exact_verdicts(suite, wanted):
+    """Structured combined results already exclude diagnostic output from earlier attempts and hosts."""
+    current = getattr(suite, "criterion_verdicts", None)
+    if current is None:
+        run = CriterionRun(suite, wanted)
+        current = {} if run.difference else run.verdicts
+    return current if set(current) == set(wanted) else {}
 
 
 def retry_load_timeout(root, suite, timeout):
-    """Retry this attempt's verdicts when present. Legacy runners can report just exit 75."""
-    names = failed_criteria(suite, root)
-    if names:
-        return rerun_failed_once(root, suite, "load-limited contract run", timeout)
-    return run_suite(root, "--last-failed", timeout=timeout)
+    if not supports_exact_ids(root) and not failed_criteria(suite, root):
+        return run_suite(root, "--last-failed", timeout=timeout)
+    return rerun_failed_once(root, suite, "load-limited contract run", timeout)
 
 
 def contract_suite(root, tree, affected=None):
@@ -843,7 +943,7 @@ def contract_suite(root, tree, affected=None):
             suite = retry_load_timeout(root, suite, budget)
         except subprocess.TimeoutExpired:
             fail(f"the retry of {what}'s timed-out criteria timed out under load")
-    if suite.returncode and suite.returncode != EXIT_LOAD_TIMEOUT and failed_criteria(suite, root):
+    elif suite.returncode:
         suite = rerun_failed_once(root, suite, what, budget)
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
@@ -1134,6 +1234,9 @@ def failed_criteria(suite, root=None):
     Nested test diagnostics such as FAIL cap are not criterion IDs. Tiny legacy test suites
     without a CRITERIA catalog retain the exact-line protocol, never substring extraction.
     """
+    current = getattr(suite, "criterion_verdicts", None)
+    if current is not None:
+        return [] if "SKIP" in current.values() else [cid for cid, status in current.items() if status == "FAIL"]
     names = list(dict.fromkeys(FAIL_LINE.findall(suite.stdout + "\n" + suite.stderr)))
     if root is None or not names:
         return names
@@ -1189,12 +1292,19 @@ def failing_at(root, sha, criteria):
     Unattributed when a run gives no verdict (timeout, or a non-zero exit naming no criterion)."""
     failed, wanted = [], list(criteria)
     with _worktree_at(root, sha) as work:
+        exact = supports_exact_ids(work)
         for attempt in range(2):
             try:
-                suite = run_suite(work, *criterion_args(wanted, supports_exact_ids(work)), timeout=suite_timeout(*host_load()))
+                suite = run_suite(work, *criterion_args(wanted, exact), timeout=suite_timeout(*host_load()))
             except subprocess.TimeoutExpired:
                 raise Unattributed(f"--only run on {sha[:12]} timed out under load")
-            failed = [c for c in failed_criteria(suite, work) if c in wanted]
+            if exact:
+                current = exact_verdicts(suite, wanted)
+                if not current or "SKIP" in current.values() or suite.returncode == EXIT_LOAD_TIMEOUT:
+                    raise Unattributed(f"incomplete criterion evidence on {sha[:12]}")
+                failed = [cid for cid, status in current.items() if status == "FAIL"]
+            else:
+                failed = [c for c in failed_criteria(suite, work) if c in wanted]
             if suite.returncode and not failed:
                 raise Unattributed(f"--only run on {sha[:12]} exited {suite.returncode} naming no criterion")
             if not failed:

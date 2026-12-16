@@ -5361,7 +5361,7 @@ def main() -> int:
             failed_ids.append(cid)
             print(f"FAIL  {cid}\n      {statements[cid]}", file=sys.stderr, flush=True)
             for msg in messages:
-                print(f"      -> {msg}", file=sys.stderr, flush=True)
+                print("      -> " + "\n         ".join(msg.splitlines()), file=sys.stderr, flush=True)
         else:
             print(f"PASS  {cid}", flush=True)
     write_durations(cache, seen)
@@ -5378,7 +5378,7 @@ def main() -> int:
           f"\n{len(CRITERIA) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
           f"({len(CRITERIA)} criteria)")
     if not failed_ids:
-        if full:
+        if full and not skipped:
             record_clean_pass(tree_before)
         return 0
     if set(failed_ids) <= load_timeouts:
