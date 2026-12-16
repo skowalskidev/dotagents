@@ -236,37 +236,66 @@ def _invoke(handler, payload, budget):
         return ''
 
 
-def record_first_worker_prompt(payload):
-    """Compare one native prompt per delegated launch without retaining prompt text."""
+def first_task_receipt():
     expected = os.environ.get('AGENT_CLAUDE_FIRST_TASK', '')
-    if (os.environ.get('AGENT_DELEGATED_WORKER') != '1' or
-            not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected) or
-            payload.get('hook_event_name') != 'UserPromptSubmit' or not isinstance(payload.get('prompt'), str)):
-        return
+    if os.environ.get('AGENT_DELEGATED_WORKER') != '1' or not re.fullmatch(r'[0-9a-f]{32}:[0-9a-f]{64}', expected):
+        return None
     launch_id, digest = expected.split(':')
     base = Path(os.environ.get('AGENT_PROMPT_STATE', str(Path.home() / '.agents/state/prompt-hooks')))
+    return base / ('first-task-' + launch_id), launch_id, digest
+
+
+def capture_first_worker_prompt(payload):
+    """Capture one byte before deferred work can coalesce two prompts."""
     try:
-        base.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Claim this launch before logging. A later prompt cannot stand in for its first one.
-        (base / ('first-task-' + launch_id)).touch(mode=0o600, exist_ok=False)
+        receipt = first_task_receipt()
+        if not receipt or payload.get('hook_event_name') != 'UserPromptSubmit' or not isinstance(payload.get('prompt'), str):
+            return
+        path, _, digest = receipt
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        match = hashlib.sha256(payload['prompt'].encode()).hexdigest() == digest
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as pending:
+            pending.write(b'1' if match else b'0')
+    except Exception:
+        pass  # Observations never gate native input.
+
+
+def publish_first_worker_prompt():
+    """The existing deferred refresh publishes at most one observation per launch."""
+    try:
+        receipt = first_task_receipt()
+        if not receipt:
+            return
+        path, launch_id, _ = receipt
+        with os.fdopen(os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW), 'r+b', buffering=0) as pending:
+            info = os.fstat(pending.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return
+            fcntl.flock(pending, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = pending.read(2)
+            if result not in (b'0', b'1'):
+                return
+            # Claim before appending. A crash can leave an unknown outcome, never a duplicate pass.
+            pending.seek(0)
+            pending.write(b'-')
         import orchestrator_log
-        row = dict(t='claude_worker_first_task', epoch=time.time(), launch_id=launch_id,
-                   brief_matches=hashlib.sha256(payload['prompt'].encode()).hexdigest() == digest)
-        path = Path(orchestrator_log.log_path())
-        path.parent.mkdir(parents=True, exist_ok=True)
+        row = dict(t='claude_worker_first_task', epoch=info.st_mtime, launch_id=launch_id,
+                   host_os=sys.platform, brief_matches=result == b'1')
+        destination = Path(orchestrator_log.log_path())
+        destination.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
-        with os.fdopen(os.open(path, flags, 0o600), 'wb', buffering=0) as log:
+        with os.fdopen(os.open(destination, flags, 0o600), 'wb', buffering=0) as log:
             if stat.S_ISREG(os.fstat(log.fileno()).st_mode):
                 log.write((json.dumps(row) + '\n').encode())
-    except (ImportError, OSError, UnicodeError):
-        pass  # Missing telemetry stays unknown and never rejects the task.
+    except Exception:
+        pass  # Missing telemetry stays unknown, including under storage or import failures.
 
 
 def dispatch(payload):
     # One interpreter replaces sixteen simultaneous cold Python starts. Capture
     # durable intake separately; all inventory and reconciliation is deferred.
     started = time.monotonic()
-    record_first_worker_prompt(payload)
+    capture_first_worker_prompt(payload)
     handlers = [h for h in catalog() if h.get('foreground')]
     contexts = []
     os.environ['AGENT_PROMPT_DISPATCH'] = '1'
@@ -312,6 +341,7 @@ def dispatch(payload):
 
 def refresh(payload):
     import concurrent.futures
+    publish_first_worker_prompt()
     handlers = [dict(h, command=h.get('refresh_command', h['command'])) for h in catalog()
                 if not h.get('foreground') or h.get('refresh_command')]
     contexts = []

@@ -79,20 +79,70 @@ class PromptBudget(unittest.TestCase):
         path = self.home / 'orchestrator-log.jsonl'
         with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='a' * 32 + ':' + digest,
                         AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)):
-            prompt_hook.record_first_worker_prompt(self.payload)
-            prompt_hook.record_first_worker_prompt(dict(self.payload, prompt='second'))
+            prompt_hook.capture_first_worker_prompt(self.payload)
+            prompt_hook.capture_first_worker_prompt(dict(self.payload, prompt='second'))
+            self.assertFalse(path.exists())
+            prompt_hook.publish_first_worker_prompt()
+            prompt_hook.publish_first_worker_prompt()
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='b' * 32 + ':' + digest):
-                prompt_hook.record_first_worker_prompt(dict(self.payload, prompt='wrong first prompt'))
+                prompt_hook.capture_first_worker_prompt(dict(self.payload, prompt='wrong first prompt'))
+                prompt_hook.publish_first_worker_prompt()
             rows = list(map(json.loads, path.read_text().splitlines()))
             self.assertEqual([r['brief_matches'] for r in rows], [True, False])
+            self.assertEqual({r['host_os'] for r in rows}, {sys.platform})
             self.assertNotIn(self.payload['prompt'], path.read_text())
             pipe = self.home / 'unavailable'
             os.mkfifo(pipe)
             with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='c' * 32 + ':' + digest,
                             AGENT_ORCHESTRATOR_LOG=str(pipe)):
-                prompt_hook.record_first_worker_prompt(self.payload)
-            prompt_hook.record_first_worker_prompt(self.payload)
+                prompt_hook.capture_first_worker_prompt(self.payload)
+                started = time.monotonic()
+                prompt_hook.publish_first_worker_prompt()
+                self.assertLess(time.monotonic() - started, 1)
+            prompt_hook.capture_first_worker_prompt(self.payload)
             self.assertEqual(len(path.read_text().splitlines()), 2)
+
+    def test_slow_regular_receipt_log_leaves_native_prompt_free(self):
+        digest = hashlib.sha256(self.payload['prompt'].encode()).hexdigest()
+        path = self.home / 'orchestrator-log.jsonl'
+        path.touch()
+        entered = self.home / 'entered'
+        release = self.home / 'release'
+        release.touch()
+        # Hold the worker inside open() on a regular file until dispatch returns.
+        script = (
+            'import fcntl,os,sys\nfrom pathlib import Path\n'
+            'sys.path.insert(0,sys.argv[1])\nimport prompt_hook\n'
+            'real_open=os.open\n'
+            'def slow_open(path,*args,**kwargs):\n'
+            ' if str(path)==sys.argv[2]:\n'
+            '  Path(sys.argv[3]).touch()\n'
+            '  with open(sys.argv[4]) as gate: fcntl.flock(gate,fcntl.LOCK_SH)\n'
+            ' return real_open(path,*args,**kwargs)\n'
+            'os.open=slow_open\nprompt_hook.catalog=lambda: []\n'
+            'sys.exit(prompt_hook.main(["refresh"]))\n'
+        )
+        command = [sys.executable, '-c', script, str(Path(prompt_hook.__file__).parent),
+                   str(path), str(entered), str(release)]
+        defer = prompt_hook.deferred_context
+        with patch.dict(os.environ, AGENT_CLAUDE_FIRST_TASK='e' * 32 + ':' + digest,
+                        AGENT_DELEGATED_WORKER='1', AGENT_ORCHESTRATOR_LOG=str(path)), \
+             patch.object(prompt_hook, 'catalog', return_value=[]), \
+             patch.object(prompt_hook, 'deferred_context', side_effect=lambda name, data, argv, budget:
+                          defer(name, data, command, budget=8)):
+            with release.open() as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                start = time.monotonic()
+                self.assertEqual(prompt_hook.dispatch(self.payload), '')
+                self.assertLess(time.monotonic() - start, prompt_hook.PROMPT_BUDGET)
+                deadline = time.monotonic() + 5
+                while not entered.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(entered.is_file())
+                self.assertEqual(path.read_bytes(), b'')
+                fcntl.flock(gate, fcntl.LOCK_UN)
+            wait_for_refresh('advisory-bundle', self.payload)
+            self.assertIs(json.loads(path.read_text())['brief_matches'], True)
 
     def test_timeout_reaps_same_process_group(self):
         late = self.home / "escaped"

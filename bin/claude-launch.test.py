@@ -207,13 +207,13 @@ class LauncherTests(unittest.TestCase):
                           'import json,sys\nfrom pathlib import Path\n'
                           'args=sys.argv[1:]\nvalue=args[args.index("--settings")+1]\n'
                           'settings=json.loads(value if value.startswith("{") else Path(value).read_text())\n'
-                          'print(json.dumps([settings,args[-1]]))\n')
+                          'print(json.dumps([settings,args[args.index("--")+1:]]))\n')
         binary.chmod(0o700)
         machine = self.base / 'machine.json'
         baseline = {'permissions': {'deny': ['Bash(curl *)']}, 'sandbox': {'enabled': True},
                     'skillOverrides': {'machine': 'name-only', 'auto-mode-setup': 'on'}}
         machine.write_text(json.dumps(baseline))
-        task = 'Check the fixture.\nPreserve the original task text.'
+        task = '--settings={"keep":"this is the literal first task"}'
         env = dict(os.environ, AGENT_CLAUDE_BIN=str(binary), AGENT_MACHINE_SETTINGS=str(machine),
                    AGENT_DELEGATED_WORKER='1')
         for files in (False, True):
@@ -226,7 +226,7 @@ class LauncherTests(unittest.TestCase):
                                     cwd=self.project, env=env, capture_output=True, text=True, timeout=8)
             self.assertEqual(result.returncode, 0, result.stderr)
             settings, delivered = json.loads(result.stdout)
-            self.assertEqual(delivered, task)
+            self.assertEqual(delivered, [task])
             self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
             if files:
                 self.assertEqual(settings, {**baseline, 'skillOverrides': {
