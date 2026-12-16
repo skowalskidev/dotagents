@@ -154,6 +154,12 @@ def main() -> int:
     for pair in ([queued, check("required-test")], [check("required-test"), queued]):
         run_case("an untimed queued attempt holds an older success in either order",
                  {"pr": [pr(pair)], "runs": [{"out": []}]}, ["--once", "--require", "required-test"], 6, "PENDING")
+    running = check("required-test", status="IN_PROGRESS")
+    for conclusion in ("SUCCESS", "FAILURE"):
+        completed = check("required-test", conclusion=conclusion)
+        for pair in ([running, completed], [completed, running]):
+            run_case("tied pending and " + conclusion + " attempts keep the gate pending",
+                     {"pr": [pr(pair)], "runs": [{"out": []}]}, ["--once", "--require", "required-test"], 6, "PENDING")
     run_case("an older running attempt cannot hold a completed rerun",
              {"pr": [pr([check("test"), check("test", status="IN_PROGRESS", t="2026-11-12T09:00:00Z")])],
               "runs": [runs("completed")]}, ["--once"], 0, "1 checks (1 success)")

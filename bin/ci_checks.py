@@ -57,8 +57,8 @@ def latest_checks(rollup: list, head=None) -> list:
             pending = check.get("status") not in (None, "COMPLETED")
         stamp = check_time(check)
         # With no start time an unfinished attempt could supersede every dated
-        # attempt. A dated pending attempt competes on its actual freshness.
-        rank = (pending and stamp is None, stamp is not None, stamp, position)
+        # attempt. Compare dated attempts by time, keeping ties pending.
+        rank = (pending and stamp is None, stamp is not None, stamp, pending, position)
         if key not in latest or rank > latest[key][0]:
             latest[key] = (rank, check)
     return [check for _, check in latest.values()]

@@ -1135,6 +1135,16 @@ class StalledOwnership(unittest.TestCase):
                 self.assertEqual(bool(findings), stalls, findings)
                 self.assertEqual(bool(wq.pr_assignment(pr, {})), stalls)
 
+    def test_tied_pending_attempt_prevents_stale_repair(self):
+        head = 'a' * 40
+        source = self.term(role='source', state='active', wait='')
+        failed = dict(name='required-test', status='COMPLETED', conclusion='FAILURE', startedAt='2026-12-17T01:00:00Z')
+        running = dict(failed, status='IN_PROGRESS', conclusion=None)
+        for pair in ([running, failed], [failed, running]):
+            pr = dict(number=2128, headRefOid=head, checkRollupHead=head, checkRollupState='PENDING', statusCheckRollup=pair)
+            self.assertEqual(wq.stalled([source], [pr], 100), [])
+            self.assertIsNone(wq.pr_assignment(pr, {}))
+
     def test_queue_window_observes_github_state_and_isolates_broken_metadata(self):
         head = 'a' * 40
         old = dict(id='old', name='private title', status='COMPLETED', conclusion='FAILURE',
