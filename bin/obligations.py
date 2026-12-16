@@ -2253,9 +2253,8 @@ def prompt_context(payload):
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
     findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}") for r in snapshot.rows]
-    if getattr(snapshot, 'inbox_missed', None):
-        findings.append(('worker-inbox-unread', 'WORKER INBOX: incomplete native history reads for '
-                         + ', '.join(snapshot.inbox_missed) + '; read their full available history and serve unanswered asks.'))
+    inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
+                  + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
     findings.extend(outcome_verification.pending_context(sid,os.environ.get("HC_TERMINAL_ID","")))
     if prior:
         for row in snapshot.rows:
@@ -2266,7 +2265,7 @@ def prompt_context(payload):
                              ("Closing question", closing_asks(said))):
             findings.extend((topic + text, topic + ": " + text) for text in items)
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, pending_context(root, sid))))
+    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid))))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
