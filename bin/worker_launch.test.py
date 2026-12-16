@@ -269,27 +269,126 @@ loads = {'mac': {'load_per_core': 3.3, 'cpu_idle_percent': 12, 'mem_available_gi
                     'steal_percent': 0}}
 registry.write_text(json.dumps({'machines': fleet}))
 alloc = worker_launch.machine_allocator
-for on, needs, brief, want in (
-        (None, 'any', 'Review the patch.', 'server'),
-        (None, 'macos', 'Run native checks.', 'here'),
-        (None, None, 'Run the iOS build with Xcode.', 'here'),
-        (None, None, 'Fix home-machine config.', 'here'),
-        (None, 'linux', 'Review the patch.', 'server')):
-    state, run = fake_hc(True)
-    request = args(on)
-    request.needs, request.brief = needs, brief
+
+
+def test_platform_placement_and_receipt():
+    catalog_separator = '\n\n<!-- connector-catalog -->\n'
+    catalog_text = 'route: example/xcode-account-upload'
+    for on, needs, brief, want, expected_need in (
+            (None, 'any', 'Review the patch.', 'server', 'any'),
+            (None, 'macos', 'Run native checks.', 'here', 'macos'),
+            (None, None, 'Run the iOS build with Xcode.', 'here', 'macos'),
+            (None, None, 'Fix home-machine config.', 'here', 'macos'),
+            (None, None, 'Review the patch.', 'server', 'any'),
+            (None, None, 'Review the patch.' + catalog_separator + catalog_text, 'server', 'any'),
+            (None, 'any', 'Review Xcode logs.', 'server', 'any'),
+            (None, 'linux', 'Review simulator logs.', 'server', 'linux')):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.needs, request.brief = needs, brief
+        output = io.StringIO()
+        tested_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.5, cpu_idle_percent=80)) if want == 'here' else loads
+        with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(tested_loads)), [])), \
+                mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+                mock.patch.object(alloc, 'reserve') as reserved, \
+                mock.patch.object(worker_launch, 'connector_brief', NATIVE_CONNECTOR_BRIEF), \
+                mock.patch.object(worker_launch.connector_fallback.registry, 'catalog_context', return_value=catalog_text), \
+                contextlib.redirect_stderr(output):
+            rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+        check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
+        launched = state['runs'][0] if state['runs'] else []
+        check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
+        check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
+        lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
+        check(len(lines) == 1 and f'needs={expected_need},' in lines[0], f'placement reason: {output.getvalue()}')
+        if rc == 0:
+            receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
+            check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
+            check(receipt['brief'].count(catalog_separator) == 1 and receipt['brief'].endswith(catalog_text),
+                  'receipt did not contain the destination catalog exactly once')
+            journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+            event = json.loads(journal.read_text().splitlines()[-1])
+            check(event.get('phase') == 'started' and event.get('launch_id') == receipt['launch_id']
+                  and event.get('placement_needs') == expected_need and event.get('receipt_needs') == receipt['needs']
+                  and event.get('platform_receipt_matches') is True, 'worker start omitted the matching platform receipt')
+
+
+def test_started_worker_survives_observation_failure():
+    import atomic_file
+    for failing_part in ('journal', 'receipt'):
+        state, run = fake_hc(True)
+        failure = (mock.patch.object(alloc, 'log_rows', side_effect=RuntimeError('journal unavailable'))
+                   if failing_part == 'journal' else
+                   mock.patch.object(atomic_file, 'write_text', side_effect=OSError('receipt unavailable')))
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), failure:
+            rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
+        check(rc == 0 and result.get('address') == 't7' and len(state['runs']) == 1,
+              f'{failing_part} failure changed the native start outcome')
+        if failing_part == 'receipt':
+            journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+            event = json.loads(journal.read_text().splitlines()[-1])
+            check(event.get('phase') == 'started' and event.get('receipt_needs') is None
+                  and event.get('platform_receipt_matches') is False,
+                  'a missing recovery receipt counted as matching')
+
+    for error in (subprocess.TimeoutExpired('receipt-store', 15), OSError('transport unavailable')):
+        state, transport = fake_hc(True)
+        def run(cmd, **kwargs):
+            if cmd[:2] == ['hc', 'exec'] and cmd[-1] == 'receipt-store':
+                raise error
+            return transport(cmd, **kwargs)
+        output = io.StringIO()
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), \
+                contextlib.redirect_stderr(output):
+            rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda _: None)
+        check(rc == 0 and len(state['runs']) == 1, 'target cleanup failure changed the verified start')
+        receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
+        event = json.loads(Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()[-1])
+        check(event.get('launch_id') == receipt['launch_id'] and event.get('receipt_needs') == receipt['needs']
+              and event.get('platform_receipt_matches') is True, 'target failure hid the written dispatcher receipt')
+        check('target cleanup receipt unavailable' in output.getvalue()
+              and 'recovery receipt could not be saved' not in output.getvalue(), 'wrong receipt failure warning')
+
+
+test_platform_placement_and_receipt()
+test_started_worker_survives_observation_failure()
+
+
+def test_legacy_platform_conflict_retains_linux_owner():
+    _, transport = fake_hc(True)
+    address = 'server/t7'
+    path = worker_launch.receipt_path(address)
+    receipt = dict(name='legacy', address=address, parent='t1', created_ms=123, session='fixture',
+                   cwd='/tmp', on='server', needs='macos',
+                   brief='Review patch.\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload')
+    path.write_text(json.dumps(receipt))
+    counter = worker_launch.receipt_path('restarts:t1:legacy')
+    counter.write_text('[]')
+    stopped = []
+    def run(cmd, **kwargs):
+        if cmd[:3] == ['hc','get',address]:
+            native = dict(address=address, name=receipt['name'], parent='t1', created_ms=123, state='live')
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(native), '')
+        if cmd[:3] == ['hc','read',address]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'text':'›'}), '')
+        if cmd[:2] == ['hc','kill']:
+            stopped.append(cmd[2])
+        return transport(cmd, **kwargs)
+    audited = [dict(machine, audited_at=alloc.now()) for machine in fleet]
+    headroom = {name:dict(load, load_per_core=0.1, cpu_idle_percent=90) for name,load in loads.items()}
     output = io.StringIO()
-    tested_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.5, cpu_idle_percent=80)) if want == 'here' else loads
-    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(tested_loads)), [])), \
+    with mock.patch.dict(os.environ, HC_TERMINAL_ID='t1', CODEX_THREAD_ID='fixture', CLAUDE_CODE_SESSION_ID=''), \
+            mock.patch.object(alloc, 'read_registry', return_value={'machines':audited}), \
+            mock.patch.object(alloc, 'live_loads', return_value=(headroom, [])), \
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
-            mock.patch.object(alloc, 'reserve') as reserved, contextlib.redirect_stderr(output):
-        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
-    check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
-    launched = state['runs'][0] if state['runs'] else []
-    check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
-    check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
-    lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
-    check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
+            contextlib.redirect_stderr(output):
+        result = worker_launch.recover_dispatch(address, 'Continue the review.', run=run)
+    check(not result['relaunched'] and not stopped and counter.read_text() == '[]'
+          and json.loads(path.read_text()) == receipt,
+          f'legacy Linux owner lost: kills={stopped}, retries={counter.read_text()}, {output.getvalue()}')
+
+
+test_legacy_platform_conflict_retains_linux_owner()
 
 # The same platform requirements queue while the only capable host exceeds its backlog ceiling.
 state, run = fake_hc(True)
@@ -653,6 +752,20 @@ with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
     try:worker_launch.remote_parent('t1',ended_parent)
     except ValueError:pass
     else:check(False,'finished native supervisor authorized a new worker')
+# A separate subscribed orchestrator is allowed only through the shared observer's native proof.
+import scheduled_tasks
+with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
+    def secondary_parent(cmd,**kw):
+        if cmd[1:3]==['get','t9']:
+            return subprocess.CompletedProcess(cmd,0,json.dumps(dict(address='t9',created_ms=91,state='live')),'')
+        return parent_fixture(cmd,**kw)
+    with mock.patch.object(scheduled_tasks,'observer_parent',return_value=None) as proof:
+        try:worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))
+        except ValueError:pass
+        else:check(False,'unsigned secondary scope authorized a native parent')
+        proof.return_value='t9'
+        check(worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))==('dispatch-core/t9',91,'t9'),
+              'verified shared observer could not use the subscribed native parent')
 # Execute the actual read-only preflight program against local fixture files, with no model calls.
 def execute_probe(cmd, **kw):
     assert cmd[:2] == ['hc','exec']

@@ -394,14 +394,14 @@ CONTRACTS: dict[str, dict] = {
             "Inject the complete destination-boundary catalog into worker briefs and sync work metadata before remote dispatch; never send personal catalogs, keys or executable recipes.",
             "Preserve provider-qualified placement failures across the whole fallback order; return BUSY when any eligible provider is capacity-blocked, REFUSED only when all refuse. A later missing login never erases a retryable capacity result (bin/worker_launch.test.py).",
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
-            "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Infer macOS for native/home-config briefs; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
+            "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Resolve the platform once from explicit --needs or task text before the connector catalog, and retain it in the recovery receipt. Native tools and home-config tasks infer macOS; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
             "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
-            "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches; preserve native permission review for the visible worker_launch.py relaunch command, verify terminal birth and parent before recovery, and carry the original task and newest instruction (bin/observed_progress.test.py).",
+            "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches. Preserve native permission review for the visible worker_launch.py relaunch command. Verify terminal birth and parent. Match the saved platform to the original machine's verified route and current OS audit before charging a restart or stopping the owner. Carry that platform, the original task and newest instruction (bin/observed_progress.test.py, bin/worker_launch.test.py).",
             "Bind delegated Claude workers to the digest of the complete first task and their native launch ID for the first-prompt receipt.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
             "Resolve --on through the machine registry: hc run --on gets the name Herdr lists for that machine and ssh gets its ssh alias (bin/worker_launch.test.py).",
-            "A successful launch returns its native Herdr address separately from allocator placement. Save cleanup evidence on the target machine through receipt-store: matching native terminal birth, boot-aware process births and process-bound transcript paths; unknown capture retains the agent and cannot fail a successful launch (bin/observed_progress.test.py).",
+            "A successful launch returns its native Herdr address separately from allocator placement. Report a matching platform only after the dispatcher receipt write succeeds. Capture matching native terminal birth, boot-aware process births and process-bound transcript paths through receipt-store on the target. Failed capture preserves the dispatcher receipt, the verified start and unproven processes (bin/worker_launch.test.py, bin/observed_progress.test.py).",
             "Count a start only when hc ls shows the terminal with that provider's agent kind; otherwise close the terminal, try the next provider and record each fallback with its reason in agent-worker-provider.jsonl.",
             "With no workerProviderOrder, start workers on the chat's own provider.",
             "Before each provider starts, read the repo's boundary from its git origin on the machine that runs it and skip a provider "
@@ -865,6 +865,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
             "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
@@ -1951,7 +1952,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
         "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",
         "criteria": [
-            "Recover pending checkpoint/relaunch handoffs with provider, worktree, pickup and native-owner checks intact. New pressure-only migrations remain held for allocator cost admission; no acknowledgement or failed pickup retains the original (subscription_switch.test.py).",
+            "Recover pending checkpoint/relaunch handoffs with provider, worktree, pickup and native-owner checks intact. Pressure previews require a saved any or linux platform and respect the other placement pins. New pressure-only migrations require allocator cost admission. A missing acknowledgement or failed pickup retains the original (subscription_switch.test.py).",
             "Checkpoints every running agent of the other provider at once; skips the caller, finished agents and agents already on the target; moves the orchestrator only with --include-orchestrator, through agent_roles.py start.",
             "Relaunches one agent at a time on its own machine from its resume note, and closes the old terminal only after the successor creates <note>.picked-up; no ack or no pickup leaves the old agent running and is reported.",
             "Keeps per-agent progress in state/quota/migrations.jsonl so a re-run repeats nothing. bin/subscription_switch.test.py covers each case with a fake hc.",
@@ -2117,6 +2118,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "Keep one existing-ledger observation obligation per merged original PR. Merged status alone cannot close its smoke and real-use checks. Join independent inventory to actual source-offset observations, preserving missing and unknown entries.",
             "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
             "Changed-view presentation fingerprints include the empty state and acknowledge delivery only. Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",
             "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
@@ -2233,11 +2235,12 @@ CONTRACTS: dict[str, dict] = {
     "hooks/mainstream-first-guard.py": {
         "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
         "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: denies creating a config-repo script under bin/, hooks/ "
-                   "or scripts/ until it holds a mainstream: line with a link; notes added dependencies, new utilities "
+                   "or scripts/ until it holds structured mainstream adoption and maintenance evidence; notes added dependencies, new utilities "
                    "in other repos, dropped dependencies and a session's first uncapped heavy test or build run.",
         "criteria": [
+            "Require structured adoption and maintenance receipts for declared capabilities. Niche or unmaintained selections fail even with a departure reason; URL-only markers fail. Ship and landing gates reuse this validator.",
             "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents is denied "
-            "unless a line starting with mainstream: carries an http link; an existing file, a test or a non-code file passes.",
+            "unless a mainstream: JSON receipt validates; an existing file, a test or a non-code file passes.",
             "The same new file in another repo, a dependency added to package.json, deno.json, pubspec.yaml, Brewfile, "
             "requirements*.txt or pyproject.toml, and an install command naming a package get additionalContext, never a "
             "deny; a version bump, npm ci and pip install -r stay silent.",
@@ -3604,8 +3607,9 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names the three KPIs in priority order with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names five KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
+            "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
@@ -3616,6 +3620,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
         "criteria": [
+            "Arm acceptance criteria before landing with named tests, isolated signals and bounded native read-only checks. Consume fresh source-offset events; fixtures, rotation, missing signals and late checks never establish successful real use.",
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
             "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
@@ -3627,6 +3632,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
+            "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
@@ -4318,6 +4325,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A timed resume or follow-up promised to Simon happens even when the session restarts, and a missed one is run once and named late instead of vanishing.",
         "purpose": "Durable copy of every CronCreate task in <project>/.context/scheduled-tasks.json with missed-run catch-up: PostToolUse records and cancels, SessionStart and UserPromptSubmit surface OVERDUE (run now, once) and PENDING-not-armed (re-arm after CronList) tasks.",
         "criteria": [
+            "Observe active fleet and system parts on owner-bound five-minute ticks, including quiet intervals. Preserve unknown hosts and expired coverage; avoid persistent OS registrations and detached unbounded watchers.",
             "Include allocator rebalance --event wake in the durable session wake prompt before dispatch; retain its stable infrastructure marker and delegated-worker exemption (scheduled_tasks.test.py).",
             "PostToolUse CronCreate records cron, prompt, recurring, job id and creating session; re-creating the same cron and prompt in that session re-links its record. A different session cannot rearm, fire, cancel, unarm or list-proof its tasks.",
             "CronList mirrors live job ids and clears missing-job proof; a firing remains an open obligation until its own turn posts a result, recorded with result_at after last_fired.",

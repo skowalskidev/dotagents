@@ -221,7 +221,14 @@ def test_tonight_rebalance_pressure_and_pins():
         return m.rebalance_candidate([mac,vps],loads,[term],{'t2':info},{'t2':receipt})
     with patch.object(worker_launch,'repo_boundary',return_value='personal'):
         check(select()['destination']=='vps','measured paging did not move the eligible project owner to remote headroom')
-        for changed in (dict(receipt,needs='macos'),dict(receipt,brief='Run simulator checks'),
+        catalog = '\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload'
+        eligible = select(dict(receipt, brief=receipt['brief'] + catalog))
+        check(eligible and eligible['destination'] == 'vps', 'catalog metadata pinned a portable worker')
+        for needs in ('any', 'linux'):
+            eligible = select(dict(receipt, needs=needs, brief='Review simulator logs.'))
+            check(eligible and eligible['destination'] == 'vps', f'saved {needs} platform overridden by task text')
+        for changed in (dict(receipt,needs='macos'),dict(receipt,needs='macos',brief='Run simulator checks'),
+                        {k:v for k,v in receipt.items() if k!='needs'}, dict(receipt,needs='unknown'),
                         dict(receipt,placement_reason='credential boundary Mac-only route'),
                         dict(receipt,cwd=str(m.quota_resume.home()/'bin')),dict(receipt,created_ms=88)):
             check(select(changed) is None,'native/config/boundary/stale receipt pin was ignored')

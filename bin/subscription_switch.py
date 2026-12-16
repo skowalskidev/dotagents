@@ -311,9 +311,8 @@ def rebalance_candidate(machines, loads, terms, details, receipts):
                 or receipt.get('provider') != next(p for p, k in KIND.items() if k == term['agent'])):
             continue
         cwd = Path(receipt['cwd']).resolve()
-        if (cwd.is_relative_to(quota_resume.home()) or receipt.get('needs') == 'macos'
-                or receipt.get('placement_reason') or (info.get('labels') or {}).get('mac-only')
-                or worker_launch.MACOS_JOB.search(receipt['brief'])):
+        if (cwd.is_relative_to(quota_resume.home()) or receipt.get('needs') not in ('any', 'linux')
+                or receipt.get('placement_reason') or (info.get('labels') or {}).get('mac-only')):
             continue
         try:
             boundary = worker_launch.repo_boundary(str(cwd), None, worker_launch.identity(), subprocess.run, strict=True)

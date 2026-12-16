@@ -4,9 +4,9 @@ write a new utility, add a dependency or start a heavy test/build run, instead o
 failing (rules/engineering-standards.md § Choose mainstream; references/code-best-practices.md § Mainstream first).
 
   1. New utility in the config repo: a Write that CREATES a script under bin/, hooks/ or scripts/ of ~/.agents
-     (worktrees included) is denied until the file carries a `mainstream:` line naming the package or OS
-     facility checked, its adoption signal and a primary link (or, when none fits, the closest one checked and
-     why not). One line, kept in the file as its evidence. Tests (*.test.*, *_test.*, test_*) pass.
+     (worktrees included) is denied until the file carries a structured `mainstream:` JSON receipt naming the maintained mainstream
+     option and selected solution, primary adoption and maintenance evidence, and a verified material gap for a departure.
+     Niche or unmaintained selections are refused, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
   2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
   3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
      pyproject.toml, or a Bash `flutter|dart pub add`, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
@@ -29,17 +29,313 @@ package checks "was the mainstream option considered", so this stays a 1-file st
 from __future__ import annotations
 
 import json
+import math
+from datetime import date, timedelta
+from urllib.parse import unquote, urlsplit
 import os
 import re
 import sys
+import subprocess
 import tempfile
 from pathlib import Path
 
 GUIDE = "references/code-best-practices.md § Mainstream first"
+# Official backing is an identity claim, not an arbitrary nonempty string. Other packages use
+# source-linked repository/registry adoption research; this is not a network attestation service.
+OFFICIAL = {
+    'python': ({'python stdlib','python standard library','python standard library and existing native ci'},
+               {'python software foundation','python software foundation and platform owners'}, {'python.org','www.python.org','docs.python.org'}),
+    'git': ({'git'}, {'git project'}, {'git-scm.com','www.git-scm.com'}),
+    'openai': ({'openai realtime api','gpt-realtime'}, {'openai'},
+               {'openai.com','developers.openai.com','platform.openai.com'}),
+    'github': ({'github actions','github checks'}, {'github'}, {'docs.github.com','github.com'}),
+}
 UTILITY = re.compile(r"/(?:bin|hooks|scripts)/[^/]+$")
 CODE_EXT = {"", ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb"}
 CONFIG_REPO = re.compile(r"/\.agents/")
-MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:.*https?://")
+MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:\s*(.+)$")
+
+
+def primary_link(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        url = urlsplit(value)
+        return url.scheme == 'https' and bool(url.hostname) and not (url.username or url.password or url.query or url.fragment)
+    except ValueError:
+        return False
+
+
+def option_errors(proof, today, option=''):
+    if not isinstance(proof, dict):
+        return ['selected option needs adoption and maintenance evidence']
+    errors = []
+    if not isinstance(option,str) or not option.strip():
+        return ['selected option needs a concrete identity']
+    adoption, maintenance = proof.get('adoption'), proof.get('maintenance')
+    if not isinstance(adoption, dict) or not primary_link(adoption.get('source')):
+        errors.append('adoption needs a primary HTTPS source')
+    else:
+        kind, value = adoption.get('kind'), adoption.get('value')
+        eligible = False
+        if kind == 'official':
+            eligible = any(option.lower() in names and isinstance(value,str) and value.lower() in owners
+                           and urlsplit(adoption['source']).hostname in hosts
+                           and isinstance(maintenance,dict) and primary_link(maintenance.get('source'))
+                           and urlsplit(maintenance['source']).hostname in hosts
+                           for names,owners,hosts in OFFICIAL.values())
+        elif isinstance(value, (int,float)) and not isinstance(value,bool) and math.isfinite(value):
+            link=urlsplit(adoption['source'])
+            repo=link.path.strip('/').split('/')
+            if link.hostname=='api.github.com' and repo[:1]==['repos']:
+                repo=repo[1:]
+            canonical=(len(repo)==2 and all(re.fullmatch(r'[A-Za-z0-9_.-]+',part) and part not in ('.','..') for part in repo)
+                       and (link.hostname=='github.com' or link.hostname=='api.github.com' and link.path.startswith('/repos/')))
+            identity=(canonical and
+                      (option.lower()==repo[-1].lower() or option.lower().removeprefix('github.com/').removeprefix('@')=='/'.join(repo[-2:]).lower()))
+            package_link=urlsplit(proof.get('package_source',''))
+            package_identity=(package_link.hostname in ('www.npmjs.com','npmjs.com','pypi.org','pkg.go.dev','crates.io','rubygems.org') and
+                              package_link.path.rstrip('/').endswith('/'+option))
+            # Package/repository aliases require both primary identities in the research receipt;
+            # the independent source review verifies the registry's repository binding.
+            identity=identity or (canonical and package_identity)
+            registry=(link.hostname in ('www.npmjs.com','npmjs.com','pypi.org') and
+                      link.path.rstrip('/').endswith('/'+option))
+            maintenance_link=urlsplit(maintenance.get('source','')) if isinstance(maintenance,dict) else urlsplit('')
+            source_path=unquote(link.path).rstrip('/')
+            release_path=unquote(maintenance_link.path).rstrip('/')
+            linked=(maintenance_link.hostname==link.hostname and bool(source_path) and
+                    not any(part in ('.','..') for part in (source_path+'/'+release_path).split('/')) and
+                    (release_path==source_path or release_path.startswith(source_path+'/')))
+            eligible = (kind == 'stars' and value >= 1000 or kind == 'downloads' and value >= 1000000 and
+                        adoption.get('period') in ('npm-weekly','pypi-monthly')) and (identity if kind=='stars' else registry) and linked
+        if not eligible:
+            errors.append('niche option refused: require official/OS backing, 1000 stars or 1M registry downloads')
+    try:
+        checked = date.fromisoformat(maintenance.get('at', ''))
+        maintained = today-timedelta(days=365) <= checked <= today and primary_link(maintenance.get('source'))
+        maintained = maintained and isinstance(maintenance.get('event'),str) and bool(maintenance['event'].strip())
+    except (AttributeError, TypeError, ValueError):
+        maintained = False
+    if not maintained:
+        errors.append('unmaintained or unknown option refused: cite maintenance within 365 days')
+    return errors
+
+
+def owner_document(link, record):
+    """Tie a capability citation to the primary identity already checked for this option."""
+    if not isinstance(link,str) or not primary_link(link.split('#',1)[0]):
+        return False
+    target=urlsplit(link)
+    if not target.path.strip('/') or any(part in ('.','..') for part in unquote(target.path).split('/')):
+        return False
+    option=record['option'].lower()
+    for names,_,hosts in OFFICIAL.values():
+        if option in names and target.hostname in hosts:
+            return target.hostname!='github.com' or target.path.startswith(('/github/','/actions/'))
+    for field in ('adoption','maintenance'):
+        evidence=record.get(field)
+        if not isinstance(evidence,dict) or not primary_link(evidence.get('source')):
+            continue
+        origin=urlsplit(evidence['source'])
+        if target.hostname!=origin.hostname:
+            continue
+        # Multi-tenant registries and repositories establish ownership only below the
+        # selected project's path, not merely on the same public hosting service.
+        path=origin.path.rstrip('/')
+        if path and (target.path==path or target.path.startswith(path+'/')):
+            return True
+    return False
+
+
+def decision_errors(record,today):
+    decision=record.get('decision')
+    departure=record['selected']!=record['option']
+    if decision is None and not departure:
+        return []
+    kinds=('reuse','extend','alternative','custom','unavailable')
+    if not isinstance(decision,dict) or decision.get('kind') not in kinds:
+        return ['record a structured mainstream decision for this selection']
+    replacement=decision['kind'] in ('alternative','custom')
+    rejection=replacement or decision['kind']=='unavailable'
+    if decision['kind']!='unavailable' and replacement!=departure:
+        return ['decision kind and selected implementation basis disagree']
+    rows=decision.get('capabilities',[])
+    trigger=decision.get('underperformance')
+    if not rejection and rows==[] and trigger is None:
+        return []
+    errors=[]
+    def filled(mapping,*keys):
+        return isinstance(mapping,dict) and all(isinstance(mapping.get(k),str) and mapping[k].strip() for k in keys)
+    try:
+        decided=date.fromisoformat(decision['decided_at'])
+        if not today-timedelta(days=1)<=decided<=today:
+            raise ValueError()
+        if trigger is not None and (not filled(trigger,'source','outcome')
+                                    or date.fromisoformat(trigger['observed_at'])>decided):
+            raise ValueError()
+    except (KeyError,TypeError,ValueError):
+        return ['date the decision after the observed shortfall and cite its outcome and source']
+    if not isinstance(rows,list) or not rows:
+        return ['recheck current owner capabilities before rejecting or revisiting an option']
+    seen=set()
+    material=False
+    for row in rows:
+        if not filled(row,'id','finding','source') or row['id'] in seen:
+            errors.append('capability table needs distinct named findings and owner links')
+            continue
+        seen.add(row['id'])
+        status=row.get('status')
+        if status not in ('supported','unsupported','unknown') or not owner_document(row['source'],record):
+            errors.append('cite the option owner and classify each capability as supported, unsupported or unknown')
+        try:
+            checked=date.fromisoformat(row['checked_at'])
+            if not decided-timedelta(days=1)<=checked<=decided or (trigger and checked<date.fromisoformat(trigger['observed_at'])):
+                raise ValueError()
+        except (ValueError,KeyError,TypeError):
+            errors.append('recheck the current owner docs or changelog at decision time and after any shortfall')
+        if status!='unsupported':
+            continue
+        probe=row.get('probe')
+        if not filled(probe,'evidence') or probe.get('kind') not in ('free','unavailable','metered'):
+            errors.append('unsupported claim needs a free probe result or the reason a free probe was unavailable')
+        if row['id']==decision.get('blocking'):
+            material=row.get('impact')=='blocks-requested-outcome' and filled(row,'requirement','quote','request_source','consequence')
+    if rejection and (not material or not filled(decision,'extension_limit')):
+        errors.append('replacement needs a verified unsupported requested outcome, its source quote, impact and why a thin extension cannot cover it')
+    return errors
+
+
+def validate_capability(record, today=None):
+    """One acceptance-evidence owner, shared by the write hook, ship gate and KPI reader.
+
+    Receipts name the primary evidence checked by the agent. This validates their structure and
+    thresholds; it does not claim that a URL or asserted star count independently proves adoption.
+    """
+    today = today or date.today()
+    if not isinstance(record, dict):
+        return ['mainstream evidence must be an object']
+    errors = []
+    for field in ('capability','option','selected'):
+        if not isinstance(record.get(field),str) or not record[field].strip():
+            errors.append(field+' is required')
+    if errors:
+        return errors
+    errors += option_errors(record, today,record.get('option',''))
+    errors += decision_errors(record,today)
+    if record.get('selected') != record.get('option'):
+        if not isinstance(record.get('reason'), str) or not record['reason'].strip():
+            errors.append('departure from the mainstream option needs a named reason')
+        errors += option_errors(record.get('selected_evidence'), today,record.get('selected',''))
+    return errors
+
+
+def dependency_errors(root, base, head, records):
+    """Compare actual added manifest identities with researched selections, including empty inventories."""
+    try:
+        paths=subprocess.check_output(['git','-C',str(root),'diff','--name-only',base,head],text=True,timeout=5).splitlines()
+        added=set()
+        for path in paths:
+            name=Path(path).name
+            if not is_manifest(name):continue
+            def content(rev):
+                result=subprocess.run(['git','-C',str(root),'show',rev+':'+path],capture_output=True,text=True,timeout=5)
+                return result.stdout if result.returncode==0 else ''
+            added.update(dep_names(name,content(head))-dep_names(name,content(base)))
+    except (OSError,subprocess.SubprocessError):
+        return ['cannot compare actual dependency changes with mainstream selections']
+    normalize=lambda x:re.sub(r'[-_.]+','-',x.lower())
+    selected={normalize(r['selected']) for r in records}
+    return ['added dependency lacks a matching maintained mainstream selection: '+name
+            for name in sorted(added) if normalize(name) not in selected]
+
+
+def capability_records(text, today=None):
+    records, errors, seen = [], [], set()
+    for match in MARKER.finditer(text or ''):
+        try:
+            record = json.loads(match[1])
+        except ValueError:
+            errors.append('mainstream: needs a structured JSON receipt')
+            continue
+        # Native commit ranges are newest first. A corrected research receipt supersedes the old
+        # receipt for the same capability; unrelated capabilities retain their own denominator.
+        capability=record.get('capability') if isinstance(record,dict) else None
+        if isinstance(capability,str):
+            if capability in seen:continue
+            seen.add(capability)
+        failures = validate_capability(record,today)
+        errors.extend(failures)
+        if not failures:
+            records.append(record)
+    return records, errors
+
+
+def capability_inventory(text, today=None):
+    names, records, errors = [], {}, []
+    for value in re.findall(r'(?im)^\s*Capabilities:\s*(.+)$', text or ''):
+        try:
+            declared = json.loads(value)
+            if not isinstance(declared,list) or not declared or any(not isinstance(n,str) or not n.strip() for n in declared):
+                raise ValueError()
+            names.extend(n.strip() for n in declared)
+        except ValueError:
+            errors.append('Capabilities: needs a nonempty JSON list of acceptance capability IDs')
+    accepted, receipt_errors = capability_records(text,today)
+    errors.extend(receipt_errors)
+    records = {record['capability']:record for record in accepted}
+    if not names:
+        errors.append('missing upfront capability inventory')
+    names = list(dict.fromkeys(names))
+    for name in names:
+        if name not in records:
+            errors.append('missing maintained mainstream check for capability '+name)
+    return names, records, errors
+
+
+def config_feature_units(root, landings, now=None):
+    """Join actual landings to their commit receipts; missing history/inventory stays unknown.
+
+    The prior successful landing is the range boundary, including when the new tip is a merge.
+    This prevents one old valid receipt crediting every later landing.
+    """
+    today = date.fromtimestamp(now) if isinstance(now,(int,float)) else date.today()
+    units = []
+    try:
+        common = subprocess.check_output(['git','-C',str(root),'rev-parse','--path-format=absolute','--git-common-dir'],text=True,timeout=5).strip()
+        history = [json.loads(line) for line in (Path(common)/'agent-config-land-history.jsonl').read_text().splitlines()]
+        history = sorted((r for r in history if r.get('result')=='landed' and r.get('sha') and r.get('landed_at')),key=lambda r:r['landed_at'])
+    except (OSError,ValueError,subprocess.SubprocessError):
+        history = []
+    # The caller also supplies independently witnessed direct pushes, which the marshal
+    # did not enqueue. Keep those range boundaries instead of crediting the prior receipt.
+    by_sha = {r['sha']:r for r in history}
+    for row in landings:
+        sha = row.get('sha') or row.get('key')
+        if sha and isinstance(row.get('landed_at'),(int,float)):
+            by_sha.setdefault(sha,dict(sha=sha,landed_at=row['landed_at']))
+    history = sorted(by_sha.values(),key=lambda row:row['landed_at'])
+    for landing in landings:
+        sha = landing.get('sha') or landing.get('key','')
+        prior = landing.get('previous_sha')
+        if not prior:
+            matching = next((i for i,r in enumerate(history) if r['sha']==sha),None)
+            prior = history[matching-1]['sha'] if matching is not None and matching>0 else None
+        if not re.fullmatch(r'[0-9a-f]{40}',str(sha)) or not re.fullmatch(r'[0-9a-f]{40}',str(prior or '')):
+            units.append(dict(key=str(sha)+':unknown',mainstream_checked=None));continue
+        try:
+            bodies = subprocess.check_output(['git','-C',str(root),'log','--no-merges','--format=%B',str(prior)+'..'+str(sha)],text=True,timeout=5)
+            at=landing.get('landed_at')
+            recorded_day=date.fromtimestamp(at) if isinstance(at,(int,float)) else today
+            names, records, errors = capability_inventory(bodies,recorded_day)
+        except (OSError,subprocess.SubprocessError):
+            names, records, errors = [], {}, ['history unavailable']
+        if not names:
+            units.append(dict(key=str(sha)+':unknown',mainstream_checked=None))
+        else:
+            units.extend(dict(key=str(sha)+':'+n,mainstream_checked=n in records and not errors) for n in names)
+    return units
+
 JSON_DEPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "imports")
 BREW = re.compile(r'^\s*(?:brew|cask)\s+"([^"]+)"', re.M)
 REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9_.\[\]-]*)", re.M)
@@ -108,13 +404,26 @@ def dep_names(name: str, text: str) -> set[str]:
             deps = list(proj.get("dependencies") or [])
             deps += [d for group in (proj.get("optional-dependencies") or {}).values() for d in group]
             return {re.split(r"[\s<>=!~;\[]", d, 1)[0].lower() for d in deps if d}
+        if name == 'Cargo.toml':
+            import tomllib
+            data=tomllib.loads(text or '')
+            names=set()
+            for obj in [data]+list(data.get('target',{}).values()):
+                for section in ('dependencies','dev-dependencies','build-dependencies'):
+                    names.update(obj.get(section,{}) if isinstance(obj,dict) else {})
+            names.update(data.get('workspace',{}).get('dependencies',{}))
+            return names
+        if name == 'go.mod':
+            return set(re.findall(r'(?m)^\s*(?:require\s+)?([\w.-]+(?:/[\w./-]+)+)\s+v\S+',text or ''))
+        if name == 'Gemfile':
+            return set(re.findall(r'''(?m)^\s*gem\s+["']([^"']+)["']''',text or ''))
     except Exception:
         return set()
     return set()
 
 
 def is_manifest(name: str) -> bool:
-    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml") or (
+    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml",'Cargo.toml','go.mod','Gemfile') or (
         name.startswith("requirements") and name.endswith(".txt"))
 
 
@@ -148,15 +457,16 @@ def file_decision(tool: str, ti: dict) -> dict | None:
     path = str(ti.get("file_path", ""))
     name = Path(path).name
     if tool == "Write" and is_utility(path) and not os.path.exists(path):
-        if MARKER.search(ti.get("content", "")):
+        records, failures = capability_records(ti.get("content", ""))
+        if records and not failures:
             return None
         ask = ("a new utility reimplements something a mainstream package or OS facility may already do "
                "(retries, locking, schema checks, scheduling, waiting, process supervision, port allocation, "
                "file watching). Name the mainstream option, its adoption signal and a primary link, or the "
                "closest one checked and why it does not fit.")
         if CONFIG_REPO.search(path):
-            return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <option>, <signal>, <link>` "
-                        f"to the file, then write it again. {GUIDE}.")
+            return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <JSON receipt>` "
+                        f"as structured JSON with capability, option, selected, adoption and maintenance evidence; then write it again. {GUIDE}.")
         return note(f"mainstream-first: {ask} Say which in the reply or PR body. {GUIDE}.")
     if is_manifest(name):
         try:
