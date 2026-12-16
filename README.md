@@ -69,6 +69,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `bin/config-land-check.py` (+ `bin/config-land-check.test.py`) | Lands a config head: holding a machine-wide `fcntl.flock` landing lock (`agent-config-land.lock` in the shared Git directory), merges the fresh `origin/main`, verifies the head (contract suite, range secret scan, hash-bound diff review, fast-forward), records queue history and pushes it, so concurrent landers queue instead of racing. A waiter prints the holder and exits 75 after `--lock-wait` (30 min). Reuses a contract-suite pass recorded for the same `HEAD^{tree}` (`agent-config-suite-pass.json`); a timeout under load gets one retry. Remote suites reuse an already-present pinned head without transfer, otherwise check a Git bundle; path/fallback logging distinguishes a real remote failure from local packaging failure. Python standard library |
 | `bin/atomic_file.py` (+ `bin/atomic_file.test.py`) | The one atomic writer for state files several sessions share: `write_text`, `write_bytes` and the `replacing()` context manager write a `tempfile.mkstemp` temp beside the target, fsync, chmod (umask default or a passed mode such as 0600) and `os.replace` it, removing the temp on any error, so concurrent writers never race on a fixed `.tmp` name. Imported by every bin/ state writer. Checks: `python3 bin/atomic_file.test.py` (20 x 50 concurrent writes, with the old fixed-name writer as a failing control) |
 | `bin/task_refs.py` (+ `bin/task_refs.test.py`) | Exact local temporary-ref creation receipts and owner-scoped cleanup. Native Git expected-old deletion preserves foreign, unrecorded, moved and symbolic refs. Private mode-600 receipts live under `state/task-refs`, shared by linked worktrees. No branch or remote deletion |
+| `bin/native_worktrees.py` (+ `bin/native_worktrees.test.py`) | Claude WorktreeCreate/WorktreeRemove adapter. Uses the external task root and caller HEAD, copies only explicitly included ignored files, and retains changed or foreign work during cleanup. Private ownership receipts; native trust and approvals stay active. Codex omits these Claude-only events |
 | `bin/set_secret.py` (+ `bin/set_secret.test.py`) | Hidden local token entry with an absolute target path, prefix validation, replace/append, atomic mode-600 write and length-only confirmation. Python standard library; no clipboard or credential dependency. |
 | `hooks/background-process-guard.py` | PreToolUse Bash guard — blocks installing a persistent process (crontab install, `launchctl load`, `systemctl enable`, LaunchAgents/Daemons writes). Override: `AGENT_ALLOW_DAEMON=1` in the session's starting environment only; an inline prefix in the command is denied, so an agent cannot approve its own install |
 | `references/usage-limits.md` | Usage pacing: the soft stop at 95 percent and the one-shot resume after the reset; meter page as fallback; never click a reset, buy credits or switch to API billing |
@@ -360,6 +361,7 @@ history build from periodic snapshots. The existing nightly job and orchestrator
 health passes. Commands and definitions: `references/machine-monitoring.md`.
 
 ### Preconditions — check first, install what's missing
+- Native worktree hooks reuse Git and Python's standard library. Run `python3 bin/native_worktrees.test.py` offline; the shared settings wire both Claude events without an extra service.
 - Temporary-ref receipts use the existing Git and Python standard library. Verify offline with `python3 bin/task_refs.test.py`; no package or service is added.
 - PR inventory reuses Python and the GitHub CLI from the resolved connector route. Run `python3 bin/pr_status.test.py` offline; no new service or package is needed.
 - **Scenario setup checker:** `python3 bin/scenario_preconditions.test.py` runs offline with the existing Python runtime. Walk collectors and tables stay local to the project.
@@ -478,6 +480,10 @@ The production-data preview skill uses the existing `sk` link and project connec
 no dependency or credential. Start a new session if its name is absent from the skill catalog.
 
 ### Secrets to recreate (ask the user — never fabricate)
+
+Native worktree receipts add no credential. They record file digests and ownership under ignored
+mode-600 `state/native-worktrees`; file contents never enter hook output. Project `.worktreeinclude`
+controls existing local setup-file copies within the same repository.
 
 Temporary-ref receipts add no credential. Their owner, repository identity and OIDs stay in ignored
 mode-600 `state/task-refs` files; they are runtime evidence, not setup secrets.

@@ -23,6 +23,9 @@ and transfers existing merge orders and holds. Closed PRs leave the standing-ord
 Temporary Git refs carry creation receipts. Cleanup removes only that task's unchanged refs and
 preserves other sessions' review refs in the shared clone.
 
+Claude's native isolated workers use the external task-worktree root. Setup carries only explicitly
+included ignored files; cleanup retains changed or unrecorded work and keeps native approvals active.
+
 Existing-stack phone previews run in the orchestrator turn with one bounded helper, using private
 Tailscale Serve routes and a Next-only restart. Scoped teardown restores the local API URL.
 

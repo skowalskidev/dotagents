@@ -31,6 +31,16 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/native_worktrees.py": {
+        "mission": "Native isolated agents edit their task checkout without entering protected project configuration paths or losing work during cleanup.",
+        "purpose": "Claude worktree lifecycle adapter to the canonical external root with exact ownership receipts.",
+        "criteria": [
+            "Create from the caller checkout's actual HEAD under the canonical external root; return one absolute path on stdout and diagnostics only on stderr. Reject traversal, symlink roots and foreign existing paths.",
+            "Copy only project-local regular files that match .worktreeinclude and are gitignored, using Git's matcher. Keep contents out of output and preserve caller repository identity.",
+            "Remove only receipt-owned unchanged clean worktrees with unchanged creation copies. Keep unique, dirty, untracked, unknown ignored and foreign work; use nonforced Git removal and expected-old branch deletion.",
+            "Exercise real throwaway Git repositories in bin/native_worktrees.test.py. Register paired Claude lifecycle hooks and omit both events from Codex projection, preserving all native trust and approval checks.",
+        ],
+    },
     "bin/task_refs.py": {
         "mission": "A task retires its temporary Git refs without deleting another session's review or recovery state.",
         "purpose": "Create exact local temporary refs with private ownership receipts and expected-old cleanup.",

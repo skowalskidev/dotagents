@@ -1261,9 +1261,18 @@ and heavy work holds a native-slot lease (`bin/native-slot.sh`); a second machin
 DO put env files a new worktree needs in the project's `.worktreeinclude` through a project PR, never by
 hand-copying `.env` files.
 DO retire each worktree when its branch merges or closes, through `/sk:meta-cleanup-worktrees` on that root.
-Optional: a Claude Code `WorktreeCreate` hook that points `--worktree` at this root, only when Claude
-itself should create these worktrees; Claude's own cleanup then no longer covers them (it manages
-`.claude/worktrees` only), so the cleanup skill does.
+DO use the paired Claude `WorktreeCreate` / `WorktreeRemove` adapter in `bin/native_worktrees.py`
+for native isolation, including isolated subagents. It starts at the actual caller HEAD, returns an
+external path and applies the project's `.worktreeinclude` through Git's ignore matcher. Names carry
+a repository/session suffix, so equal native names from separate sessions cannot share a checkout.
+Native trust and permission checks stay active. A direct `EnterWorktree` into an existing external
+path can still require human approval; do not suppress that approval or auto-answer it.
+DO let native removal delete only the receipt-owned unchanged clean checkout; dirty files, unique
+commits, unknown ignored files and changed setup copies stay for `/sk:meta-cleanup-worktrees`.
+Claude keeps custom subagent worktrees after their agents finish, so apply that same normal cleanup
+gate at task closure. Codex has no equivalent lifecycle events; its adapter omits these Claude hooks.
+TEST: `bin/native_worktrees.test.py` covers caller HEAD, include patterns, receipt ownership,
+stdout, path escapes and preservation; `bin/agent_runtime.test.py` rejects fictitious native events.
 Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
 for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
 folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),
