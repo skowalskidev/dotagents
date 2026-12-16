@@ -315,6 +315,8 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     g = dl._typed()
     project = TMP / "carry-project"
     project.mkdir()
+    subprocess.run(["git","init","-q",str(project)],check=True)
+    subprocess.run(["git","-C",str(project),"remote","add","origin","https://github.com/acme/app.git"],check=True)
     cenv = {**env, "CLAUDE_PROJECT_DIR": str(project), "CARRY_GH_DATA": str(TMP / "carry.json")}
     os.environ.update(CLAUDE_PROJECT_DIR=str(project), CARRY_GH_DATA=str(TMP / "carry.json"))
     gh_dir = TMP / "carry-bin"
@@ -389,18 +391,16 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     carry_data({"2004": p2004, "2128": p2128}, [p2128])
     dl.retire(project, {"2128"})
     d = dl.replay(project)["o2004"]
-    check(d["status"] == "pending" and d["pr"] == "2128" and d.get("carried_from") == ["2004"] and d["head"] == "d" * 40,
-          f"(2) the #2004 order did not move to #2128, pending, at #2128's head: {d}")
-    carry_lines = decision_lines("carry", (project / ".context" / "decisions.jsonl").read_text())
-    check(any('"from": "2004"' in x and '"to": "2128"' in x for x in carry_lines), "(2) the carry did not log both numbers")
+    check(d["status"] == "cancelled" and d["pr"] == "2004" and dl.carriable(d),
+          "(2) a matching ticket/body cannot transfer stale-head authority; source remains eligible for proof")
     typed = ["merge when ready " + REPO + "2004 /sk:ship-full-detailed-workflow"]
     # (2) a legacy cancel (no reason, written before this change) carries in the sweep: #1997 -> #2116.
     dl.append(project, {"t": "decision", "id": "o1997", "session": "s9", "action": "merge", "kind": "explicit",
                         "target": "1997", "condition": "when_ready", "head": "", "quote": "merge " + REPO + "1997 when ready"})
     dl.append(project, {"t": "cancel", "id": "o1997"})
     carry_data({"1997": dict(p1997, state="CLOSED"), "2116": p2116}, [p2116])
-    check(dl.carry_sweep(project, force=True) == ["o1997"] and dl.replay(project)["o1997"]["pr"] == "2116",
-          "(2) the legacy-cancelled #1997 order did not carry to #2116")
+    check(not dl.carry_sweep(project, force=True) and dl.carriable(dl.replay(project)["o1997"]),
+          "(2) a headless legacy order remains available for investigation without granting replacement authority")
 
     # (2) no carry without every match: another author, another ticket, no "Replaces", two candidates, a retraction.
     def no_carry(label, rows, reason="closed"):
@@ -422,6 +422,10 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     stub({"decision-extract": decision("merge", "merge the ones that I've asked you to merge",
                                        text="the ones the developer previously asked to merge", condition="now"),
           "decision-bind": {"ok": True, "reason": "match", "data": {"pr": "2120"}}})
+    # Independent re-affirmation fixture starts with signed, proven exact-scope receipts.
+    for ident, source, target in (("o2004","2004",p2128), ("o1997","1997",p2116)):
+        dl.append(project,dict(t='carry',id=ident,**{'from':source,'to':str(target['number'])},
+                               consolidation=True,source_head='c'*40,head=target['headRefOid']))
     for i in ("o2004", "o1997"):
         dl.append(project, {"t": "surfaced", "id": i})
     dl.append(project, {"t": "decision", "id": "oheld", "session": "s9", "action": "merge", "kind": "explicit",
@@ -558,8 +562,10 @@ def supersession(dl):
         check(all('--delete-branch' not in cmd and 'Superseded by #201' in cmd[-1] for cmd in closed)
               and git('branch', '--list', 'first', 'second').count('\n') == 1,
               'supersession comments link the replacement and keep original branches')
-        dl.mark_prompted(root, dl.ready(root), now_s=100)
-        check('Standing merge orders' not in dl.prompt_text(root, dl.ready(root), now_s=101, open_numbers=set()),
+        with patch.object(dl,"_gh_pr",side_effect=lambda root,n,repo=None:dict(data[n])):
+            ready_rows = dl.ready(root,prs=list(data.values()))
+            dl.mark_prompted(root, ready_rows, now_s=100)
+        check('Standing merge orders' not in dl.prompt_text(root, [], now_s=101, open_numbers=set()),
               'Standing merge orders drops closed PRs even from a stale ready snapshot')
         check(not dl.live_orders(root,[dict(id='class:stale',pr='101',standard_change=True)],open_numbers=set()),
               'current class-pickup report retained a closed PR from a stale page')
@@ -825,6 +831,87 @@ def supersession(dl):
             except ValueError as exc:
                 check('nonstandard merge attribute' in str(exc),'custom-driver test did not reach attribute proof')
         check(not marker.exists() and not closed, 'custom driver was executed or caused a lossy close')
+        git('checkout','--detach',head)
+        for mode in ('late_source_read', 'lost_close_reply', 'advancing_main', 'manual_reclose'):
+            (root / dl.STORE).write_text('')
+            data, closed = rows(), []
+            default_head = squash if mode == 'advancing_main' else base
+            sources = ['101']
+            target = None if mode == 'advancing_main' else '201'
+            data['201'].update(body='Supersedes: #101', headRefOid=a)
+            if target:
+                git('checkout','--detach',a)
+            order('race','101')
+            after_close_reads = 0
+            reopened = []
+            def late_route(cwd, capability):
+                operation = route(cwd,capability)
+                def op(args):
+                    nonlocal after_close_reads, default_head
+                    if '/events?' in args[-1]:
+                        stamp = dl.dt.datetime.now(dl.dt.timezone.utc).isoformat()
+                        events = [dict(event='closed',actor={'login':'owner'},created_at=stamp)]
+                        return events if mode != 'manual_reclose' else events + [
+                            dict(event='reopened',actor={'login':'reviewer'},created_at=stamp),
+                            dict(event='closed',actor={'login':'reviewer'},created_at=stamp)]
+                    if args[:2] == ['pr','reopen']:
+                        reopened.append(args[2])
+                        data[args[2]]['state']='OPEN'
+                        return ''
+                    result = operation(args)
+                    if args[:2] == ['pr','close']:
+                        if mode == 'advancing_main':
+                            default_head = base
+                        elif mode != 'late_source_read':
+                            data['201']['headRefOid'] = b
+                        if mode == 'lost_close_reply':
+                            raise subprocess.TimeoutExpired('close',30)
+                    elif '/pulls/101' in args[-1] and closed:
+                        after_close_reads += 1
+                        if mode == 'late_source_read' and after_close_reads == 2:
+                            data['201']['headRefOid'] = b
+                    return result
+                return op
+            with patch('guarded_rollback.github',side_effect=late_route), patch.object(dl.subprocess,'run',side_effect=run):
+                try:
+                    dl.supersede_prs(root,sources,target)
+                    check(False,'reported success following '+mode)
+                except RuntimeError:
+                    pass
+            check(dl.replay(root)['race']['pr']=='101' and reopened == ([] if mode == 'manual_reclose' else ['101']),
+                  'wrong recovery or authority transfer after '+mode)
+
+        # The legacy external-close sweep uses the same Git proof, independently of the checkout HEAD.
+        (root / dl.STORE).write_text('')
+        default_head=base
+        data, closed = rows(), []
+        data['101'].update(state='CLOSED')
+        data['201'].update(body='Replaces #101',headRefOid=a)
+        git('checkout','--detach',b)
+        order('legacy','101')
+        dl.append(root,dict(t='decision',id='stale-legacy',action='merge',target='101',head=b,quote='merge #101'))
+        with patch.dict(os.environ,{'CLAUDE_PROJECT_DIR':str(root)}), patch('guarded_rollback.github',side_effect=route), patch.object(dl,'_gh_pr',side_effect=lambda root,n,repo=None:dict(data[n])), patch.object(
+                dl,'find_replacement',return_value=data['201']), patch.object(dl,'_retirement_states',return_value={'101':'CLOSED'}), patch.object(dl,'reap'):
+            data['201']['headRefOid'] = head
+            dl.retire(root,set())
+            check(dl.replay(root)['legacy']['pr']=='101','legacy retire carried source into broader scope')
+            data['201']['headRefOid'] = a
+            dl.carry_sweep(root,force=True)
+            current = dl.replay(root)
+            check(current['legacy'].get('consolidation_head')==a and current['stale-legacy']['pr']=='101',
+                  'legacy sweep requires exact source approval and a zero-extra replacement')
+            import runpy
+            landing = runpy.run_path(str(ROOT/'bin/pr-landing-gate.py'))
+            approved = dl.ready(root,prs=[data['201']])
+            check(len(approved)==1 and a in dl.surface_text(approved) and
+                  landing['merge_ordered']('org/repo','201',root,head=a,classes=False),
+                  'verified carried head cannot reach its normal surface or gate')
+            data['201']['headRefOid']=b
+            ordered = landing['merge_ordered']('org/repo','201',root,head=b,classes=False)
+            check(not dl.ready(root,prs=[data['201']]) and not dl.live_orders(root,approved)
+                  and not dl.surface_text(approved,root=root) and not dl.order_quote(root,'legacy') and not ordered
+                  and not landing['evidence_waiver'](['Screenshots'],'',ordered)[1],
+                  'force-pushed replacement retained surfaced order, quote or landing evidence waiver')
         pages = [dict(data=dict(repository=dict(pullRequests=dict(nodes=[dict(number=n,headRefName='fixture')
                  for n in range(start,end)])))) for start,end in ((1,101),(101,126))]
         response = subprocess.CompletedProcess([],0,json.dumps(pages),'')

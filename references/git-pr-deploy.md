@@ -560,8 +560,10 @@ DO re-queue an ejected merge after updating the base and waiting for CI on the p
 order across the commits required to finish the work, and verify each condition Simon named.
 DO merge an authorized follow-up that finishes review findings at its own green ship bar; cite its parent.
 DO write `Replaces #N` in the body of a PR that replaces a closed PR (same author, same title ticket ids): the
-decision ledger then moves his merge order from #N to it (`decision_ledger.py carry`), still pending, so he never
-retypes the new number; a typed hold on either number still wins. His numberless re-confirmation ("merge the
+decision ledger uses that reference to find the candidate. It transfers an order only when the approved source
+head matches and its whole change equals the replacement scope. A carried order and its evidence waiver
+cover only the verified replacement head. Missing proof stays with the agent for investigation. A typed
+hold on either number still wins. His numberless re-confirmation ("merge the
 ones that I've asked you to merge") re-arms his open and carried orders and creates none. TEST:
 `bin/decision_ledger.test.py` merge_orders_not_lost (the 10 Dec #2004 to #2128 and #1997 to #2116 re-cuts).
 DO ask before merging another owner's PR, overriding a teammate's hold or performing a production

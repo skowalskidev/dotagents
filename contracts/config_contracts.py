@@ -4279,7 +4279,7 @@ CONTRACTS: dict[str, dict] = {
             "most 10 words or one the reply quoted for him to type ('merge #2116 when ready'); bare #N, URL, 'when ready', "
             "'if safe', a typed slash command's arguments, a trailing /sk: call, '#N merge when ready' and several numbers "
             "each log one order per PR; an order whose PR GitHub reports CLOSED moves to the one open PR in the same repo "
-            "by the same author with the same title ticket ids whose body says 'Replaces #N' (a carry line names both "
+            "by the same author with the same title ticket ids whose body says 'Replaces #N' only after exact source-head and replacement scope proof (a carry line names both "
             "numbers; a typed hold on either number still wins; a retracted order never moves); a typed numberless "
             "re-confirmation ('merge the ones that I've asked you to merge') re-arms this session's open or carried "
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
