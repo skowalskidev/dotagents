@@ -485,7 +485,8 @@ class Progress(unittest.TestCase):
         self.assertEqual(wl.observe_terminal(term,'›',state,now=200,eta_seconds=10)['verdict'],'STALLED')
 
     def test_relaunch_rechecks_birth_owner_and_preserves_task(self):
-        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box', brief='original task')
+        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box',
+                       brief='original task\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload')
         path = self.root / 'receipt.json'
         path.write_text(json.dumps(receipt))
         calls = []
@@ -498,6 +499,7 @@ class Progress(unittest.TestCase):
             self.assertTrue(result['relaunched'])
             self.assertIn('original task', start.call_args.args[0].brief)
             self.assertIn('finish next step', start.call_args.args[0].brief)
+            self.assertNotIn('connector-catalog', start.call_args.args[0].brief)
             self.assertIn(['hc','kill','box/t7'], calls)
             calls.clear()
             receipt['created_ms'] = 76

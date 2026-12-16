@@ -221,6 +221,9 @@ def test_tonight_rebalance_pressure_and_pins():
         return m.rebalance_candidate([mac,vps],loads,[term],{'t2':info},{'t2':receipt})
     with patch.object(worker_launch,'repo_boundary',return_value='personal'):
         check(select()['destination']=='vps','measured paging did not move the eligible project owner to remote headroom')
+        catalog = '\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload'
+        eligible = select(dict(receipt, brief=receipt['brief'] + catalog))
+        check(eligible and eligible['destination'] == 'vps', 'catalog metadata pinned a portable worker')
         for changed in (dict(receipt,needs='macos'),dict(receipt,brief='Run simulator checks'),
                         dict(receipt,placement_reason='credential boundary Mac-only route'),
                         dict(receipt,cwd=str(m.quota_resume.home()/'bin')),dict(receipt,created_ms=88)):

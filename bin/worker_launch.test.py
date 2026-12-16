@@ -263,27 +263,69 @@ loads = {'mac': {'load_per_core': 3.3, 'cpu_idle_percent': 12, 'mem_available_gi
                     'steal_percent': 0}}
 registry.write_text(json.dumps({'machines': fleet}))
 alloc = worker_launch.machine_allocator
-for on, needs, brief, want in (
-        (None, 'any', 'Review the patch.', 'server'),
-        (None, 'macos', 'Run native checks.', 'here'),
-        (None, None, 'Run the iOS build with Xcode.', 'here'),
-        (None, None, 'Fix home-machine config.', 'here'),
-        (None, 'linux', 'Review the patch.', 'server')):
-    state, run = fake_hc(True)
-    request = args(on)
-    request.needs, request.brief = needs, brief
-    output = io.StringIO()
-    tested_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.5, cpu_idle_percent=80)) if want == 'here' else loads
-    with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(tested_loads)), [])), \
-            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
-            mock.patch.object(alloc, 'reserve') as reserved, contextlib.redirect_stderr(output):
-        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
-    check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
-    launched = state['runs'][0] if state['runs'] else []
-    check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
-    check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
-    lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
-    check(len(lines) == 1 and 'reason=' in lines[0], f'placement reason: {output.getvalue()}')
+
+
+def test_platform_placement_and_receipt():
+    catalog_separator = '\n\n<!-- connector-catalog -->\n'
+    catalog_text = 'route: example/xcode-account-upload'
+    for on, needs, brief, want, expected_need in (
+            (None, 'any', 'Review the patch.', 'server', 'any'),
+            (None, 'macos', 'Run native checks.', 'here', 'macos'),
+            (None, None, 'Run the iOS build with Xcode.', 'here', 'macos'),
+            (None, None, 'Fix home-machine config.', 'here', 'macos'),
+            (None, None, 'Review the patch.', 'server', 'any'),
+            (None, None, 'Review the patch.' + catalog_separator + catalog_text, 'server', 'any'),
+            (None, 'any', 'Review Xcode logs.', 'server', 'any'),
+            (None, 'linux', 'Review simulator logs.', 'server', 'linux')):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.needs, request.brief = needs, brief
+        output = io.StringIO()
+        tested_loads = dict(loads, mac=dict(loads['mac'], load_per_core=0.5, cpu_idle_percent=80)) if want == 'here' else loads
+        with mock.patch.object(alloc, 'live_loads', side_effect=lambda data: (json.loads(json.dumps(tested_loads)), [])), \
+                mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+                mock.patch.object(alloc, 'reserve') as reserved, \
+                mock.patch.object(worker_launch, 'connector_brief', NATIVE_CONNECTOR_BRIEF), \
+                mock.patch.object(worker_launch.connector_fallback.registry, 'catalog_context', return_value=catalog_text), \
+                contextlib.redirect_stderr(output):
+            rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+        check(rc == 0 and result.get('on') == want, f'placement {on}/{needs}/{brief}: {result}')
+        launched = state['runs'][0] if state['runs'] else []
+        check(bool('--on' in launched) == (want == 'server'), f'placement launch path: {launched}')
+        check(reserved.call_count == 1, f'placement reservations: {reserved.call_args_list}')
+        lines = [line for line in output.getvalue().splitlines() if 'placement:' in line]
+        check(len(lines) == 1 and f'needs={expected_need},' in lines[0], f'placement reason: {output.getvalue()}')
+        if rc == 0:
+            receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
+            check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
+            check(receipt['brief'].count(catalog_separator) == 1 and receipt['brief'].endswith(catalog_text),
+                  'receipt did not contain the destination catalog exactly once')
+            journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+            event = json.loads(journal.read_text().splitlines()[-1])
+            check(event.get('phase') == 'started' and event.get('launch_id') == receipt['launch_id']
+                  and event.get('placement_needs') == expected_need and event.get('receipt_needs') == receipt['needs']
+                  and event.get('platform_receipt_matches') is True, 'worker start omitted the matching platform receipt')
+
+
+def test_started_worker_survives_observation_failure():
+    for failing_part in ('journal', 'receipt'):
+        state, run = fake_hc(True)
+        failure = (mock.patch.object(alloc, 'log_rows', side_effect=RuntimeError('journal unavailable'))
+                   if failing_part == 'journal' else
+                   mock.patch.object(worker_launch, 'remember_launch', side_effect=OSError('receipt unavailable')))
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), failure:
+            rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
+        check(rc == 0 and result.get('address') == 't7' and len(state['runs']) == 1,
+              f'{failing_part} failure changed the native start outcome')
+        if failing_part == 'receipt':
+            journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+            event = json.loads(journal.read_text().splitlines()[-1])
+            check(event.get('phase') == 'started' and event.get('platform_receipt_matches') is False,
+                  'a missing recovery receipt counted as matching')
+
+
+test_platform_placement_and_receipt()
+test_started_worker_survives_observation_failure()
 
 # The same platform requirements queue while the only capable host exceeds its backlog ceiling.
 state, run = fake_hc(True)

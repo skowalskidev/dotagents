@@ -62,11 +62,21 @@ def filesystem_brief(brief):
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
+
+
+def task_brief(brief):
+    return brief.partition(CATALOG_MARKER)[0]
+
+
+def requires_macos(brief):
+    return bool(MACOS_JOB.search(task_brief(brief)))
 
 
 def platform_need(args):
     """An explicit platform wins; otherwise native tools and home config require macOS."""
-    return getattr(args, 'needs', None) or ('macos' if MACOS_JOB.search(args.brief) else 'any')
+    return (getattr(args, 'needs', None) or getattr(args, 'placement_needs', None)
+            or ('macos' if requires_macos(args.brief) else 'any'))
 
 
 def override_reason(args, target):
@@ -482,7 +492,7 @@ def remember_launch(args, provider, run):
         home = remote_home(ssh_on, run)
         if not home:
             print('worker_launch: target cleanup receipt unavailable; remote home unknown', file=sys.stderr)
-            return
+            return receipt['needs']
         result = run(['hc', 'exec', '--on', herdr_on, '-i', 'python3',
                       home + '/.agents/bin/worker_launch.py', 'receipt-store'],
                      input=json.dumps(receipt), capture_output=True, text=True, timeout=15)
@@ -491,6 +501,7 @@ def remember_launch(args, provider, run):
     else:
         if not store_local_receipt(receipt, run):
             print('worker_launch: local cleanup receipt unavailable; retain unproven orphan processes', file=sys.stderr)
+    return receipt['needs']
 
 
 def store_local_receipt(receipt, run=subprocess.run):
@@ -576,7 +587,7 @@ def recover_dispatch(address, message, run=subprocess.run):
     stopped = run(['hc', 'kill', address], capture_output=True, text=True, timeout=5)
     if stopped.returncode:
         return {'relaunched': False, 'next': 'relaunch blocked: owned terminal could not be stopped'}
-    brief = (saved['brief'] + '\n\nRecovery: resume the unfinished task from its checkout; inspect git status and '
+    brief = (task_brief(saved['brief']) + '\n\nRecovery: resume the unfinished task from its checkout; inspect git status and '
              'existing results before repeating any step. Latest instruction: ' + message)
     args = argparse.Namespace(name=saved['name'] + '-resume-' + str(time.time_ns()), cwd=saved['cwd'],
                               on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5, recovery_root=recovery_root)
@@ -605,8 +616,7 @@ def connector_brief(args, boundary, profile):
     effective = profile if any(name == profile for name, _ in roots) else boundary
     text = connector_fallback.registry.catalog_context(str(Path.cwd()), boundary=effective,
                                                        remote_target=bool(args.on),remote=getattr(args,'project_origin',None))
-    base = args.brief.split('\n\n<!-- connector-catalog -->', 1)[0]
-    return base + ('\n\n<!-- connector-catalog -->\n' + text if text else '')
+    return task_brief(args.brief) + (CATALOG_MARKER + '\n' + text if text else '')
 
 
 @contextlib.contextmanager
@@ -734,6 +744,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
 
 
 def launch_worker(args, run, sleep, placement, before_start):
+    args.placement_needs = platform_need(args)
     args.brief = filesystem_brief(args.brief)
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())
@@ -877,8 +888,9 @@ def launch_worker(args, run, sleep, placement, before_start):
                     or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth)):
                 return 1, {'name': args.name, 'error': 'native worker birth, machine, launch or parent unverified; reconcile existing claim'}
             args.verified_terminal = native
+            receipt_needs = None
             try:
-                remember_launch(args, provider, run)
+                receipt_needs = remember_launch(args, provider, run)
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
@@ -892,11 +904,13 @@ def launch_worker(args, run, sleep, placement, before_start):
                 result['priority'] = level
             if tried:
                 record(dict(result, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')))
-            machine_allocator.log_rows([dict(t='placement',phase='started',at=machine_allocator.now(),
-                epoch=time.time(),machine=pick['name'],os=pick.get('os'),
-                expected_throughput=pick.get('expected_throughput'),free_cores=pick.get('free_cores'),
-                boundary=boundary,provider=provider)])
             try:
+                machine_allocator.log_rows([dict(t='placement', phase='started', at=machine_allocator.now(),
+                    epoch=time.time(), machine=pick['name'], os=pick.get('os'),
+                    expected_throughput=pick.get('expected_throughput'), free_cores=pick.get('free_cores'),
+                    boundary=boundary, provider=provider, launch_id=args.launch_id,
+                    placement_needs=args.placement_needs, receipt_needs=receipt_needs,
+                    platform_receipt_matches=receipt_needs == args.placement_needs)])
                 machine_allocator.schedule_outcome_scan()
             except Exception as exc:
                 print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
