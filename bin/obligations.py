@@ -604,6 +604,8 @@ def store_state(root):
                     o.update(r.get("changes", {}))
                     o["since"] = r["ts"]
                     continue
+                if t == 'close' and o.get('state') != 'closed':
+                    o['pre_close_since'] = o.get('since', 0)
                 o["state"] = "closed" if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
                 if t=='block':
@@ -2909,7 +2911,7 @@ def index(remote=(), now=None):
 NEEDS_OBSERVATION_S = 300
 
 
-def needs_candidates(root, sid):
+def needs_candidates(root, sid, *, historical=False):
     """Join handbacks to typed ask IDs before reading any external PR."""
     import ship_evidence
     ledger = _ledger_text(root)
@@ -2919,12 +2921,16 @@ def needs_candidates(root, sid):
     gates = ship_evidence._gate_records(ledger) or []
     rows = []
     for item in items.values():
-        if (item.get('state') not in ('open', 'blocked') or
+        frozen_feedback = historical and item.get('state')=='closed' and (item.get('needs_you') or {}).get('kind')=='feedback'
+        if ((item.get('state') not in ('open', 'blocked') and not frozen_feedback) or
                 (item.get('session') and sid and sid not in (item['session'], item.get('touched_session')))):
             continue
         proof = dict(item.get('needs_you') or {})
         number = str(item.get('pr') or '')
-        if not proof or item.get('since', 0) > proof.get('ready_at', 0):
+        generation = item.get('pre_close_since') if frozen_feedback else item.get('since',0)
+        if not proof or generation is None or generation > proof.get('ready_at',0):
+            continue
+        if frozen_feedback and not re.fullmatch(r'[0-9a-f]{40}',proof.get('head') or ''):
             continue
         ask = next((a for a in asks if a[3] == proof.get('ask_id') and a[1] == item.get('session')), None)
         if (not ask or ask[0] > proof['ready_at'] or not needs_source_matches(item, ask, root)
@@ -3382,8 +3388,7 @@ def needs_view(root, sid, refresh=False):
         if row.get('pr'):
             row['context'] = (cache.get('pr_context') or {}).get(row['pr'], {})
     import pr_status
-    return [r for r in ready if r['kind']!='merge' or not
-            pr_status.pending_findings(r.get('context',{}),r.get('head'))], unknown
+    return [r for r in ready if not pr_status.pending_findings(r.get('context',{}),r.get('head'),r)], unknown
 
 
 def needs_text(rows, unknown=False):

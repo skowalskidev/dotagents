@@ -233,8 +233,13 @@ class QuestionHistory(unittest.TestCase):
                      dict(type='response_item',payload=dict(type='message',role='assistant',phase='final_answer',
                           content=[dict(type='output_text',text=answer)])),
                      dict(type='event_msg',payload=dict(type='task_complete',last_agent_message=answer))])
+            repeat='2026-12-14T10:05:00Z'
+            ledger.append(f'## {repeat} · ask · session {sid}\n```\n{qs[0]}\n```\n')
+            events.append(dict(type='event_msg',timestamp=repeat,payload=dict(type='user_message',message=qs[0])))
             path.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid,cwd=str(root))))+'\n'+''.join(json.dumps(e)+'\n' for e in events))
             (root/'.context').mkdir()
+            ledger.append(f'## 2026-12-14T11:00:00Z · reconcile\n<!-- session: {sid} -->\n'
+                          '- Review finding #1 extra timer -> done: not implemented, previous logic already caps it\n')
             (root/'.context/intent-ledger.md').write_text(''.join(ledger))
             import human_record
             with patch.object(human_record,'_codex_rollout',return_value=str(path)):
@@ -249,8 +254,12 @@ class QuestionHistory(unittest.TestCase):
             self.assertNotIn('unrelated answer',str(lines))
             self.assertEqual(contexts['2']['questions'][0]['a'],'')
             self.assertIn('Ready to merge: Yes',lines[-1])
+            self.assertTrue(any('Latest repeat awaits an attributable reply' in line and 'three times' in line for line in lines))
             self.assertIn('counters emitted',lines[-1])
-            self.assertEqual(result['findings'][0]['title'],'retry metrics')
+            self.assertTrue(any(f['title']=='retry metrics' and f['state']=='added' for f in result['findings']))
+            omitted=next(f for f in result['findings'] if 'extra timer' in f['title'])
+            self.assertEqual((omitted['state'],omitted['resolved']),('not added',True))
+            self.assertNotIn('Added: not implemented',lines[-1])
 
     def test_footer_reads_precomputed_context_and_preserves_ready_only_filter(self):
         import obligations
@@ -266,6 +275,34 @@ class QuestionHistory(unittest.TestCase):
             self.assertIn('Ready to merge: Yes',footer)
             context['findings'].append(dict(title='Research retry timing',state='pending',reason='Measurements running'))
             self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+
+    def test_explicit_merge_and_review_handbacks_respect_pending_findings(self):
+        import obligations
+        data,facts=inventory_48()
+        row=data['prs'][2]
+        open_finding=dict(title='Timeout tests',state='not added',reason='Worker is adding coverage')
+        history={'findings':[open_finding]}
+        facts['history']={'3':history}
+        answer=ps.render(data,{'3':dict(head='abc',gate='PASS',ready=True)},facts)
+        shown=next(line for line in answer.splitlines() if '| [#3 ' in line)
+        self.assertIn('Ready to merge: No',shown)
+        self.assertNotIn('merge #3',shown)
+        facts['actions']['3'].update(id='choice',kind='feedback',replies=['reviewed #3'])
+        self.assertNotIn('| [#3 ',ps.render_orchestrator(data,facts).split('## Merging')[0])
+        action=dict(facts['actions']['3'],pr='3')
+        with patch.object(obligations,'needs_projection',return_value=([action],False,{'pr_context':{'3':history}},set(),[])):
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+            action['kind']='decision'
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0],[])
+            open_finding.update(decision_id='choice',reason='Choose the timeout policy')
+            self.assertEqual(obligations.needs_view(Path('.'),'sid')[0][0]['id'],'choice')
+        state,resolved=ps.finding_disposition('done','not implemented, previous logic already caps it')
+        self.assertEqual((state,resolved),('not added',True))
+        self.assertEqual(ps.finding_disposition('done','not implemented'),('not added',False))
+        self.assertEqual(ps.finding_disposition('done','already covered by current tests'),('not added',True))
+        open_finding.update(state=state,resolved=resolved,reason='previous logic already caps it')
+        self.assertFalse(ps.pending_findings(history,'abc'))
+        self.assertNotIn('Added: not implemented',str(ps.context_lines(history,True,'Checks pass','abc')))
 
     def test_findings_and_status_use_same_head_and_worker(self):
         data,facts=inventory_48()

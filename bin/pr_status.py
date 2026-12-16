@@ -189,6 +189,11 @@ def render(snapshot, evidence=None, projection=None):
             verified = (current_merge_handback(pr,action) and n not in projection.get('owners',{}) and
                         n not in projection.get('orders',set()))
             context = projection.get('history',{}).get(n,{})
+            blockers = pending_findings(context,pr.get('headRefOid'),action)
+            if blockers:
+                verified = False
+                if state.startswith(('ready for your word','needs your decision')):
+                    state = 'Outstanding finding: '+', '.join(blockers)
             reason = 'Current-head handback and required checks pass' if verified else state
             if not verified and state.startswith('ready for your word'):
                 reason = state = 'Current-head merge readiness unverified'
@@ -324,6 +329,22 @@ def history_source(root, sid, overrides):
     return None, False
 
 
+def finding_disposition(lifecycle, detail):
+    """A completed finding can document implementation or a reason for omission."""
+    if lifecycle not in ('done','closed','dropped','superseded'):
+        return 'not added', False
+    omitted = re.search(r"\b(?:not (?:added|implemented|applied|needed|required)|already (?:covered|implemented|handled)|"
+                        r"no (?:change|implementation) (?:needed|required)|(?:deliberately|intentionally) (?:omitted|skipped)|"
+                        r"out of scope|(?:previous|existing|current) (?:logic|behavior|behaviour|tests?) (?:already )?(?:covers?|caps?|handles?))\b",detail,re.I)
+    if lifecycle == 'dropped' or omitted:
+        outstanding = re.search(r"\b(?:not yet|not (?:added|implemented|applied) yet|still pending|remains open|work remaining)\b",detail,re.I)
+        reason_missing = re.fullmatch(r"(?:was )?not (?:added|implemented|applied)[.! ]*",detail,re.I)
+        return 'not added', bool(detail and not outstanding and not reason_missing)
+    if re.match(r"^(?:(?:the )?(?:change|fix|finding) (?:was |is )?)?(?:added|fixed|implemented|applied)\b",detail,re.I):
+        return 'added', True
+    return 'unverified', False
+
+
 def pr_context(roots, numbers, session='', handbacks=None):
     """Rebuild from existing typed ledgers and verified native turn pairs, without keeping a new journal."""
     import obligations
@@ -351,14 +372,15 @@ def pr_context(roots, numbers, session='', handbacks=None):
                 title = safe_history_line(match[1],n,root)
                 why = safe_history_line(match[3],n,root)
                 if title:
-                    state = ('added' if match[2]=='done' and re.search(r'\b(?:added|fixed|implemented|applied)\b',why,re.I)
-                             else 'not added' if match[2] in ('open','blocked','dropped') else 'unverified')
-                    findings[n][('reconcile',title.casefold())]=dict(title=title,state=state,reason=why,
-                                                                    resolved=match[2]=='dropped' and bool(why))
+                    state, resolved = finding_disposition(match[2].lower(),why)
+                    findings[n][('reconcile',title.casefold())]=dict(title=title,state=state,reason=why,resolved=resolved)
         obligations_by_id, receipts = obligations.store_state(root)
         verified = {}
         if any((row.get('needs_you') or {}).get('changed') for row in obligations_by_id.values()):
-            source_rows = handbacks if handbacks is not None else obligations.needs_candidates(root,session)[0]
+            closed = any(row.get('state')=='closed' and (row.get('needs_you') or {}).get('changed')
+                         for row in obligations_by_id.values())
+            source_rows = (handbacks if handbacks is not None and not closed else
+                           obligations.needs_candidates(root,session,historical=True)[0])
             verified = {row['id']:row['needs_you'] for row in source_rows if row.get('root')==str(root)}
         for row in obligations_by_id.values():
             number = str(row.get('pr') or '')
@@ -372,11 +394,16 @@ def pr_context(roots, numbers, session='', handbacks=None):
                 continue
             proof = verified.get(row['id'],{})
             added = proof.get('changed') if proof.get('kind') == 'feedback' else ''
-            done = row.get('state') == 'closed'
-            detail = safe_history_line(added or row.get('reason') or row.get('next') or '',number,root)
-            disposition = 'added' if added else 'unverified' if done else 'not added'
-            findings[number][(str(root),row['id'])] = dict(title=title, state=disposition, reason=detail,
-                                                            head=proof.get('head') if added else None)
+            reason = safe_history_line(row.get('reason') or row.get('next') or '',number,root)
+            disposition, resolved = finding_disposition(row.get('state'),reason)
+            change = safe_history_line(added or '',number,root)
+            if change and not (disposition=='not added' and resolved):
+                disposition, resolved, reason = 'added', True, change
+            finding = dict(title=title,state=disposition,reason=reason,resolved=resolved,
+                           head=proof.get('head') if disposition=='added' and change else None)
+            if (row.get('needs_you') or {}).get('kind')=='decision' and obligations.owner_kind(row.get('owner'))=='simon':
+                finding['decision_id'] = row['id']
+            findings[number][(str(root),row['id'])] = finding
         sessions = {}
         for stamp, sid, text in asks:
             sessions.setdefault(sid, []).append((stamp, text))
@@ -408,12 +435,14 @@ def pr_context(roots, numbers, session='', handbacks=None):
                         if correction and (stamp or 0)>=earlier['at']:
                             corrected=safe_history_line(correction[1],n,root)
                             if corrected:
-                                earlier.update(a=corrected,corrected=True,at=stamp or 0)
+                                earlier.update(a=corrected,corrected=True,answer_at=stamp or 0,pending=False)
                     for state, title, why in re.findall(r'(?im)^\s*(?:[-*]\s*)?(?:review|research) finding\s*[—–:·-]\s*(added|not added|pending)\s*[:—-]\s*(.+?)(?:\s+[—·]\s+(.+))?$',reply):
                         title = safe_history_line(title,n,root)
                         why = safe_history_line(why,n,root)
                         if title:
-                            findings[n][('reported',title.casefold())]=dict(title=title,state=state.casefold(),reason=why)
+                            disposition = state.casefold()
+                            resolved = disposition=='not added' and finding_disposition('done',why)==('not added',True)
+                            findings[n][('reported',title.casefold())]=dict(title=title,state=disposition,reason=why,resolved=resolved)
                 # A full status table or Needs you footer is never an answer to a scoped question.
                 answer_body = re.split(r'(?m)^(?:#{1,4}\s+)?Needs you\s*$|^\|\s*PR\s*\|',reply,maxsplit=1)[0].strip()
                 answer_body = '\n'.join(line for line in answer_body.splitlines() if not re.match(
@@ -449,12 +478,14 @@ def pr_context(roots, numbers, session='', handbacks=None):
                                 answer=matched[0]
                     answer=safe_history_line(answer,n,root)
                     key=' '.join(part.casefold().split())
-                    previous=history[n].get(key)
-                    corrected=bool(answer and (re.search(r'\b(?:correction|corrected|actually)\b',answer,re.I)
-                                               or previous and previous['a'] and previous['a']!=answer))
-                    item=dict(q=q,a=answer,corrected=corrected,at=stamp or 0)
-                    if not previous or item['at']>=previous['at']:
-                        history[n][key]=item
+                    item = history[n].setdefault(key,dict(q=q,a='',corrected=False,at=0,answer_at=0))
+                    ts = stamp or 0
+                    item['at'] = max(item['at'],ts)
+                    if answer and ts >= item['answer_at']:
+                        changed = bool(item['a'] and item['a']!=answer)
+                        explicit = bool(re.search(r'\b(?:correction|corrected|actually)\b',answer,re.I))
+                        item.update(a=answer,answer_at=ts,corrected=changed or explicit or item['corrected'])
+                    item['pending'] = bool(item['a'] and item['at']>item['answer_at'])
     return {n:dict(questions=sorted(items.values(),key=lambda item:item['at']),
                    findings=list(findings[n].values())) for n,items in history.items()}
 
@@ -467,12 +498,15 @@ def commit_summary(pr, root):
     return safe_history_line(commit.get('messageHeadline') or '',str(pr.get('number')),root)
 
 
-def pending_findings(context, head):
+def pending_findings(context, head, action=None):
     pending = []
     for finding in context.get('findings',[]):
         if finding.get('head') and finding['head'] != head:
             pending.append(finding['title'])
         elif finding['state'] != 'added' and not finding.get('resolved'):
+            if (action and action.get('kind')=='decision' and action.get('id') and
+                    action['id']==finding.get('decision_id')):
+                continue
             pending.append(finding['title'])
     return pending
 
@@ -487,7 +521,8 @@ def current_merge_handback(pr, action):
 
 def context_lines(context, ready, reason, head=None):
     lines = ['Q: '+item['q']+' · '+('Corrected answer: ' if item['corrected'] else 'A: ')+
-             (item['a'] or 'Answer unverified') for item in context.get('questions',[])]
+             (item['a'] or 'Answer unverified')+(' · Latest repeat awaits an attributable reply' if item.get('pending') else '')
+             for item in context.get('questions',[])]
     if not lines:
         lines.append('Q&A: No verified question history available.')
     added, pending = [], pending_findings(context, head)
@@ -567,8 +602,8 @@ def render_orchestrator(snapshot, facts):
         owner = facts['owners'].get(n)
         ci = ci_state(pr)
         history = facts.get('history',{}).get(n,{})
-        unfinished = pending_findings(history,pr['headRefOid'])
-        if unfinished and action and action['kind']=='merge':
+        unfinished = pending_findings(history,pr['headRefOid'],action)
+        if unfinished and action:
             action = None
         stale = now - datetime.fromisoformat(pr['updatedAt'].replace('Z', '+00:00')) > timedelta(days=7)
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')

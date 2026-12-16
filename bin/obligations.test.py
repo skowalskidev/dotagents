@@ -1500,6 +1500,15 @@ def needs_you_contract():
             source_marker.touch()
             invalid = pr_status.orchestrator_facts(driver,fixture)
             check(not invalid['actions'] and invalid['unknown'], 'sibling generation invalidation suppresses the old proof')
+        # Closing the source obligation preserves its verified change at the pinned head only.
+        ob.store_add(sibling,dict(t='close',id='proof1',ts=ready+10,session=sid,reason='Simon verified this change'))
+        with patch.dict(sys.modules,obligations=ob):
+            historical=pr_status.pr_context([sibling],[num],sid,handbacks=[])[num]
+        check(not ob.needs_candidates(sibling,sid)[0], 'closed feedback never reappears as a human action')
+        proof_finding=next(f for f in historical['findings'] if f.get('head')==head)
+        check(proof_finding['state']=='added' and proof_finding['reason']==opts['changed'] and
+              not pr_status.pending_findings(historical,head),'closed verified handback retains same-head historical change')
+        check(bool(pr_status.pending_findings(historical,'b'*40)),'historical completion cannot certify a different head')
         # A real class evaluator checks the full-file manifest on an authored PR with no handback.
         policy = {'order':dict(kind='standing',status='active',action='merge',verified=True,source_complete=True,
                                scope={'class':'sre-bot-fixes'},ts=at)}
