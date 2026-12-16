@@ -485,20 +485,68 @@ class Progress(unittest.TestCase):
         self.assertEqual(wl.observe_terminal(term,'›',state,now=200,eta_seconds=10)['verdict'],'STALLED')
 
     def test_relaunch_rechecks_birth_owner_and_preserves_task(self):
-        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='box', brief='original task')
+        receipt = dict(name='walk', created_ms=77, parent='t1', session='s1', cwd='/tmp', on='saved-box', needs='linux',
+                       brief='original task\n\n<!-- connector-catalog -->\nroute: example/xcode-account-upload')
         path = self.root / 'receipt.json'
-        path.write_text(json.dumps(receipt))
         calls = []
+        machine = dict(name='saved-box', ssh='ssh-box', herdr='old-native-alias',
+                       audit={'os':'linux'}, audited_at=launch.machine_allocator.now())
+        route_name = 'box'
         def run(cmd, **kw):
             calls.append(cmd)
-            value = dict(self.term, created_ms=77, parent='t1') if cmd[1] == 'get' else {'text':'Messages to be submitted after next tool call\n› \n'}
+            if cmd[:3] == ['hc','machine','ls']:
+                value = {'machines':[{'name':route_name}]}
+            elif cmd[0] == 'ssh' or cmd[:2] == ['hc','exec']:
+                value = ['source-core',1000]
+            elif cmd[1] == 'get':
+                value = dict(self.term, address='t7', created_ms=77, parent='t1')
+            else:
+                value = {'text':'Messages to be submitted after next tool call\n› \n'}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(value), '')
-        with patch.dict(os.environ, HC_TERMINAL_ID='t1', CLAUDE_CODE_SESSION_ID='s1'), patch.object(wl,'state_dir',return_value=self.root), patch.object(launch, 'receipt_path', side_effect=lambda name:self.root/'counter.json' if name.startswith('restarts:') else path), patch.object(launch, 'launch', return_value=(0,{'name':'resumed'})) as start:
-            result = launch.recover_dispatch('box/t7', 'finish next step', run=run)
-            self.assertTrue(result['relaunched'])
-            self.assertIn('original task', start.call_args.args[0].brief)
-            self.assertIn('finish next step', start.call_args.args[0].brief)
-            self.assertIn(['hc','kill','box/t7'], calls)
+        counter = self.root / 'counter.json'
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, HC_TERMINAL_ID='t1', CLAUDE_CODE_SESSION_ID='s1'))
+            stack.enter_context(patch.object(wl, 'state_dir', return_value=self.root))
+            stack.enter_context(patch.object(launch, 'receipt_path',
+                                             side_effect=lambda name:counter if name.startswith('restarts:') else path))
+            stack.enter_context(patch.object(launch.machine_allocator, 'read_registry', return_value={'machines':[machine]}))
+            start = stack.enter_context(patch.object(launch, 'launch', return_value=(0,{'name':'resumed'})))
+            for needs, source_os, local in (('linux','linux',False), ('any','linux',False), ('macos','macos',False),
+                                             ('macos','macos',True), ('any','macos',True)):
+                with self.subTest(needs=needs, source_os=source_os, local=local):
+                    machine['audit']['os'] = source_os
+                    machine['local'] = local
+                    address = 't7' if local else 'box/t7'
+                    counter.unlink(missing_ok=True)
+                    calls.clear()
+                    path.write_text(json.dumps(dict(receipt, needs=needs, on=None if local else receipt['on'])))
+                    result = launch.recover_dispatch(address, 'finish next step, review simulator logs', run=run)
+                    self.assertTrue(result['relaunched'])
+                    successor = start.call_args.args[0]
+                    self.assertIn('original task', successor.brief)
+                    self.assertIn('finish next step', successor.brief)
+                    self.assertNotIn('connector-catalog', successor.brief)
+                    self.assertIn(['hc','kill',address], calls)
+                    self.assertEqual(launch.platform_need(successor), needs)
+            now = launch.machine_allocator.now()
+            for source_os, audited_at, original_on, route_name in ((None,now,'saved-box','box'),
+                    ('linux','2000-01-01T00:00:00Z','saved-box','box'), ('linux',now,'unknown','box'),
+                    ('linux',now,'saved-box','wrong-native-core')):
+                with self.subTest(source_os=source_os, audited_at=audited_at, original_on=original_on, route=route_name):
+                    machine.update(local=False, audit={'os':source_os}, audited_at=audited_at)
+                    calls.clear()
+                    counter.unlink(missing_ok=True)
+                    path.write_text(json.dumps(dict(receipt, on=original_on)))
+                    self.assertFalse(launch.recover_dispatch('box/t7', 'finish', run=run)['relaunched'])
+                    self.assertFalse(any(c[1]=='kill' for c in calls))
+                    self.assertFalse(counter.exists())
+            route_name = 'box'
+            for old in ({k:v for k,v in receipt.items() if k!='needs'}, dict(receipt,needs='unknown')):
+                (self.root/'counter.json').unlink(missing_ok=True)
+                calls.clear()
+                path.write_text(json.dumps(old))
+                self.assertFalse(launch.recover_dispatch('box/t7', 'finish', run=run)['relaunched'])
+                self.assertFalse(any(c[1]=='kill' for c in calls))
             calls.clear()
             receipt['created_ms'] = 76
             path.write_text(json.dumps(receipt))
