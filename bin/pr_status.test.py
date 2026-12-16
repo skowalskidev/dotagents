@@ -76,11 +76,25 @@ class Coverage(unittest.TestCase):
         route.graphql.return_value = {"data": {"repository": {"pullRequest": pr(26)}}}
         with patch("monitoring_only.origin_slug",return_value="org/repo"), patch("guarded_rollback.github",return_value=route), patch.object(ps, "search", side_effect=[
                 [pr(n) for n in range(1, 25)], [pr(24), pr(25)], [today, yesterday]]) as searched:
-            data = ps.collect("gh", Path("."), None, [24, 26], NOW)
+            retain = Mock()
+            data = ps.collect("gh", Path("."), None, [24, 26], NOW, retain_merged=retain)
+        self.assertEqual(retain.call_args.args[1:], ("org/repo","owner",datetime(2026,12,13,tzinfo=timezone.utc).timestamp(),NOW.timestamp(),[today,yesterday],[]))
+        self.assertIn("mergeCommit { oid }", ps.QUERY)
         self.assertTrue(all(call.args[0] is route for call in searched.call_args_list))
         self.assertIn("author:owner", searched.call_args_list[0].args[1])
         self.assertEqual(data["authored_open"], list(range(1, 25)))
         self.assertEqual([r["number"] for r in data["prs"]], list(range(1, 28)))
+
+    def test_inventory_write_failure_keeps_verified_status(self):
+        route=Mock(login='owner')
+        capture=Mock(side_effect=BlockingIOError('busy'))
+        extra={**pr(8),'state':'MERGED','mergedAt':'2026-12-14T10:00:00Z'}
+        with patch('monitoring_only.origin_slug',return_value='org/repo'), \
+             patch('guarded_rollback.github',return_value=route),patch.object(ps,'pull_request',return_value=extra), \
+             patch.object(ps,'search',side_effect=[[pr(1)],[],[]]):
+            rows=ps.collect('gh',Path('.'),None,[8],NOW,retain_merged=capture)
+        self.assertEqual(capture.call_args.args[-2:],([], [extra]))
+        self.assertEqual([r['number'] for r in rows['prs']],[1,8])
 
     def test_foreign_repository_is_refused_before_resolving_credentials(self):
         with patch("monitoring_only.origin_slug",return_value="org/repo"),patch("guarded_rollback.github") as route:
@@ -169,7 +183,9 @@ class Orchestrator(unittest.TestCase):
              for i,r in enumerate((rows[:24],rows[24:]))]]
         with patch.dict(os.environ,GH_REPO='other/org',GH_TOKEN='wrong-fixture'),patch(
                 'monitoring_only.origin_slug',return_value='org/repo'),patch('guarded_rollback.github',return_value=route) as resolve:
-            data=ps.collect('gh',Path('.'),None,[1],NOW,authored_only=True)
+            retain=Mock()
+            data=ps.collect('gh',Path('.'),None,[1],NOW,authored_only=True,retain_merged=retain)
+            retain.assert_not_called()
             with self.assertRaisesRegex(ValueError,'origin'):
                 ps.collect('gh',Path('.'),'other/org',[],NOW,authored_only=True)
         self.assertEqual(resolve.call_args.args,(Path('.'),'github.read'))

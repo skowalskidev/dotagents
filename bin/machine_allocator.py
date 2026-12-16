@@ -2052,11 +2052,12 @@ def observation_readings(root):
             load['active_workers'] = active
     physical = load_snapshot(loads)
     apply_reservations(data,loads,ts)
+    measured = 0
     for name, machine in machines.items():
         live = physical[name] or {}
         idle = live.get('cpu_idle_percent')
         values = dict(cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
-                      free_ram_gib=live.get('mem_available_gib'),active_tasks=live.get('active_workers'),eligible=None)
+                      free_ram_gib=live.get('mem_available_gib'),active_tasks=len(workers[name]) if workers is not None else None,eligible=None)
         if pending is not None and len(pending)<=128 and all(v is not None for k,v in values.items() if k!='eligible'):
             try:
                 available = machine.get('state')=='ready' and fill_reason(machine,loads[name],list(machines.values())) is None
@@ -2079,10 +2080,16 @@ def observation_readings(root):
                 values['eligible_here'] = local_count
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
                 pass
-        complete = all(v is not None for v in values.values())
+        required = ('cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
+        complete = all(type(values[k]) in (int,float) and math.isfinite(values[k]) for k in required)
+        measured += int(complete)
         overloaded = values['load_per_vcpu'] is not None and values['load_per_vcpu']>1.5
         readings.append(dict(part='balancer/'+name,source='native host load, hc ls, allocator queue',
                              result='unknown' if not complete else 'fail' if overloaded else 'pass',values=values))
+    all_signals = measured == len(machines) if machines else None
+    readings.append(dict(part='fleet',source='registered machines and current native samples',
+                         result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
+                             measured_machines=measured,required_machines=len(machines))))
     return readings
 
 
@@ -3104,9 +3111,12 @@ def run_reconcile(argv, root, timeout):
 
 def deliver_event(root, sid, directory, key, timeout):
     try:
-        import scheduled_tasks
-        scheduled_tasks.notify_fleet(root,sid,directory,key)
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if os.environ.get('HC_TERMINAL_ID') and os.environ.get('AGENT_FLEET_CLOCK_EVENT') != '1':
+            notify = [sys.executable, str(Path(__file__).with_name('scheduled_tasks.py')),
+                      'fleet-notify', str(root), sid, key]
+            subprocess.Popen(notify, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
         pass  # Observation failure cannot interrupt a dispatch; its expected slot stays visible.
     receipt = {'at': int(time.time()), 'event_id': key, 'state': 'started'}
     result_path = directory / 'last-result.json'

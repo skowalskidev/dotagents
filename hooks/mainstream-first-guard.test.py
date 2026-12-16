@@ -81,6 +81,14 @@ def main() -> int:
         with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[OSError('no history')]):
             units=guard.config_feature_units('.', [dict(sha='a'*40)])
             if units!=[dict(key='a'*40+':unknown',mainstream_checked=None)]: FAILS.append('missing history reported checked')
+        native=Path(td)/'metadata';native.mkdir()
+        (native/'agent-config-land-history.jsonl').write_text(json.dumps(dict(result='landed',sha='a'*40,landed_at=100))+'\n')
+        payload='Capabilities: ["retry"]\nmainstream: '+json.dumps(receipt())
+        with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[str(native),payload,payload]) as read:
+            units=guard.config_feature_units('.', [dict(sha='b'*40,landed_at=200),dict(sha='c'*40,landed_at=300)])
+            ranges=[call.args[0][-1] for call in read.call_args_list[1:]]
+            if ranges!=['a'*40+'..'+'b'*40,'b'*40+'..'+'c'*40] or not all(u['mainstream_checked'] for u in units):
+                FAILS.append('direct native pushes lost their independent feature range boundaries')
         expect("marker without link", run(w(cfg / "retry.py", "# mainstream: none\n")), "deny")
         expect("test file", run(w(cfg / "retry.test.py", "x")), "silent")
         expect("existing script rewrite", run(w(cfg / "old.py", "print(2)\n")), "silent")

@@ -101,7 +101,7 @@ def arm_fleet(root, sid, directory):
         if state.get('birth') != owner['created_ms'] or state.get('ended'):
             if state and not state.get('ended'):
                 stop_fleet(directory)
-            parts = ['queue', 'workers', 'hooks', 'deploys', 'config-outcomes']
+            parts = ['fleet', 'queue', 'workers', 'hooks', 'deploys', 'config-outcomes']
             parts.extend('balancer/'+m['name'] for m in alloc.read_registry()['machines'])
             state = dict(watch=uuid.uuid4().hex, parent=parent, birth=owner['created_ms'], epoch=int(clock),
                          parts=parts, interval_s=FLEET_PERIOD, grace_s=FLEET_GRACE)
@@ -110,8 +110,9 @@ def arm_fleet(root, sid, directory):
             return
         state['last_launch'] = clock
         atomic_file.write_text(directory/'observation.json', json.dumps(state), mode=0o600)
-        # The native parent owns and terminates this process, including when its agent session exits.
-        cmd = ['hc','run','--bg','--parent',parent,'--no-notify','--rm','--name','obs-'+state['watch'][:16],
+        # Native parent ownership couples lifetime; its completion note exposes an unexpected exit
+        # to the existing event handler without adding a second monitor or blocking dispatch.
+        cmd = ['hc','run','--bg','--parent',parent,'--rm','--name','obs-'+state['watch'][:16],
                sys.executable, str(Path(__file__).resolve()), 'fleet-watch', str(root), sid]
         result = subprocess.run(cmd, capture_output=True, timeout=5)
         if result.returncode:
@@ -195,7 +196,7 @@ def fleet_tick(root, sid, state, due, event=None):
     observed = time.time()
     registered = readings.get('fleet-registry',{}).get('machines')
     if isinstance(registered,list) and registered and (directory/'subscription').is_file():
-        parts = [p for p in state['parts'] if not p.startswith('balancer/')]
+        parts = ['fleet']+[p for p in state['parts'] if p != 'fleet' and not p.startswith('balancer/')]
         parts.extend('balancer/'+name for name in registered)
         if set(parts)!=set(state['parts']):
             # Keep the same native owner and clock phase. Start a new accounting window so a
@@ -332,15 +333,32 @@ def deployed_reading():
     limit = time.monotonic()+4
     readings = []
     latest = {}
+    merged = {}
     for data in obligations.product_inventories(outcome_verification.state_path().parent):
-        through = max((w['through'] for w in data['windows']),default=0)
-        latest[data['root']] = max(latest.get(data['root'],0),through)
-    for root in obligations.registered_product_roots(limit):
+        root = Path(data['root'])
+        if not root.is_dir():
+            continue
+        candidates = merged.setdefault(root,{})
+        for window in data['windows']:
+            latest[root] = max(latest.get(root,0),window['through'])
+            for pr in window['prs']:
+                candidates[pr['url']] = pr
+    roots = set(obligations.registered_product_roots(limit)) | set(merged)
+    for root in sorted(roots):
         if time.monotonic() >= limit:
             return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
-        obligations.product_inventory_gap(root,latest.get(str(root)),time.time())
-        readings.append(obligations.observe_due_products(root,limit))
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing')}
+        try:
+            if merged.get(root):
+                seen = {(r['url'],r['headRefOid']) for r in obligations.product_known_merges(root)}
+                missing = [r for r in merged[root].values() if (r['url'],r['headRefOid']) not in seen]
+                # Repeated ticks resume any remaining backlog from the independent retained windows.
+                if missing:
+                    obligations.note_product_merges(root,missing[:16],blocking=False)
+            obligations.product_inventory_gap(root,latest.get(root),time.time())
+            readings.append(obligations.observe_due_products(root,limit))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            readings.append(dict(result='unknown',values={'missing':1}))
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified')}
     result = ('fail' if any(r.get('result')=='fail' for r in readings) else
               'pass' if values['observed'] and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     return dict(part='deploys',result=result,source='product-observation',values=dict(scopes=len(readings),**values),
@@ -782,6 +800,15 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     cmd = argv[0]
+    if cmd == 'fleet-notify' and len(argv) == 4:
+        import machine_allocator as alloc
+        _, root, sid, key = argv
+        binding = alloc.event_session(root,sid)
+        if binding and alloc.event_leader() and not alloc.event_worker({}):
+            root, directory = binding
+            if (directory/'subscription').read_text() == str(root):
+                notify_fleet(root,sid,directory,key)
+        return 0
     if cmd in ('fleet-watch','fleet-sample','fleet-event-sample') and len(argv) == 3:
         return fleet_command(cmd,argv[1],argv[2])
     if cmd in ("hook", "prompt-context"):

@@ -102,7 +102,7 @@ def product_observation_contract():
         with patch.object(guarded_rollback,'github',side_effect=AssertionError('timer made a service call')), patch.object(
                 ob.time,'time',return_value=now+120):
             tick=ob.observe_due_products(root,time.monotonic()+3)
-        check(tick['result']=='pass' and tick['values']['observed']==2 and item()['state']=='closed',
+        check(tick['result']=='pass' and tick['values']['observed']==2 and tick['values']['real_use_verified']==1 and item()['state']=='closed',
               'background tick failed to consume actual source records for batched promotion')
         units,_=ob.product_units_inputs(root,[merged],now-20,time.time())
         check(len(units)==1 and units[0]['feature_inventory_known'] and len(units[0]['checks'])==3,'actual outcome checks missing from denominator')

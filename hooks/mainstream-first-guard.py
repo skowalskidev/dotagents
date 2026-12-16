@@ -104,7 +104,7 @@ def validate_capability(record, today=None):
     return errors
 
 
-def capability_records(text):
+def capability_records(text, today=None):
     records, errors = [], []
     for match in MARKER.finditer(text or ''):
         try:
@@ -112,7 +112,7 @@ def capability_records(text):
         except ValueError:
             errors.append('mainstream: needs a structured JSON receipt')
             continue
-        failures = validate_capability(record)
+        failures = validate_capability(record,today)
         errors.extend(failures)
         if not failures:
             records.append(record)
@@ -129,16 +129,9 @@ def capability_inventory(text, today=None):
             names.extend(n.strip() for n in declared)
         except ValueError:
             errors.append('Capabilities: needs a nonempty JSON list of acceptance capability IDs')
-    for match in MARKER.finditer(text or ''):
-        try:
-            record = json.loads(match[1])
-        except ValueError:
-            errors.append('mainstream: needs a structured JSON receipt')
-            continue
-        failures = validate_capability(record,today)
-        errors.extend(failures)
-        if not failures:
-            records[record['capability']] = record
+    accepted, receipt_errors = capability_records(text,today)
+    errors.extend(receipt_errors)
+    records = {record['capability']:record for record in accepted}
     if not names:
         errors.append('missing upfront capability inventory')
     names = list(dict.fromkeys(names))
@@ -162,6 +155,14 @@ def config_feature_units(root, landings, now=None):
         history = sorted((r for r in history if r.get('result')=='landed' and r.get('sha') and r.get('landed_at')),key=lambda r:r['landed_at'])
     except (OSError,ValueError,subprocess.SubprocessError):
         history = []
+    # The caller also supplies independently witnessed direct pushes, which the marshal
+    # did not enqueue. Keep those range boundaries instead of crediting the prior receipt.
+    by_sha = {r['sha']:r for r in history}
+    for row in landings:
+        sha = row.get('sha') or row.get('key')
+        if sha and isinstance(row.get('landed_at'),(int,float)):
+            by_sha.setdefault(sha,dict(sha=sha,landed_at=row['landed_at']))
+    history = sorted(by_sha.values(),key=lambda row:row['landed_at'])
     for landing in landings:
         sha = landing.get('sha') or landing.get('key','')
         prior = landing.get('previous_sha')
@@ -297,7 +298,7 @@ def file_decision(tool: str, ti: dict) -> dict | None:
                "file watching). Name the mainstream option, its adoption signal and a primary link, or the "
                "closest one checked and why it does not fit.")
         if CONFIG_REPO.search(path):
-            return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <option>, <signal>, <link>` "
+            return deny(f"mainstream-first: {ask} Add one comment line `mainstream: <JSON receipt>` "
                         f"as structured JSON with capability, option, selected, adoption and maintenance evidence; then write it again. {GUIDE}.")
         return note(f"mainstream-first: {ask} Say which in the reply or PR body. {GUIDE}.")
     if is_manifest(name):

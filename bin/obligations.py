@@ -746,14 +746,14 @@ def product_observe(root, ident, criterion, offset, *, native=None, background=F
             result=fact['result'],at=stamp,detected_at=time.time(),end=end,inode=stat.st_ino,device=stat.st_dev,promoted_sha=promoted,evidence=c['source']+'@'+str(offset)))
 
 
-def note_product_merges(root, merged_prs):
+def note_product_merges(root, merged_prs, *, blocking=True):
     """Retain unknown external deliveries as agent-owned evidence work on the same product ledger."""
     import monitoring_only
     repo = monitoring_only.origin_slug(root)
     if not repo or not merged_prs:
         return
     common = product_root(root)
-    with store_lock(common):
+    with store_lock(common,blocking=blocking):
         items = list(store_state(common)[0].values())
         for pr in merged_prs:
             number = str(pr.get('number',''))
@@ -858,7 +858,8 @@ def retain_product_inventory(root,repo,viewer,start,end,merged,extra=(),state=No
         windows.append(newest or {'from':start,'through':end,'prs':list(records.values())})
         atomic_file.write_text(path,json.dumps(dict(source='github.graphql.paginated-merged-author',root=str(principal),
             repo=repo,viewer=viewer,windows=windows)),mode=0o600)
-    note_product_merges(principal,list(records.values()))
+    # The periodic product reader reconciles these immutable facts to the obligation store.
+    # A held project ledger must never add lock waits to the status request.
 
 
 def product_inventory_gap(root, covered_through, now):
@@ -878,7 +879,8 @@ def product_inventory_gap(root, covered_through, now):
 def observe_due_products(root, deadline):
     """Consume production-emitted records on a background tick. No provider, deploy or smoke execution."""
     import datetime as dt
-    values=dict(due=0,observed=0,missing=0)
+    values=dict(due=0,observed=0,missing=0,real_use_verified=0)
+    failed_at=None
     result='pass'
     now=time.time()
     for item in store_state(root)[0].values():
@@ -927,7 +929,10 @@ def observe_due_products(root, deadline):
                             record=product_observe(root,item['id'],c['id'],offset,native=native,background=True)
                             values['observed']+=1
                             hit=True
+                            if record['kind']=='real-use' and record['result']=='pass':
+                                values['real_use_verified']+=1
                             if record['result']=='fail':
+                                failed_at=min(failed_at,record['at']) if failed_at is not None else record['at']
                                 result='fail'
                                 break
                             if fact['kind']=='real-use':
@@ -940,7 +945,7 @@ def observe_due_products(root, deadline):
             except (OSError,ValueError,KeyError,subprocess.SubprocessError):
                 values['missing']+=1
     return dict(result='unknown' if values['missing'] and result!='fail' else result,
-                source='obligations',values=values)
+                source='obligations',values=values,failed_at=failed_at)
 
 
 def product_units_inputs(root, merged_prs, since, now):

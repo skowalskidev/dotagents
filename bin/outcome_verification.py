@@ -37,11 +37,17 @@ def read():
 
 
 @contextlib.contextmanager
-def transaction():
+def transaction(*, skip_busy=False):
     path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix('.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if skip_busy else 0))
+        except BlockingIOError:
+            if not skip_busy:
+                raise
+            yield None
+            return
         data = read()
         yield data
         atomic_file.write_text(path, json.dumps(data, indent=1), mode=0o600)
@@ -91,7 +97,7 @@ def reopen(row, reason, now, evidence=None):
     row.update(state='reopened', successes=0, next='fix the owning source, deploy, then reset the live baseline')
 
 
-def fresh_record(row, offset):
+def fresh_record(row, offset, *, max_bytes=1024*1024):
     log = Path(row['live_log'])
     with log.open('rb') as stream:
         stat = os.fstat(stream.fileno())
@@ -103,7 +109,9 @@ def fresh_record(row, offset):
             stream.seek(offset-1)
             if stream.read(1) != b'\n':
                 raise ValueError('offset must start a complete record')
-        raw = stream.readline(1024*1024)
+        raw = stream.readline(max_bytes)
+        if len(raw)==max_bytes and max_bytes < 1024*1024 and not raw.endswith(b'\n'):
+            raise ValueError('scan byte budget exhausted')
         if not raw.endswith(b'\n'):
             raise ValueError('expected a complete live record')
         return raw.decode('utf-8'), stream.tell(), stat
@@ -343,11 +351,14 @@ def acceptance_errors(bodies, root, capabilities):
                    for k in ('capability', 'signal', 'source', 'test', 'isolation_test', 'catalog')):
                 raise ValueError('requires capability, signal, source, test, isolation_test and catalog')
             covered.add(row['capability'])
-            name = 'check_'+row['catalog'].replace('-','_')
-            if row['catalog'] not in known or name not in functions:
-                raise ValueError('unknown acceptance test catalog criterion '+row['catalog'])
-            sources = {n.value for n in ast.walk(functions[name]) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
             for test in ('test', 'isolation_test'):
+                catalog = row.get('isolation_catalog',row['catalog']) if test=='isolation_test' else row['catalog']
+                if not isinstance(catalog,str) or not catalog:
+                    raise ValueError('test catalog must name an existing criterion')
+                name = 'check_'+catalog.replace('-','_')
+                if catalog not in known or name not in functions:
+                    raise ValueError('unknown acceptance test catalog criterion '+catalog)
+                sources = {n.value for n in ast.walk(functions[name]) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
                 testfile, sep, symbol = row[test].partition('#')
                 path = (root/testfile).resolve()
                 if (testfile not in tracked or not sep or not symbol or root not in path.parents or Path(testfile).is_absolute()
@@ -359,7 +370,7 @@ def acceptance_errors(bodies, root, capabilities):
                 else:
                     mapped = testfile in sources or path.name in sources
                 if not mapped:
-                    raise ValueError('catalog '+row['catalog']+' does not map to '+row[test])
+                    raise ValueError('catalog '+catalog+' does not map to '+row[test])
             period, deadline = row.get('cadence_seconds'), row.get('deadline_seconds')
             if type(period) is not int or type(deadline) is not int or not 300 <= period <= deadline:
                 raise ValueError('require 300 <= cadence_seconds <= deadline_seconds')
@@ -411,17 +422,22 @@ def event_field(event, key):
     return event
 
 
-def scan_criterion(criterion, at, limit=32):
+def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024):
     """Read bounded fresh native records. An empty, malformed or unavailable source proves nothing."""
     criterion['last_read_at'] = at
     rule = criterion['check']
+    remaining = max_bytes
     for _ in range(limit):
+        if remaining <= 0 or time.monotonic() >= deadline:
+            criterion['read_state'] = 'scan budget exhausted'
+            return
         offset = criterion['offset']
         try:
-            raw, end, stat = fresh_record(criterion, offset)
+            raw, end, stat = fresh_record(criterion, offset, max_bytes=min(remaining,1024*1024))
         except (OSError, ValueError) as exc:
             criterion['read_state'] = str(exc)
             return
+        remaining -= end-offset
         criterion.update(offset=end, inode=stat.st_ino, device=stat.st_dev)
         try:
             event = json.loads(raw)
@@ -448,6 +464,7 @@ def scan_criterion(criterion, at, limit=32):
         criterion.setdefault('checks', []).append(check)
         criterion['read_state'] = check['result']
         return
+    criterion['read_state'] = 'scan record budget exhausted'
 
 
 def scan_acceptance(now=None, budget_s=1):
@@ -455,7 +472,9 @@ def scan_acceptance(now=None, budget_s=1):
     now = time.time() if now is None else now
     stop = time.monotonic()+budget_s
     observed, failed = 0, []
-    with transaction() as data:
+    with transaction(skip_busy=True) as data:
+        if data is None:
+            return dict(part='config-outcomes',result='unknown',source='outcomes',reason='outcome store busy')
         def current(c):
             return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
@@ -463,11 +482,12 @@ def scan_acceptance(now=None, budget_s=1):
                       for c in r.get('criteria', []) if r['state'] != 'observed' and
                       len(current(c)) < r['required'] and c.get('next_read_at',0)<=now),
                      key=lambda x:x[:3])
-        for scheduled_at, _, _, row, criterion in due:
-            if time.monotonic() >= stop:
+        for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
+            tick = time.monotonic()
+            if tick >= stop:
                 break
             count = len(criterion.get('checks',[]))
-            scan_criterion(criterion, now)
+            scan_criterion(criterion, now, deadline=tick+(stop-tick)/(len(due)-index))
             if len(criterion.get('checks', [])) > count:
                 observed += 1
                 if criterion['checks'][-1]['result']=='fail':

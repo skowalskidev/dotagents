@@ -235,6 +235,13 @@ def test_partial_product_merge_inventory_and_owned_repair():
              mock.patch.object(obligations,'product_root',return_value=root), \
              mock.patch.object(obligations,'REGISTRY',root/'registry'):
             obligations.retain_product_inventory(root,'ex/repo','owner',100,200,[merged],state=state)
+            import scheduled_tasks
+            with mock.patch.object(obligations,'registered_product_roots',return_value=[]), \
+                 mock.patch('outcome_verification.state_path',return_value=state/'outcomes.json'):
+                check(not obligations.product_known_merges(root),'status request waited on the project ledger')
+                sampled=scheduled_tasks.deployed_reading()
+            check(sampled['result']=='unknown' and sampled['values']['missing']==1,
+                  'scheduled inventory recovery failed to expose externally merged PR missing a plan')
             products,features,cov=kpi.product_inputs(state,90,205,[])
             check(len(products)==1 and cov['status']=='partial' and features[0]['mainstream_checked'] is None,
                   'a verified merged window retains actual missing registrations and uncovered time')

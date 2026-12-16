@@ -270,6 +270,12 @@ class Outcomes(unittest.TestCase):
                          cadence_seconds=300,deadline_seconds=1800)
         def body(c):return 'Outcome: reads live counts\nObserve: within 30 minutes\nAcceptance: '+json.dumps([c])
         self.assertEqual(outcome.acceptance_errors(body(criterion),self.root,['counts']),[])
+        suite.write_text(suite.read_text()+"\ndef check_isolated(): return 'example.test.py'\n")
+        alternate=dict(criterion,isolation_catalog='isolated')
+        # The registry uses a literal catalog; extend its literal declaration as the real owner does.
+        suite.write_text(suite.read_text().replace("CRITERIA=[('count','observed count')]","CRITERIA=[('count','observed count'),('isolated','isolation')]"))
+        self.assertEqual(outcome.acceptance_errors(body(alternate),self.root,['counts']),[])
+        self.assertTrue(outcome.acceptance_errors(body(dict(alternate,isolation_catalog='missing')),self.root,['counts']))
         for invalid in (dict(source='../outcomes.json'),dict(test='example.test.py#unseen'),
                         dict(catalog='other'),dict(cadence_seconds=0)):
             self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root,['counts']))
@@ -283,6 +289,7 @@ class Outcomes(unittest.TestCase):
         outcome.scan_acceptance(now=110)
         self.assertEqual(outcome.read()[row['id']]['criteria'][0]['checks'],[])
         with source.open('a') as fh:
+            fh.write((json.dumps(dict(t='other-native-event',epoch=114))+'\n')*80)
             fh.write(json.dumps(dict(t='observation-sample',epoch=115,count=50,mode='fixture'))+'\n')
             fh.write(json.dumps(dict(t='observation-sample',epoch=155,count=2))+'\n')
         outcome.scan_acceptance(now=411)
@@ -291,5 +298,21 @@ class Outcomes(unittest.TestCase):
         self.assertEqual((check['event_at'],check['at'],check['result']),(155,411,'fail'))
         self.assertEqual(parsed['state'],'reopened')
         self.assertEqual(parsed['first_due_at'],1900)
+
+    def test_acceptance_scan_budget_preserves_next_offset(self):
+        self.log.write_text('{"t":"other","epoch":101}\n{"t":"real","epoch":102,"count":1}\n')
+        c=dict(live_log=str(self.log),source='orchestrator-log.jsonl',registered_at=100,offset=0,
+               check=dict(where={'t':'real'},field='count',op='ge',value=1))
+        with mock.patch.object(outcome.time,'monotonic',side_effect=[0,2]):
+            outcome.scan_criterion(c,105,deadline=1)
+        self.assertEqual(c['offset'], self.log.read_bytes().index(b'\n')+1)
+        self.assertNotIn('checks',c)
+        self.assertIn('budget',c['read_state'])
+        outcome.scan_criterion(c,110,deadline=outcome.time.monotonic()+1,max_bytes=3)
+        self.assertIn('byte budget',c['read_state'])
+        outcome.scan_criterion(c,115,deadline=outcome.time.monotonic()+1)
+        self.assertEqual((c['checks'][0]['event_at'],c['checks'][0]['at']), (102,115))
+        with outcome.transaction():
+            self.assertEqual(outcome.scan_acceptance()['reason'],'outcome store busy')
 
 if __name__=='__main__':unittest.main()

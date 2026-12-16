@@ -879,6 +879,24 @@ def mainstream_errors(bodies):
     return owner.capability_inventory(bodies)
 
 
+def record_mainstream_landing(root, head, bodies):
+    """Publish a count only after a confirmed native landing. The gate owns the required receipts."""
+    import outcome_verification
+    import orchestrator_log
+    from pathlib import Path
+    try:
+        if common_dir(root) != str((Path.home()/'.agents/.git').resolve()):
+            return
+        names, records, errors = mainstream_errors(bodies)
+        if names and not errors:
+            event = dict(t='mainstream-check', phase='config-landed', head=head, epoch=time.time(),
+                         capability_count=len(names), validated_count=sum(n in records for n in names))
+            orchestrator_log._append([event], str(outcome_verification.source_path('orchestrator-log.jsonl')))
+    except Exception:
+        # Observability can fail independently of the landing and its required private outcome state.
+        return
+
+
 def validate(root, remote, reviewed, base):
     """Every check, outside the lock: merge, review hash, KPI/Evidence/Practice lines, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
@@ -908,7 +926,7 @@ def validate(root, remote, reviewed, base):
     rows = outcome_verification.acceptance_rows(bodies)
     test_files = {row[field].partition('#')[0] for row in rows for field in ('test','isolation_test')}
     contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | test_files),
-                   required={row['catalog'] for row in rows})
+                   required={cid for row in rows for cid in (row['catalog'],row.get('isolation_catalog',row['catalog']))})
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
@@ -927,7 +945,7 @@ def recheck(root, remote, reviewed, base, validated_main):
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{base}..{head}')
     acceptance = outcome_verification.acceptance_rows(bodies)
-    required = {row['catalog'] for row in acceptance}
+    required = {cid for row in acceptance for cid in (row['catalog'],row.get('isolation_catalog',row['catalog']))}
     test_files = {row[field].partition('#')[0] for row in acceptance for field in ('test','isolation_test')}
     if overlap:
         note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
@@ -984,6 +1002,7 @@ def land(root, remote, head, digest, base):
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
     outcome_verification.config_landed(root,head,bodies,now=confirmed_at)
+    record_mainstream_landing(root,head,bodies)
     outcome_verification.scan()
     return before
 

@@ -73,7 +73,7 @@ promoted build precede real use. Missing external plans become existing-ledger o
 For config landings, put `Acceptance:` JSON in the commit body, one criterion per capability, naming
 `id`, `capability`, `catalog`, `test`, `isolation_test`, `signal`, an allowlisted native `source`, a
 read-only scalar `check`, cadence and deadline. The check names `where`, `field`, `op: eq|ge|le` and
-`value`; it never executes a command. `catalog` is the exact contract criterion owning those test
-files. A named PASS on the validated tree is required; a zero exit with no criterion verdict fails.
+`value`; it never executes a command. `catalog` is the exact contract criterion owning the assertion test; optional `isolation_catalog`
+names a different criterion owning the isolation test. A named PASS on the validated tree is required; a zero exit with no criterion verdict fails.
 The lander arms observations from the native log’s EOF. Source rotation and missing events remain
 unknown until verified; the KPI keeps missing or overdue evidence in its denominator.
