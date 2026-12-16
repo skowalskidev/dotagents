@@ -21,18 +21,11 @@ each bump: `references/code-best-practices.md` § Pin versions in the repo.
 
 ## Choose mainstream, widely-adopted tools
 
-When proposing or picking a tool, library, service, or approach, **default to the option with the
-widest adoption and clearest community consensus** — official or large-org backing, high adoption
-(stars / downloads / market share), active maintenance, and abundant docs. **Avoid niche / low-star
-projects unless I explicitly ask for one**; a clever tool with 23 GitHub stars is a maintenance and
-security risk, not a recommendation.
-
-- **Cite the adoption signal** when you recommend: who backs it, rough stars/downloads, that it's
-  actively maintained — from primary sources (the project's own repo/docs), per `process.md`.
-- **Name the mainstream alternative you rejected and why**, so I can judge the call.
-- **DO build on the widest-adopted existing solution before our own code (a utility, a feature, a
-  dependency, a heavy run), and fix a proven package's blocker before replacing it:**
-  `references/code-best-practices.md` § Mainstream first. `hooks/mainstream-first-guard.py` asks.
+**DO use the maintained mainstream package, model or service that covers Simon’s outcome. Verify a
+claimed gap in current owner docs before rejecting it. Keep the option for minor or unrequested gaps.
+When our implementation misses acceptance, reopen the original rejection before another patch.**
+Adoption signals, exceptions, examples and the tested decision receipt: `references/code-best-practices.md`
+§ Mainstream first and `hooks/mainstream-first-guard.py`.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
   `references/research.md` § Source order.
 - **DO research the name before the first new artifact exists,** naming from the majority vendor

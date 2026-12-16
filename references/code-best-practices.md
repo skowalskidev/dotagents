@@ -25,11 +25,24 @@ support yet and tell me which and why.
 
 ## Mainstream first: check before you build, add or run
 
-`rules/engineering-standards.md` § Choose mainstream owns the adoption bar; this section is the check
-that applies it at the moment of writing, and `hooks/mainstream-first-guard.py` fires it.
+`rules/engineering-standards.md` § Choose mainstream sets the default. The adoption thresholds and
+decision record below apply at selection time through `hooks/mainstream-first-guard.py`.
+
+When proposing or picking a tool, library, service, or approach, **default to the option with the
+widest adoption and clearest community consensus** — official or large-org backing, high adoption
+(stars / downloads / market share), active maintenance, and abundant docs. **Avoid niche / low-star
+projects unless I explicitly ask for one**; a clever tool with 23 GitHub stars is a maintenance and
+security risk, not a recommendation.
+
+- **Cite the adoption signal** when you recommend: who backs it, rough stars/downloads, that it's
+  actively maintained — from primary sources (the project's own repo/docs), per `process.md`.
+- **Name the mainstream alternative you rejected and why**, so I can judge the call.
+- **DO build on the widest-adopted existing solution before our own code (a utility, a feature, a
+  dependency, a heavy run), and fix a proven package's blocker before replacing it:**
+  `references/code-best-practices.md` § Mainstream first. `hooks/mainstream-first-guard.py` asks.
 
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
-and take the first that fits:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
+and take the first that fits Simon’s requested outcome:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
 MemoryMax=`, launchd/systemd timers, `timeout`, git's own commands); (2) the service's official CLI
 (`gh pr checks --watch`, `gh run watch`); (3) the most-adopted package that covers the job in whole or
 in part, built on, with our code only for the missing part; (4) our own code.
@@ -52,8 +65,36 @@ is the dependency list), so a package that fits only through pip is cited, not i
 code and name the package whose semantics it copies. A Homebrew CLI that fits goes in the Brewfile.
 **Read the tool's limits before relying on it:** its documented resource needs, rate limits and the
 failure modes on its issue tracker; for a heavy run, `references/testing-strategy.md` § Resource preflight.
-If the honest mainstream choice is genuinely worse for the case, say so and recommend the fit anyway;
-the burden is on justifying the deviation from the popular default.
+**Verify every consequential capability claim before rejecting a package, model, or service.**
+Compare the requested behaviors in a short table. For each one, name the behavior, supported /
+unsupported / unknown, the exact current owner documentation or changelog link, the dated finding,
+and the practical effect. Search the current version again before a rejection. Missing search results
+mean unknown. Run a free read-only probe when feasible and record what it tested. A protocol fixture
+checks message shape. A native performance claim needs observed use. Record the reason when a probe
+requires spend or unavailable access. Preserve existing spend and credential boundaries.
+
+**Keep the mainstream option for minor or unrequested gaps.** Use its native integration or a thin
+extension. A replacement needs the requested criterion, Simon’s source and short quote, the concrete
+outcome it blocks, and evidence that an extension cannot repair it. A miss against acceptance by a
+custom solution reopens the original rejection before further custom work. Recheck the previously
+rejected option after the observed miss, record what changed and use it when it covers the outcome.
+
+**Use the existing receipt for this decision.** Equal `option` and `selected` names describe reuse.
+An explicit `decision.kind` is `reuse`, `extend`, `alternative`, `custom` or `unavailable`. A custom
+implementation names its actual maintained foundation as `selected` and the mainstream product
+considered as `option`. A negative finding belongs in the decision record. Free prose cannot stand
+in for the evidence table. For a rejection:
+
+- Set `decided_at`, `blocking` (the row ID), and `extension_limit` (why a thin integration falls short).
+- In `capabilities`, record each `id`, `status`, `finding`, owner `source` and ISO `checked_at`.
+  Use a page in the project’s own repository, registry or verified official documentation. Reopen
+  sources on the decision day or preceding day. Record their published version or release where available.
+- For `unsupported`, include `probe.kind` (`free`, `unavailable` or `metered`) and `probe.evidence`
+  with the observed result or why a free test could not settle it. A blocking row needs
+  `impact: "blocks-requested-outcome"`, `requirement`, `request_source`, `quote` and `consequence`.
+  Keep sensitive original messages in their authorized store and quote only the relevant criterion.
+- For a reconsidered decision add `underperformance` with the actual `outcome`, evidence `source`,
+  and ISO `observed_at`. Check the current owner source again on or after that date.
 
 **Keep the proven package when it blocks or falls short.** Work it out in this order:
 1. **A build or dependency blocker** (a version clash, a missing platform or build-system release, a

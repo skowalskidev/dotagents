@@ -5,7 +5,7 @@ failing (rules/engineering-standards.md § Choose mainstream; references/code-be
 
   1. New utility in the config repo: a Write that CREATES a script under bin/, hooks/ or scripts/ of ~/.agents
      (worktrees included) is denied until the file carries a structured `mainstream:` JSON receipt naming the maintained mainstream
-     option and selected solution, primary adoption and maintenance evidence, and a reason for a departure.
+     option and selected solution, primary adoption and maintenance evidence, and a verified material gap for a departure.
      Niche or unmaintained selections are refused, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
   2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
   3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import date, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import os
 import re
 import sys
@@ -46,6 +46,8 @@ OFFICIAL = {
     'python': ({'python stdlib','python standard library','python standard library and existing native ci'},
                {'python software foundation','python software foundation and platform owners'}, {'python.org','www.python.org','docs.python.org'}),
     'git': ({'git'}, {'git project'}, {'git-scm.com','www.git-scm.com'}),
+    'openai': ({'openai realtime api','gpt-realtime'}, {'openai'},
+               {'openai.com','developers.openai.com','platform.openai.com'}),
     'github': ({'github actions','github checks'}, {'github'}, {'docs.github.com','github.com'}),
 }
 UTILITY = re.compile(r"/(?:bin|hooks|scripts)/[^/]+$")
@@ -113,6 +115,90 @@ def option_errors(proof, today, option=''):
     return errors
 
 
+def owner_document(link, record):
+    """Tie a capability citation to the primary identity already checked for this option."""
+    if not isinstance(link,str) or not primary_link(link.split('#',1)[0]):
+        return False
+    target=urlsplit(link)
+    if not target.path.strip('/') or any(part in ('.','..') for part in unquote(target.path).split('/')):
+        return False
+    option=record['option'].lower()
+    for names,_,hosts in OFFICIAL.values():
+        if option in names and target.hostname in hosts:
+            return target.hostname!='github.com' or target.path.startswith(('/github/','/actions/'))
+    for field in ('adoption','maintenance'):
+        evidence=record.get(field)
+        if not isinstance(evidence,dict) or not primary_link(evidence.get('source')):
+            continue
+        origin=urlsplit(evidence['source'])
+        if target.hostname!=origin.hostname:
+            continue
+        # Multi-tenant registries and repositories establish ownership only below the
+        # selected project's path, not merely on the same public hosting service.
+        path=origin.path.rstrip('/')
+        if path and (target.path==path or target.path.startswith(path+'/')):
+            return True
+    return False
+
+
+def decision_errors(record,today):
+    decision=record.get('decision')
+    departure=record['selected']!=record['option']
+    if decision is None and not departure:
+        return []
+    kinds=('reuse','extend','alternative','custom','unavailable')
+    if not isinstance(decision,dict) or decision.get('kind') not in kinds:
+        return ['record a structured mainstream decision for this selection']
+    replacement=decision['kind'] in ('alternative','custom')
+    rejection=replacement or decision['kind']=='unavailable'
+    if decision['kind']!='unavailable' and replacement!=departure:
+        return ['decision kind and selected implementation basis disagree']
+    rows=decision.get('capabilities',[])
+    trigger=decision.get('underperformance')
+    if not rejection and rows==[] and trigger is None:
+        return []
+    errors=[]
+    def filled(mapping,*keys):
+        return isinstance(mapping,dict) and all(isinstance(mapping.get(k),str) and mapping[k].strip() for k in keys)
+    try:
+        decided=date.fromisoformat(decision['decided_at'])
+        if not today-timedelta(days=1)<=decided<=today:
+            raise ValueError()
+        if trigger is not None and (not filled(trigger,'source','outcome')
+                                    or date.fromisoformat(trigger['observed_at'])>decided):
+            raise ValueError()
+    except (KeyError,TypeError,ValueError):
+        return ['date the decision after the observed shortfall and cite its outcome and source']
+    if not isinstance(rows,list) or not rows:
+        return ['recheck current owner capabilities before rejecting or revisiting an option']
+    seen=set()
+    material=False
+    for row in rows:
+        if not filled(row,'id','finding','source') or row['id'] in seen:
+            errors.append('capability table needs distinct named findings and owner links')
+            continue
+        seen.add(row['id'])
+        status=row.get('status')
+        if status not in ('supported','unsupported','unknown') or not owner_document(row['source'],record):
+            errors.append('cite the option owner and classify each capability as supported, unsupported or unknown')
+        try:
+            checked=date.fromisoformat(row['checked_at'])
+            if not decided-timedelta(days=1)<=checked<=decided or (trigger and checked<date.fromisoformat(trigger['observed_at'])):
+                raise ValueError()
+        except (ValueError,KeyError,TypeError):
+            errors.append('recheck the current owner docs or changelog at decision time and after any shortfall')
+        if status!='unsupported':
+            continue
+        probe=row.get('probe')
+        if not filled(probe,'evidence') or probe.get('kind') not in ('free','unavailable','metered'):
+            errors.append('unsupported claim needs a free probe result or the reason a free probe was unavailable')
+        if row['id']==decision.get('blocking'):
+            material=row.get('impact')=='blocks-requested-outcome' and filled(row,'requirement','quote','request_source','consequence')
+    if rejection and (not material or not filled(decision,'extension_limit')):
+        errors.append('replacement needs a verified unsupported requested outcome, its source quote, impact and why a thin extension cannot cover it')
+    return errors
+
+
 def validate_capability(record, today=None):
     """One acceptance-evidence owner, shared by the write hook, ship gate and KPI reader.
 
@@ -126,7 +212,10 @@ def validate_capability(record, today=None):
     for field in ('capability','option','selected'):
         if not isinstance(record.get(field),str) or not record[field].strip():
             errors.append(field+' is required')
+    if errors:
+        return errors
     errors += option_errors(record, today,record.get('option',''))
+    errors += decision_errors(record,today)
     if record.get('selected') != record.get('option'):
         if not isinstance(record.get('reason'), str) or not record['reason'].strip():
             errors.append('departure from the mainstream option needs a named reason')
@@ -165,8 +254,9 @@ def capability_records(text, today=None):
         # Native commit ranges are newest first. A corrected research receipt supersedes the old
         # receipt for the same capability; unrelated capabilities retain their own denominator.
         capability=record.get('capability') if isinstance(record,dict) else None
-        if capability and capability in seen:continue
-        if capability:seen.add(capability)
+        if isinstance(capability,str):
+            if capability in seen:continue
+            seen.add(capability)
         failures = validate_capability(record,today)
         errors.extend(failures)
         if not failures:
@@ -228,7 +318,9 @@ def config_feature_units(root, landings, now=None):
             units.append(dict(key=str(sha)+':unknown',mainstream_checked=None));continue
         try:
             bodies = subprocess.check_output(['git','-C',str(root),'log','--no-merges','--format=%B',str(prior)+'..'+str(sha)],text=True,timeout=5)
-            names, records, errors = capability_inventory(bodies,today)
+            at=landing.get('landed_at')
+            recorded_day=date.fromtimestamp(at) if isinstance(at,(int,float)) else today
+            names, records, errors = capability_inventory(bodies,recorded_day)
         except (OSError,subprocess.SubprocessError):
             names, records, errors = [], {}, ['history unavailable']
         if not names:

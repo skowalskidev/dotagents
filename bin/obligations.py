@@ -1331,6 +1331,7 @@ def observe_due_products(root, deadline):
 
 def product_units_inputs(root, merged_prs, since, now):
     """Join the independent merged inventory to the criterion plan and its actual source-offset observations."""
+    import datetime as dt
     if merged_prs is None:
         return None,None
     items = store_state(product_root(root))[0].values()
@@ -1356,7 +1357,7 @@ def product_units_inputs(root, merged_prs, since, now):
             features.append(dict(key=key+'#unknown',mainstream_checked=None))
         for name in sorted({k for c in criteria for k in c['capabilities']}):
             features.append(dict(key=key+'#'+name,mainstream_checked=trusted and any(r['capability']==name and
-                            not guard.validate_capability(r) for r in item.get('receipts',[]))))
+                            not guard.validate_capability(r,dt.date.fromtimestamp(at)) for r in item.get('receipts',[]))))
     return landings,features
 
 

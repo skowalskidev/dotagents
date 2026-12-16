@@ -8,6 +8,7 @@ marked utility, tests, an edit to an existing script, unchanged manifests, a cap
 """
 
 import json
+import time
 from datetime import date, timedelta
 import importlib.util
 import os
@@ -47,7 +48,59 @@ def expect(label, out, kind, fragment=""):
         FAILS.append(f"{label}: expected {kind} {fragment!r}, got {got}: {text[:120]}")
 
 
+def test_mainstream_capability_decision():
+    today=date(2026,12,17)
+    now=today.isoformat()
+    existing=receipt(option='OpenAI Realtime API',selected='OpenAI Realtime API',
+                     adoption=dict(kind='official',value='OpenAI',source='https://developers.openai.com/api/docs/guides/realtime'),
+                     maintenance=dict(at=now,event='fixture release',source='https://developers.openai.com/api/docs/changelog'))
+    selected=receipt(maintenance=dict(at=now,event='fixture release',source='https://www.python.org/downloads/'))
+    row=dict(id='offline',status='unsupported',source='https://developers.openai.com/api/docs/guides/realtime#sessions',
+             checked_at=now,finding='Hosted session setup requires connectivity.',impact='blocks-requested-outcome',
+             requirement='offline calls',quote='Calls must work offline.',request_source='fixture brief / offline',
+             consequence='A caller without connectivity cannot start a session.',
+             probe=dict(kind='unavailable',evidence='The offline fixture can check transport shape only.'))
+    decision=dict(kind='custom',decided_at=now,capabilities=[row],blocking='offline',
+                  extension_limit='A local wrapper cannot reach a hosted session offline.')
+    replacement=dict(existing,selected='Python stdlib',reason='Offline operation is required.',selected_evidence=selected)
+    def valid(record):
+        return not guard.validate_capability(record,today)
+    assert valid(existing) and valid(dict(existing,decision={'kind':'extend'}))
+    assert valid(dict(replacement,decision=decision))
+    assert valid(dict(replacement,decision=dict(decision,kind='alternative')))
+    assert valid(dict(existing,decision=dict(decision,kind='unavailable')))
+    assert not valid(replacement) and not valid(dict(replacement,decision={'kind':'reuse'}))
+    assert not valid(dict(replacement,decision=dict(decision,capabilities=[])))
+    for field,wrong in (('status','supported'),('status','unknown'),('impact','minor'),('impact','unrequested'),
+                        ('quote',''),('request_source',''),('requirement',''),('consequence',''),('finding',''),
+                        ('source','https://unrelated.example/docs'),('probe',{}),('checked_at','2025-01-01')):
+        changed=dict(decision,capabilities=[dict(row,**{field:wrong})])
+        assert not valid(dict(replacement,decision=changed)), field
+    repo=receipt(option='fixture',selected='fixture',
+                 adoption=dict(kind='stars',value=1000,source='https://github.com/example/fixture'),
+                 maintenance=dict(at=now,event='fixture release',source='https://github.com/example/fixture/releases'))
+    finding=dict(row,source='https://github.com/example/fixture/blob/main/docs.md')
+    assert valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[finding])))
+    for foreign in ('https://github.com/example/other/issues/1','https://github.com/example/fixture/%2e%2e/other/docs'):
+        assert not valid(dict(repo,decision=dict(decision,kind='unavailable',capabilities=[dict(finding,source=foreign)])))
+    assert guard.capability_inventory('Capabilities: ["retry"]\nmainstream: '+json.dumps(replacement),today)[2]
+    old_day=today-timedelta(days=30)
+    stale=dict(existing,maintenance=dict(existing['maintenance'],at=old_day.isoformat()),decision=dict(decision,kind='unavailable',
+        decided_at=old_day.isoformat(),capabilities=[dict(row,checked_at=old_day.isoformat())]))
+    assert not valid(stale) and not guard.validate_capability(stale,old_day)
+    assert not valid(dict(existing,decision=dict(kind='unavailable')))
+    assert not valid(dict(replacement,decision=dict(decision,extension_limit='')))
+    misses=dict(source='fixture / timed-out turns',outcome='latency target missed',observed_at=now)
+    assert not valid(dict(existing,decision=dict(kind='reuse',underperformance=misses)))
+    assert not valid(dict(replacement,decision=dict(decision,underperformance=misses,
+                     capabilities=[dict(row,checked_at='2026-12-16')])))
+    assert valid(dict(existing,decision=dict(decision,kind='reuse',underperformance=misses,
+                 capabilities=[dict(row,status='supported')])))
+    assert not valid(dict(replacement,decision=decision,selected_evidence={'adoption':{'kind':'stars','value':23}}))
+
+
 def main() -> int:
+    test_mainstream_capability_decision()
     with tempfile.TemporaryDirectory() as td:
         cfg = Path(td) / ".agents" / "bin"
         cfg.mkdir(parents=True)
@@ -87,10 +140,10 @@ def main() -> int:
              unittest.mock.patch.object(guard.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'{"dependencies":{"niche-package":"1"}}'),subprocess.CompletedProcess([],0,'{}')]):
             if not guard.dependency_errors('.', 'base','head',[]): FAILS.append('empty capability inventory hid added dependency')
         native=Path(td)/'metadata';native.mkdir()
-        (native/'agent-config-land-history.jsonl').write_text(json.dumps(dict(result='landed',sha='a'*40,landed_at=100))+'\n')
+        (native/'agent-config-land-history.jsonl').write_text(json.dumps(dict(result='landed',sha='a'*40,landed_at=time.time()-200))+'\n')
         payload='Capabilities: ["retry"]\nmainstream: '+json.dumps(receipt())
         with unittest.mock.patch.object(guard.subprocess,'check_output',side_effect=[str(native),payload,payload]) as read:
-            units=guard.config_feature_units('.', [dict(sha='b'*40,landed_at=200),dict(sha='c'*40,landed_at=300)])
+            units=guard.config_feature_units('.', [dict(sha='b'*40,landed_at=time.time()-100),dict(sha='c'*40,landed_at=time.time())])
             ranges=[call.args[0][-1] for call in read.call_args_list[1:]]
             if ranges!=['a'*40+'..'+'b'*40,'b'*40+'..'+'c'*40] or not all(u['mainstream_checked'] for u in units):
                 FAILS.append('direct native pushes lost their independent feature range boundaries')

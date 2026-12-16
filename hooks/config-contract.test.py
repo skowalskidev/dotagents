@@ -452,7 +452,7 @@ CRITERIA: list[tuple[str, str]] = [
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
     ("observable-builds-and-maintained-mainstream-evidence",
-     "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory."),
+     "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory. Rejecting a mainstream option requires a dated owner-supported material gap against a requested outcome."),
     ("config-changes-corroborate-local-records-and-practice",
      "Every config change is corroborated against the local record and outside practice, unskippably: "
      "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
@@ -4603,7 +4603,8 @@ def check_observable_builds_and_maintained_mainstream_evidence():
     result = run([sys.executable,str(ROOT/'bin/machine_allocator.test.py'),'FleetEventHooks'])
     check(result.returncode==0,'background observation isolation regression: '+result.stdout+result.stderr)
     for path, words in (
-        ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy')),
+        ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy','reopen the original rejection')),
+        ('references/code-best-practices.md',('decision.kind','request_source','extension_limit','underperformance')),
         ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),
         ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('Evidence from plan through real use','Missing evidence')),
         ('bin/config-land-check.py',('acceptance_errors','mainstream_errors')),
