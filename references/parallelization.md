@@ -1730,8 +1730,8 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   undecided design waits, with its unresolved decision named. TEST: zero approved-dependency landing
   waits; every such brief directs integration, adaptation, tests and push before queue landing.
 - **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
-  the worker merges the default branch or a parent branch only at merge prep, once, or for a named conflict or needed
-  change, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  the worker merges main once at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+  A DIRTY/BEHIND PR or a Select work failure proved to be only base drift never creates an assignment or STALLED nudge.
   **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more

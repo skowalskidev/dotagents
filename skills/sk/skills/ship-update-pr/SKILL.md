@@ -1,30 +1,25 @@
 ---
 name: ship-update-pr
-description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, merge the base in when the PR is behind or conflicting, re-capture a before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
+description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, defer main integration to final merge prep, re-capture a before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
 argument-hint: "[PR number or URL]"
 ---
 
-# Update a PR: current base, current evidence, current description
+# Update a PR: current head, evidence and description
 
 Orders a refresh of one open PR. Each stage runs the skill or section that owns it; this file adds
 only the order, the whole-diff scope and the old-media removal.
 
-DO run the stages in order on one head. DON'T start the AFTER capture before stage 1's merge and
-gates land: `references/screenshot-review.md` § Refresh after the follow-up batch.
+DO run the stages in order on one head. DON'T start the AFTER capture before stage 1's head and gates are confirmed: `references/screenshot-review.md` § Refresh after the follow-up batch.
 
 ## 1 · Bring the branch current
 
 DO `git fetch origin`, then fast-forward the local branch to the PR head before any edit; a reviewer
 may have pushed to it. Read the newest PR comment for reviewer notes.
-DO merge the base in (never rebase or force-push) when `gh pr view <n> --json mergeStateStatus`
-reads `BEHIND`, `DIRTY` or conflicting: this refresh re-captures AFTER on the merged head, which is
-the named base change `/sk:ship-check-merge-readiness` § Draft the PR, trial-merge onto current master, merge it in once at merge prep asks for. Resolve every conflict for
-behaviour under that section, keep every rule the base introduced (a comment, lint or migration
-policy), then run `references/git-pr-deploy.md` § After a push, and after merging the base in.
-DO run the affected suites and the project's local gate list (`references/testing-strategy.md`
-§ Defects first) on the merged head before stage 2.
-TEST: the head carries the current base sha as an ancestor, or the hand-back states the base did not
-move; no gate with a local command fails in the first CI run after the merge.
+DO keep the existing base during a follow-up review or screenshot update. Report DIRTY or BEHIND as
+“needs main merge at merge time.” At final merge prep under the merge order or finish-line flow, merge
+the base once and resolve conflicts for behaviour. For a required stack dependency integrate its named
+parent head. Run affected tests and the local gate list on the resulting head before stage 2.
+TEST: a screenshot update alone leaves the base unchanged. Final preparation reruns required gates on the merged head.
 
 ## 2 · Re-capture every changed surface in the whole diff
 

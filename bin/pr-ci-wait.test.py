@@ -85,7 +85,7 @@ def run_case(name, scenario, args, want_rc, want_text, want_run_sha=None):
 def main() -> int:
     green = [check("preflight"), check("test")]
     run_case("conflicting PR exits 3 with the instruction",
-             {"pr": [pr([], mergeable="CONFLICTING", state="DIRTY")]}, [], 3, "Merge the base in and push")
+             {"pr": [pr([], mergeable="CONFLICTING", state="DIRTY")]}, [], 3, "Needs main merge at merge time")
     run_case("DIRTY merge state alone counts as a conflict",
              {"pr": [pr([], mergeable="UNKNOWN", state="DIRTY")]}, [], 3, "CONFLICTING")
     run_case("no run for the sha within the start window exits 4 with the merge state",

@@ -119,6 +119,12 @@ def provider_hold(agent):
     return bool(quota_resume.soft_stop(agent))
 
 
+def obsolete_refresh(row):
+    original = (row.get('brief') or '').split('\nOriginal assignment:', 1)[0]
+    return bool((row.get('refilled') or row.get('source_id')) and
+                'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates' in original)
+
+
 def select(rows, machines, loads, ts, record=False, require_headroom=False):
     import worker_launch
     reasons = []
@@ -138,7 +144,9 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False):
         task['platform'] = worker_launch.platform_need(argparse.Namespace(
             needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
             brief=task.get('brief') or task['label']))
-        if task.get('discovery_hold'):
+        if obsolete_refresh(task):
+            reason = 'base refresh deferred until merge prep'
+        elif task.get('discovery_hold'):
             reason = task['discovery_hold']
         elif task.get('constraints_pending'):
             reason = task['constraints_pending']
@@ -317,12 +325,26 @@ def open_prs(root, timeout=20, fresh=False):
     if not fresh and held and time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', [])
     why = ''
+    deadline = time.monotonic() + timeout
     try:
         out = subprocess.run(['gh', 'pr', 'list', '--author', '@me', '--state', 'open', '--limit', '50', '--json',
                               'number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid'], cwd=str(root),
                              capture_output=True, text=True, timeout=max(0.5, timeout))
         if out.returncode == 0 and out.stdout.strip():
             prs = json.loads(out.stdout)
+            import pr_status
+            old = {p.get('number'):p for p in held.get('prs',[])}
+            unresolved = []
+            for p in prs:
+                prior = old.get(p.get('number'),{})
+                failures = pr_status.failed_checks(p)
+                ids = {c.get('detailsUrl') for c in failures}
+                if (prior.get('baseFailureChecks') and prior.get('headRefOid') == p.get('headRefOid') and
+                        all(pr_status.select_work(c) for c in failures) and set(prior['baseFailureChecks']) == ids):
+                    p['baseFailureChecks'] = prior['baseFailureChecks']
+                else:
+                    unresolved.append(p)
+            pr_status.observe_base_failures('gh',root,unresolved,deadline-time.monotonic())
             held = {'at': time.time(), 'ok': True, 'prs': prs}
         else:
             why = 'exit %s: %s' % (out.returncode, (out.stderr or '').strip()[:160])
@@ -343,22 +365,25 @@ def open_prs(root, timeout=20, fresh=False):
 
 
 def pr_repair(pr):
-    """An observed CI failure or a conflict at merge preparation is independently repairable."""
-    state = (pr.get('mergeStateStatus') or '').upper()
-    if state == 'DIRTY' and not pr.get('isDraft'):
-        return 'merge conflicts (DIRTY): merge origin/main, resolve, rerun its gates'
-    failing = [c.get('name') or c.get('context') or '?' for c in pr.get('statusCheckRollup') or []
-               if (c.get('conclusion') or c.get('state') or '').upper() in ('FAILURE', 'ERROR', 'TIMED_OUT')]
-    if failing:
-        return 'failing check %s: fix it and push' % ', '.join(failing[:3])
-    return None
+    """Base drift remains a final-step concern. Only independent failures need a worker."""
+    import pr_status
+    failures = pr_status.failed_checks(pr)
+    confirmed = set(pr.get('baseFailureChecks') or [])
+    failures = [c for c in failures if not (pr_status.select_work(c) and c.get('detailsUrl') in confirmed)]
+    if not failures:
+        return None
+    if any(pr_status.select_work(c) for c in failures):
+        names = ', '.join(c.get('name') or c.get('context') or '?' for c in failures)
+        return (f'Inspect failing checks ({names}); fix substantive failures. If Select work only reports '
+                'main is not an ancestor, defer it to merge prep. Do not merge main during triage')
+    return 'failing check %s: fix it and push' % ', '.join(c.get('name') or c.get('context') or '?' for c in failures[:3])
 
 
 def pr_work(pr):
     repair = pr_repair(pr)
     if repair:
         return repair
-    if pr.get('isDraft'):
+    if pr.get('isDraft') and not pr.get('baseFailureChecks'):
         return 'still draft: finish its unfinished gates and evidence'
     return None
 
@@ -427,15 +452,18 @@ def all_done(rows):
 
 def needs_refill(rows):
     return all_done([r for r in rows if r.get('state', 'queued') != 'queued'
-                     or (r.get('boundary') and not r.get('constraints_pending'))])
+                     or (r.get('boundary') and not r.get('constraints_pending') and not obsolete_refresh(r))])
 
 
 def refill(rows, work, ts, boundary=None):
     """Queue each open-work item not already in the queue; returns (rows, added labels)."""
-    have = {r.get('label') for r in rows}
+    have = {r.get('label'):r for r in rows}
     added = []
     for label, brief in work:
         if label in have:
+            old = have[label]
+            if old.get('state')=='queued' and old.get('refilled') and not old.get('source_id') and obsolete_refresh(old):
+                old['brief'] = brief
             continue
         rows.append({'label': label, 'state': 'queued', 'priority': 'normal', 'machine': None, 'worker': None,
                      'at': ts, 'brief': brief, 'owner': None, 'where': 'any', 'boundary': boundary, 'refilled': True})
@@ -671,7 +699,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     machines = machines_by_name() if machines is None else machines
     out = []
     if work and needs_refill([r for r in rows if not r.get('stalled_followup')]):
-        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows}]
+        fresh = [w for w in work if w[0] not in {r.get('label') for r in rows if not (
+            r.get('state')=='queued' and r.get('refilled') and not r.get('source_id') and obsolete_refresh(r))}]
         if fresh:
             out.append('QUEUE EMPTY WITH OPEN WORK: every worker is done while %d item(s) need no human: %s; '
                        'the queue %s' % (len(fresh), ', '.join(w[0] for w in fresh[:6]),
@@ -689,7 +718,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     if capacity_only and machines:
         slots.append((None, next(iter(machines))))
     for addr, name in slots:
-        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE for r in rows):
+        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in rows):
             break
         if apply:
             row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
@@ -769,7 +798,7 @@ def uses_queue(payload):
 
 def queue_reminder(rows):
     """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
-    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
+    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     if not pending:
         return ''

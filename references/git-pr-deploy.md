@@ -214,8 +214,7 @@ drops a commit authored by another session, broke the rule.
 
 **DO keep a work PR in draft, with its CI off, through development and every review round.** Push
 each finished commit to the draft branch for review as `rules/process.md` already directs. Mark it
-ready (`gh pr ready <n>`), which starts CI, only at merge prep: the work harness reached stage 10 or
-Simon asked to merge, the base is merged in, a Deep change has finished `references/testing-strategy.md`
+ready (`gh pr ready <n>`), which starts CI, at final merge prep under Simon’s merge order or the named finish-line flow. The base is merged in, a Deep change has finished `references/testing-strategy.md`
 § Deep-tier discovery rounds, and the gate list passed locally in one pass on the head being marked
 (`references/testing-strategy.md` § Defects first). The same local pass on the final head precedes
 a merge-queue enqueue, a `gh pr merge` and a deploy.
@@ -261,8 +260,7 @@ fixture token and an i18n coverage gate the base had added, both with local comm
 converged** (zero BLOCKING findings and the stage evidence written), then renumber its migrations and
 run CI and the stage receipts on that one head. A base that moves mid-review is no reason to merge:
 each merge is a new head, so it resets every stage receipt and the CI run, and the next base move
-makes it stale again. Merge earlier only for a conflict in a file the PR's own diff touches or a base
-change the fix needs, and say which. Until merge prep, check the assembly with a trial merge that
+makes it stale again. Apply a needed stacked dependency through its named parent head. A conflict in the PR’s own files does not start merge prep. Until merge prep, check the assembly with a trial merge that
 writes nothing (`git merge-tree --write-tree --name-only origin/<default> HEAD`); a BEHIND merge state,
 a SessionStart "N behind" note or a migration number below the base's newest is never a reason to
 merge (renumber migrations only in the merge-prep merge).
@@ -274,24 +272,24 @@ without claiming the old heads still merge cleanly. Resume for a new regression 
 with its evidence, then check only the affected PRs.
 TEST: a second main migration after the hand-back produces no automatic remerge dispatch (the fix for
 an hourly migration change invalidating every prepared PR before the previous batch was merged).
-TEST: no PR in a run has a base merge between two review rounds without a named conflict or needed
-change (the fix for a two-PR stack whose base, 13 merges in a day with 6 new migrations, was merged
+TEST: no PR in a run has a base merge between two review rounds solely because main moved (the fix for a two-PR stack whose base, 13 merges in a day with 6 new migrations, was merged
 in four times mid-review, each time renumbering migrations and rerunning all nine stages and CI on a
 PR whose own diff had not changed).
 
 ### Refresh a PR branch only for a reason
 
-**DO merge the default branch or a parent branch into a PR branch only for one of three reasons:**
-the merge conflicts (`git merge-tree --write-tree --name-only <branch> <source>` exits 1, or the PR
-reads DIRTY/CONFLICTING), the PR's own fix needs a change available there (approved or queued heads included), or merge prep. A source
-that moved, a BEHIND state or green CI on an older base is no reason: the merge queue builds and tests
+**DO merge main once at the final preparation step for Simon’s merge order or the named finish-line flow.**
+For stacked work, integrate the named parent head when the child requires it. DIRTY, BEHIND and a failed
+Select work check reporting only “main is not an ancestor” start no refresh, refill or worker nudge.
+Keep “needs main merge at merge time” in status. Inspect unknown failures without merging main;
+repair genuine code, permission or CI defects under the existing workflow. The merge queue builds and tests
 the real merge result itself ([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
 and git's own workflow guide forbids merging upstream into a topic "habitually"
 ([gitworkflows](https://git-scm.com/docs/gitworkflows)).
 **DO run `python3 ~/.agents/bin/refresh_merges.py check <source>` before every such merge** and skip
 the merge when it prints REFUSE. When a parent moves several times, merge it once, at the point the
 child needs it, never once per parent push; once a child targets the default branch, it stops taking
-its old parent's updates except for the three reasons above.
+its old parent’s updates unless the child still requires an identified dependency.
 **DON'T fold churn by rebasing or force-pushing a pushed branch** (§ Force-pushing a shared PR branch).
 GitHub's stacked PRs, Graphite, ghstack and Sapling restack by rebase; git-town defaults to merge.
 Allowing a rebase on a branch nobody has reviewed yet is Simon's call, not a default.
@@ -350,7 +348,7 @@ Applies once a push is authorized (Simon asked, or a `sk:ship-*` flow that pushe
 --sha <pushed sha> --require <job>`**, in the background with its default 50-minute timeout. Expect
 exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a required job with no
 `needs:` that starts at push time (e.g. `preflight`), so a fast side workflow cannot pass the wait early.
-**DO act on its exit code before anything else:** 3 (`CONFLICTING`) means merge the base in and push;
+**DO act on its exit code before anything else:** 3 (`CONFLICTING`) records “needs main merge at merge time”; under final merge prep, merge the base once and verify the new head;
 4 (no run for the sha in 10 minutes) means read the printed merge state and the workflow triggers;
 1 means read every failed job's log at once (§ above); 5 means wait on the new head.
 **DON'T write an ad-hoc `gh pr checks` or `gh run list` loop, and DON'T `gh run rerun`, `gh run cancel`

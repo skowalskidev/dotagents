@@ -738,7 +738,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon hears CI is ready only after validation executed on its head, and learns immediately when conflict or a missing run prevents it.",
         "purpose": "Waits on a pull request's CI for one head sha and exits with a distinct code per outcome.",
         "criteria": [
-            "Exit 3 printing CONFLICTING and the merge-the-base-in instruction when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
+            "Exit 3 printing CONFLICTING and a final merge-preparation note when mergeable is CONFLICTING or mergeStateStatus is DIRTY, at any poll.",
             "Exit 4 with the merge state when no workflow run and no check exists for the head sha within --start-min (default 10); an empty check list never passes.",
             "Pass only after every check and newest run is terminal on two polls, each --require check finishes SUCCESS, and successful validation beyond known metadata exists; share newest-check and metadata interpretation through ci_checks.py.",
             "Print the sha, counts, failing checks and successful validation names. Permit nonapplicable skipped or neutral checks beside executed validation; fail other conclusions, reject moved heads and retain the 50-minute timeout.",
@@ -1368,7 +1368,7 @@ CONTRACTS: dict[str, dict] = {
             "After one completed migration-batch remerge pass, hand back merge in order now; another main migration never relaunches the batch without Simon merging or explicitly requesting a pass. Report changed mergeability honestly.",
             "Every merge runs as one plain `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <full head sha>` (plus the repo's method flag) alone in its own Bash call; reads of the head, CI and gate run in earlier calls, never chained with &&, ;, |, cd or a second merge.",
             "Every merged PR gets an intended-outcome row observed on a production event after its deploy; a failed smoke or observation rolls back when users or data are harmed and opens a fix PR (root cause, regression test failing on the deployed code) in the same turn, at most 3 fix rounds before a FLAG, citing canary-analysis practice.",
-            "An open PR merges its base once, at merge prep, after review rounds converge; a mid-review base move is no reason to merge unless a file the PR touches conflicts or the fix needs the change.",
+            "Merge main once during final preparation on a merge order or the finish-line flow. A named required stack dependency can integrate earlier. Base drift, including conflicts, creates no worker assignment.",
             "An authorized merge runs as soon as its required gates pass (required CI, the three same-turn reads, the tier's landing-gate stages, Simon's named conditions); self-added checks run beside or after it, a red one stops it, and a required-gate wait past 10 minutes is reported with its bound.",
             "A stack takes the default branch through its bottom: merge it into the bottom PR's branch, then each base into its child; git diff <base-branch>...<child> then lists only the child's own files.",
             "Owns never-`-m`-always-`-F` and the conventional subject standard.",
@@ -2140,7 +2140,7 @@ CONTRACTS: dict[str, dict] = {
             "A worker finishing with two items queued gets the higher-priority one at once and the other stays queued; a server with only Mac-only items left records its slot idle (bin/work_queue.test.py FinishPullsNext).",
             "report --status ready|blocked refuses without --on naming the step only Simon can do; such a row waits as waiting-human with that step; done removes it; both hand the freed machine its next item (bin/work_queue.test.py Reports).",
             "check lists a slot idle IDLE_MIN (10) minutes or more beside a fitting item, a running row with no worker after 10 minutes and a waiting row with no named step, exit 1 on any; --apply hands each idle slot its item in the same call (bin/work_queue.test.py IdleFinding).",
-            "A queue that ran empty is not the end: with nothing queued or running, open_work rebuilds it from this account's open PRs that are DIRTY, behind, failing a check or still draft and from open obligations not owned by Simon; check flags every worker done beside that work (QUEUE EMPTY WITH OPEN WORK, exit 1) and --apply queues it and hands it to idle workers whose machine's load per core is under 1.0 (bin/work_queue.test.py EmptyQueueIsNotTheEnd).",
+            "Refill from substantive CI failures, draft work and agent-owned obligations. DIRTY, BEHIND and confirmed base-only Select work failures cause no dispatch or STALLED nudge. Preserve held rows and place independent work.",
             "hook: an ended worker or consumed completion receives no repeat end instruction. UserPromptSubmit turns each actionable <hc> worker report (bin/obligations.py handoffs) into report + next and injects QUEUE NEXT lines; next-input context reports local findings, only in a session whose transcript uses the queue; no daemon, no polling loop.",
             "check flags a machine running no Claude or Codex agent (hc ls, Herdr names mapped to registry names) while an item fits it (IDLE MACHINE) and --apply hands it out; the only exemption is quota_hold, every subscription past its floor or soft stop (bin/work_queue.test.py IdleFinding).",
             "Queue idle/done sources' open PR fixes once per 30 minutes for fresh placement; quota_hold exempts them. Derive ownership from native queue.pr/queue.role labels, falling back to terminal names (bin/work_queue.test.py StalledOwnership).",
@@ -2355,8 +2355,8 @@ CONTRACTS: dict[str, dict] = {
             "another owner's work, a step release order forces into a later release, or a deferral "
             "Simon stated, and each ticket names which.",
             "Until merge prep it checks the assembly with a trial merge that writes nothing; the base is "
-            "merged into the branch once, at merge prep, or earlier only for a named conflict or a base "
-            "change the fix needs, never because the branch reads behind.",
+            "merged into the branch once, at final merge prep, or for a required stacked dependency, "
+            "never because the branch reads behind.",
             "Re-reads the project's working rules and deploy docs after every merge of the default "
             "branch that changed them, and re-checks the PR and its Deploy TLDR against the new rule.",
             "Runs safely one-per-branch when several execute at once: each touches only its own "
@@ -2723,7 +2723,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Thin orchestrator that brings one open PR current: base, evidence, old-media removal, description, feedback and landing gate.",
         "criteria": [
             "Composes ship-check-merge-readiness, ship-screenshot-changes, ship-pr and ship-resolve-pr-comments by section name, never by step number, and restates none of their methods.",
-            "Merges the base in when the PR is behind or conflicting, never rebases or force-pushes, keeps the base's own rules, and runs the gates before capturing.",
+            "Follows the pushed PR head during review. Integrates main once at merge prep or a named stacked dependency when required, and runs affected gates before capture.",
             "Every changed surface in the PR's whole diff against the current base has a before/after pair or a reason line; AFTER captures record the pushed head.",
             "The fetched description holds zero media from an older head and zero workflow-owned media comments remain; another author's comment is never touched.",
             "Records the landing gate on the pushed head at the PR's tier after pr-landing-gate.py and the body_html render check.",

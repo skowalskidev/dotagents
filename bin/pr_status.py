@@ -6,6 +6,9 @@ import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
+import os
+import selectors
+import time
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +53,125 @@ def search(cli, root, query):
     return list(rows.values())
 
 
+FAILURES = {'FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE'}
+BASE_NOTE = 'needs main merge at merge time'
+BASE_ERROR = re.compile(r'(?:error:\s*)?(?:origin/)?main is not an ancestor(?: of (?:HEAD|the PR head|this (?:branch|commit)|[0-9a-f]{7,40}))?[.!]?', re.I)
+
+
+def failed_checks(pr):
+    return [c for c in pr.get('statusCheckRollup') or []
+            if (c.get('conclusion') or c.get('state') or '').upper() in FAILURES]
+
+
+def select_work(check):
+    return (check.get('name') or '').casefold() == 'select work'
+
+
+def base_diagnostic(check):
+    annotations = check.get('annotations') or {}
+    nodes = annotations.get('nodes') or []
+    errors = [a.get('message') or '' for a in nodes if a.get('annotationLevel') == 'FAILURE']
+    return (select_work(check) and annotations.get('totalCount') == len(nodes) and
+            any(BASE_ERROR.fullmatch(m.strip()) for m in errors) and
+            all(BASE_ERROR.fullmatch(m.strip()) or re.fullmatch(r'Process completed with exit code 1\.?',m.strip())
+                for m in errors))
+
+
+def job_base_diagnostic(cli, root, repo, check, deadline):
+    """Read at most 128 KiB of one failed GitHub Actions job, sharing the diagnostic deadline."""
+    link = re.fullmatch(r'https://github\.com/' + re.escape(repo) + r'/actions/runs/\d+/job/(\d+)',
+                        check.get('detailsUrl') or '')
+    annotations = check.get('annotations') or {}
+    notes = annotations.get('nodes') or []
+    if (not link or not select_work(check) or time.monotonic() >= deadline or
+            annotations.get('totalCount') != len(notes) or any(
+                a.get('annotationLevel')=='FAILURE' and not re.fullmatch(r'Process completed with exit code 1\.?',
+                a.get('message') or '') for a in notes)):
+        return False
+    buf = bytearray()
+    with subprocess.Popen([cli,'api',f'repos/{repo}/actions/jobs/{link[1]}/logs'],cwd=str(root),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        try:
+            with selectors.DefaultSelector() as poll:
+                poll.register(proc.stdout, selectors.EVENT_READ)
+                while len(buf) <= 131072:
+                    left = deadline-time.monotonic()
+                    if left <= 0 or not poll.select(left):
+                        return False
+                    data = os.read(proc.stdout.fileno(),8192)
+                    if not data:
+                        break
+                    buf.extend(data)
+            if len(buf)>131072 or proc.wait(timeout=max(.01,deadline-time.monotonic())):
+                return False
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    messages = []
+    for line in buf.decode('utf-8',errors='replace').splitlines():
+        line = re.sub(r'^\d{4}-\d\d-\d\dT[\d:.]+Z\s+', '', line).strip()
+        if line.startswith('##[error]'):
+            messages.append(line[len('##[error]'):].strip())
+        elif BASE_ERROR.fullmatch(line):
+            messages.append(line)
+        elif re.match(r'(?:fatal:|error:|permission denied|authentication failed|traceback )',line,re.I):
+            return False
+    return (any(BASE_ERROR.fullmatch(m) for m in messages) and
+            all(BASE_ERROR.fullmatch(m) or re.fullmatch(r'Process completed with exit code 1\.?',m) for m in messages))
+
+
+def observe_base_failures(cli, root, prs, timeout):
+    """One bounded read of failed heads. Retain only a verified diagnosis, never job logs."""
+    if timeout < .5:
+        return
+    deadline = time.monotonic() + min(3,timeout)
+    refs = []
+    for pr in prs:
+        failed = failed_checks(pr)
+        if not (any(select_work(c) for c in failed) or ('statusCheckRollup' not in pr and ci_state(pr)=='fail')):
+            continue
+        link = re.fullmatch(r'https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)', pr.get('url') or '')
+        if link and re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or ''):
+            refs.append((pr,link.groups()))
+    if not refs:
+        return
+    fields = """headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:40){
+      totalCount nodes{... on CheckRun{name conclusion detailsUrl annotations(first:5){totalCount nodes{annotationLevel message}}}
+      ... on StatusContext{context state}}}}}}}"""
+    parts = ['r%d:repository(owner:%s,name:%s){p:pullRequest(number:%d){%s}}' %
+             (i,json.dumps(owner),json.dumps(name),int(number),fields)
+             for i,(_, (owner,name,number)) in enumerate(refs)]
+    try:
+        out = subprocess.run([cli,'api','graphql','-f','query={'+' '.join(parts)+'}'],cwd=str(root),
+                             capture_output=True,text=True,timeout=min(3,timeout))
+        reply = json.loads(out.stdout) if out.returncode == 0 else {}
+        if reply.get('errors'):
+            return
+        for i,(pr,(owner,name,_)) in enumerate(refs):
+            fact = ((reply.get('data') or {}).get('r'+str(i)) or {}).get('p') or {}
+            nodes = (fact.get('commits') or {}).get('nodes') or []
+            commit = nodes[-1]['commit'] if nodes else {}
+            rollup = commit.get('statusCheckRollup') or {}
+            contexts = rollup.get('contexts') or {}
+            checks = contexts.get('nodes') or []
+            if (not fact.get('headRefOid') == commit.get('oid') == pr['headRefOid'] or
+                    contexts.get('totalCount') != len(checks) or rollup.get('state') not in ('FAILURE','ERROR')):
+                continue
+            failed = failed_checks({'statusCheckRollup': checks})
+            if (failed and all(select_work(c) for c in failed) and
+                    all(base_diagnostic(c) or job_base_diagnostic(cli,root,owner+'/'+name,c,deadline) for c in failed)):
+                ids = {c.get('detailsUrl') for c in failed}
+                if None in ids or '' in ids:
+                    continue
+                observed = failed_checks(pr)
+                if 'statusCheckRollup' in pr and (not all(select_work(c) for c in observed) or
+                        {c.get('detailsUrl') for c in observed} != ids):
+                    continue
+                pr['baseFailureChecks'] = sorted(ids)
+    except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired):
+        return
+
+
 def collect(cli, root, repo, session_prs, now):
     repo = gh_json(cli, root, "repo", "view", *([repo] if repo else []),
                    "--json", "nameWithOwner")["nameWithOwner"]
@@ -71,6 +193,7 @@ def collect(cli, root, repo, session_prs, now):
             if not pr:
                 raise RuntimeError(f"Session PR #{number} could not be read")
             rows[number] = pr
+    observe_base_failures(cli, root, [p for p in rows.values() if p.get('state')=='OPEN'], 3)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
             "review_requested": sorted(pr["number"] for pr in reviewing),
@@ -92,7 +215,7 @@ def status(pr, evidence, now):
     conflict = {"CONFLICTING": "yes", "MERGEABLE": "no"}.get(pr.get("mergeable"), "unknown")
     routine_reason = bool(re.fullmatch(r'(?:needs? main brought in|behind (?:main|base)|conflicts? with (?:main|base)|merge conflicts|dirty|behind|main merge needed)',
                                       str(proof.get('blocked_reason') or '').strip(), re.I))
-    refresh = routine_reason or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND') or conflict == 'yes'
+    refresh = bool(pr.get('baseFailureChecks')) or routine_reason or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND') or conflict == 'yes'
     state = pr.get("state")
     if state == "MERGED":
         merged = datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")).astimezone(now.tzinfo)
@@ -105,6 +228,8 @@ def status(pr, evidence, now):
         label = "blocked: " + proof["blocked_reason"]
     elif pr.get("isDraft"):
         label = "draft parked"
+    elif ci == "fail" and pr.get("baseFailureChecks"):
+        label = "awaiting merge prep"
     elif ci == "fail":
         label = "being built: fix failing CI"
     elif pr.get("autoMergeRequest") or proof.get("merging"):
@@ -120,7 +245,7 @@ def status(pr, evidence, now):
     if state == "OPEN" and now - updated > timedelta(days=7):
         label += "; stale >7 days"
     if state == 'OPEN' and refresh:
-        label += " (main merge runs before merge)"
+        label += f" ({BASE_NOTE})"
     return label, ci, conflict, owner
 
 

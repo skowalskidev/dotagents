@@ -94,7 +94,7 @@ class States(unittest.TestCase):
     def test_blocked_draft_stale_and_merging_states(self):
         p = pr(1)
         self.assertEqual(ps.status({**p, "mergeable": "CONFLICTING"}, {}, NOW)[:3],
-                         ("being built: verify landing gate / reviews (main merge runs before merge)", "pass", "yes"))
+                         ("being built: verify landing gate / reviews (needs main merge at merge time)", "pass", "yes"))
         self.assertEqual(ps.status({**p, "isDraft": True}, {}, NOW)[0], "draft parked")
         self.assertEqual(ps.status({**p, "autoMergeRequest": {"enabledAt": "now"}}, {}, NOW)[0], "merging")
         self.assertIn("stale >7 days", ps.status({**p, "updatedAt": "2026-12-01T00:00:00Z"}, {}, NOW)[0])
@@ -103,12 +103,59 @@ class States(unittest.TestCase):
         self.assertEqual(ps.status({**p, "commits": {"nodes": []}}, {}, NOW)[1], "unknown / no checks")
         self.assertEqual(ps.status({**p, "mergeable": "UNKNOWN"}, {}, NOW)[2], "unknown")
 
+    def test_exact_selector_job_log_and_mixed_errors(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            cli=root/'gh'
+            cli.write_text('#!/bin/sh\n[ "$1 $2" = "api repos/o/r/actions/jobs/2/logs" ] || exit 2\ncat log\n')
+            cli.chmod(0o700)
+            c=dict(name='Select work',detailsUrl='https://github.com/o/r/actions/runs/1/job/2',
+                   annotations=dict(totalCount=0,nodes=[]))
+            def observe(text):
+                (root/'log').write_text(text)
+                return ps.job_base_diagnostic(str(cli),root,'o/r',c,time.monotonic()+2)
+            base='2026-12-16T00:00:00.001Z ##[error]main is not an ancestor of HEAD\n'
+            self.assertTrue(observe(base+'##[error]Process completed with exit code 1.'))
+            self.assertFalse(observe(base+'##[error]permission denied'))
+            self.assertFalse(observe('echo "main is not an ancestor"\n##[error]Process completed with exit code 1.'))
+            self.assertFalse(observe(base+('x'*140000)))
+
+    def test_bounded_selector_read_confirms_only_exact_current_head_base_diagnosis(self):
+        from unittest.mock import patch
+        import subprocess
+        import json
+        head='a'*40
+        check=dict(name='Select work',conclusion='FAILURE',detailsUrl='https://github.com/o/r/actions/runs/1/job/2')
+        def classify(messages,oid=head,other=None):
+            p={**pr(1),'url':'https://github.com/o/r/pull/1','headRefOid':head,'statusCheckRollup':[check]}
+            checks=[dict(check,annotations={'totalCount':len(messages),'nodes':[
+                dict(annotationLevel='FAILURE',message=m) for m in messages]})]+([other] if other else [])
+            rollup=dict(state='FAILURE',contexts={'totalCount':len(checks),'nodes':checks})
+            fact=dict(headRefOid=oid,commits={'nodes':[{'commit':dict(oid=oid,statusCheckRollup=rollup)}]})
+            response=json.dumps({'data':{'r0':{'p':fact}}})
+            with patch.object(ps.subprocess,'run',return_value=subprocess.CompletedProcess([],0,response)) as gh:
+                ps.observe_base_failures('gh','.',[p],2)
+                self.assertLessEqual(gh.call_args.kwargs['timeout'],2)
+            return p
+        p=classify(['main is not an ancestor','Process completed with exit code 1.'])
+        self.assertEqual(p['baseFailureChecks'],[check['detailsUrl']])
+        p['commits']={'nodes':[{'commit':{'statusCheckRollup':{'state':'FAILURE'}}}]}
+        state,ci,*_=ps.status(p,{'head':head,'ready':True,'gate':'PASS'},NOW)
+        self.assertEqual((state,ci),('awaiting merge prep (needs main merge at merge time)','fail'))
+        for candidate in (classify(['main is not an ancestor','permission denied']),
+                          classify(['Authentication failed']),classify(['main is not an ancestor'],oid='b'*40),
+                          classify(['main is not an ancestor'],other=dict(name='unit',conclusion='FAILURE'))):
+            self.assertNotIn('baseFailureChecks',candidate)
+
     def test_dirty_but_gated_is_ready_with_only_an_ending_fyi(self):
         p = {**pr(1), 'mergeStateStatus': 'DIRTY', 'mergeable': 'CONFLICTING'}
         proof = dict(head='abc', ready=True, gate='PASS')
-        self.assertEqual(ps.status(p, proof, NOW)[0], 'ready for your word: `merge #1` (main merge runs before merge)')
+        self.assertEqual(ps.status(p, proof, NOW)[0], 'ready for your word: `merge #1` (needs main merge at merge time)')
         self.assertEqual(ps.status(p, {**proof, 'blocked_reason': 'needs main brought in'}, NOW)[0],
-                         'ready for your word: `merge #1` (main merge runs before merge)')
+                         'ready for your word: `merge #1` (needs main merge at merge time)')
         self.assertTrue(ps.status(p, {**proof, 'decision': 'choose the pricing rule'}, NOW)[0].startswith('needs your decision'))
         self.assertTrue(ps.status(p, {**proof, 'blocked_reason': 'provider login required'}, NOW)[0].startswith('blocked: provider login'))
         snapshot = dict(repo='org/repo', viewer='owner', at=NOW.isoformat(), authored_open=[1],
