@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Start a worker as a native Herdr terminal on the first provider in Simon's standing order, falling back.
 
-    worker_launch.py --name SLUG --cwd DIR [--on MACHINE|here] [--needs macos|linux|any] BRIEF
+    worker_launch.py --name SLUG (--cwd DIR | --repo PROJECT) [--on MACHINE|here] [--needs macos|linux|any] BRIEF
 
 Every launch uses machine_allocator.place to choose and reserve from live load, platform and boundary.
 Native tools and home-machine config infer macOS; --needs overrides inference. Explicit --on is checked
@@ -36,6 +36,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
@@ -143,6 +144,9 @@ def place_worker_once(args, boundary, remote_wait=False):
                         if not saved:
                             return machine_allocator.REFUSED, None, 'could not record placement override; omit --on'
                         pick = chosen
+                if getattr(args,'launch_id',None):
+                    task['launch_id'] = args.launch_id
+                    args.owns_reservation = True
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
                 why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
@@ -270,9 +274,11 @@ def targets(on, run):
     if not on:
         return None, None
     machine = registry_machine(on)
-    if machine is None:
-        return on, on
-    name, _ = machine_allocator.herdr_name(machine, machine_allocator.herdr_machines(run))
+    listing = machine_allocator.herdr_machines(run)
+    machine = machine or {'name':on,'herdr':on,'ssh':on}
+    name, _ = machine_allocator.herdr_name(machine, listing)
+    if not name or sum(m.get('name')==name for m in (listing or []))!=1:
+        raise ValueError(f'no verified Herdr machine for registered target {on}')
     return machine.get('ssh') or on, name or on
 
 
@@ -319,6 +325,27 @@ def launcher_path(provider, on, run=subprocess.run):
         return str(Path(__file__).resolve().parent / name)
     home = remote_home(on, run)
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
+
+
+def remote_parent(parent, run):
+    """Authorize native reverse parenting through the caller's verified local ancestry."""
+    import worker_liveness as wl
+    core = wl.hc_json(['server', 'status'], run).get('core', {}).get('name')
+    caller = os.environ.get('HC_TERMINAL_ID', '')
+    def local(address):
+        prefix, sep, tail = str(address or '').rpartition('/')
+        return tail if not sep or prefix == core else ''
+    target, current = local(parent), local(caller)
+    seen = set()
+    while core and target and current and current not in seen and len(seen) < 32:
+        seen.add(current)
+        entry = wl.hc_json(['get', current], run)
+        if local(entry.get('address')) != current or not entry.get('created_ms') or entry.get('state')!='live':
+            break
+        if current == target:
+            return core + '/' + target, entry['created_ms'], target
+        current = local(entry.get('parent'))
+    raise ValueError('remote worker supervisor is outside the verified local caller ancestry')
 
 
 def find_terminal(name, run):
@@ -392,6 +419,8 @@ def remember_launch(args, provider, run):
         return
     native = wl.hc_json(['get', address], run)
     receipt = dict(name=args.name, address=address, created_ms=native.get('created_ms'),
+                   caller=os.environ.get('HC_TERMINAL_ID'), native_parent=native.get('parent'),
+                   launch_id=getattr(args,'launch_id',None),
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
                    project_cwd=getattr(args, 'project_cwd', args.cwd),
@@ -404,7 +433,7 @@ def remember_launch(args, provider, run):
     atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
     if '/' in address:
         # Process IDs belong to the target machine. Never inspect the dispatcher's same-numbered PID.
-        ssh_on, herdr_on = targets(args.on, run)
+        ssh_on, herdr_on = getattr(args,'native_target',None) or targets(args.on, run)
         home = remote_home(ssh_on, run)
         if not home:
             print('worker_launch: target cleanup receipt unavailable; remote home unknown', file=sys.stderr)
@@ -537,7 +566,7 @@ def connector_brief(args, boundary, profile):
     roots = connector_fallback.registry.configured_roots(identity())
     effective = profile if any(name == profile for name, _ in roots) else boundary
     text = connector_fallback.registry.catalog_context(str(Path.cwd()), boundary=effective,
-                                                       remote_target=bool(args.on))
+                                                       remote_target=bool(args.on),remote=getattr(args,'project_origin',None))
     base = args.brief.split('\n\n<!-- connector-catalog -->', 1)[0]
     return base + ('\n\n<!-- connector-catalog -->\n' + text if text else '')
 
@@ -575,42 +604,119 @@ def update_admission(ssh_on, launcher):
             proc.stdout.close()
 
 
-def destination_cwd(cwd, on, run):
+def destination_cwd(cwd, on, run, *, ssh_on=None):
     """Translate the caller's home-relative layout before reading a remote origin."""
     if not on:
         return str(Path(cwd).expanduser())
-    ssh_on, _ = targets(on, run)
+    if ssh_on is None:
+        ssh_on, _ = targets(on, run)
     home = remote_home(ssh_on, run)
     if not home:
         raise ValueError(f'cannot resolve home on {on}')
     if cwd == '~' or cwd.startswith('~/'):
         return str(Path(home) / cwd[2:]) if cwd != '~' else home
     try:
-        relative = Path(cwd).relative_to(Path.home())
+        relative = Path(os.path.abspath(cwd)).relative_to(Path.home())
     except ValueError:
-        return cwd
+        try:
+            relative = Path(cwd).resolve().relative_to(Path.home().resolve())
+        except ValueError:
+            return cwd
     return str(Path(home) / relative)
+
+
+def registered_origin(name):
+    """Resolve only exact project names or origin slugs from the private connector registry."""
+    import monitoring_only
+    roots = connector_fallback.registry.load_all()
+    found = []
+    for root in roots:
+        for project, record in ((root.get('index') or {}).get('projects') or {}).items():
+            slugs = {monitoring_only.repo_slug(value) or value for value in record.get('match',[])
+                     if isinstance(value,str)}
+            slugs = {s for s in slugs if re.fullmatch(r'[\w.-]+/[\w.-]+',s)}
+            matches = [s for s in slugs if s.casefold()==name.casefold() or
+                       ('/' not in name and name.casefold() in (project.casefold(),s.split('/')[1].casefold()))]
+            found.extend(matches)
+    if len(found)!=1:
+        raise ValueError('repository must identify one exact registered GitHub project')
+    return 'https://github.com/'+found[0]
+
+
+def same_origin(left, right):
+    import monitoring_only
+    slug = monitoring_only.repo_slug(left)
+    other = monitoring_only.repo_slug(right)
+    return bool(left and (left == right or slug and other and slug.casefold() == other.casefold()))
+
+
+def registered_checkout(origin, ssh_on, run):
+    """Inspect the chosen host's existing main checkouts under its normal ~/dev layout."""
+    import monitoring_only
+    slug = monitoring_only.repo_slug(origin)
+    if ssh_on:
+        command = 'python3 -B ~/.agents/bin/repo_freshness.py locate '+shlex.quote(slug)
+        reply = on_machine(ssh_on, command, run)
+        cwd = (reply.stdout or '').strip() if reply else ''
+        if not cwd or not Path(cwd).is_absolute() or '\n' in cwd:
+            raise ValueError(f'expected one verified checkout of {slug} on the selected machine')
+        return cwd
+    import repo_freshness
+    return str(repo_freshness.locate(slug))
 
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None):
     args = copy.copy(args)
+    args.launch_id = uuid.uuid4().hex
+    args.owns_reservation = False
+    def starting():
+        if before_start:
+            before_start()
+        args.owns_reservation = False  # A native start may now exist; retain its charge.
+    try:
+        return launch_worker(args,run,sleep,placement,starting)
+    finally:
+        if args.owns_reservation:
+            path = machine_allocator.reservations_path()
+            with open(str(path)+'.lock','a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                rows = machine_allocator._rows(time.time())
+                kept = [r for r in rows if (r.get('task') or {}).get('launch_id')!=args.launch_id]
+                if len(kept)!=len(rows):
+                    machine_allocator._write_rows(path,kept)
+
+
+def launch_worker(args, run, sleep, placement, before_start):
     args.brief = filesystem_brief(args.brief)
-    args.project_cwd = args.cwd
+    requested_repo = getattr(args,'repo',None)
+    cwd = str(Path(args.cwd or '.').expanduser())
+    args.cwd = cwd
+    args.project_cwd = cwd
     explicit = args.on is not None
     args.placement_on = args.on
     if args.on == 'here':
         args.on = None
-    # Reject an unsupported brief before placement makes any machine probes.
     problem = connector_problem(args)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     ident = identity()
     try:
-        if explicit:
-            args.cwd = destination_cwd(args.cwd, args.on, run)
-        initial_ssh, _ = targets(args.on, run) if explicit else (None, None)
-        boundary = repo_boundary(args.cwd, initial_ssh, ident, run, strict=True)
-    except ValueError as exc:
+        requested_dest = placement is not None or (explicit and args.on and Path(cwd).is_absolute())
+        # A destination-only Linux path identifies a registered checkout without a local Git probe.
+        remote_layout = re.fullmatch(r'/home/[^/]+/(dev/(?:[^/]+/)?([^/]+))/?',cwd)
+        foreign_home = remote_layout and not Path(cwd).exists() and not requested_dest
+        if requested_repo or foreign_home:
+            expected_origin = registered_origin(requested_repo or remote_layout[2])
+            boundary = boundaries.profiles(ident)[boundaries.profile_of(expected_origin,'',ident)]['class']
+        else:
+            if not requested_dest:
+                args.cwd = os.path.abspath(cwd)
+            initial_ssh = ((registry_machine(args.on) or {}).get('ssh') or args.on) if requested_dest and args.on else None
+            if requested_dest and args.on and placement is None:
+                args.cwd = destination_cwd(args.cwd,args.on,run,ssh_on=initial_ssh)
+            expected_origin = checkout_origin(args.cwd,initial_ssh,run,strict=True)
+            boundary = boundaries.profiles(ident)[boundaries.profile_of(expected_origin,args.cwd,ident)]['class']
+    except (ValueError,OSError) as exc:
         return 2, {'name': args.name, 'error': str(exc)}
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
@@ -625,25 +731,32 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
         return rc, {'name': args.name, 'error': reason}
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
-    if args.on and not explicit:
-        try:
-            args.cwd = destination_cwd(args.cwd, args.on, run)
-        except ValueError as exc:
-            return 2, {'name': args.name, 'error': str(exc)}
+    try:
+        ssh_on, herdr_on = targets(args.on, run)
+        args.native_target = (ssh_on,herdr_on)
+        if requested_repo:
+            args.cwd = registered_checkout(expected_origin,ssh_on,run)
+        elif foreign_home:
+            args.cwd = destination_cwd('~/'+remote_layout[1],args.on,run,ssh_on=ssh_on)
+        elif not requested_dest:
+            args.cwd = destination_cwd(args.cwd,args.on,run,ssh_on=ssh_on)
+        actual_origin = checkout_origin(args.cwd,ssh_on,run,strict=True)
+        if not same_origin(expected_origin,actual_origin):
+            raise ValueError('selected checkout origin differs from the requested project')
+        profile = boundaries.profile_of(actual_origin,args.cwd,ident)
+    except (ValueError,OSError) as exc:
+        return 2, {'name': args.name, 'error': str(exc)}
     if not explicit:
-        # Placement can change both --on and cwd; validate that context before provider auth.
         problem = connector_problem(args)
         if problem:
             return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
-    ssh_on, herdr_on = targets(args.on, run)
-    try:
-        profile = repo_profile(args.cwd, ssh_on, ident, run, strict=True)
-    except ValueError as exc:
-        return 2, {'name': args.name, 'error': str(exc)}
     target_boundary = boundaries.profiles(ident)[profile]['class']
-    if not explicit and target_boundary != boundary:
+    if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
     boundary = target_boundary
+    args.project_origin = actual_origin
+    if requested_repo or foreign_home:
+        args.project_cwd = args.cwd
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     if not sync_worker_catalog(ssh_on, boundary, run):
@@ -659,10 +772,19 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
         cmd = ['hc', 'run', '--bg', '--name', args.name, '--cwd', args.cwd]
         if args.on:
             cmd += ['--on', herdr_on]
-        if args.parent:
+        client_env = {}
+        expected_parent = None
+        if args.parent and ssh_on:
+            try:
+                expected_parent, parent_birth, parent_id = remote_parent(args.parent, run)
+            except ValueError as exc:
+                return 2, {'name': args.name, 'error': str(exc)}
+            if os.environ.get('HC_TERMINAL_ID') != parent_id:
+                client_env['env'] = dict(os.environ, HC_TERMINAL_ID=parent_id)
+        elif args.parent:
             cmd += ['--parent', args.parent]
         launcher = launcher_path(provider, ssh_on, run)
-        cmd += ['--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
                 *profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run), launcher,
                 args.brief]
         with update_admission(ssh_on, launcher) as admitted:
@@ -670,11 +792,20 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
             if before_start:
                 before_start()
-            r = run(cmd, capture_output=True, text=True, timeout=60)
+            r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
             if r.returncode != 0:
                 ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
             else:
                 ok, reason = started(args.name, provider, args.wait, run, sleep)
+        if ok and expected_parent:
+            import worker_liveness as wl
+            address = (find_terminal(args.name, run) or {}).get('address', '')
+            native = wl.hc_json(['get', address], run) if address.startswith(herdr_on + '/') else {}
+            labels = native.get('labels') or {}
+            if (native.get('parent') != expected_parent or labels.get('launch_id') != args.launch_id
+                    or not native.get('created_ms')
+                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth):
+                return 1, {'name': args.name, 'error': 'native worker parent or birth unverified after start; reconcile existing claim'}
         if ok:
             try:
                 remember_launch(args, provider, run)
@@ -697,9 +828,8 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
                 expected_throughput=pick.get('expected_throughput'),free_cores=pick.get('free_cores'),
                 boundary=boundary,provider=provider)])
             try:
-                import outcome_verification
-                outcome_verification.scan()
-            except (OSError,ValueError,KeyError) as exc:
+                machine_allocator.schedule_outcome_scan()
+            except Exception as exc:
                 print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
             return 0, result
         run(['hc', 'close', args.name], capture_output=True, text=True, timeout=30)
@@ -730,7 +860,9 @@ def main(argv=None):
         return 0 if result['relaunched'] else 1
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument('--name', required=True)
-    p.add_argument('--cwd', required=True)
+    source=p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--cwd',help='source checkout or absolute checkout path on the requested host')
+    source.add_argument('--repo',help='registered project name or owner/repository; resolve its checkout on the selected host')
     p.add_argument('--on', help='requested machine, checked against allocator placement; default: omit')
     p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
     p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
