@@ -1498,12 +1498,13 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
         if standard:return standard
         import monitoring_only
         if monitoring_only.origin_slug(root).lower() != repo.lower():
-            return bool(decision_ledger.relayed_for(str(pr), repo))
+            return bool(decision_ledger.relayed_for(str(pr), repo, head))
         state = decision_ledger.replay(root)
         if any(d["action"] == "merge" and d["pr"] == str(pr) and d["status"] in ("pending", "queued", "executed")
-               and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
+               and decision_ledger.order_at_head(d, head) and not decision_ledger.orders_nothing(d.get("quote", "")) for d in state.values()):
             return True
-        return bool(decision_ledger.relayed_for(str(pr), repo))
+        relay = decision_ledger.relayed_for(str(pr), repo, head)
+        return bool(relay and decision_ledger.order_at_head(state.get(relay["id"], relay), head))
     except Exception:
         return False
 
@@ -1535,7 +1536,7 @@ def evidence_waiver(missing, body, ordered):
 
 def carry_for(repo, pr, head):
     """carry(named) for check_body, or None when Simon has not ordered the PR merged."""
-    if not head or not merge_ordered(repo, pr, classes=False):
+    if not head or not merge_ordered(repo, pr, head=head, classes=False):
         return None
     cache = {}
 

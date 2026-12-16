@@ -668,14 +668,16 @@ def queued_merge(row, fact):
     return platform_queue_wait(fact, row.get('queue_head') or row.get('order_head') or native_head)
 
 
-def _decisions(root, session=""):
+def _decisions(root, session="", *, facts=None, verify=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import decision_ledger
         # Merge and approve orders both bind work to a PR ("merge #N", "and backfill #N"): each is his order, owed
         # until done (2026-12-09: a backfill he approved with the merge sat unflagged for hours).
         return [d for d in decision_ledger.replay(Path(root)).values() if d["action"] in ("merge", "approve")
-                and d["status"] in ("pending", "queued") and not (session and d.get("session") and d["session"] != session)]
+                and d["status"] in ("pending", "queued") and not (session and d.get("session") and d["session"] != session)
+                and (decision_ledger.current_order(root,d) if verify else
+                     decision_ledger.order_at_head(d, ((facts or {}).get(d["pr"]) or {}).get("headRefOid")))]
     except Exception:
         return []
 
@@ -749,7 +751,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     now = _now(now)
     items, overrides = store_state(root)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
-    orders = _decisions(root, session)
+    orders = _decisions(root, session, facts=facts, verify=facts is None)
     items = {k: o for k, o in items.items() if not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
@@ -1539,7 +1541,7 @@ def _merge_ordered(root):
     try:
         import decision_ledger
         out |= {str(d["pr"]) for d in decision_ledger.replay(Path(root)).values()
-                if d["action"] == "merge" and d["status"] in ("pending", "queued") and d.get("pr")}
+                if d["action"] == "merge" and d["status"] in ("pending", "queued") and d.get("pr") and decision_ledger.current_order(root,d)}
     except Exception:
         pass
     try:
@@ -3172,6 +3174,7 @@ def worker_pr_numbers(worker):
 
 def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
     import pr_status
+    from decision_ledger import order_at_head
     result, unknown = [], False
     for row in rows:
         p, n = row['needs_you'], str(row.get('pr') or '')
@@ -3179,7 +3182,10 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if kind == 'decision' and owner_kind(row.get('owner')) != 'simon':
             continue
         if n and any(str(d.get('pr') or '') == n and d.get('action') in ('merge', 'close') and
-                     d.get('status') in ('pending', 'queued') for d in decisions):
+                     d.get('status') in ('pending', 'queued') and order_at_head(d,
+                     (cache.get('prs', {}).get(n) or {}).get('headRefOid') if
+                     p['ready_at'] <= cache.get('at',0) and 0 <= now-cache['at'] <= NEEDS_OBSERVATION_S else None)
+                     for d in decisions):
             continue
         if n and any(ts > p['ready_at'] and n in user_pr_refs(text, row.get('root') or '.') and
                not question_only(text) and re.search(

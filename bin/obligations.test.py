@@ -1387,6 +1387,9 @@ def needs_you_contract():
             check(not view(dict(f, **overrides))[0], 'needs-you excludes PR state ' + str(overrides))
         check(not view(workers=[dict(pr=num)])[0], 'active worker excludes the ready item')
         check(not view(orders=[dict(pr=num, action='merge', status='pending')])[0], 'signed merge word suppresses prompt')
+        carried = dict(pr=num,action='merge',status='pending',carried_from=['42'],consolidation_head=head)
+        check(not view(orders=[carried])[0] and bool(view(orders=[dict(carried,consolidation_head='b'*40)])[0]),
+              'only a carried order proven for this current head suppresses Needs you')
         check(view(dict(f, commits={'nodes':[]})) == ([], True), 'unknown CI cannot report an empty verified list')
         check(view(inputs=asks+[(ready+1,sid,'When is #2116 ready?', 'id')])[0],
               'a mere human mention leaves the current action')
