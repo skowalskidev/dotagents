@@ -816,8 +816,8 @@ def github(cwd, capability="github.write", *, deadline=None):
             return execute([*args,"-f","query="+query], timeout, require_json=True, verify_viewer=verify_viewer)
 
         def authored_prs(repo):
-            return execute(["pr","list","--repo",repo,"--author",login,"--state","open","--limit","50","--json",
-                            "number,title,isDraft,mergeStateStatus,url,statusCheckRollup,headRefOid"], require_json=True)
+            from pr_status import authored_check_rollups
+            return authored_check_rollups(run, repo)
 
         def job_log(repo, job, end):
             if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or not str(job).isdigit():

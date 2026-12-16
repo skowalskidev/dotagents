@@ -14,22 +14,25 @@ import re
 import subprocess
 import sys
 
+from ci_checks import latest_checks
+
 FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid mergeCommit { oid }
 author { login } mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }"""
-QUERY = """query($search: String!, $endCursor: String) {
+SEARCH = """query($search: String!, $endCursor: String) {
   viewer { login }
   search(query: $search, type: ISSUE, first: 100, after: $endCursor) {
     issueCount nodes { ... on PullRequest { %s } }
     pageInfo { hasNextPage endCursor }
   }
-}""" % FIELDS
+}"""
+QUERY = SEARCH % FIELDS
 
 
-def search(route, query):
+def search(route, query, *, document=QUERY):
     expected_viewer = route.login
-    pages = route.graphql(QUERY, search=query, timeout=120, verify_viewer=True)
+    pages = route.graphql(document, search=query, timeout=120, verify_viewer=True)
     rows, expected = {}, None
     for index, page in enumerate(pages):
         if page.get("errors"):
@@ -54,9 +57,52 @@ BASE_NOTE = 'needs main merge at merge time'
 BASE_ERROR = re.compile(r'(?:error:\s*)?(?:origin/)?main is not an ancestor(?: of (?:HEAD|the PR head|this (?:branch|commit)|[0-9a-f]{7,40}))?[.!]?', re.I)
 
 
+CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl checkSuite{app{id} workflowRun{event workflow{name}}}"
+STATUS_FIELDS = "id context state createdAt"
+HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
+... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
+QUEUE_FIELDS = "number title url state isDraft headRefOid mergeStateStatus author{login} " + HEAD_CHECK_FIELDS
+
+
+def head_check_rollup(pr):
+    """Return complete contexts bound to this head, including a verified empty rollup."""
+    nodes = (pr.get("commits") or {}).get("nodes") or []
+    commit = (nodes[-1].get("commit") or {}) if nodes else {}
+    if not commit.get("oid") or commit["oid"] != pr.get("headRefOid") or "statusCheckRollup" not in commit:
+        return None
+    rollup = commit["statusCheckRollup"]
+    if rollup is None:
+        return (None, [])
+    contexts = rollup.get("contexts") or {}
+    checks = contexts.get("nodes")
+    if (not isinstance(checks, list) or contexts.get("totalCount") != len(checks) or
+            not all(isinstance(c, dict) for c in checks)):
+        return None
+    return (rollup.get("state"), checks)
+
+
+def authored_check_rollups(route, repo):
+    """Get GitHub's aggregate and individual attempts from the same authenticated head read."""
+    prs = search(route, f"repo:{repo} is:pr is:open author:{route.login}", document=SEARCH % QUEUE_FIELDS)
+    for pr in prs:
+        if (not matches_repo(pr, repo) or pr.get("state") != "OPEN" or
+                (pr.get("author") or {}).get("login", "").casefold() != route.login.casefold()):
+            raise RuntimeError("Queue inventory differs from the verified account or repository")
+        observed = head_check_rollup(pr)
+        pr.pop("commits", None)
+        pr["statusCheckRollup"] = []
+        if observed is not None:
+            state, checks = observed
+            pr.update(statusCheckRollup=checks, checkRollupHead=pr["headRefOid"], checkRollupState=state)
+    return prs
+
+
 def failed_checks(pr):
-    return [c for c in pr.get('statusCheckRollup') or []
-            if (c.get('conclusion') or c.get('state') or '').upper() in FAILURES]
+    if pr.get('checkRollupHead') and pr['checkRollupHead'] != pr.get('headRefOid'):
+        return []
+    return [c for c in latest_checks(pr.get('statusCheckRollup') or [], pr.get('headRefOid'))
+            if c.get('status', 'COMPLETED') == 'COMPLETED' and
+            (c.get('conclusion') or c.get('state') or '').upper() in FAILURES]
 
 
 def select_work(check):
@@ -118,8 +164,8 @@ def observe_base_failures(route, prs, timeout, *, repo):
     if not refs:
         return
     fields = """headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:40){
-      totalCount nodes{... on CheckRun{name conclusion detailsUrl annotations(first:5){totalCount nodes{annotationLevel message}}}
-      ... on StatusContext{context state}}}}}}}"""
+      totalCount nodes{... on CheckRun{%s annotations(first:5){totalCount nodes{annotationLevel message}}}
+      ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
     parts = ['r%d:repository(owner:%s,name:%s){p:pullRequest(number:%d){%s}}' %
              (i,json.dumps(owner),json.dumps(name),int(number),fields)
              for i,(_, (owner,name,number)) in enumerate(refs)]
@@ -137,7 +183,7 @@ def observe_base_failures(route, prs, timeout, *, repo):
             if (not fact.get('headRefOid') == commit.get('oid') == pr['headRefOid'] or
                     contexts.get('totalCount') != len(checks) or rollup.get('state') not in ('FAILURE','ERROR')):
                 continue
-            failed = failed_checks({'statusCheckRollup': checks})
+            failed = failed_checks({'statusCheckRollup': checks, 'headRefOid': commit['oid']})
             if (failed and all(select_work(c) for c in failed) and
                     all(re.fullmatch(r'https://github\.com/'+re.escape(repo)+r'/actions/runs/\d+/job/\d+',c.get('detailsUrl') or '',re.I)
                         and (base_diagnostic(c) or job_base_diagnostic(route,repo,c,deadline)) for c in failed)):
@@ -263,7 +309,10 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
 
 def ci_state(pr):
     nodes = (pr.get("commits") or {}).get("nodes") or []
-    rollup = ((nodes[-1].get("commit") or {}).get("statusCheckRollup") if nodes else None) or {}
+    commit = (nodes[-1].get("commit") or {}) if nodes else {}
+    if commit.get("oid") and pr.get("headRefOid") and commit["oid"] != pr["headRefOid"]:
+        return "unknown / no checks"
+    rollup = commit.get("statusCheckRollup") or {}
     return {"SUCCESS": "pass", "PENDING": "pending", "EXPECTED": "pending",
             "FAILURE": "fail", "ERROR": "fail"}.get(rollup.get("state"), "unknown / no checks")
 

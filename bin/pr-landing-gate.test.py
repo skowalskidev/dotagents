@@ -1081,7 +1081,7 @@ case "$1 $2" in
   "pr list") f=prlist.json ;;
   "pr view") f=prview.json ;;
   "run list") f=runs.json ;;
-  "api graphql") f=threads.json ;;
+  "api graphql") case "$*" in *"query HeadChecks("*) f=headchecks.json ;; *) f=threads.json ;; esac ;;
   "api user") f=user.txt ;;
   "api "*/commits) f=commits.txt ;;
   "api "*contents/.github/workflows*)
@@ -1165,7 +1165,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     feedback: the ids gh prints for the PR's reviews; None serves no feedback files (a failed read)."""
     if body and head:
         body = body.replace("head abc1234", f"head {head[:9]}")
-    for name in ("prlist.json", "pull.json", "threads.json", "files.txt", "prview.json", "runs.json",
+    for name in ("prlist.json", "pull.json", "threads.json", "files.txt", "prview.json", "headchecks.json", "runs.json",
                  "contents.txt", "reviews.txt", "inline.txt", "people.txt", "workflows.json"):
         (stub / name).unlink(missing_ok=True)
     if workflows:
@@ -1179,8 +1179,11 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
                    "status": "IN_PROGRESS" if c == "PENDING" else "COMPLETED",
                    "conclusion": "" if c == "PENDING" else c, "startedAt": "2026-11-12T10:00:00Z",
                    "completedAt": "2026-11-12T10:00:00Z"} for i, c in enumerate(ci)]
-        (stub / "prview.json").write_text(json.dumps({"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
-                                                      "headRefOid": head, "statusCheckRollup": rollup}))
+        view = {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "headRefOid": head}
+        (stub / "prview.json").write_text(json.dumps(view))
+        commit = {"oid": head, "statusCheckRollup": {"contexts": {"totalCount": len(rollup), "nodes": rollup}}}
+        view["commits"] = {"nodes": [{"commit": commit}]}
+        (stub / "headchecks.json").write_text(json.dumps({"data": {"repository": {"pullRequest": view}}}))
         (stub / "runs.json").write_text(json.dumps([{"databaseId": 1, "workflowName": "ci", "name": "ci",
                                                      "status": "in_progress" if "PENDING" in ci else "completed",
                                                      "conclusion": ""}] if ci else []))

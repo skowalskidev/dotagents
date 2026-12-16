@@ -11,11 +11,12 @@ SCRIPT = Path(__file__).resolve().parent / "pr-ci-wait.py"
 FAILS = []
 SHA = "a" * 40
 
-# The stub answers `gh pr view` and `gh run list` from a scenario file: the Nth call of each kind
+# The stub answers PR and run reads from a scenario file: the Nth call of each kind
 # gets the Nth response, the last one repeating. A response is {"out": <json>} or {"rc", "err"}.
 STUB = r'''#!/usr/bin/env python3
 import json, os, sys
-kind = ("workflows" if any("contents/.github/workflows" in a for a in sys.argv) else
+kind = ("pr" if sys.argv[1:3] == ["api", "graphql"] else
+        "workflows" if any("contents/.github/workflows" in a for a in sys.argv) else
         "status" if sys.argv[1:2] == ["api"] else {("pr", "view"): "pr", ("run", "list"): "runs", ("run", "view"): "runview"}.get(tuple(sys.argv[1:3]), "other"))
 scenario = json.load(open(os.environ["STUB_SCENARIO"]))
 if kind == "pr" and scenario.get("deny_rollup") and "statusCheckRollup" in " ".join(sys.argv):
@@ -34,19 +35,24 @@ seq = scenario.get(kind) or ([{"out": {"statuses": []}}] if kind == "status" els
                              [{"rc": 1, "err": "unexpected gh call: " + " ".join(sys.argv[1:])}])
 r = seq[min(n, len(seq) - 1)]
 if "out" in r:
-    print(json.dumps(r["out"]))
+    out = r["out"]
+    if sys.argv[1:3] == ["api", "graphql"]:
+        out = {"data": {"repository": {"pullRequest": out}}}
+    print(json.dumps(out))
 sys.stderr.write(r.get("err", ""))
 sys.exit(r.get("rc", 0))
 '''
 
 
 def pr(rollup, mergeable="MERGEABLE", state="CLEAN", head=SHA):
+    observed = None if rollup is None else {"contexts": {"totalCount": len(rollup), "nodes": rollup}}
+    commits = {"nodes": [{"commit": {"oid": head, "statusCheckRollup": observed}}]}
     return {"out": {"mergeable": mergeable, "mergeStateStatus": state, "headRefOid": head,
-                    "statusCheckRollup": rollup}}
+                    "commits": commits}}
 
 
 def check(name, status="COMPLETED", conclusion="SUCCESS", wf="ci", t="2026-11-12T10:00:00Z"):
-    return {"__typename": "CheckRun", "name": name, "workflowName": wf, "status": status,
+    return {"__typename": "CheckRun", "name": name, "checkSuite": {"workflowRun": {"workflow": {"name": wf}}}, "status": status,
             "conclusion": conclusion if status == "COMPLETED" else "", "completedAt": t, "startedAt": t}
 
 
@@ -135,6 +141,32 @@ def main() -> int:
              {"pr": [pr([check("test", conclusion="CANCELLED", t="2026-11-12T09:00:00Z"),
                          check("test", t="2026-11-12T10:00:00Z")])], "runs": [runs("completed")]},
              [], 0, "1 checks (1 success)")
+    old = dict(check("same", conclusion="FAILURE", wf="", t="2026-11-12T09:00:00Z"),
+               checkSuite={"app": {"id": "external-red"}})
+    new = dict(check("same", wf=""), checkSuite={"app": {"id": "external-green"}})
+    run_case("same-name external apps keep their own required results",
+             {"pr": [pr([old, new])], "runs": [{"out": []}]}, ["--once", "--require", "same"], 1, "failing: same")
+    partial = pr([check("same")])
+    partial["out"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["totalCount"] = 101
+    run_case("an incomplete native check page cannot verify the head",
+             {"pr": [partial]}, ["--once"], 2, "incomplete check rollup")
+    queued = check("required-test", status="QUEUED", t="0001-01-01T00:00:00Z")
+    for pair in ([queued, check("required-test")], [check("required-test"), queued]):
+        run_case("an untimed queued attempt holds an older success in either order",
+                 {"pr": [pr(pair)], "runs": [{"out": []}]}, ["--once", "--require", "required-test"], 6, "PENDING")
+    running = check("required-test", status="IN_PROGRESS")
+    for conclusion in ("SUCCESS", "FAILURE"):
+        completed = check("required-test", conclusion=conclusion)
+        for pair in ([running, completed], [completed, running]):
+            run_case("tied pending and " + conclusion + " attempts keep the gate pending",
+                     {"pr": [pr(pair)], "runs": [{"out": []}]}, ["--once", "--require", "required-test"], 6, "PENDING")
+    run_case("an older running attempt cannot hold a completed rerun",
+             {"pr": [pr([check("test"), check("test", status="IN_PROGRESS", t="2026-11-12T09:00:00Z")])],
+              "runs": [runs("completed")]}, ["--once"], 0, "1 checks (1 success)")
+    run_case("green on another commit cannot clear a failed current attempt",
+             {"pr": [pr([check("test", conclusion="FAILURE", t="2026-11-12T09:00:00Z"),
+                         dict(check("test"), headSha="b" * 40)])], "runs": [runs("completed")]},
+             ["--once"], 1, "failing: ci / test")
     run_case("a required check not yet registered holds the wait",
              {"pr": [pr([check("meta")])], "runs": [runs("completed")]},
              ["--require", "preflight", "--timeout-min", "0.002"], 6, "required check not seen: preflight")

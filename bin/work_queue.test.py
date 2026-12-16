@@ -1042,7 +1042,31 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
             self.assertIsNone(placed([generated]))
             cache['prs']=[pr]
             self.assertIsNotNone(placed([generated]))
+            title_pr = dict(pr, statusCheckRollup=[dict(name='title', conclusion='FAILURE')])
+            old_title = dict(row('#42 fix'), refilled=True, cwd='/fixture', brief=wq.pr_assignment(title_pr, {})[1])
+            cache['prs'] = [dict(title_pr, statusCheckRollup=[dict(name='title', conclusion='SUCCESS')])]
+            self.assertIsNone(placed([old_title]))
+            cache['prs'] = [title_pr]
+            cache['ok'] = False
+            self.assertIsNone(placed([old_title]))
+            cache['ok'] = True
+            self.assertIsNotNone(placed([old_title]))
         self.assertIn('fix it and push',wq.pr_repair(dict(pr,statusCheckRollup=[dict(name='unit',conclusion='FAILURE')])))
+
+    def test_direct_refill_replaces_superseded_failure_with_current_failure(self):
+        repo = 'fixture/project'
+        pr = dict(number=42, title='feature', url='https://github.com/fixture/project/pull/42')
+        def offer(name):
+            fact = dict(pr, statusCheckRollup=[dict(name=name, conclusion='FAILURE')])
+            return fact, wq.pr_assignment(fact, {})[:2]
+        _, (label, old) = offer('title')
+        current, replacement = offer('unit')
+        original = 'Preserve the requested scope.'
+        parked = dict(row(label), refilled=True, cwd='/fixture', brief=wq.with_source_brief(old, original))
+        cache = dict(ok=True, at=__import__('time').time(), prs=[current])
+        with patch('monitoring_only.origin_slug', return_value=repo), patch.object(wq, 'read_pr_cache', return_value=cache):
+            _, rows, _ = wq.findings([parked], {}, ts=100, machines={}, apply=True, work=[replacement])
+        self.assertEqual([r['brief'] for r in rows], [wq.with_source_brief(replacement[1], original)])
 
     def test_queue_diagnostic_passes_verified_repo_profile_and_deadline(self):
         from types import SimpleNamespace
@@ -1063,6 +1087,8 @@ class BaseMergesOnceAtMergePrep(unittest.TestCase):
             scope.authored_prs.return_value=[dict(pr,url='https://github.com/other/repo/pull/42')]
             self.assertIsNone(wq.open_prs(temp,fresh=True))
             self.assertEqual(diagnosis.call_count,1)
+            self.assertEqual(wq.open_prs(temp), [])
+            self.assertEqual(scope.authored_prs.call_count, 2)
 
     def test_selector_only_drift_waits_for_merge_other_failures_remain_actionable(self):
         check=dict(name='Select work',conclusion='FAILURE',detailsUrl='u')
@@ -1082,6 +1108,70 @@ class StalledOwnership(unittest.TestCase):
     def term(self, address='mac/t7', role='capture', state='waiting', pr='2128', wait='final source head'):
         return {'address': address, 'name': 'worker-2128', 'status': 'done',
                 'labels': {'queue.pr': pr, 'queue.role': role, 'queue.state': state, 'queue.on': wait}}
+
+    def test_stalled_uses_latest_attempt_on_current_head(self):
+        head = 'a' * 40
+        old = dict(workflowName='title', name='PR title issue ID', status='COMPLETED',
+                   startedAt='2026-12-17T01:00:00Z', completedAt='2026-12-17T04:00:00Z', conclusion='FAILURE')
+        green = dict(old, startedAt='2026-12-17T02:00:00Z', completedAt='2026-12-17T03:00:00Z', conclusion='SUCCESS')
+        term = self.term(role='source', state='active', wait='')
+        status = dict(context='PR title issue ID', state='ERROR', createdAt=old['startedAt'])
+        cases = [
+            ([green, old], False), ([dict(green, conclusion='FAILURE'), dict(old, conclusion='SUCCESS')], True),
+            ([dict(green, status='IN_PROGRESS', conclusion='FAILURE'), old], False),
+            ([green, dict(old, workflowName='release')], True), ([green, status], True),
+            ([dict(green, event='push'), dict(old, event='pull_request')], True),
+            ([dict(status, state='SUCCESS', createdAt=green['startedAt']), status], False),
+            ([dict(old, headSha='b' * 40)], False), ([old, dict(green, head_sha='b' * 40)], True),
+        ]
+        queued = dict(old, status='QUEUED', startedAt='0001-01-01T00:00:00Z', completedAt=None, conclusion='')
+        cases.extend([([queued, old], False), ([old, queued], False)])
+        cases.append(([dict(old, checkSuite={'app': {'id': 'red-app'}}),
+                       dict(green, checkSuite={'app': {'id': 'green-app'}})], True))
+        for checks, stalls in cases:
+            with self.subTest(checks=checks):
+                pr = dict(number=2128, headRefOid=head, statusCheckRollup=checks)
+                findings = wq.stalled([term], [pr], 100)
+                self.assertEqual(bool(findings), stalls, findings)
+                self.assertEqual(bool(wq.pr_assignment(pr, {})), stalls)
+
+    def test_tied_pending_attempt_prevents_stale_repair(self):
+        head = 'a' * 40
+        source = self.term(role='source', state='active', wait='')
+        failed = dict(name='required-test', status='COMPLETED', conclusion='FAILURE', startedAt='2026-12-17T01:00:00Z')
+        running = dict(failed, status='IN_PROGRESS', conclusion=None)
+        for pair in ([running, failed], [failed, running]):
+            pr = dict(number=2128, headRefOid=head, checkRollupHead=head, checkRollupState='PENDING', statusCheckRollup=pair)
+            self.assertEqual(wq.stalled([source], [pr], 100), [])
+            self.assertIsNone(wq.pr_assignment(pr, {}))
+
+    def test_queue_window_observes_github_state_and_isolates_broken_metadata(self):
+        head = 'a' * 40
+        old = dict(id='old', name='private title', status='COMPLETED', conclusion='FAILURE',
+                   startedAt='2026-12-17T01:00:00Z')
+        new = dict(old, id='new', startedAt='2026-12-17T02:00:00Z', conclusion='SUCCESS')
+        pr = dict(number=42, headRefOid=head, checkRollupHead=head, checkRollupState='SUCCESS',
+                  statusCheckRollup=[new, old])
+        observed = wq.check_window([pr])
+        self.assertEqual(observed['mismatches'], 0)
+        self.assertEqual(observed['heads'][0]['selected'], [dict(id='new', at=new['startedAt'])])
+        self.assertNotIn('private title', json.dumps(observed))
+        self.assertEqual(wq.check_window([dict(pr, statusCheckRollup=[old])])['mismatches'], 1)
+        for unknown in (dict(pr, checkRollupHead='b'*40), dict(pr, checkRollupState='PENDING'),
+                        dict(pr, statusCheckRollup=[]), dict(number=42, statusCheckRollup=[old]),
+                        dict(pr, statusCheckRollup=[dict(new, startedAt='0001-01-01T00:00:00Z')]),
+                        dict(pr, statusCheckRollup=[dict(new, startedAt='bad-time')])):
+            self.assertIsNone(wq.check_window([unknown]))
+            self.assertNotIn('mismatches', wq.check_window([pr, unknown]))
+        import argparse
+        args = argparse.Namespace(event_id='event', session='s', json=True)
+        result = {'launched': True}
+        with patch.object(wq, 'reconcile_event', return_value=result) as dispatch, patch.object(
+                wq, 'check_window', side_effect=ValueError('invalid metadata')), patch.object(wq.alloc, 'log_rows') as log:
+            self.assertEqual(wq.cmd_reconcile(args), 0)
+            dispatch.assert_called_once()
+            self.assertEqual(len(log.call_args.args[0]), 1)
+            self.assertTrue(log.call_args.args[0][0]['launched'])
 
     def test_native_list_without_labels_loads_binding_before_escalation(self):
         helper = {'address': 'mac/t7', 'name': 'worker-2128', 'status': 'done', 'agent': 'codex'}

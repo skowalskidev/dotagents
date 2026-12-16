@@ -682,7 +682,8 @@ class ScopedWrites(unittest.TestCase):
         import time
         def result(stdout):
             return subprocess.CompletedProcess([],0,stdout,'')
-        replies = [result('fixture-secret'), result('{"login":"session-account"}'), result('[]'),
+        replies = [result('fixture-secret'), result('{"login":"session-account"}'), result(json.dumps([{'data': {'viewer': {'login': 'session-account'},
+                       'search': {'nodes': [], 'issueCount': 0}}}])),
                    result('[{"data":{}}]'), result('{"errors":[{}]}'), result('{"data":{"viewer":{"login":"outsider"}}}')]
         with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
              patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
