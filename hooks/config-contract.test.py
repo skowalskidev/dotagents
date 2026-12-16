@@ -5360,6 +5360,8 @@ def main() -> int:
         if messages:
             failed_ids.append(cid)
             print(f"FAIL  {cid}\n      {statements[cid]}", file=sys.stderr, flush=True)
+            if load:
+                print(f"LOAD-TIMEOUT  {cid}", file=sys.stderr, flush=True)
             for msg in messages:
                 print("      -> " + "\n         ".join(msg.splitlines()), file=sys.stderr, flush=True)
         else:

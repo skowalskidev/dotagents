@@ -629,12 +629,20 @@ OUTER_VERDICT = re.compile(r"(?:(PASS|FAIL)  ([a-z0-9-]+)|SKIP  ([a-z0-9-]+):.*)
 
 class CriterionRun:
     """Evidence from one invocation. Nested diagnostics in the protocol runner are indented."""
-    def __init__(self, result, expected):
+    def __init__(self, result, expected, *, expired=False):
         self.result = result
+        self.expired = expired
+        load_ids = set()
         self.verdicts = {}
         self.difference = 0
         self.has_outer_line = False
         for line in (result.stdout + "\n" + result.stderr).splitlines():
+            if line.startswith("LOAD-TIMEOUT  "):
+                cid = line.removeprefix("LOAD-TIMEOUT  ")
+                self.has_outer_line = True
+                self.difference += cid in load_ids
+                load_ids.add(cid)
+                continue
             if not line.startswith(("PASS  ", "FAIL  ", "SKIP  ")):
                 continue
             self.has_outer_line = True
@@ -647,8 +655,14 @@ class CriterionRun:
             else:
                 self.difference += 1
         self.difference += len(set(expected).symmetric_difference(self.verdicts))
-        has_fail = "FAIL" in self.verdicts.values()
-        self.difference += result.returncode not in ((1, EXIT_LOAD_TIMEOUT) if has_fail else (0,))
+        failures = {cid for cid, status in self.verdicts.items() if status == "FAIL"}
+        self.difference += len(load_ids - failures)
+        if result.returncode == EXIT_LOAD_TIMEOUT and not load_ids:
+            load_ids = failures  # older suites identify an all-timeout partition by exit code
+        expected_code = (EXIT_LOAD_TIMEOUT if failures and failures <= load_ids else int(bool(failures)))
+        self.difference += result.returncode != expected_code
+        for cid in load_ids & failures:
+            self.verdicts[cid] = "TIMEOUT"
 
 
 def suite_result(runs, verdicts, code):
@@ -730,10 +744,9 @@ def _suite_under_lock(root, extra, timeout):
         try:
             result = local_suite(root, *options, timeout=timeout)
         except subprocess.TimeoutExpired:
-            # A partition that never finished has no per-criterion verdict.
-            if not host:
-                raise
-            result = subprocess.CompletedProcess(options, EXIT_LOAD_TIMEOUT, "", "reference subprocess timed out")
+            result = subprocess.CompletedProcess(options, EXIT_LOAD_TIMEOUT, "",
+                                                 f"reference subprocess timed out after {timeout:g} s")
+            return CriterionRun(result, ids, expired=True)
         return CriterionRun(result, ids)
 
     required = list(selected)
@@ -769,23 +782,24 @@ def _suite_under_lock(root, extra, timeout):
             references.append((remaining, local(remaining, options)))
 
     required_set = set(required)
-    timeout_ids = set()
-    for _, run in references:
+    invalid_reference = False
+    for ids, run in references:
         diagnostics.append(run.result)
-        for cid, status in run.verdicts.items():
-            if cid in required_set:
-                verdicts[cid] = status
-                if status == "FAIL" and run.result.returncode == EXIT_LOAD_TIMEOUT:
-                    timeout_ids.add(cid)
+        if run.expired:
+            # The dispatch scope is known, but this subprocess supplied no criterion verdict.
+            # Keep all of it in the receipt; only required IDs need a larger-budget retry.
+            verdicts.update((cid, "EXPIRED") for cid in ids if cid in required_set)
+        else:
+            invalid_reference |= bool(run.difference)
+            verdicts.update((cid, status) for cid, status in run.verdicts.items() if cid in required_set)
     if host and (references or invalid_remote):
         reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
         unresolved = len((required_set | started_ids) - reference_passes)
         record_reference_scope(root, references, selected, early, required, invalid_remote, unresolved)
-    if invalid_remote or any(run.difference for _, run in references):
+    if invalid_remote or invalid_reference:
         return suite_result(diagnostics, {}, 1)
-    failed = {cid for cid, status in verdicts.items() if status == "FAIL"}
-    unresolved = any(status != "PASS" for status in verdicts.values())
-    code = EXIT_LOAD_TIMEOUT if failed and failed == timeout_ids else int(unresolved)
+    statuses = set(verdicts.values())
+    code = EXIT_LOAD_TIMEOUT if statuses & {"EXPIRED", "TIMEOUT"} else int(statuses != {"PASS"})
     return suite_result(diagnostics, verdicts, code)
 
 
@@ -881,9 +895,9 @@ def rerun_failed_once(root, suite, what, budget):
         return suite_result([suite], {}, EXIT_LOAD_TIMEOUT)
     if exact:
         current = exact_verdicts(again, wanted)
-        if (verdicts is not None and any(status == "FAIL" and verdicts[cid] != "FAIL"
+        if (verdicts is not None and any(status == "FAIL" and verdicts[cid] not in ("FAIL", "TIMEOUT")
                                               for cid, status in current.items())):
-            # A previous platform SKIP is not a confirming failure for rollback.
+            # A skipped or expired dispatch supplied no initial criterion failure.
             current = {}
         unresolved = not current or any(status != "PASS" for status in current.values())
         return suite_result([suite, again], current, again.returncode or int(unresolved))
@@ -906,6 +920,8 @@ def exact_verdicts(suite, wanted):
 def retry_load_timeout(root, suite, timeout):
     if not supports_exact_ids(root) and not failed_criteria(suite, root):
         return run_suite(root, "--last-failed", timeout=timeout)
+    if "EXPIRED" in getattr(suite, "criterion_verdicts", {}).values():
+        timeout = min(2 * SUITE_TIMEOUT_CAP_S, 2 * timeout)
     return rerun_failed_once(root, suite, "load-limited contract run", timeout)
 
 
@@ -938,7 +954,7 @@ def contract_suite(root, tree, affected=None):
             fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
     if suite.returncode == EXIT_LOAD_TIMEOUT:
-        note(f"{what} failed only on children that timed out under load; retrying those criteria once")
+        note(f"{what} has unresolved load timeouts; retrying the outstanding criteria once")
         try:
             suite = retry_load_timeout(root, suite, budget)
         except subprocess.TimeoutExpired:
@@ -1236,7 +1252,9 @@ def failed_criteria(suite, root=None):
     """
     current = getattr(suite, "criterion_verdicts", None)
     if current is not None:
-        return [] if "SKIP" in current.values() else [cid for cid, status in current.items() if status == "FAIL"]
+        if set(current.values()) - {"PASS", "FAIL"}:
+            return []
+        return [cid for cid, status in current.items() if status == "FAIL"]
     names = list(dict.fromkeys(FAIL_LINE.findall(suite.stdout + "\n" + suite.stderr)))
     if root is None or not names:
         return names
@@ -1300,7 +1318,7 @@ def failing_at(root, sha, criteria):
                 raise Unattributed(f"--only run on {sha[:12]} timed out under load")
             if exact:
                 current = exact_verdicts(suite, wanted)
-                if not current or "SKIP" in current.values() or suite.returncode == EXIT_LOAD_TIMEOUT:
+                if not current or set(current.values()) - {"PASS", "FAIL"} or suite.returncode == EXIT_LOAD_TIMEOUT:
                     raise Unattributed(f"incomplete criterion evidence on {sha[:12]}")
                 failed = [cid for cid, status in current.items() if status == "FAIL"]
             else:
