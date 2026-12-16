@@ -1070,11 +1070,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "rules/engineering-standards.md": {
         "mission": "A change lands on current, mainstream, single-sourced foundations, so the next change is cheap rather than archaeological.",
-        "purpose": "Versioning, mainstream tool choice, SSOT, payment paths, legacy policy, soft-archive.",
+        "purpose": "Versioning, mainstream tool choice, SSOT, background side work, payment paths, legacy policy, soft-archive.",
         "criteria": [
             "Before a new utility, dependency or heavy run the agent names the mainstream option and its adoption signal, pointing to code-best-practices.md Mainstream first; hooks/mainstream-first-guard.py asks at that moment.",
             "Owns the adoption bar that gates any new tool or pack.",
             "Harden-fully: never trade protection for a working app; narrow the guard instead.",
+            "Non-essential side work runs in the background with zero awaited user-path dependencies; every failure degrades quietly. Base/head load and step timing stays unchanged and an injected failure preserves progression. Required payment, access and data checks retain their guarantees.",
             "Variant indecision never ships: locking in an A/B removes the loser and its toggle in the same change.",
             "Each live experiment arm ships with a tester access path, pointing to testing-strategy.md Live variants without restating its guarantees.",
             "Research-first naming: before the first new artifact name, tally the term each major vendor's own page uses, name from the majority and record term, tally and links in the plan.",
@@ -1234,6 +1235,7 @@ CONTRACTS: dict[str, dict] = {
             "Before mounting a shared part at a new call site, read every existing caller (above 10, every caller passing the same props) and copy its wrappers, frames, providers, props, layout context and events; the PR names the mirrored caller or states the difference and its reason.",
             "Owns the industry-naming method: research online, tally at least 4 major vendors' own pages, take the majority, name a split's holdout, mark a name unverified when research is impossible, never one vendor's brand.",
             "Holds the version-pinning detail (.nvmrc, engines floor, toolchain quirks, peer ceilings); rules/engineering-standards.md keeps the latest-stable default.",
+            "Background side work uses the runtime lifecycle owner, catches launch errors and async rejections, starts ahead with ready inputs, and preserves required writes. Verification compares base/head timing and injects a failure without blocking render, navigation or the next action.",
             "Holds the payment-path method (refusal reasons, fail-open rule, retry statuses and timings, idempotency, retry UX, one owner) with primary sources; rules/engineering-standards.md keeps the always-on line.",
             "A paywall starts its quote or session read on open through the shared retry owner and renders priced, tappable buttons at once; a spinner appears only on the button when a tap beats the read, never a page-level loader.",
             "A write-bearing request moved earlier names the server's repeat-call behaviour with file:line; when a repeat keeps the first value, the server takes the latest uncommitted value or the call starts where inputs are final.",
