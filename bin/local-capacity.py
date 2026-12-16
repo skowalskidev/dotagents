@@ -892,13 +892,12 @@ def full_budget_profile():
 
 
 def host_reading(priority_allowance=False, sample=None, profile=None):
-    """(verdict line, defer reason or None) from one CPU/load sample; priority_allowance waives CPU contention only.
-    Swap paging is a hard gate even under a priority: a thrashing machine completes less work with every job added
-    (2026-12-03: the Mac at load 768, paging 14.7 MiB/s, kept admitting work). A dedicated machine (registry
-    `dedicated: true`, machine_allocator.py) waives the CPU idle and load lines the way CI runners run flat out,
-    and defers on memory instead: PSI memory stall or available RAM under its floor (machine_allocator.thrash_reason)."""
+    """Apply the fleet backlog ceiling and memory guard before local heavy work starts."""
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
+    if load > LOAD_PER_CORE * cores:
+        reason = "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
+        return "DEFER: " + reason, reason
     if profile is None and PRESSURE_FIXTURE is None and DEDICATED_FIXTURE is None:
         machine, health = full_budget_profile()
         if machine is not None:
@@ -909,33 +908,23 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.
     # Fixture-driven samples remain deterministic and never probe the test host.
-    if not dedicated and PRESSURE_FIXTURE is None:
-        import machine_allocator
-        memory_reason = machine_allocator.thrash_reason(host_platform.memory_capacity())
-        if memory_reason:
-            return 'DEFER: ' + memory_reason, memory_reason
+    if not dedicated and PRESSURE_FIXTURE is None and memory is None:
+        memory = host_platform.memory_capacity()
+    import machine_allocator
+    reading = dict(memory or {}, swap_io_mib_s=swap)
+    reason = machine_allocator.thrash_reason(reading, {"dedicated": dedicated})
+    if reason:
+        return 'DEFER: ' + reason, reason
     if dedicated:
-        reasons = []
-        if swap is not None and swap >= MAX_SWAP_MIB_S:
-            reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
-        floor = dedicated_memory_reason(memory or {})
-        if floor:
-            reasons.append(floor)
         mem = memory or {}
-        line = "%s dedicated: CPU may run flat out (idle=%.0f%% load=%.1f on %d cores); memory psi=%s avail=%s GiB" % (
-            "DEFER" if reasons else "GO", idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
-        return line, "; ".join(reasons) or None
+        line = "GO dedicated: CPU may run flat out (idle=%.0f%% load=%.1f on %d cores); memory psi=%s avail=%s GiB" % (
+            idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
+        return line, None
     reasons = []
-    if swap is not None and swap >= MAX_SWAP_MIB_S:
-        reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
     if not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
-    if not priority_allowance and load > LOAD_PER_CORE * cores and idle < LOAD_CONFIRM_IDLE_PERCENT:
-        reasons.append("1-minute load %.1f exceeds %s x %s logical cores with CPU idle %.0f%% below %d%%" % (
-            load, LOAD_PER_CORE, cores, idle, LOAD_CONFIRM_IDLE_PERCENT))
-    line = "%s idle=%.0f%% (min %d) load=%.1f (max %.1f on %d cores, counts below %d%% idle)" % (
-        "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load, LOAD_PER_CORE * cores, cores,
-        LOAD_CONFIRM_IDLE_PERCENT)
+    line = "%s idle=%.0f%% (min %d) load=%.1f (max %.1f on %d cores)" % (
+        "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load, LOAD_PER_CORE * cores, cores)
     return line, "; ".join(reasons) or None
 
 

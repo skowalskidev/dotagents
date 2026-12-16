@@ -73,9 +73,26 @@ class MeasuredCpuPlacement(unittest.TestCase):
 
     def test_priority_replays_old_laptop_beside_faster_boxes_with_headroom(self):
         for priority in ('high','live'):
-            self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority=priority))['placements'][0]['name'],'mac')
+            self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority=priority))['placements'][0]['name'],'box')
             loads=self.loads();loads['mac'].update(load_per_core=1.2,cpu_idle_percent=1)
             self.assertEqual(alloc.place(self.fleet(),loads,dict(task(),priority=priority))['placements'][0]['name'],'box')
+
+    def test_server_first_replays_vps_asus_mac_at_all_priorities(self):
+        fleet = self.fleet()
+        loads = self.loads()
+        loads['mac'].update(load_per_core=35/8)
+        loads['box'].update(load_per_core=2.2/4, cpu_idle_percent=75, cpu_busy_percent=25,
+                            mem_available_gib=11, swap_used_percent=96, swap_io_mib_s=0)
+        loads['slow-laptop'].update(load_per_core=9/4, load5_per_core=.4, cpu_idle_percent=20,
+                                    cpu_busy_percent=80, mem_available_gib=5)
+        for level in alloc.PRIORITIES:
+            result = alloc.queued_placement(dict(task(), label='fix', priority=level, to='slow-laptop'), fleet, loads)
+            self.assertEqual([p['name'] for p in result['placements']], ['box'])
+            self.assertEqual(set(result['busy']), {'mac', 'slow-laptop'})
+        self.assertGreater(alloc.dedicated_slots(4, 15.6), alloc.dedicated_slots(4, 7.1))
+        loads['slow-laptop']['load_per_core'] = .4
+        loads['box']['load_per_core'] = 1.51
+        self.assertEqual(alloc.place(fleet, loads, task())['placements'][0]['name'], 'slow-laptop')
 
     def test_background_and_normal_use_expected_throughput(self):
         self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority='low'))['placements'][0]['name'],'box')
@@ -97,7 +114,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
 
     def test_high_big_task_keeps_strong_rule_before_single_core_speed(self):
         fleet=self.fleet();fleet[2]['_cpu_models']['intel core i7-7500u']['single_core_score']=3000
-        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(size='big'),priority='high'))['placements'][0]['name'],'mac')
+        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(size='big'),priority='high'))['placements'][0]['name'],'box')
 
     def test_version_mixing_is_rejected_and_clock_fallback_is_labelled(self):
         fleet=self.fleet();slow=fleet[2]
@@ -150,7 +167,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
         for row in fleet[0]['_cpu_models'].values(): row.pop('max_mhz')
         fleet[2]['_cpu_models'].pop('intel core i7-7500u')
         self.assertIsNone(alloc.cpu_speed(fleet[2]))
-        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'mac')
+        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'box')
 
     def test_busy_fleet_uses_expected_throughput(self):
         fleet=self.fleet()
@@ -497,7 +514,7 @@ class LoadAndCapacity(unittest.TestCase):
     def test_overloaded_machine_takes_no_task(self):
         result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('core count', result['busy']['mac'])  # past its cores: worker-capable work never spills there
+        self.assertIn('overloaded', result['busy']['mac'])  # past its cores: worker-capable work never spills there
 
     def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
         # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
@@ -646,7 +663,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertIn('overloaded', general['busy']['box'])
         native = dict(task(kind='ios'), stage='native')
         self.assertEqual(alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, native)['placements'], [])
-        calm = dict(mac, swap_io_mib_s=0.0, load_per_core=3.0, cpu_idle_percent=20)  # memory back, CPU busy
+        calm = dict(mac, swap_io_mib_s=0.0, load_per_core=1.5, cpu_idle_percent=20)  # memory back, CPU busy
         self.assertEqual(alloc.place([MAC, LINUX], {'mac': calm, 'box': box}, native)['placements'][0]['name'], 'mac')
         # a server at 100% CPU but its queue near its cores still fills before anything queues
         full = dict(IDLE_LINUX, load_per_core=1.1, cpu_idle_percent=0)
@@ -669,7 +686,7 @@ class LoadAndCapacity(unittest.TestCase):
 
     def test_measured_idle_overrides_an_inflated_macos_load_average(self):
         # macOS counts I/O-blocked threads: load 2.5/core at 60% idle is not busy; load 0.2/core at 5% idle is
-        self.assertIsNone(alloc.busy_reason(MAC, dict(IDLE_MAC, load_per_core=2.5, cpu_idle_percent=60)))
+        self.assertIn('overloaded', alloc.busy_reason(MAC, dict(IDLE_MAC, load_per_core=2.5, cpu_idle_percent=60)))
         self.assertIn('CPU idle 5%', alloc.busy_reason(MAC, dict(IDLE_MAC, cpu_idle_percent=5)))
 
     def test_an_ios_code_stage_places_off_the_mac_and_the_native_stage_stays(self):
@@ -677,7 +694,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='code'))['placements'][0]['name'], 'box')
         native = alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='native'))
         self.assertIn('box', native['refused'])  # the simulator step never goes to Linux
-        self.assertEqual(native['placements'][0]['name'], 'mac')  # CPU-saturated, not thrashing: its lease gates it
+        self.assertEqual(native['placements'], [])  # wait for capable Mac headroom
         thrash = alloc.place([MAC, LINUX], {'mac': dict(BUSY_MAC, swap_io_mib_s=10.0), 'box': IDLE_LINUX},
                              dict(task(kind='ios'), stage='native'))
         self.assertEqual(thrash['placements'], [])  # a thrashing Mac: the native step queues
@@ -694,7 +711,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertLess(alloc.headroom(mac_now, {'ram_gib': 24}, 1.5), alloc.headroom(box_idle, hw, 1.0))
         result = alloc.place([MAC, LINUX], {'mac': mac_now, 'box': box_idle}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('memory thrash', result['busy']['mac'])
+        self.assertIn('overloaded', result['busy']['mac'])
         for load, why in ((box_cpu, 'CPU idle 0%'), (box_mem, 'CPU idle 10%')):
             self.assertIn(why, alloc.busy_reason(LINUX, load))
         self.assertIn('memory stall', alloc.busy_reason(LINUX, dict(box_mem, cpu_idle_percent=50)))
@@ -746,10 +763,10 @@ class RemoteFirstRefusals(unittest.TestCase):
             with self.subTest(remote=remote, load=load):
                 result = alloc.place([MAC, remote], {'mac': hot, 'box': load}, task())
                 self.assertEqual(result['placements'], [])
-                self.assertIn('core count', result['busy']['mac'])
+                self.assertIn('overloaded', result['busy']['mac'])
                 native = alloc.place([MAC, remote], {'mac': hot, 'box': load},
                                      dict(task(kind='ios'), stage='native'))
-                self.assertEqual(native['placements'][0]['name'], 'mac')
+                self.assertEqual(native['placements'], [])
 
     def test_setup_and_budget_refusals_queue_until_a_remote_is_ready(self):
         laptop = dict(LINUX, name='laptop', state='setup')
@@ -818,7 +835,7 @@ class ProviderCpuBudget(unittest.TestCase):
                          'mac')
 
     def test_a_mac_past_its_core_count_still_takes_mac_only_work(self):
-        hot_mac = dict(self.MAC_ROOM, load_per_core=3.0)
+        hot_mac = dict(self.MAC_ROOM, load_per_core=1.5)
         result = alloc.place([MAC, self.BOX], {'mac': hot_mac, 'box': dict(IDLE_LINUX, load15_per_core=0.1)},
                              dict(task(kind='ios'), stage='native'))
         self.assertEqual(result['placements'][0]['name'], 'mac')
@@ -842,8 +859,8 @@ class FullCpuBudget(unittest.TestCase):
                     cpu_instant_percent=98.7, agents=1)
         result = alloc.place([self.BOX], {'box':load}, task())
         self.assertEqual(result['placements'],[])
-        self.assertIn('sustained load backlog',result['busy']['box'])
-        self.assertIsNone(alloc.cpu_backlog_reason(self.BOX, dict(load,load5_per_core=.5)))
+        self.assertIn('load backlog',result['busy']['box'])
+        self.assertIn("overloaded", alloc.cpu_backlog_reason(self.BOX, dict(load,load5_per_core=.5)))
 
     def test_full_budget_admits_load_that_the_old_partial_budget_refused(self):
         before = dict(self.BOX, cpu_budget=0.5)
@@ -889,7 +906,7 @@ class FullCpuBudget(unittest.TestCase):
         self.assertFalse(alloc.full_cpu_budget(MAC))
         dedicated = dict(LINUX, dedicated=True)
         self.assertIsNone(alloc.busy_reason(dedicated, load))
-        hot = dict(IDLE_MAC, load_per_core=3, cpu_idle_percent=0)
+        hot = dict(IDLE_MAC, load_per_core=1.5, cpu_idle_percent=0)
         self.assertEqual(alloc.place([MAC], {'mac': hot}, dict(task(kind='ios'), stage='native'))['placements'][0]['name'], 'mac')
 
     def test_health_hold_does_not_release_only_because_raw_load_fell(self):
@@ -1029,7 +1046,7 @@ class PreferPriorityMeasure(unittest.TestCase):
         loads = lambda: {'mac': dict(mac), 'box': dict(box)}  # noqa: E731
         self.assertEqual(alloc.place([MAC, LINUX], loads(), task())['placements'][0]['name'], 'box')  # ordinary
         high = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'))
-        self.assertEqual(high['placements'][0]['name'], 'mac')
+        self.assertEqual(high['placements'][0]['name'], 'box')
         self.assertFalse(high['spill'])
 
     def test_a_quiet_timing_run_never_places_on_a_saturated_machine(self):
@@ -1307,7 +1324,7 @@ class OnePriorityModel(unittest.TestCase):
         mac = dict(IDLE_MAC, load_per_core=0.3, cpu_idle_percent=85, swap_io_mib_s=0.0)
         box = dict(IDLE_LINUX, cpu_idle_percent=50, psi_memory_some10=0.0)
         live = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, dict(task(), priority='live'))
-        self.assertEqual(live['placements'][0]['name'], 'mac')
+        self.assertEqual(live['placements'][0]['name'], 'box')
 
     def test_case5_a_tapped_mac_sends_stacks_and_live_work_to_the_box(self):
         """The Mac ran ~20 agents at 1.5 per core and 0% idle while walk stacks and previews kept landing there."""

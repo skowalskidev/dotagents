@@ -483,8 +483,8 @@ class GateTests(unittest.TestCase):
         self.assertIn("swap paging 10.0 MiB/s", reason)
         self.assertIsNone(gate.host_reading(sample=(60, 1, 8, 0.0))[1])
         # a priority waives CPU contention, never memory thrash (2026-12-03: load 768, paging 14.7 MiB/s)
-        self.assertIn("memory thrash", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
-        self.assertIsNone(gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
+        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
+        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.2)])
         with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05):
@@ -643,24 +643,13 @@ class GateTests(unittest.TestCase):
                 with self.assertRaises(gate.Busy):
                     gate.acquire(self.root, "over", os.getpid(), None)
 
-    def test_high_load_with_idle_cpu_is_go_and_with_a_busy_cpu_is_defer(self):
-        """Load 200 on 8 cores at 57% idle is I/O-wait load, not saturation: GO."""
-        self.assertEqual(gate.LOAD_CONFIRM_IDLE_PERCENT, 35)
-        with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)):
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=57):
-                line, reason = gate.host_reading()
-                self.assertIsNone(reason)
-                self.assertTrue(line.startswith("GO idle=57%"), line)
-                gate.release(self.root, gate.acquire(self.root, "io-wait", os.getpid(), None))
-            for idle in (10, 30):  # 10 trips the idle floor; 30 only the confirmed load reason
-                with mock.patch.object(gate, "cpu_idle_percent", return_value=idle):
-                    line, reason = gate.host_reading()
-                    self.assertTrue(line.startswith("DEFER"), line)
-                    self.assertIn("1-minute load 200.0 exceeds" if idle == 30 else "CPU idle 10% is below 20%", reason)
-                    with self.assertRaises(gate.Busy):
-                        gate.acquire(self.root, "saturated", os.getpid(), None)
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=35):
-                self.assertIsNone(gate.host_reading()[1])  # the confirming threshold is strict
+    def test_overloaded_host_defers_with_or_without_measured_idle(self):
+        for idle in (10, 30, 57):
+            with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
+                 mock.patch.object(gate, "cpu_idle_percent", return_value=idle):
+                self.assertIn("1-minute load 200.0 exceeds", gate.host_reading()[1])
+                with self.assertRaises(gate.Busy):
+                    gate.acquire(self.root, "saturated", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
     def test_explicit_migration_preserves_old_live_receipt(self):
@@ -1724,7 +1713,8 @@ class PriorityTests(unittest.TestCase):
         self.assertIsNone(gate.read_state(self.root))
         with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
              mock.patch.object(gate, "cpu_idle_percent", return_value=57):
-            gate.release(self.root, gate.acquire(self.root, "vip", os.getpid(), None))
+            with self.assertRaises(gate.Busy):
+                gate.acquire(self.root, "vip", os.getpid(), None)
 
     def test_prioritize_does_not_bypass_the_simulator_cap(self):
         gate.acquire(self.root, "harbor", os.getpid(), SIM)
@@ -3827,7 +3817,7 @@ class FullBudgetAdmission(unittest.TestCase):
                    'load15_per_core': 1.2, 'cpu_idle_percent': 0}
         with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
              mock.patch.object(gate, 'full_budget_profile', return_value=(machine, healthy)):
-            line, reason = gate.host_reading(sample=(0, 16, 4, 0))
+            line, reason = gate.host_reading(sample=(0, 4.8, 4, 0))
             self.assertIsNone(reason)
             self.assertIn('full CPU budget', line)
         for change, expected in (({'steal_percent': 61, 'cpu_average_window_s':300}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),

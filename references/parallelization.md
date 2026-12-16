@@ -251,9 +251,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load per core only when idle is unmeasured; steal) or thrash (macOS warn/critical kernel
-  pressure, Linux PSI memory, swap paging at or over `busy_swap_mib_s`, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
-  machine thrashes. TEST: a queued head starts without a human message once its machine's headroom returns.
+  under `busy_idle_percent`; load over 1.5 per vCPU; steal) or thrash (macOS warn/critical kernel
+  pressure, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
+  machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
@@ -297,9 +297,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** takes the highest expected throughput with headroom, the orchestrator included, ahead of the worker-first
-    tiers: usually the orchestrator when it has capacity. Low work held on a machine yields to it (the core
-    cap does not stop high work there) and `place` prints a `yield:` line for it.
+  - **high** and **live** use capable servers first. Rank by usable capacity, which favors the stronger server when both have room.
+    Use the Mac for platform requirements or when the servers lack headroom. Explicit placement still obeys the backlog and memory gates.
   - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
@@ -514,7 +513,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   which its lease gates; with every machine thrashing or overloaded, `place` returns no placement and a
   `--wait-min` caller starts the task when headroom returns. A capacity priority waives CPU contention, never
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
-  that memory failure and uses a Linux load above twice vCPUs to verify general work queues and holds native work until
+  that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
   paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
   3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
@@ -561,12 +560,11 @@ regressions replay a worker at five times its core count beside a cool capable w
     `--boundary` and the repo disagree. A work repo's worker never runs on a personal subscription, nor the
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
-- **Busy:** `busy_reason()`, of which only `thrash_reason()` is a hard no (above): CPU idle now under 15% (macOS `iostat` second sample, Linux
-  `/proc/stat` delta), macOS kernel memory pressure warn/critical, swap paging at or over 4 MiB/s (swap in use alone never counts: it stays full for hours after a squeeze), Linux PSI memory some avg10 at or over 20, available RAM under 4 GiB; CPU steal discounts throughput and refuses only above 60% sustained for at least 5 minutes. The load average decides only where idle is unmeasured: it lags on
-  Linux (8x `yes` on 4 cores read 0.55 per core at 0% idle) and counts I/O-blocked threads on macOS. Read live
-  at placement time over ssh (one `--load-json` call, about 2 s, no daemon).
+- **Busy:** All platforms queue new work above 1.5 one-minute load per logical CPU, including native and priority work.
+  Kernel memory pressure, Linux memory stalls and short available RAM also defer dispatch. High swap use with adequate RAM is normal.
+  Active swap paging at the configured rate defers work even with ample available RAM. At each event, unpinned queued work can move to a capable server with room.
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
-  logical vCPUs x (1 - CPU steal fraction). Free capacity subtracts the greater of measured CPU use
+  logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
   Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
   charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,

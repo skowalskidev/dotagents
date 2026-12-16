@@ -888,12 +888,9 @@ def budget_reason(machine, load):
 
 
 def cpu_backlog_reason(machine, load):
-    """A sustained Linux queue above capacity stops adding jobs even on a full-budget worker."""
-    if ((machine.get('audit') or {}).get('os') == 'linux'
-            and load.get('load_per_core', 0) > OVERLOAD_FACTOR
-            and load.get('load5_per_core', load.get('load_per_core', 0)) >= 1.0):
-        return 'sustained load backlog %.2f/%.2f per vCPU (overloaded); queue new work' % (
-            load['load_per_core'], load.get('load5_per_core', load['load_per_core']))
+    """Every new dispatch observes the latest one-minute run queue on every platform."""
+    if load.get('load_per_core', 0) > 1.5:
+        return 'load backlog %.2f per vCPU exceeds 1.5 (overloaded); queue new work' % load['load_per_core']
     return None
 
 
@@ -1288,8 +1285,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     # Three task fields bend this (references/parallelization.md § Place tasks across machines):
     # prefer: Simon's placement word ("on remote", "on this machine") names the first choice, never a cap: it wins
     #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
-    # priority 'high': first claim on the fastest machine with headroom, orchestrator included; the worker-first tiers apply
-    #   to ordinary work only. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
+    # priority 'high': first claim on a capable worker with headroom; the orchestrator is spill capacity. ORCHESTRATOR_MAX_LOAD_PER_CORE, thrash and budget still hold.
     # measure: a timing or performance run places like normal work on the least-loaded eligible machine and runs its
     #   arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
     #   A/B) waits for a machine under its busy line. Its placement carries the load it ran at.
@@ -1348,12 +1344,17 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 tier = 4  # past every line: the one with the most headroom left, worker or orchestrator
             else:
                 busy.pop(machine['name'], None)
-                tier = (0 if strong else 1) if high else (2 if strong else 3) if lead else (0 if strong else 1)
+                tier = (2 if strong else 3) if lead else (0 if strong else 1)
             if low and lead and any_worker:
                 tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
             score = (expected_throughput(machine, load, median_single)['expected_throughput'] / max_logical_capacity
                      if measured else headroom(load, hw, limit))
+            # Prefer usable memory and short run queues even when instantaneous CPU idle is high.
+            available = load.get('mem_available_gib')
+            if available is not None:
+                score *= 0.75 + 0.25 * min(1, max(0, available) / max_ram)
+            score /= 1 + max(0, load['load_per_core'])
             ranked.append((tier, score, strength, machine, load))
         if not ranked:
             break
@@ -2249,10 +2250,10 @@ def cmd_status(args):
         print(capacity_line(data['machines'], loads))
         for row in rows:
             load = row['load'] or {}
-            print('%-16s %-8s slots=%s speed=%s idle=%s%% swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
+            print('%-16s %-8s slots=%s speed=%s idle=%s%% available-RAM=%sGiB swap-io=%sMiB/s load/core=%s steal=%s agents=%s %s' % (
                 row['name'], row['boundary'], row['slots'],
                 ('%.2fx single / %.2f capacity (%s)' % (row['cpu_speed']['single'], row['cpu_speed']['capacity'], row['cpu_speed']['method'])
-                 if row['cpu_speed'] else 'unknown (audit or cpu-score)'), load.get('cpu_idle_percent'), load.get('swap_io_mib_s'),
+                 if row['cpu_speed'] else 'unknown (audit or cpu-score)'), load.get('cpu_idle_percent'), load.get('mem_available_gib'), load.get('swap_io_mib_s'),
                 load.get('load_per_core'), load.get('steal_percent'), load.get('agents'), row['busy'] or 'free'))
     return 0
 
