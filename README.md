@@ -16,6 +16,14 @@ Made by Simon. Fork it and make it yours.
 
 Your accounts live only in the untracked overlay (`identity.local.json`) and the local connector registry roots outside this repo, so nothing personal is ever committed. The full step-by-step an agent can run is in [§ Agent setup](#-agent-setup-run-in-order); `bootstrap.sh` automates its mechanical parts and tells you what is left.
 
+For sleep handover, set the optional `sleepPlacement` object in the orchestrator's
+`identity.local.json`. Its `source` and `destination` are registered worker aliases,
+and `timeZone` is your IANA timezone for an explicitly named morning time. Use the
+three fields in `identity.example.json`. Install the current config on both workers.
+A native “Goodnight” closes new work on the source and starts checkpointed transfers.
+“I’m awake” releases placement. A qualified morning time releases it at that instant.
+Inspect pending transfers with `python3 ~/.agents/bin/subscription_switch.py sleep-handover`.
+
 ## On Claude Code on the web (cloud)
 
 The quickstart above is for a Mac you control. On **Claude Code on the web** (or any fresh cloud

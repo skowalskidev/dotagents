@@ -47,9 +47,10 @@ elif cmd == 'wait':
     if t and t.get('screen','').startswith('CHECKPOINTED '): t['status'] = 'done'
 elif cmd == 'exec':
     save()
-    command = args[3]
-    if command.startswith('test -e '):
-        sys.exit(0 if os.path.exists(command[8:].strip("'")) else 1)
+    remote = args[3:]
+    if remote and remote[0]=='--':remote=remote[1:]
+    if len(remote)==3 and remote[:2]==['test','-e']:
+        sys.exit(0 if os.path.exists(remote[2]) else 1)
     sys.exit(1)
 elif cmd == 'kill':
     next(t for t in d['terminals'] if t['address'] == args[1])['killed'] = True

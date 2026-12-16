@@ -54,6 +54,7 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
 class SleepQuiet(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.tmp.name = str(Path(self.tmp.name).resolve())
         self.addCleanup(self.tmp.cleanup)
         path = Path(self.tmp.name)
         env = mock.patch.dict(os.environ, {
@@ -70,7 +71,7 @@ class SleepQuiet(unittest.TestCase):
         self.aliases = {'source': 'bedroom', 'destination': 'always-on'}
 
     def sleep(self, at=100, delivered=True):
-        return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at), self.fleet, self.aliases,
+        return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at, event_id='sleep-'+str(at)), self.fleet, self.aliases,
                                        push=lambda *a, **kw: delivered)
 
     def test_quiet_admission(self):
@@ -90,7 +91,7 @@ class SleepQuiet(unittest.TestCase):
         self.assertTrue(cap['quiet'])
         self.assertFalse(cap['free'])
         self.assertTrue(all(alloc.hold_reason(order, level, 101, [0,0,0], 4) for level in alloc.PRIORITIES))
-        alloc.apply_sleep_order(dict(quiet=False, ordered_at=102), self.fleet, self.aliases, push=lambda *a, **kw: True)
+        alloc.apply_sleep_order(dict(quiet=False, ordered_at=102, event_id='awake'), self.fleet, self.aliases, push=lambda *a, **kw: True)
         self.assertFalse(alloc.quiet_active(alloc.read_registry()['machines'][0].get('_quiet_order')))
         with self.assertRaises(ValueError):
             self.sleep(at=99)
@@ -108,6 +109,41 @@ class SleepQuiet(unittest.TestCase):
         self.assertIsNone(picked)
         self.assertIn('quiet', reason)
 
+    def test_verified_gate_delivery(self):
+        import decision_ledger
+        local = dict(self.laptop, local=True)
+        alloc.write_registry({'machines':[local,self.server]})
+        packet = dict(event_id='night', quiet=True, ordered_at=100, until=None, machine='laptop')
+        def deliver(packet):
+            output = io.StringIO()
+            with mock.patch('sys.stdin', io.StringIO(json.dumps(packet))), contextlib.redirect_stdout(output):
+                result = alloc.receive_quiet()
+            return result, json.loads(output.getvalue()) if output.getvalue() else None
+        with mock.patch.dict(os.environ, {'DECISION_LEDGER_HOME':self.tmp.name, 'AGENT_HERDR_UPDATE_STATE':self.tmp.name}):
+            self.assertEqual(deliver(dict(packet, sig='unverified')),(alloc.REFUSED,None))
+            packet['sig'] = decision_ledger._relay_sig(packet)
+            self.assertEqual(deliver(packet),(0,dict(event_id='night',quiet=True)))
+            self.assertTrue(alloc.quiet_active(alloc.read_hold()))
+            awake = dict(packet, event_id='morning',quiet=False,ordered_at=200)
+            awake['sig'] = decision_ledger._relay_sig(awake)
+            self.assertEqual(deliver(awake),(0,dict(event_id='morning',quiet=False)))
+            self.assertEqual(deliver(packet),(alloc.REFUSED,None))
+
+    def test_active_event_retries_before_capacity(self):
+        import argparse, work_queue, subscription_switch
+        events = []
+        self.sleep(delivered=False)
+        args = argparse.Namespace(drain_capacity=True,event_id='event',session='test',json=True)
+        with mock.patch.object(work_queue.alloc, 'recover_sleep_references',side_effect=lambda:events.append('references')), \
+                mock.patch.object(work_queue.alloc,'this_role',return_value='orchestrator'), \
+                mock.patch.object(work_queue.alloc,'retry_quiet_delivery',side_effect=lambda _:events.append('delivery')), \
+                mock.patch.object(subscription_switch,'cmd_sleep_handover',side_effect=lambda _:events.append('handover') or 75), \
+                mock.patch.object(work_queue,'machines_by_name',return_value={'server':self.server}), \
+                mock.patch.object(work_queue,'reconcile_event',side_effect=lambda _:events.append('capacity') or {}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(work_queue.cmd_reconcile(args),75)
+        self.assertEqual(events,['references','delivery','handover','capacity'])
+
     def test_log_failure_isolated(self):
         self.sleep()
         fleet = alloc.read_registry()['machines']
@@ -120,106 +156,268 @@ class SleepQuiet(unittest.TestCase):
 
     def test_typed_intent(self):
         import datetime
-        at = datetime.datetime(2026, 12, 17, 23, 0).timestamp()
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo('Asia/Bangkok')
+        at = datetime.datetime(2026, 12, 17, 23, 0, tzinfo=zone).timestamp()
         for phrase in ("goodnight", "I’m going to sleep.", "heading to bed"):
             self.assertEqual(alloc.sleep_intent(phrase, at), dict(quiet=True, until=None))
         for phrase in ('"goodnight"', 'When I say goodnight', '<hc>goodnight</hc>', 'Test: I am awake', "I'm not going to sleep"):
             self.assertIsNone(alloc.sleep_intent(phrase, at))
-        wake = datetime.datetime(2026, 12, 18, 7, 30).timestamp()
-        self.assertEqual(alloc.sleep_intent('Going to bed until 7:30 am', at), dict(quiet=True,until=wake))
+        wake = datetime.datetime(2026, 12, 18, 7, 30, tzinfo=zone).timestamp()
+        self.assertEqual(alloc.sleep_intent('Going to bed until 7:30 am', at, zone.key), dict(quiet=True,until=wake))
         self.assertFalse(alloc.quiet_active({'quiet': True, 'until': wake}, wake))
         self.assertEqual(alloc.sleep_intent("I'm awake", wake), dict(quiet=False))
 
-    def test_remote_checkpoint_ownership_before_release(self):
+    def test_native_first_turn_and_timezone(self):
+        import datetime, human_record
+        import uuid
+        from zoneinfo import ZoneInfo
+        sid = str(uuid.uuid4())
+        home = Path(self.tmp.name)/'login'
+        repo = Path(self.tmp.name)
+        path = home/'sessions/2026/12/17'/('rollout-start-'+sid+'.jsonl')
+        path.parent.mkdir(parents=True)
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        def write(*rows):
+            path.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        meta = dict(type='session_meta',payload=dict(id=sid,cwd=str(repo),source='cli',originator='codex_cli_rs'))
+        turn = dict(type='turn_context',payload=dict(turn_id='turn',cwd=str(repo)))
+        words = 'Goodnight until 7:30 am'
+        event = dict(type='event_msg',timestamp=at,payload=dict(type='user_message',message=words,turn_id='turn'))
+        response = dict(type='response_item',timestamp=at,payload=dict(type='message',role='user',
+                         content=[dict(type='input_text',text=words)]))
+        with mock.patch.object(alloc,'codex_sleep_homes',return_value={home}):
+            write(meta,turn,response)
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+            write(meta,turn,response,event)
+            order = alloc.sleep_order(sid,str(path),str(repo),zone='Asia/Bangkok')
+            self.assertEqual(datetime.datetime.fromtimestamp(order['until'],ZoneInfo('Asia/Bangkok')).hour,7)
+            self.assertEqual(order,alloc.sleep_order(sid,str(path),str(repo),zone='Asia/Bangkok'))
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(home)))
+            write(dict(meta,payload=dict(meta['payload'],source={'subagent':'review'})),turn,response,event)
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+            write(meta,turn,response,dict(event,payload=dict(event['payload'],origin={'kind':'agent'})))
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+        with mock.patch.object(alloc,'codex_sleep_homes',return_value={home/'different'}):
+            with self.assertRaises(ValueError):
+                alloc.sleep_order(sid,str(path),str(repo))
+        # Actual source-frame parser and re-reader with just its authenticated home layout isolated.
+        import re
+        path = repo/re.sub('[^A-Za-z0-9]','-',str(repo))/(sid+'.jsonl')
+        path.parent.mkdir()
+        row = dict(type='user',sessionId=sid,cwd=str(repo),isSidechain=False,origin={'kind':'human'},
+                   turnOrigin='human',promptSource='typed',timestamp=at,uuid=str(uuid.uuid4()),
+                   message=dict(role='user',content='Goodnight'))
+        with mock.patch.object(human_record,'_standing_path',return_value=(path,repo)):
+            write(row)
+            self.assertTrue(alloc.sleep_order(sid,str(path),str(repo))['quiet'])
+            write(dict(row,promptSource='queued'))
+            self.assertIsNone(alloc.sleep_order(sid,str(path),str(repo)))
+
+    def test_sleep_event_relay_and_final_interlocks(self):
+        import types, quota_resume, herdr_update
+        import machine_allocator as native
+        import uuid
+        from unittest import mock
+        sid = str(uuid.uuid4())
+        directory = alloc.event_session(self.tmp.name,sid)[1]
+        payload=dict(prompt='goodnight',cwd=self.tmp.name,session_id=sid,hook_event_name='UserPromptSubmit')
+        hub=dict(MAC,role='orchestrator',local=False,herdr='lead')
+        worker=dict(self.laptop,local=True)
+        with mock.patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'0'}),mock.patch.object(alloc,'start_event_drainer') as drain:
+            self.assertTrue(alloc.trigger_event(payload))
+            self.assertTrue((directory/'sleep-submit.json').exists())
+            self.assertNotIn('goodnight',(directory/'sleep-submit.json').read_text())
+            self.assertFalse(alloc.capture_sleep_reference(dict(payload,agent_id='worker')))
+            drain.assert_called_once()
+        ref=alloc.read_quiet(directory/'sleep-submit.json');ref['transcript']='/native/transcript'
+        alloc._write_rows(directory/'sleep-submit.json',ref)
+        with mock.patch.object(alloc,'read_registry',return_value={'machines':[hub,worker]}), \
+                mock.patch.object(alloc.subprocess,'run',return_value=types.SimpleNamespace(returncode=75,stdout='held')) as call:
+            self.assertEqual(alloc.sleep_submit_status(Path(self.tmp.name),sid,directory),75)
+            self.assertEqual(call.call_args.args[0][:4],['hc','exec','--on','lead'])
+            self.assertTrue((directory/'sleep-submit.json').exists())
+        record,_=self.sleep()
+        holder=dict(address='worker',status='idle',step='none')
+        for alias in ('laptop','bedroom',self.laptop['ssh']):
+            fleet=alloc.read_registry()['machines']
+            fleet[0]['ssh']='laptop-ssh'
+            alias='laptop-ssh' if alias==self.laptop['ssh'] else alias
+            self.assertEqual(alloc.route_live([dict(holder,machine=alias)],fleet,self.loads)['to'],'orchestrator')
+        # Same native event never rearms a finished transfer.
+        alloc._write_rows(alloc.quiet_order_path(),dict(record,handover_pending=False))
+        self.assertFalse(self.sleep()[0]['handover_pending'])
+        alloc._write_rows(alloc.heavy_hold_file().with_name('sleep-order.json'),record)
+        with mock.patch.dict(os.environ,{'AGENT_HERDR_UPDATE_STATE':self.tmp.name}), \
+                mock.patch.object(quota_resume,'hc') as fire:
+            self.assertEqual(quota_resume.resume_one({},False),'pending admission')
+            fire.assert_not_called()
+        with native.start_order_guard('laptop') as allowed:
+            self.assertFalse(allowed)
+
+    def test_handover_census_real_git_and_native_argv(self):
+        """Run native argument vectors, Git transfer, proven pickup and a launch-first crash against two homes."""
+        import hashlib, types
+        import machine_allocator as native
         import subscription_switch as switch
-        from types import SimpleNamespace
-        source, successor = 'bedroom/t2', 'always-on/t3'
-        note, target_note = '/repo/.context/resume.md', '/dest/.context/resume.md'
-        term = dict(agent='codex', address=source, state='live', status='working', name='test')
-        args = SimpleNamespace(to='openai', destination='always-on', sleep_order=True, source_term=term,
-                               address=source, dry_run=False, include_orchestrator=False, ack_wait=1, pickup_wait=0)
-        for mode in ('confirmed', 'dirty', 'changed-birth', 'no-pickup'):
-            directory = Path(self.tmp.name) / mode
-            directory.mkdir()
-            calls = []
-            def native(address):
-                if address == successor:
-                    return dict(created_ms=60)
-                return dict(created_ms=7, turn=2 if 'wait' in calls else 1,
-                            status='idle' if 'wait' in calls else 'working')
-            def hc(command, *args, **kwargs):
-                calls.append(command)
-                return SimpleNamespace(returncode=0, stdout='')
-            revision = dict(head='second' if mode == 'dirty' else 'first', branch='work')
-            with contextlib.ExitStack() as mocks:
-                mocks.enter_context(mock.patch.object(switch.quota_resume,'state',return_value=directory))
-                for fn, result in [('ack_file','CHECKPOINTED '+note), ('sleep_destination',None),
-                                   ('prepare_remote_checkpoint',(target_note,'first','work')), ('launch',successor),
-                                   ('file_exists',mode != 'no-pickup'), ('sleep_successor',mode != 'changed-birth'),
-                                   ('source_checkpoint',revision)]:
-                    mocks.enter_context(mock.patch.object(switch,fn,return_value=result))
-                mocks.enter_context(mock.patch.object(switch,'detail',side_effect=native))
-                mocks.enter_context(mock.patch.object(switch,'hc',side_effect=hc))
-                switch.cmd_migrate(args)
-                self.assertEqual('kill' in calls, mode == 'confirmed', (mode,calls))
-                self.assertEqual(switch.progress()[source]['step'] == 'closed',mode == 'confirmed')
-
-
-    def test_source_receipt_and_untrusted_frames(self):
-        import datetime
-        import human_record
-        sid = 'a1234567-1234-4123-8123-123456789abc'
-        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        event = dict(message="Goodnight", ts=stamp)
-        with mock.patch.object(human_record, 'standing_events', return_value=[event]):
-            for verified in (True, False):
-                with mock.patch.object(human_record, 'verify_standing_event', return_value=verified):
-                    self.assertEqual(bool(alloc.sleep_order(sid, 'source.jsonl', '/project')), verified)
-            with mock.patch.object(human_record, 'verify_standing_event', return_value=True):
-                event['ts'] = '2000-01-01T00:00:00+00:00'
-                self.assertIsNone(alloc.sleep_order(sid, 'source.jsonl', '/project'))
-
-    def test_unavailable_destination_and_human_prompt_retain_owner(self):
-        import subscription_switch as switch
-        import worker_launch
-        import machine_allocator
-        from types import SimpleNamespace
+        import worker_launch as wl
+        import boundaries
+        root=Path(self.tmp.name)
+        homes={host:root/host for host in ('bedroom','always-on')}
+        for home in homes.values():
+            home.mkdir()
+        git_env=dict(os.environ,GIT_AUTHOR_NAME='Fixture',GIT_COMMITTER_NAME='Fixture',
+                     GIT_AUTHOR_EMAIL='fixture@example.test',GIT_COMMITTER_EMAIL='fixture@example.test')
+        real_run=subprocess.run
+        def git(cwd,*cmd):
+            return real_run(['git','-C',str(cwd),*map(str,cmd)],env=git_env,check=True,
+                            capture_output=True,text=True).stdout.strip()
+        origin=root/'project.git'
+        git(root,'init','--bare',origin)
+        source=homes['bedroom']/'repo'
+        git(root,'init','-b','main',source)
+        (source/'.gitignore').write_text('.context/\n')
+        git(source,'add','.gitignore');git(source,'commit','-m','main');git(source,'remote','add','origin',origin)
+        git(source,'push','-u','origin','main')
+        git(source,'switch','-c','work')
+        (source/'code').write_text('work');git(source,'add','code');git(source,'commit','-m','work')
+        git(source,'push','-u','origin','work')
+        dest=homes['always-on']/'repo'
+        git(root,'clone','-b','main',origin,dest)
+        source_addr='bedroom/t2'; dest_addr='always-on/t3'
+        source_term=dict(address='t2',agent='codex',state='live',status='working',name='source',
+                         turn=1,created_ms=17,parent='hub/t1',cwd=str(source))
+        source_receipt=dict(address='t2',created_ms=17,parent='t1',native_parent='hub/t1',cwd=str(source),
+                            needs='linux',provider='openai',profile='example',boundary='work',queue_constraints={})
+        term={source_addr:source_term}
+        src_receipt=homes['bedroom']/'.agents/state/worker-launches'/(hashlib.sha256(b't2').hexdigest()+'.json')
+        src_receipt.parent.mkdir(parents=True);src_receipt.write_text(json.dumps(source_receipt))
+        # Only temporary homes host synthetic worker state. Remote helpers import the reviewed code.
+        for home in homes.values():
+            (home/'.agents').mkdir(exist_ok=True)
+            (home/'.agents/bin').symlink_to(SOURCE.parent)
+        held=[]
+        def completed(argv,contents='',code=0):
+            return subprocess.CompletedProcess(argv,code,contents if isinstance(contents,str) else json.dumps(contents),'')
+        def transport(cmd,**opts):
+            if cmd[0]!='hc':
+                return real_run(cmd,**opts)
+            if cmd[1]=='exec':
+                host=cmd[cmd.index('--on')+1]
+                argv=cmd[cmd.index('--')+1:] if '--' in cmd else cmd[cmd.index('-i')+1:]
+                if argv==['hc','ls','--all','--json']:
+                    return completed(cmd,{'terminals':[dict(v,address=a.split('/')[-1]) for a,v in term.items()
+                                                        if a.startswith(host+'/')]})
+                if argv[0] not in ('python3','cat','test'):
+                    raise AssertionError(f'native exec requires a real program, got {argv!r}')
+                return real_run(argv,cwd=homes[host],input=opts.get('input'),capture_output=True,text=True,
+                                env=dict(git_env,HOME=str(homes[host]),PYTHONDONTWRITEBYTECODE='1'))
+            if cmd[1]=='get':
+                addr=cmd[2]
+                return completed(cmd,term.get(addr,{}),0 if addr in term else 1)
+            if cmd[1]=='ls':
+                return completed(cmd,{'terminals':[dict(v,address=a) for a,v in term.items()]})
+            if cmd[1]=='send':
+                assert cmd[2]==source_addr
+                import re
+                challenge=re.search(r'CHECKPOINTED ([0-9a-f]{32})',cmd[3])[1]
+                note=source/'.context/resume.md';note.parent.mkdir(exist_ok=True);note.write_text('one exact next step')
+                ack=homes['bedroom']/'.agents/state/quota/acks/t2';ack.parent.mkdir(parents=True,exist_ok=True)
+                ack.write_text(f'CHECKPOINTED {challenge} {note}')
+                source_term.update(status='idle',turn=2)
+                return completed(cmd)
+            if cmd[1]=='kill':
+                held.append(cmd[2]);term.pop(cmd[2]);return completed(cmd)
+            if cmd[1]=='run':
+                labels={k:v for i,x in enumerate(cmd) if x=='--label' for k,v in [cmd[i+1].split('=',1)]}
+                term[dest_addr]=dict(address='t3',created_ms=31,turn=1,status='working',state='live',agent='codex',
+                    name=cmd[cmd.index('--name')+1],parent='hub/t1',cwd=cmd[cmd.index('--cwd')+1],labels=labels)
+                return completed(cmd,{'address':dest_addr})
+            raise AssertionError(f'unhandled native vector {cmd[:4]}')
+        self.server.update(subscriptions=[dict(agent='codex',boundary='work')])
+        hub=dict(MAC,role='orchestrator',local=True)
+        self.fleet['machines'].append(hub);alloc.write_registry(self.fleet)
         self.sleep()
-        source = 'bedroom/t12'
-        fake = dict(address='t12', name='worker', agent='codex', state='live')
-        with mock.patch.object(machine_allocator, 'this_role', return_value='orchestrator'), \
-                mock.patch.object(worker_launch, 'targets', return_value=('laptop','bedroom')), \
-                mock.patch.object(switch,'hc',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(dict(terminals=[fake])))), \
-                mock.patch.object(switch,'detail',return_value={'created_ms':10,'turn':2,'status':'blocked'}), \
-                mock.patch.object(switch,'cmd_migrate') as move:
-            self.assertEqual(switch.cmd_sleep_handover(SimpleNamespace()), alloc.BUSY)
-            move.assert_not_called()
-        receipt=Path(self.tmp.name)/'launch.json'
-        receipt.write_text(json.dumps(dict(created_ms=10,address=source,cwd='/repo',provider='openai')))
-        with mock.patch.object(worker_launch,'receipt_path',return_value=receipt), \
-                mock.patch.object(worker_launch,'identity',return_value={}), \
-                mock.patch.object(worker_launch,'checkout_origin',return_value='synthetic'), \
-                mock.patch.object(worker_launch.boundaries,'profile_of',return_value='example'), \
-                mock.patch.object(worker_launch.boundaries,'profiles',return_value={'example':{'class':'personal'}}), \
-                mock.patch.object(machine_allocator,'live_loads',return_value=(self.loads,[])):
-            self.assertIn('boundary',switch.sleep_destination(source,'always-on','openai',10))
-
-    def test_remote_heavy_and_native_receipt(self):
-        import subscription_switch as switch
-        import worker_launch
-        order, _ = self.sleep()
-        path = alloc.heavy_hold_file().with_name('sleep-order.json')
-        alloc._write_rows(path, order)
-        self.assertTrue(alloc.quiet_active(alloc.read_hold()))
-        address = 'always-on/t4'
-        note = '/checkout/.context/resume.md'
-        receipt = dict(address=address, provider='openai', created_ms=30, cwd='/checkout', native_parent='t1')
-        path = Path(self.tmp.name) / 'receipt.json'
-        path.write_text(json.dumps(receipt))
-        with mock.patch.object(worker_launch, 'receipt_path', return_value=path):
-            for birth, result in ((30,True), (31,False)):
-                with mock.patch.object(switch, 'detail', return_value=dict(created_ms=birth, parent='t1')):
-                    self.assertEqual(switch.sleep_successor(address,'always-on',note,'openai',30), result)
+        directory=root/'migrations';directory.mkdir()
+        launch_real=wl.launch
+        def launch(args):
+            def remember(args,provider,run):
+                t=term[dest_addr];r=dict(address=dest_addr,created_ms=31,parent='t1',native_parent=t['parent'],
+                                        cwd=t['cwd'],launch_id=args.launch_id,provider=provider)
+                wl.receipt_path(dest_addr).write_text(json.dumps(r))
+            with contextlib.ExitStack() as api:
+                for name,value in [('place_worker',(0,dict(name='server',local=False), 'verified test placement')),
+                        ('destination_cwd',args.cwd),('checkout_origin',str(origin)),('sync_worker_catalog',True),
+                        ('connector_brief',args.brief),('launcher_path','synthetic-subscription-launcher'),
+                        ('profile_env',[]),('provider_available',True),('login_problem',''),('remote_parent',('hub/t1',7,'t1')),
+                        ('started',(True,'')),('record_priority',None)]:
+                    api.enter_context(mock.patch.object(wl,name,return_value=value))
+                api.enter_context(mock.patch.object(wl,'remember_launch',side_effect=remember))
+                api.enter_context(mock.patch.object(wl,'update_admission',side_effect=lambda *a:contextlib.nullcontext(True)))
+                api.enter_context(mock.patch.object(wl.connector_fallback,'brief_problem',return_value=None))
+                # In this fixture the native launcher is the sole model substitution.
+                term['t1']=dict(address='t1',created_ms=7,state='live')
+                rc,res=launch_real(args,run=transport,sleep=lambda *_:None)
+                self.assertEqual(rc,0,res)
+                self.assertEqual(res['address'],dest_addr)
+                self.assertEqual(res['profile'],'example')
+                return rc,res
+        with contextlib.ExitStack() as api:
+            api.enter_context(mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1','AGENT_HOME':str(root)}))
+            api.enter_context(mock.patch.object(switch.quota_resume,'state',return_value=directory))
+            api.enter_context(mock.patch.object(subprocess,'run',side_effect=transport))
+            api.enter_context(mock.patch.object(wl,'receipt_path',side_effect=lambda a:root/('receipt-'+a.replace('/','-'))))
+            api.enter_context(mock.patch.object(wl,'targets',side_effect=lambda alias,*a:('ssh',{'laptop':'bedroom','server':'always-on'}[alias])))
+            api.enter_context(mock.patch.object(wl,'identity',return_value={}))
+            api.enter_context(mock.patch.object(boundaries,'profile_of',return_value='example'))
+            api.enter_context(mock.patch.object(boundaries,'profiles',return_value={'example':{'class':'work'}}))
+            api.enter_context(mock.patch.object(native,'live_loads',return_value=(self.loads,[])))
+            api.enter_context(mock.patch.object(native,'schedule_outcome_scan'))
+            api.enter_context(mock.patch.object(wl,'launch',side_effect=launch))
+            api.enter_context(mock.patch.object(switch,'hc',side_effect=lambda *a,**kw:transport(['hc',*a])))
+            switch.record(address=source_addr, source_birth=1, step='closed', sleep_order='previous-night',pickup_verified=True)
+            self.assertEqual(switch.cmd_sleep_handover(None),75)  # fresh checkpoint requested
+            ack = homes['bedroom']/'.agents/state/quota/acks/t2'
+            valid_ack = ack.read_text()
+            ack.write_text('CHECKPOINTED obsolete /old/.context/resume.md')
+            self.assertEqual(switch.cmd_sleep_handover(None),75)
+            self.assertNotIn(dest_addr,term)
+            ack.write_text(valid_ack)
+            self.assertEqual(switch.cmd_sleep_handover(None),75)  # destination starts, no pickup yet
+            order=alloc.read_quiet(alloc.quiet_order_path());row=next(iter(switch.sleep_rows(order).values()))
+            self.assertIn(dest_addr,term)
+            self.assertEqual(held,[])
+            checkout=Path(row['target_note']).parent.parent
+            self.assertEqual(git(checkout,'rev-parse','--symbolic-full-name','@{upstream}'),'refs/remotes/origin/work')
+            # Restore the durable pre-launch phase: the native label must recover exactly this worker.
+            row.pop('successor',None);row.pop('successor_birth',None);switch.advance(row,'launching')
+            self.assertEqual(switch.cmd_sleep_handover(None),75)
+            self.assertEqual(len([a for a in term if a.startswith('always-on/')]),1)
+            # Genuine pickup command reads the exact note and the real destination branch and head.
+            with mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t3'}),mock.patch.object(switch,'detail',return_value=term[dest_addr]), \
+                    mock.patch.object(wl,'receipt_path',return_value=root/'receipt-always-on-t3'):
+                previous=os.getcwd()
+                try:
+                    os.chdir(checkout)
+                    switch.cmd_pickup(types.SimpleNamespace(note=row['target_note'],head=row['source_head'],
+                        branch=row['source_branch'],launch_id=row['launch_id'],challenge=row['challenge']))
+                finally:
+                    os.chdir(previous)
+            for bad in ({'parent':None},{'cwd':'/another-checkout'},{'created_ms':32}):
+                original=dict(term[dest_addr]);term[dest_addr].update(bad)
+                self.assertEqual(switch.cmd_sleep_handover(None),75)
+                self.assertFalse(held)
+                term[dest_addr]=original
+            (source/'uncommitted').write_text('must survive')
+            self.assertEqual(switch.cmd_sleep_handover(None),75)
+            self.assertFalse(held)
+            (source/'uncommitted').unlink()
+            self.assertEqual(switch.cmd_sleep_handover(None),0)
+            self.assertEqual(held,[source_addr])
+            events=[json.loads(l) for l in (root/'orchestrator-log.jsonl').read_text().splitlines()]
+            census=[r for r in events if r['t']=='sleep-handover-census'][-1]
+            self.assertEqual((census['census'],census['verified_push_pickup'],census['remaining']),(1,1,0))
+            self.assertTrue(census['owners_verified'])
 
 
 class MeasuredCpuPlacement(unittest.TestCase):

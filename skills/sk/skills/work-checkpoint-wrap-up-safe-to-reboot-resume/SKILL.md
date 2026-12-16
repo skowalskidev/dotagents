@@ -72,12 +72,11 @@ mode B. Simon, 2026-12-05: "push off all of the work that can be pushed off to t
 it can continue finishing things off ... without requiring this orchestrator", and "pause work on my main
 machine for any reason so that work continues", "my main machine when i sleep".
 
-A verified present-tense sleep order additionally drains the designated bedroom worker. The native
-intake gives the root the source-session command for `machine_allocator.py sleep-order`. Run it from
-the orchestrator and confirm its result. A relay must identify the original interactive session.
-The private identity's `sleepPlacement.source` and `destination` name two registered worker aliases.
+A verified present-tense sleep order additionally drains the designated bedroom worker. The foreground
+intake records the original native reference before deferred work. Its fleet reconciler verifies
+that input on the source host and reports retained owners. The private identity's `sleepPlacement.source` and `destination` name two registered worker aliases.
 A sleep order closes placement and heavy admission before the checkpoint pass. The allocator retains
-this state across restarts until verified awake input or the explicitly named local morning time.
+this state across restarts until verified awake input or the explicitly named morning time in its `timeZone`.
 A statement about configuring the rule leaves all workers in place.
 
 Run `subscription_switch.py sleep-handover` to resume pending transfers from their native receipts.

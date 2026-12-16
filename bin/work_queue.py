@@ -99,6 +99,8 @@ def fleet_loads(machines, rows, ts):
     data = {'machines': list(machines.values())}
     loads, _ = alloc.live_loads(dict(alloc.read_registry(), **data))
     alloc.apply_reservations(data, loads, ts)
+    if any(alloc.quiet_active(m.get('_quiet_order')) for m in data['machines']):
+        alloc.log_rows(alloc.capacity_rows(data['machines'],loads,rows))
     # Awaiting launch is a queue claim. The launcher owns the durable reservation once started.
     launched = {(r.get('name'), r.get('label')) for r in alloc._reserved(ts)}
     for r in rows:
@@ -1447,10 +1449,20 @@ def cmd_reconcile(args):
         raise ReconcileDeadline()
     started_at = time.monotonic()
     passes = []
+    sleep_pending = False
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
         signal.setitimer(signal.ITIMER_REAL, 55)
         if getattr(args, 'drain_capacity', False):
+            alloc.recover_sleep_references()
+            data = alloc.read_registry()
+            order = alloc.read_quiet(alloc.quiet_order_path())
+            if order and alloc.this_role(data) == 'orchestrator':
+                alloc.retry_quiet_delivery(data)
+                if alloc.quiet_active(order) and order.get('handover_pending'):
+                    import subscription_switch
+                    sleep_pending = bool(subscription_switch.cmd_sleep_handover(args))
+                sleep_pending = sleep_pending or bool(alloc.read_quiet(alloc.quiet_order_path()).get('delivery_pending'))
             result = {'held': 'no registered machine'}
             capacity = 0
             for machine in machines_by_name().values():
@@ -1475,6 +1487,8 @@ def cmd_reconcile(args):
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
     if getattr(args, 'drain_capacity', False):
+        if sleep_pending:
+            result.update(retryable=True, sleep_handover='pending; see native census and retained owners')
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     alloc.log_rows([dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
                          elapsed_s=round(time.monotonic() - started_at, 2), **result)])

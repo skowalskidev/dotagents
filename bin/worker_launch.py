@@ -115,10 +115,17 @@ def place_worker_once(args, boundary, remote_wait=False):
         task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name}
+        constraints = getattr(args, 'queue_constraints', None)
+        if constraints:
+            for key in ('kind','size','stage','needs','priority'):
+                if constraints.get(key):
+                    task[key] = constraints[key]
+            if isinstance(task.get('needs'),str):
+                task['needs'] = machine_allocator.parse_needs(task['needs'])
         unavailable = []
-        for provider in order(args.brief):
+        for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
             task['agent'] = AGENT_KIND[provider]
-            result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts))
+            result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
@@ -133,7 +140,7 @@ def place_worker_once(args, boundary, remote_wait=False):
                             return machine_allocator.REFUSED, None, (
                                 f'explicit --on {requested} differs from allocator pick {pick["name"]}; '
                                 'omit --on or give a platform --needs / boundary --reason')
-                        forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts))
+                        forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
                         if not forced['placements']:
                             unavailable.append((provider, forced))
                             continue  # another allowed provider may run on this legitimate target
@@ -468,6 +475,7 @@ def remember_launch(args, provider, run):
                    launch_id=getattr(args,'launch_id',None),
                    parent=args.parent or os.environ.get('HC_TERMINAL_ID'), cwd=args.cwd,
                    on=args.on, provider=provider, brief=args.brief, boundary=getattr(args, 'boundary', None),
+                   profile=(native.get('labels') or {}).get('profile'),
                    project_cwd=getattr(args, 'project_cwd', args.cwd),
                    queue_constraints=getattr(args, 'queue_constraints', None),
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
@@ -714,7 +722,7 @@ def registered_checkout(origin, ssh_on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None):
     args = copy.copy(args)
-    args.launch_id = uuid.uuid4().hex
+    args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     def starting():
         if before_start:
@@ -805,6 +813,8 @@ def launch_worker(args, run, sleep, placement, before_start):
     problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=expected_origin)
     if problem:
         return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
+    if getattr(args,'required_profile',None) and profile != args.required_profile:
+        return 2, {'error':'source and destination credential profiles differ'}
     target_boundary = boundaries.profiles(ident)[profile]['class']
     if target_boundary != boundary:
         return 2, {'name': args.name, 'error': f'placed {boundary} task but the repo at {args.cwd} is {target_boundary}'}
@@ -818,7 +828,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': 'work connector metadata sync failed; no worker started'}
     args.brief = connector_brief(args, boundary, profile)
     tried = []
-    for provider in order(args.brief):
+    for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
         available = provider_available(provider, launcher, herdr_on, environment, run)
@@ -847,7 +857,9 @@ def launch_worker(args, run, sleep, placement, before_start):
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
                 *environment, launcher,
                 args.brief]
-        with update_admission(ssh_on, launcher) as admitted:
+        with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
+            if not allowed:
+                return 75, {'name':args.name,'error':'machine quiet before native start'}
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
             if before_start:

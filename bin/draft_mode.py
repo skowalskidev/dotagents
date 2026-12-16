@@ -187,52 +187,12 @@ def released(session):
                                session=last["session"][:8], ts=last["ts"], rest=rest)
 
 
-def sleep_context(payload):
-    import human_record
-    text = str(payload.get('prompt') or '').strip()
-    session = str(payload.get('session_id') or '')
-    # Give the orchestrator a native source reference. Reading the original verified
-    # turn and updating admission happen outside the prompt hook's time budget.
-    if not text or len(text) > 100 or not session:
-        return ""
-    import machine_allocator
-    import shlex
-    intent = machine_allocator.sleep_intent(text, 0)
-    if not intent:
-        return ""
-    path = human_record.transcript_for(session, str(payload.get("transcript_path") or ""))
-    if not path:
-        return ""
-    argv = [sys.executable, str(machine_allocator.agents_home() / "bin/machine_allocator.py"),
-                          "sleep-order", "--session", session, "--transcript", path,
-                          "--cwd", str(payload.get("cwd") or ""), "--expect", "sleep" if intent['quiet'] else "awake"]
-    data = machine_allocator.read_registry()
-    native_host = next((m for m in data.get('machines', []) if m.get('local')), {})
-    if native_host.get('name'):
-        argv += ['--source-machine', native_host['name']]
-    command = 'python3 ~/.agents/bin/machine_allocator.py ' + shlex.join(argv[2:])
-    if machine_allocator.this_role(data) == 'orchestrator':
-        # The native prompt is persisted asynchronously by the host. Hand the
-        # same verified command to the session for retry if the frame is late.
-        import subprocess
-        try:
-            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError:
-            pass
-    return ("Sleep placement: run on the registered orchestrator: " + command +
-            ". Follow the stepping-away handover for every source worker on a verified sleep order.")
-
-
 def hook(payload, host=""):
     """The UserPromptSubmit step: classify this prompt, record Simon's typed mode words in the shared record, and
     release draft mode here when he ended it in another session. Returns the line to inject, or ""."""
     import human_record
     session = re.sub(r"[^\w.-]", "", str(payload.get("session_id") or ""))
     text = _strip(str(payload.get("prompt") or ""))
-    sleep_line = sleep_context(payload)
-    if sleep_line:
-        return sleep_line
     out = line(text) if text else ""
     own = typed_only(text) if text else ""
     transcript = human_record.transcript_for(session, str(payload.get("transcript_path") or "")) if out else ""
@@ -252,11 +212,7 @@ def main(argv):
         except ValueError:
             return 0
         host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else ""
-        payload = payload if isinstance(payload, dict) else {}
-        if "--worker" in argv:
-            out = sleep_context(payload) or line(str(payload.get("prompt") or ""), worker=True)
-        else:
-            out = hook(payload, host)
+        out = hook(payload if isinstance(payload, dict) else {}, host)
         if out:
             print(out)
         return 0

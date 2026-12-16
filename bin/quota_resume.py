@@ -611,6 +611,14 @@ def resume_command(row: dict) -> list:
 
 
 def resume_one(row: dict, dry: bool) -> str:
+    import herdr_update
+    with herdr_update.launch_admission() as allowed:
+        if not allowed:
+            return 'pending admission'
+        return resume_admitted(row, dry)
+
+
+def resume_admitted(row: dict, dry: bool) -> str:
     transcript = row.get('transcript')
     if transcript and os.path.exists(transcript) and os.path.getmtime(transcript) > row['resets_at']:
         return 'continued natively'
@@ -641,9 +649,9 @@ def fanout(dry: bool) -> list:
         return ['fan-out: hc machine ls unreadable']
     lines = []
     for name in machines:
-        cmd = 'python3 ~/.agents/bin/quota_resume.py resume --summary' + (' --dry-run' if dry else '')
+        cmd = ['python3', '.agents/bin/quota_resume.py', 'resume', '--summary'] + (['--dry-run'] if dry else [])
         try:
-            res = hc('exec', '--on', name, cmd, timeout=120)
+            res = hc('exec', '--on', name, '--', *cmd, timeout=120)
             lines.append('%s: %s' % (name, (res.stdout.strip().splitlines() or ['no output'])[-1]))
         except subprocess.TimeoutExpired:
             lines.append('%s: unreachable (timeout)' % name)
@@ -679,6 +687,9 @@ def cmd_resume(args) -> int:
             waiting.append(row)
             continue
         outcome = resume_one(row, args.dry_run)
+        if outcome == 'pending admission':
+            waiting.append(row)
+            continue
         where = (row.get('git') or {}).get('branch') or row['cwd']
         done.append('%s %s from %s (%s)' % (row['id'][:8], outcome, where, row.get('next') or 'plan'))
         if not args.dry_run:

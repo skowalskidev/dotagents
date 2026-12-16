@@ -247,7 +247,10 @@ def dispatch(payload):
         # The canonical functions share this interpreter; fixture installations
         # and unknown producers retain the bounded command protocol.
         source = Path(__file__).resolve().parent
-        if 'intent-ledger.sh' in command and (source / 'intent_intake.py').exists():
+        if 'machine_allocator.py event' in command and (source / 'machine_allocator.py').exists():
+            import machine_allocator
+            value = machine_allocator.trigger_event(payload) or ''
+        elif 'intent-ledger.sh' in command and (source / 'intent_intake.py').exists():
             from intent_intake import fast_submit
             value = fast_submit(payload)
         elif 'decision_ledger.py' in command and (source / 'decision_ledger.py').exists():
