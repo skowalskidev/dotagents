@@ -3966,7 +3966,7 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
         check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py"):
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py", "claude_login.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
     skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"

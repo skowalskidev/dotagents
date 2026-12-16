@@ -298,3 +298,9 @@ Keep the native runtime's trust/auth steps explicit in the hand-back when human 
 
 Verified 2026-09-08 with Codex CLI 0.153.2, including native auth/config readback without inference.
 Use Python 3.11+ for the adapter's TOML round-trip tests.
+
+## Fleet Claude login
+
+For a requested fleet login, run `python3 ~/.agents/bin/claude_login.py open`. If multiple subscriptions are recorded, ask once which listed account Simon wants and rerun with `--account EMAIL`. Tell him the target account before he signs in. Each machine gets a visible Login space with a claude-login tab in an already trusted project or config checkout. Focus the first and name each remaining tab.
+
+After Simon finishes, run `python3 ~/.agents/bin/claude_login.py verify`. Report the machine/account table, reopen only mismatches, and verify again after his input. The flow closes its own verified login spaces and checks native worker screens. The exact four-option account-mismatch picker permits “Copy to TARGET and continue” when both accounts are Simon's recorded logins in one work boundary. Report moved and unconfirmed workers. Leave other choices and permission prompts to Simon. Native account verification uses the JSON default of `claude auth status`. [Claude CLI reference](https://code.claude.com/docs/en/cli-reference)

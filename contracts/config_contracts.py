@@ -74,6 +74,11 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
                      "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
+    "bin/claude_login.py": {
+        "mission": "Simon signs in once per machine in visible trusted login tabs.",
+        "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
+        "criteria": ["Only recorded targets, verified trusted folders and owned spaces qualify. Select only the exact same-boundary account-copy option on a freshly observed native worker picker. Exercise offline fake Herdr and Claude fixtures."],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",

@@ -90,6 +90,14 @@ with tempfile.TemporaryDirectory() as d:
         ("hc exec with no stdin, piped onward", "hc exec --on asus -- cat /tmp/f | head -3"),
         ("hc exec whose program takes -i", "hc exec --on asus -- grep -i foo /tmp/f"),
     ]
+    login = {'machine':'box','folder':'/home/test/.agents','name':'Login box','tab':'claude-login',
+             'argv':['claude','/login'],'focus':True}
+    import shlex
+    must_pass.append(('visible native Claude login JSON', 'herdr-app do space.new '+shlex.quote(json.dumps(login))))
+    flags = """herdr-app do space.new --machine box --folder /home/test/.agents --name 'Login box' --tab claude-login --focus false --argv '["claude","/login"]'"""
+    must_pass.append(('visible native Claude login flags', flags))
+    must_fire.append(('worker parent guard also parses --argv', flags.replace('/login','implement task')))
+    must_fire.append(('login exception has no task', flags+' --task "write code"'))
     for name, cmd in must_fire:
         check("fires: " + name, decision(cmd, d) == "deny")
     for name, cmd in must_pass:

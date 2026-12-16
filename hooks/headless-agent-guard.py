@@ -153,12 +153,37 @@ HERDR_NEW = re.compile(r"(?:^|[;&|(`]\s*|\s)herdr-app\s+do\s+(space\.new|tab\.ne
 TOP_LEVEL_OK = "HERDR_TOP_LEVEL=simon-asked"
 
 
+def visible_login(command, kind):
+    try:
+        words = shlex.split(command)
+        if words[:3] != ['herdr-app', 'do', kind]:
+            return False
+        args = words[3:]
+        if len(args) == 1:
+            opts = json.loads(args[0])
+        else:
+            if len(args) % 2 or len(set(args[::2])) != len(args[::2]) or not all(k.startswith('--') for k in args[::2]):
+                return False
+            opts = dict(zip((k[2:] for k in args[::2]), args[1::2]))
+            opts['argv'] = json.loads(opts['argv'])
+        if (opts.get('argv') != ['claude','/login'] or not os.path.isabs(opts.get('folder','')) or
+                opts.get('focus') not in (True,False,'true','false')):
+            return False
+        if kind == 'space.new':
+            return (set(opts) == {'name','machine','folder','tab','argv','focus'} and
+                    opts['name'].startswith('Login ') and opts['tab']=='claude-login')
+        return (set(opts) == {'space','name','folder','argv','focus'} and opts['space'] and opts['name']=='claude-login')
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def parentless_launch(command):
     """How this command starts a claude/codex terminal with no parent, or ""."""
     if TOP_LEVEL_OK in command:
         return ""
     m = HERDR_NEW.search(command)
-    if m and '"argv"' in command.replace("'", '"') and AGENT_WORD.search(command[m.end():]):
+    if (m and ('"argv"' in command.replace("'", '"') or "--argv" in command)
+            and AGENT_WORD.search(command[m.end():]) and not visible_login(command.strip(), m.group(1))):
         return f"`herdr-app do {m.group(1)}` starts the agent in a new space or tab"
     if not HC_RUN.search(command):
         return ""
