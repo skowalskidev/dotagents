@@ -836,8 +836,10 @@ opportunity, `observe <id> pass|fail --offset <record-start-byte> --quote '<obse
 that complete record itself. Old records, duplicate offsets, tests and replays do not count. A failure
 reopens the record and resets the clean count; after the follow-up deploy, `reset <id>` establishes a
 fresh baseline (`--live-log` can bind the log after deployment). Progress says **landed, unverified**.
-The existing Stop handler rejects a done claim, or an implicit "landed, tests green" hand-back,
-without this observed-outcome verdict. A progress report explicitly keeps real-use verification open.
+The existing Stop handler issues one actionable correction per unchanged missing-proof condition;
+native Stop continuations never repeat it. Negated completion and explicit pending real-use status pass.
+The correction grants no observed verdict and never changes closure history or KPIs. Record the next
+step with a tool; send no filler status to satisfy a Stop hook.
 The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
 observation history feed `kpi.py units`; historical premature closes remain measurable after later proof.
@@ -848,6 +850,17 @@ log through `reset <id> --live-log <path>`, then use the same proof loop. Event 
 nightly run check event windows/deadlines, writing reopened lessons to `state/outcome-lessons.md` for
 learning to repair first. No new daemon is installed. A deadline miss names the next repair; it never
 becomes an observed verdict.
+
+DO park an observation that waits only on a human decision, a held merge or a future external event:
+`park <id> --owner <owner> --trigger '<event>' --next-observation '<check after event>'
+--reason '<actual dependency evidence>'`. Keep its ask open and unobserved. The existing context carries
+that owner, trigger and next check; its observation deadline pauses while the dependency waits.
+DO run `resume <id> --evidence '<event receipt>' [--live-log <path>]` after the event actually occurs.
+It establishes a fresh baseline and rearms the existing time bound; it grants neither approval nor
+success. A recorded real failure reopens even during a wait. DON'T park agent-doable work to avoid it,
+or treat an unmerged PR as observed. NUMBER: one Stop correction for unchanged debt, zero filler replies.
+TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
+its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
 
 The placement pilot observes the next 10 real Linux worker starts in the private orchestrator
 log, with a 24-hour bound. A reservation without confirmed native liveness does not count. Register `--placement-events 10 --machine <strong-worker> --min-share .6`:

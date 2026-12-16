@@ -18,6 +18,11 @@ still pending: the CI-green leg of `hooks/intent-ledger.sh gate PASS`.
 Checks are judged by the newest entry per check identity (latest_checks in
 bin/ci_checks.py, imported, not copied), so a cancelled run superseded by a rerun never
 fails the wait. Standard library only; needs gh.
+
+GitHub permits skipped/neutral checks for branch rules. This waiter also proves execution:
+known PR-description checks alone never pass, and --require checks must finish SUCCESS.
+The default recognizes only explicit metadata names; use qualified required job names for
+authoritative scope. An arbitrary successful name does not prove the project's whole gate list ran.
 """
 import argparse
 import json
@@ -38,7 +43,7 @@ SHA_RE = re.compile(r"[0-9a-f]{7,40}")
 # the Actions API stays readable: the checks are then read from each run's jobs.
 ROLLUP_DENIED_RE = re.compile(r"Resource not accessible by (personal access token|integration)")
 
-from ci_checks import latest_checks, PASSED_CONCLUSIONS
+from ci_checks import latest_checks, metadata_only, PASSED_CONCLUSIONS
 
 
 class GhError(Exception):
@@ -168,6 +173,9 @@ def summary(sha: str, checks: list) -> str:
     line = f"{sha[:12]}: {len(checks)} checks ({parts or 'none'})"
     if failing:
         line += "; failing: " + ", ".join(sorted(failing))
+    executed = sorted(check_name(c) for c in checks if check_state(c) == 'SUCCESS' and not metadata_only(c))
+    if executed:
+        line += '; executed: ' + ', '.join(executed)
     return line
 
 
@@ -175,7 +183,7 @@ def parse_args(argv: list) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="pr-ci-wait.py",
         description="Wait until every CI check on a PR's head commit is terminal. Exit codes: "
-                    "0 every check succeeded or was skipped; 1 a check failed or was cancelled; "
+                    "0 every check is acceptable and validation executed; 1 a check failed or was cancelled; "
                     "2 bad arguments or a gh failure after retries; 3 the PR conflicts with its base "
                     "(merge the base in and push); 4 no workflow run for the head sha within --start-min; "
                     "5 the PR head moved off --sha; 6 --timeout-min reached with checks still pending "
@@ -186,8 +194,8 @@ def parse_args(argv: list) -> argparse.Namespace:
     ap.add_argument("--sha", help="head commit to wait on, full or abbreviated (7-40 hex characters); "
                                   "default: the PR's current head")
     ap.add_argument("--require", action="append", default=[], metavar="CHECK",
-                    help="a check name that must appear before the wait can pass (repeatable); use a "
-                         "required job that starts at push time, so a fast side workflow cannot pass early")
+                    help="a check that must finish SUCCESS on this head (repeatable, name or workflow / name); "
+                         "skipped and neutral required checks never prove execution")
     ap.add_argument("--timeout-min", type=float, default=50.0,
                     help="overall wait, default 50 (keep it 5+ minutes under the background tool's cap)")
     ap.add_argument("--start-min", type=float, default=10.0,
@@ -217,6 +225,16 @@ def read_once_verdict(sha: str, checks: list, missing: list, pending: bool) -> i
         return EXIT_PENDING
     print("PASSED " + summary(sha, checks))
     return EXIT_OK
+
+
+def missing_validation(checks: list, required: list) -> list:
+    """Explicit required jobs are authoritative; otherwise reject known metadata-only green reports."""
+    successful = [c for c in checks if check_state(c) == 'SUCCESS']
+    missing = [name for name in required if not any(
+        name in (check_name(c), c.get('name') or c.get('context')) for c in successful)]
+    if not any(not metadata_only(c) for c in successful):
+        missing.append('executed validation (only known PR metadata, skipped or neutral checks were reported)')
+    return missing
 
 
 def same_commit(sha: str, head: str) -> bool:
@@ -271,22 +289,24 @@ def wait(args: argparse.Namespace) -> int:
                       f"before any rerun or empty commit.")
                 return EXIT_NO_RUN
         else:
-            names = {c.get("name") or c.get("context") for c in checks}
-            missing = [n for n in args.require if n not in names]
+            missing = missing_validation(checks, args.require)
             pending_runs = [r for r in runs if str(r.get("status") or "").lower() != "completed"]
             pending = [c for c in checks if check_state(c) == "PENDING"]
             if args.once:
                 return read_once_verdict(sha, checks, missing, bool(pending_runs or pending or not checks))
-            if checks and not missing and not pending_runs and not pending:
-                clean_polls += 1
+            if checks and not pending_runs and not pending:
                 failing = [c for c in checks if check_state(c) not in PASSED_CONCLUSIONS]
                 if failing:
                     print("FAILED " + summary(sha, checks))
                     return EXIT_FAILED
-                # One more poll before passing: a workflow that registers late must not be missed.
-                if clean_polls >= 2:
-                    print("PASSED " + summary(sha, checks))
-                    return EXIT_OK
+                if not missing:
+                    clean_polls += 1
+                    # One more poll before passing: a workflow that registers late must not be missed.
+                    if clean_polls >= 2:
+                        print("PASSED " + summary(sha, checks))
+                        return EXIT_OK
+                else:
+                    clean_polls = 0
             else:
                 clean_polls = 0
         if now >= deadline:

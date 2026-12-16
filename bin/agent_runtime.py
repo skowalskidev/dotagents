@@ -29,7 +29,8 @@ EVENTS = {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostT
 # Claude Code events Codex has no counterpart for. Their handlers serve Claude sessions only (a
 # StopFailure handler), so the
 # Codex dispatcher leaves them out instead of refusing to launch.
-CLAUDE_ONLY_EVENTS = {'StopFailure', 'PostToolUseFailure', 'PermissionDenied'}
+CLAUDE_ONLY_EVENTS = {'StopFailure', 'PostToolUseFailure', 'PermissionDenied',
+                      'WorktreeCreate', 'WorktreeRemove'}
 
 
 def read_json(path, default=None):
