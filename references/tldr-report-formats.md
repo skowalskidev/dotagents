@@ -758,7 +758,7 @@ for the current view; add `--changed` for a changed-only reply ending.** Run `--
 bounded background enrichment or an explicit source refresh, never in Stop. Native tool results offer
 a local pre-final read when enrichment is pending. Record an existing item's handback with
 `obligations.py handback <id> --root <checkout> --session <native-id> --kind feedback|merge|close|decision`
-and its `--ask-id <typed-ask-id>` or verified `--comment-url <feedback-url>`, `--head <full-sha>` and
+and its `--ask-id <typed-ask-id>` or `--comment-url <feedback-url>` already present in his native request, `--head <full-sha>` and
 `--link <inspection-url>`. Feedback adds `--changed <what-changed> --inspect <what-to-look-at>`; a decision
 adds two or more `--option 'scoped reply=meaning'` and `--recommend 'scoped reply'`. Non-PR decisions omit
 `--head`. These annotate the existing journal item; no new attention record is created.

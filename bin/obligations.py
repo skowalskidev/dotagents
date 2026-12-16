@@ -2225,12 +2225,13 @@ def needs_post_tool(payload):
     if 'needs-you' in command:
         return ''
     safe = dict(session_id=sid, cwd=cwd, hook_event_name='PostToolUse')
-    relevant = (bool(re.search(r'\b(?:git push|gh (?:pr|run|checks)|hc send|work_queue\.py report|'
+    relevant = (bool(re.search(r'\b(?:git push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'
                                r'obligations\.py (?:handback|close|block)|decision_ledger\.py|pr-landing-gate)', command))
                 or ('github' in tool and any(term in tool for term in ('pull', 'check', 'review', 'comment', 'merge'))))
     argv = [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--root', cwd, '--session', sid, '--changed']
     if relevant:
-        deferred_context('needs-you-post', safe, argv + ['--refresh'], budget=25)
+        invalidate_needs(sid)
+        deferred_context('needs-you-post', safe, argv + ['--refresh', '--observe-only'], budget=25)
     elif not take_ready('needs-you-post', safe):
         return ''
     advice = 'Before your final reply, read the current local footer using ' + shlex.join(argv) + '. Append any changed list.'
@@ -2248,19 +2249,18 @@ def hook(payload):
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
-        if 'Needs you' in said and sid and needs_driver(payload):
-            acknowledge_needs_footer(_root(payload.get('cwd')), sid, said)
         problem = outcome_verification.stop_problem(_root(payload.get('cwd')),sid,said,payload.get('stop_hook_active',False))
         if problem:
             return json.dumps({'decision':'block','reason':problem})
         bare = bare_option_reason(said, payload)
         if bare:
             return json.dumps({'decision': 'block', 'reason': bare})
-        if isinstance(final := payload.get("last_assistant_message"), str) and final.strip():
-            return ""
-        ident = unanswered_input(payload)
+        final = payload.get("last_assistant_message")
+        ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
             return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
+        if 'Needs you' in said and sid and needs_driver(payload):
+            acknowledge_needs_footer(_root(payload.get('cwd')), sid, said)
         return ""
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
@@ -2316,7 +2316,7 @@ def prompt_context(payload):
     footer = ''
     if needs_driver(payload):
         rows, unknown = needs_view(root, sid, refresh=None)
-        footer = needs_footer(root, sid, needs_text(rows, unknown), prior[1] if prior else '')
+        footer = needs_footer(root, sid, needs_text(rows, unknown))
         if footer:
             footer = 'End this orchestrator reply with the following current list:\n' + footer
     if quiet_wake:
@@ -2897,29 +2897,36 @@ def needs_candidates(root, sid):
             continue
         proof = dict(item.get('needs_you') or {})
         number = str(item.get('pr') or '')
-        if not proof and number and item.get('source') == 'handoff':
-            report = item.get('report') or item.get('item') or ''
-            heads = [h for n, h in guards.claims(report) if n == number and h]
-            bound = [a for a in asks if a[1] == item.get('session') and number in user_pr_refs(a[2], root)]
-            if not heads or not bound:
-                continue
-            matches = {g[1] for g in gates if g[1].startswith(heads[-1])}
-            if len(matches) != 1:
-                continue
-            proof = dict(kind='merge', head=matches.pop(), ask_id=bound[-1][3],
-                         ready_at=item.get('since'), link=item.get('url'))
         if not proof or item.get('since', 0) > proof.get('ready_at', 0):
             continue
         ask = next((a for a in asks if a[3] == proof.get('ask_id') and a[1] == item.get('session')), None)
-        if not proof.get('comment_url') and (not ask or ask[0] > proof['ready_at'] or
-                (number and number not in user_pr_refs(ask[2], root))):
+        if (not ask or ask[0] > proof['ready_at'] or not needs_source_matches(item, ask, root)
+                or (proof.get('comment_url') and not mentions_feedback_url(ask[2], proof['comment_url']))):
             continue
         if proof.get('kind') in ('merge', 'close'):
             verified, _ = guards.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
             if not verified:
                 continue
-        rows.append(dict(item, needs_you=proof))
+        rows.append(dict(item, root=str(root), needs_you=proof))
     return rows, asks
+
+
+def mentions_feedback_url(text, url):
+    return bool(re.search(re.escape(url) + r'(?![\w#/?-])', _strip_quoted(text)))
+
+
+def needs_source_matches(row, ask, root):
+    _, session, text, ask_id_ = ask
+    if row.get('pr'):
+        return str(row['pr']) in user_pr_refs(text, root)
+    work_id = 'work-' + ask_id_
+    parent = row
+    if row.get('parent_ask_id') == ask_id_:
+        parent = store_state(root)[0].get(work_id, {})
+    native_work = (parent.get('id') == work_id and parent.get('source') == 'request' and
+                   parent.get('session') == session and parent.get('item') == text)
+    return (native_work or ask_id_ == row['id'] or
+            bool(re.search(r'(?<![\w-])' + re.escape(row['id']) + r'(?![\w-])', _strip_quoted(text), re.I)))
 
 
 def user_pr_refs(text, root):
@@ -2930,6 +2937,59 @@ def user_pr_refs(text, root):
     local = re.sub(r'https?://\S+|[\w.-]+/[\w.-]+#\d+', ' ', text)
     return {n for slug, n in urls if slug.lower() == repo} | {
         a or b for a, b in re.findall(r'(?<!\w)#(\d+)\b|\bPR\s+(\d+)\b', local, re.I)}
+
+
+FEEDBACK_PAGE = 'pageInfo{hasPreviousPage startCursor}'
+FEEDBACK_COMMENT = 'url createdAt updatedAt'
+FEEDBACK_REVIEW = ('id url submittedAt updatedAt comments(last:50){' + FEEDBACK_PAGE +
+                   ' nodes{' + FEEDBACK_COMMENT + '}}')
+
+
+def complete_feedback_pages(snapshot, facts):
+    """Fill truncated feedback connections in batches against their original PR generation."""
+    seen = set()
+    while True:
+        pending = []
+        for pr in facts.values():
+            reviews = (pr.get('reviews') or {}).get('nodes') or []
+            owners = [(pr, 'PullRequest', 'comments'), (pr, 'PullRequest', 'reviews')]
+            owners.extend((review, 'PullRequestReview', 'comments') for review in reviews)
+            for owner, typename, field in owners:
+                connection = owner.get(field) or {}
+                info = connection.get('pageInfo') or {}
+                cursor = info.get('startCursor')
+                key = (owner.get('id'), field, cursor)
+                if info.get('hasPreviousPage') and all(key) and key not in seen:
+                    pending.append((key, typename, connection, pr))
+                    if len(pending) == 12:
+                        break
+            if len(pending) == 12:
+                break
+        if not pending or time.monotonic() >= snapshot.deadline:
+            return
+        queries = []
+        for i, ((node, field, cursor), typename, _, _) in enumerate(pending):
+            seen.add((node, field, cursor))
+            generation = 'headRefOid updatedAt' if typename == 'PullRequest' else 'pullRequest{headRefOid updatedAt}'
+            fields = FEEDBACK_REVIEW if field == 'reviews' else FEEDBACK_COMMENT
+            queries.append('p%d:node(id:%s){... on %s{%s page:%s(last:50,before:%s){%s nodes{%s}}}}' %
+                           (i, json.dumps(node), typename, generation, field, json.dumps(cursor), FEEDBACK_PAGE, fields))
+        raw = snapshot.github_read('{' + ' '.join(queries) + '}', capability='github.read')
+        try:
+            reply = json.loads(raw or '{}')
+            if not reply.get('data') or reply.get('errors'):
+                return
+            for i, (_, typename, connection, pr) in enumerate(pending):
+                node = reply['data']['p' + str(i)] or {}
+                anchor = node if typename == 'PullRequest' else node.get('pullRequest') or {}
+                if any(not pr.get(k) or pr[k] != anchor.get(k) for k in ('headRefOid', 'updatedAt')):
+                    continue
+                page = node['page']
+                if isinstance(page.get('nodes'), list) and isinstance(page.get('pageInfo'), dict):
+                    connection['nodes'].extend(page['nodes'])
+                    connection['pageInfo'] = page['pageInfo']
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return
 
 
 def needs_observations(root, sid, rows):
@@ -2946,10 +3006,10 @@ def needs_observations(root, sid, rows):
     if numbers and repo and len(numbers) <= 100:
         owner, name = repo.split('/', 1)
         import pr_status
-        fields = pr_status.FIELDS + """ mergeQueueEntry{id} isCrossRepository changedFiles
-          files(first:100){nodes{path changeType}}
-          comments(last:50){nodes{url createdAt updatedAt author{login}}}
-          reviews(last:30){nodes{url submittedAt state commit{oid} author{login} comments(last:50){nodes{url createdAt updatedAt author{login}}}}}"""
+        fields = (pr_status.FIELDS + ' id mergeQueueEntry{id} isCrossRepository changedFiles '
+                  'files(first:100){nodes{path changeType}} comments(last:50){' + FEEDBACK_PAGE +
+                  ' nodes{' + FEEDBACK_COMMENT + '}} reviews(last:30){' + FEEDBACK_PAGE +
+                  ' nodes{' + FEEDBACK_REVIEW + '}}')
         query = '{viewer{login} repository(owner:%s,name:%s){%s}}' % (
             json.dumps(owner), json.dumps(name), ' '.join(f'p{n}:pullRequest(number:{n}){{{fields}}}' for n in numbers))
         raw = snapshot.github_read(query, capability='github.read')
@@ -2959,6 +3019,7 @@ def needs_observations(root, sid, rows):
             viewer = data['viewer']['login'].casefold()
             if not reply.get('errors'):
                 facts = {n: data['repository']['p' + n] for n in numbers if data['repository'].get('p' + n)}
+                complete_feedback_pages(snapshot, facts)
                 policy = decision_ledger.policy_states(root, repo)
                 import monitoring_only
                 spec, error = monitoring_only.spec_for(repo)
@@ -3032,14 +3093,23 @@ def eligible_needs(rows, asks, cache, decisions, now):
                     f.get('mergeStateStatus') not in ('CLEAN', 'HAS_HOOKS') or
                     f.get('reviewDecision') in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED')):
                 continue
-            if p.get('comment_url'):
-                reviews = (f.get('reviews') or {}).get('nodes') or []
-                comments = ((f.get('comments') or {}).get('nodes') or []) + reviews + [
-                    c for rev in reviews for c in ((rev.get('comments') or {}).get('nodes') or [])]
-                stamps = [(_stamp(c.get('updatedAt') or c.get('createdAt') or c.get('submittedAt') or ''), c.get('url'))
-                          for c in comments if (c.get('author') or {}).get('login', '').casefold() == f.get('viewer')]
-                if not any(url == p['comment_url'] and ts and ts <= p['ready_at'] for ts, url in stamps):
-                    continue
+            groups = [f.get('comments'), f.get('reviews')]
+            groups += [r.get('comments') for r in (f.get('reviews') or {}).get('nodes', [])]
+            if any(not isinstance(g, dict) or not isinstance(g.get('nodes'), list) or (g.get('pageInfo') or {}).get('hasPreviousPage') is not False
+                   for g in groups):
+                unknown = True
+                continue
+            notes = [note for group in groups for note in group['nodes']]
+            stamps = [(_stamp(c.get('updatedAt') or c.get('createdAt') or c.get('submittedAt') or ''), c.get('url'))
+                      for c in notes]
+            if (any(not ts or ts > p['ready_at'] for ts, url in stamps) or
+                    (p.get('comment_url') and not any(url == p['comment_url'] for ts, url in stamps))):
+                unknown = True
+                continue
+            if any(ts > p['ready_at'] and n in user_pr_refs(text, row.get('root') or '.') and
+                   re.search(r'\b(?:please|can you|could you|change|fix|revise|remove|add|instead|feedback|wrong|broken|still|update|needs?|should|prefer|must)\b', text, re.I)
+                   for ts, _, text, _ in asks):
+                continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
             continue
@@ -3067,6 +3137,44 @@ def eligible_needs(rows, asks, cache, decisions, now):
     return sorted(unique.values(), key=lambda x: (-x['at'], x['id'])), unknown
 
 
+def invalidate_needs(sid):
+    marker = context_directory('/', sid) / 'needs-you-invalidated'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+
+
+def current_claims(root):
+    import work_queue
+    try:
+        rows = json.loads(work_queue.alloc.parked_path().read_text())
+    except FileNotFoundError:
+        return set()
+    except (ValueError, OSError):
+        return None
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        return None
+    active = [r for r in rows if r.get('state') in ('running', 'paused', 'starting')]
+    if not active:
+        return set()
+    project = work_queue.project_key(root)
+    common = work_queue.project_checkout(root)
+    claimed = set()
+    for row in active:
+        if row.get('project_key'):
+            if row['project_key'] != project:
+                continue
+        elif not (row.get('project_root') in (str(root), common) or row.get('cwd') in (str(root), common)):
+            continue
+        claimed.update(re.findall(r'#(\d+)\b', row.get('label') or ''))
+        if row.get('pr'):
+            claimed.add(str(row['pr']))
+        if project and str(row.get('source_id', '')).startswith(project + '/ob/'):
+            claimed.add('ob/' + row['source_id'].split('/')[-1])
+        if project and str(row.get('source_id', '')).startswith(project + '/pr/'):
+            claimed.add(row['source_id'].split('/')[-1])
+    return claimed
+
+
 def needs_view(root, sid, refresh=False):
     import decision_ledger
     rows, asks = needs_candidates(root, sid)
@@ -3076,9 +3184,23 @@ def needs_view(root, sid, refresh=False):
         cache = json.loads((context_directory(root, sid) / 'needs-you-observations.json').read_text())
     except (OSError, ValueError):
         cache = {}
+    marker = context_directory('/', sid) / 'needs-you-invalidated'
+    def invalidated():
+        try:
+            return marker.stat().st_mtime > cache.get('at', 0)
+        except FileNotFoundError:
+            return False
+    if invalidated() or (cache and cache.get('repo') != _repo_url(root)):
+        cache = {}
     if refresh or (refresh is None and (_now() - cache.get('at', 0) >= NEEDS_OBSERVATION_S or
             any(r['needs_you']['ready_at'] > cache.get('at', 0) for r in rows))):
         cache = needs_observations(root, sid, rows)
+    if invalidated():
+        cache = {}
+    claims = current_claims(root)
+    if claims is None:
+        return [], True
+    rows = [r for r in rows if str(r.get('pr') or '') not in claims and 'ob/' + r['id'] not in claims]
     return eligible_needs(rows, asks, cache, list(decision_ledger.replay(Path(root)).values()), _now())
 
 
@@ -3132,7 +3254,8 @@ def needs_footer(root, sid, rendered, delivered=''):
 
 def refresh_needs_in_background(root, sid):
     from prompt_hook import deferred_context
-    deferred_context('needs-you-refresh', dict(cwd=str(root), session_id=sid, hook_event_name='UserPromptSubmit'),
+    invalidate_needs(sid)
+    deferred_context('needs-you-post', dict(cwd=str(root), session_id=sid, hook_event_name='UserPromptSubmit'),
                      [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--refresh', '--observe-only',
                       '--root', str(root), '--session', sid], budget=25)
 
@@ -3144,18 +3267,20 @@ def add_needs_handback(root, args):
         raise ValueError('handback requires an existing open item in this session')
     n = str(row.get('pr') or '')
     now = _now()
-    if args.ask_id:
-        asks = list(numbered_asks(ledger_asks(_ledger_text(root), args.session)))
-        if not any(id_ == args.ask_id and (not n or n in user_pr_refs(text, root)) for _, _, text, id_ in asks):
-            raise ValueError('source ask must be a typed request in this project referencing this item or PR')
-    elif not n or not re.fullmatch(re.escape(_repo_url(root)) + r'/pull/' + re.escape(n) +
-                                   r'#(?:issuecomment-|discussion_r|pullrequestreview-)\d+', args.comment_url):
+    asks = list(numbered_asks(ledger_asks(_ledger_text(root), args.session)))
+    if args.comment_url and (not n or not re.fullmatch(re.escape(_repo_url(root)) + r'/pull/' + re.escape(n) +
+                                   r'#(?:issuecomment-|discussion_r|pullrequestreview-)\d+', args.comment_url)):
         raise ValueError('comment URL must identify feedback on this exact project PR')
+    matches = [a for a in asks if needs_source_matches(row, a, root) and
+               (a[3] == args.ask_id if args.ask_id else mentions_feedback_url(a[2], args.comment_url))]
+    if not matches:
+        raise ValueError('handback requires a typed request referencing this item or feedback URL')
+    source_id = matches[-1][3]
     if n and not re.fullmatch('[0-9a-f]{40}', args.head or ''):
         raise ValueError('a PR handback requires its full head SHA')
     if not re.fullmatch(r'https://[^\s()<>]+', args.link):
         raise ValueError('provide a direct HTTPS inspection link')
-    p = dict(kind=args.kind, ask_id=args.ask_id, comment_url=args.comment_url, head=args.head, link=args.link)
+    p = dict(kind=args.kind, ask_id=source_id, comment_url=args.comment_url, head=args.head, link=args.link)
     if args.kind == 'feedback':
         if not n or not args.changed or not args.inspect:
             raise ValueError('feedback handback needs a PR, --changed and --inspect')
@@ -3401,6 +3526,7 @@ def main(argv):
         root = _root(a.root)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
         if a.observe_only:
+            print('Read the current local Needs you view before replying.')
             return 0
         rendered = needs_text(rows, unknown)
         offered = needs_footer(root, a.session, rendered)
@@ -3411,13 +3537,9 @@ def main(argv):
         rows = status(_root(a.root), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
-            nyrows, unknown = needs_view(_root(a.root), a.session, refresh=True)
-            footer = needs_text(nyrows, unknown)
-            needs_footer(_root(a.root), a.session, footer)
             sup = _supervisor_line()
             if sup:
                 print(sup)
-            print(footer)
         return 0
     if a.cmd == "index":
         rows = index([m for m in a.remote.split(",") if m])

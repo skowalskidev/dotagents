@@ -1342,7 +1342,32 @@ def needs_you_contract():
         f = dict(state='OPEN', isDraft=False, headRefOid=head, mergeable='MERGEABLE', mergeStateStatus='CLEAN',
                  url='https://github.com/test/repo/pull/2116', viewer='viewer',
                  commits={'nodes':[{'commit':{'statusCheckRollup':{'state':'SUCCESS'}}}]})
-        cache = dict(at=ready+1, prs={num:f}, workers=[])
+        group = dict(pageInfo={'hasPreviousPage':False}, nodes=[])
+        f.update(comments=group.copy(), reviews=group.copy())
+        from unittest.mock import Mock
+        import copy
+        import time
+        def historical_page(stamp, timeout=False):
+            old = dict(createdAt=at, url='https://example.test/old')
+            pr = dict(copy.deepcopy(f),id='PR',updatedAt=at,
+                      comments=dict(nodes=[old.copy() for _ in range(50)],
+                                    pageInfo=dict(hasPreviousPage=True,startCursor='older')))
+            reader = Mock(deadline=time.monotonic()+10)
+            reader.github_read.return_value = None if timeout else json.dumps({'data':{'p0':dict(headRefOid=head,updatedAt=at,
+                page=dict(nodes=[dict(old,updatedAt=stamp)],pageInfo=dict(hasPreviousPage=False,startCursor='first')))}})
+            ob.complete_feedback_pages(reader,{num:pr})
+            return ob.eligible_needs(rows,asks,dict(workers=[],at=ready+1,prs={num:pr}),[],ready+2),reader
+        history, reader=historical_page(at)
+        check(bool(history[0]) and not history[1] and 'before:"older"' in reader.github_read.call_args.args[0],
+              'older feedback page completes a 51-comment handback under the same head')
+        check(historical_page('2026-12-15T11:03:00Z')[0]==([],True), 'new edit on old comment invalidates the feedback handback')
+        check(historical_page(at,timeout=True)[0]==([],True), 'historical feedback timeout preserves unknown readiness')
+        cache = dict(at=ready+1, repo='', prs={num:f}, workers=[])
+        import machine_allocator
+        from unittest.mock import Mock
+        queue_file = root / 'parked.json'
+        path_patch = patch.object(machine_allocator,'parked_path',return_value=queue_file)
+        path_patch.start()
         def view(pr=None, workers=None, orders=(), inputs=None):
             return ob.eligible_needs(rows, asks if inputs is None else inputs, dict(cache, workers=workers or [],
                                      prs={num: f if pr is None else pr}), orders, ready+2)
@@ -1390,7 +1415,34 @@ def needs_you_contract():
         check(bool(view(fb)[0]), 'routine base conflict alone does not invalidate substantive feedback')
         f['reviews'] = {'nodes':[{'author':{'login':'viewer'}, 'url':'review','submittedAt':'2026-12-15T11:02:00Z',
                                   'state':'APPROVED', 'commit':{'oid':head}}]}
-        check(bool(view()[0]), 'same-account agent review cannot dismiss the native human action')
+        check(view() == ([],True), 'unverified same-account review never certifies a human action or leaves a stale handback')
+        f['reviews'] = group.copy()
+        check(view(dict(f,comments={'pageInfo':{'hasPreviousPage':True},'nodes':[]})) == ([],True),
+              'truncated feedback window has unknown readiness')
+        check(not view(inputs=asks+[(ready+1,sid,'Fix the text on #2116','id')])[0],
+              'new typed feedback invalidates a same-head handback')
+        nonpr = dict(id='release',parent_ask_id=None)
+        check(not ob.needs_source_matches(nonpr,asks[0],root) and
+              not ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root),
+              'arbitrary human decision fork metadata cannot prove a native source parent')
+        work = dict(id='work-'+ask, item=source, source='request', session=sid)
+        ob.store_add(root,dict(work,t='open',ts=ready-5,owner='orchestrator'))
+        check(ob.needs_source_matches(work,asks[0],root) and
+              ob.needs_source_matches(dict(nonpr,parent_ask_id=ask),asks[0],root) and
+              not ob.needs_source_matches(work,(ready,sid,'Choose a release date','ask-other'),root),
+              'captured native work and a traced fork match only their exact typed ask')
+        with patch.object(ob,'_repo_url',return_value='https://github.com/test/repo'):
+            cmd = argparse.Namespace(**dict(opts,ask_id=None,comment_url='https://github.com/test/repo/pull/2116#issuecomment-1'))
+            try:
+                ob.add_needs_handback(root,cmd)
+                accepted = True
+            except ValueError:
+                accepted = False
+            check(not accepted, 'same-account comment without native human reference cannot anchor a handback')
+        check(not ob.needs_candidates(root,sid)[0][0]['needs_you'].get('comment_url'), 'rejected handback preserves previous generation')
+        marker=ob.context_directory('/',sid)/'needs-you-invalidated'
+        check(marker.is_file(), 'relevant native event invalidates cached observations synchronously')
+        marker.unlink()
         cache_path = ob.context_directory(root,sid)/'needs-you-observations.json'
         cache_path.parent.mkdir(parents=True,exist_ok=True)
         cache_path.write_text(json.dumps(cache))
@@ -1399,7 +1451,20 @@ def needs_you_contract():
             with contextlib.redirect_stdout(out):
                 ob.main(['needs-you','--root',str(root),'--session',sid,'--changed'])
             check(out.getvalue().strip() == rendered, 'real changed CLI reads the existing obligation and cached observations')
+        with patch.object(ob,'_now',return_value=ready+2):
+            queue_file.write_text(json.dumps([dict(state='running',cwd=str(root),label='#2116 repair')]))
+            check(ob.needs_view(root,sid)==([],False),'new local running PR claim immediately suppresses cached readiness')
+            queue_file.unlink()
+            ob.invalidate_needs(sid)
+            check(ob.needs_view(root,sid)==([],True),'last-tool mutation bars a stale local pre-final read')
+            marker.unlink()
+            with patch.object(ob,'_repo_url',return_value='https://github.com/test/other'):
+                check(ob.needs_view(root,sid)==([],True), 'changed origin cannot reuse previous PR facts')
         check(ob.needs_footer(root,sid,rendered) == rendered, 'queued presentation never consumes actual delivery')
+        import outcome_verification
+        stop=dict(hook_event_name='Stop',session_id=sid,cwd=str(root),last_assistant_message=rendered)
+        with patch.object(outcome_verification,'stop_problem',return_value='blocked'),patch.object(ob,'_root',return_value=root):
+            check('block' in ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)), 'blocked final never acknowledges an offered footer')
         ob.acknowledge_needs_footer(root,sid,'Prior answer\n'+rendered)
         check(not ob.needs_footer(root,sid,rendered), 'native delivered footer silences identical list')
         empty = ob.needs_text([])
@@ -1412,6 +1477,12 @@ def needs_you_contract():
         sorted_rows,_ = ob.eligible_needs([rows[0],decision],asks,cache,[],ready+2)
         check([r['id'] for r in sorted_rows] == ['release','proof1'] and 'Recommend Monday release' in ob.needs_text(sorted_rows),
               'true decision shows options, recommendation and exact words, newest ready first')
+        ob.store_add(root,dict(t='open',id='genericready',session=sid,ts=ready,source='handoff',pr=num,
+                               owner='t1',item='READY '+head+' preview feedback',report='READY '+head+' preview feedback'))
+        check('genericready' not in [r['id'] for r in ob.needs_candidates(root,sid)[0]], 'generic preview READY never invents a merge-word request')
+        with patch.object(ob,'status',return_value=[]),patch.object(ob,'needs_view',side_effect=AssertionError('unexpected PR call')),patch.object(ob,'_supervisor_line',return_value=''), contextlib.redirect_stdout(io.StringIO()):
+            check(ob.main(['status','--root',str(root),'--session',sid])==0, 'full status retains its existing interface and no readiness probe')
+        path_patch.stop()
 
 needs_you_contract()
 
