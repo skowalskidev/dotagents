@@ -989,12 +989,12 @@ def checkout_candidate(row, machine, machines, expected_origin):
     target = None if machine.get('local') else machine['name']
     source = (alloc.machine_alias({'machines': list(machines.values())}, row['source_machine'])
               if row.get('source_machine') else None)
-    exact = row.get('source_cwd') if source == machine else None
-    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run)
     ssh_on = worker_launch.targets(target, subprocess.run)[0] if target else None
+    exact = row.get('source_cwd') if source == machine else None
+    exact = exact or worker_launch.destination_cwd(row.get('cwd') or os.getcwd(), target, subprocess.run, ssh_on=ssh_on)
     paths = [(exact, False)]
     if row.get('stalled_followup') and row.get('project_root'):
-        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run)
+        root = worker_launch.destination_cwd(row['project_root'], target, subprocess.run, ssh_on=ssh_on)
         if root != exact:
             paths.append((root, True))
     for cwd, use_root in paths:
@@ -1015,6 +1015,15 @@ def prepare_launch(args):
     if not row or row.get('worker'):
         print('claim is no longer awaiting launch')
         return 1
+    parent = None
+    if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1':
+        import scheduled_tasks
+        parent = scheduled_tasks.observer_parent(Path.cwd(),row.get('event_session'))
+        if not parent:
+            if not row.get('launch_attempted'):
+                return release_claim(rows,row,'clock-triggered claim has no verified native orchestrator parent')
+            print('clock-triggered claim has no verified native orchestrator parent')
+            return 1
     name = slug(row['label']) + '-' + args.claim[:10]
     if row.get('launch_attempted'):
         print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
@@ -1059,9 +1068,11 @@ def prepare_launch(args):
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
-                                     priority=row['priority'], label=row['label'], reason=None, parent=None,
+                                     priority=row['priority'], label=row['label'], reason=None, parent=parent,
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    if parent:
+        launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:
         launch_args.brief += ('\nYou are in the verified project root. Before editing, prepare your own isolated '
                               'worktree for the named PR and verify its current branch and head.')
@@ -1096,7 +1107,10 @@ def cmd_launch(args):
                 row['launch_attempted'] = True
                 write(rows)
         try:
-            rc, started = worker_launch.launch(launch_args, placement=placement, before_start=before_start)
+            options={'placement':placement,'before_start':before_start}
+            if getattr(launch_args,'observer_scope',None):
+                options['parent_scope']=launch_args.observer_scope
+            rc, started = worker_launch.launch(launch_args, **options)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             rc, started = 1, {'error': str(exc)}
         with queue_lock():

@@ -256,4 +256,112 @@ class Outcomes(unittest.TestCase):
         self.register()
         with self.assertRaises(ValueError):outcome.register('session','ask','different','later')
 
+    def test_acceptance_native_source_and_isolated_failure(self):
+        test = self.root/'example.test.py'
+        test.write_text('def test_count(): pass\ndef test_logging_failure(): pass\ntest_count()\ntest_logging_failure()\n')
+        suite = self.root/'hooks/config-contract.test.py'
+        suite.parent.mkdir()
+        suite.write_text("CRITERIA=[('count','observed count')]\ndef check_count(): return run(['python', 'example.test.py'])\n")
+        source = self.root/'orchestrator-log.jsonl'
+        source.write_text(json.dumps(dict(t='observation-sample',epoch=90,count=8))+'\n')
+        criterion = dict(id='count',capability='counts',catalog='count',test='example.test.py#test_count',
+                         isolation_test='example.test.py#test_logging_failure',signal='measured count',
+                         source=source.name,check=dict(where={'t':'observation-sample'},field='count',op='ge',value=3),
+                         cadence_seconds=300,deadline_seconds=1800)
+        def body(c):return 'Outcome: reads live counts\nObserve: within 30 minutes\nAcceptance: '+json.dumps([c])
+        self.assertEqual(outcome.acceptance_errors(body(criterion),self.root,['counts']),[])
+        suite.write_text(suite.read_text()+"\ndef check_isolated(): return run(['python', 'example.test.py'])\n")
+        alternate=dict(criterion,isolation_catalog='isolated')
+        # The registry uses a literal catalog; extend its literal declaration as the real owner does.
+        suite.write_text(suite.read_text().replace("CRITERIA=[('count','observed count')]","CRITERIA=[('count','observed count'),('isolated','isolation')]"))
+        self.assertEqual(outcome.acceptance_errors(body(alternate),self.root,['counts']),[])
+        self.assertTrue(outcome.acceptance_errors(body(dict(alternate,isolation_catalog='missing')),self.root,['counts']))
+        for invalid in (dict(source='../outcomes.json'),dict(test='example.test.py#unseen'),
+                        dict(catalog='other'),dict(cadence_seconds=0)):
+            self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root,['counts']))
+        prepared=outcome.arm_config_observation(self.root,'abc',body(criterion),now=95)
+        self.assertTrue(prepared['staged'])
+        with source.open('a') as fh:
+            fh.write(json.dumps(dict(t='observation-sample',epoch=98,count=100))+'\n')
+        outcome.scan_acceptance(now=99)
+        self.assertEqual(outcome.read()[prepared['id']]['criteria'][0]['checks'],[])
+        row=outcome.config_landed(self.root,'abc',body(criterion),now=100)
+        outcome.scan_acceptance(now=110)
+        self.assertEqual(outcome.read()[row['id']]['criteria'][0]['checks'],[])
+        with source.open('a') as fh:
+            fh.write((json.dumps(dict(t='other-native-event',epoch=114))+'\n')*80)
+            fh.write(json.dumps(dict(t='observation-sample',epoch=115,count=50,mode='fixture'))+'\n')
+            fh.write(json.dumps(dict(t='observation-sample',epoch=155,count=2))+'\n')
+        outcome.scan_acceptance(now=411)
+        parsed=outcome.read()[row['id']]
+        check=parsed['criteria'][0]['checks'][0]
+        self.assertEqual((check['event_at'],check['at'],check['result']),(155,411,'fail'))
+        self.assertEqual(parsed['state'],'reopened')
+        self.assertEqual(parsed['first_due_at'],1900)
+
+    def test_acceptance_scan_budget_preserves_next_offset(self):
+        self.log.write_text('{"t":"other","epoch":101}\n{"t":"real","epoch":102,"count":1}\n')
+        c=dict(live_log=str(self.log),source='orchestrator-log.jsonl',registered_at=100,offset=0,cadence_seconds=300,
+               check=dict(where={'t':'real'},field='count',op='ge',value=1))
+        with mock.patch.object(outcome.time,'monotonic',side_effect=[0,2]):
+            outcome.scan_criterion(c,105,deadline=1)
+        self.assertEqual(c['offset'], self.log.read_bytes().index(b'\n')+1)
+        self.assertNotIn('checks',c)
+        self.assertIn('budget',c['read_state'])
+        outcome.scan_criterion(c,110,deadline=outcome.time.monotonic()+1,max_bytes=3)
+        self.assertIn('byte budget',c['read_state'])
+        outcome.scan_criterion(c,115,deadline=outcome.time.monotonic()+1)
+        self.assertEqual((c['checks'][0]['event_at'],c['checks'][0]['at']), (102,115))
+        with outcome.transaction():
+            self.assertEqual(outcome.scan_acceptance()['reason'],'outcome store busy')
+
+    def test_executed_test_attribution_rejects_comments_and_wrong_selection(self):
+        import ast
+        command=[['python','./bin/a.test.py','Other']]
+        tree=ast.parse('import unittest\nclass Real(unittest.TestCase):\n def test_x(self): pass\nunittest.main()\n')
+        self.assertFalse(outcome.test_is_executed(tree,'test_x',command,'bin/a.test.py'))
+        command[0][-1]='Real'
+        self.assertTrue(outcome.test_is_executed(tree,'test_x',command,'bin/a.test.py'))
+        self.assertFalse(outcome.test_is_executed(ast.parse('# test_x\n'), 'test_x',command,'bin/a.test.py'))
+
+    def test_window_dedup_and_later_failure_replace_success(self):
+        self.log.write_text('')
+        c=dict(live_log=str(self.log),source='orchestrator-log.jsonl',registered_at=100,cycle_at=100,offset=0,
+               cadence_seconds=300,check=dict(where={'t':'real'},field='count',op='ge',value=1))
+        for at,count in [(101,1),(102,1),(103,0),(401,1)]:
+            with self.log.open('a') as f:f.write(json.dumps(dict(t='real',epoch=at,count=count))+'\n')
+        for _ in range(4):outcome.scan_criterion(c,500,deadline=outcome.time.monotonic()+1)
+        self.assertEqual([(h['window_id'],h['result']) for h in c['checks']],[(0,'fail'),(1,'pass')])
+        self.assertEqual(c['checks'][0]['checked_at'],500)
+
+    def test_delayed_failure_in_previous_window_reopens_and_preserves_reader_time(self):
+        body='Outcome: observed result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
+            id='count',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
+            check=dict(where={'t':'live'},field='n',op='ge',value=1))])
+        row=outcome.config_landed(self.root,'a'*40,body,now=100)
+        log=Path(outcome.read()[row['id']]['criteria'][0]['live_log'])
+        for event,detected,value in [(101,105,1),(401,405,1),(110,705,0)]:
+            with log.open('a') as stream:stream.write(json.dumps(dict(t='live',epoch=event,n=value))+'\n')
+            result=outcome.scan_acceptance(detected)
+        state=outcome.read()[row['id']]
+        self.assertEqual(state['state'],'reopened')
+        self.assertEqual(result['incidents'][0]['failed_at'],110)
+        self.assertEqual(result['incidents'][0]['detected_at'],705)
+        self.assertEqual(state['criteria'][0]['checks'][0]['first_read']['at'],105)
+
+    def test_prearm_missing_producer_busy_store_and_native_recovery(self):
+        body='Outcome: actual result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
+            id='delayed',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
+            check=dict(where={'t':'real'},field='count',op='ge',value=1))])
+        with outcome.transaction():
+            with self.assertRaises(BlockingIOError):outcome.arm_config_observation(self.root,'a'*40,body,now=100)
+        row=outcome.arm_config_observation(self.root,'a'*40,body,now=100)
+        self.assertIsNone(row['criteria'][0]['inode'])
+        import kpi
+        with mock.patch.object(kpi,'config_landing_history',return_value=[dict(result='landed',sha='a'*40,landed_at=101)]):
+            outcome.recover_config_landings(110)
+        recovered=outcome.read()[row['id']]
+        self.assertFalse(recovered['staged'])
+        self.assertEqual(recovered['landed_at'],101)
+
 if __name__=='__main__':unittest.main()

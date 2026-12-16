@@ -478,12 +478,12 @@ def browser_advice(tool, data, cwd, transcript=None):
             'and record failures before a browser fallback; UI walks stay available (rules/connectors.md).')
 
 
-def providers(cwd):
+def providers(cwd, remote=None):
     """Same-boundary provider metadata (the session profile's own root, else its class root, plus common).
     Never open a key, browser or network connection."""
     identity = registry.read_identity()
     roots = registry.load_all(identity)
-    boundary = registry.session_boundary(registry.origin(cwd), identity, cwd, roots)
+    boundary = registry.session_boundary(registry.origin(cwd) if remote is None else remote, identity, cwd, roots)
     out = {}
     for root in roots:
         if not registry.in_session(root, boundary):
@@ -503,11 +503,13 @@ def host_matches(url, hosts):
         return False
 
 
-def failure_problem(provider, cwd, resolver_text=None):
-    routes, _, project = registry.resolve(provider, cwd)
+def failure_problem(provider, cwd, resolver_text=None, remote=None):
+    routes, _, project = registry.resolve(provider, cwd, remote=remote, _with_repo_files=remote is None)
     api = [route for route in routes if route['kind'] in API_KINDS]
     if not api:
         return None
+    if remote is not None and not project:
+        return f'{provider}: cannot bind API route failures to the verified destination project'
     missing = [route['route'] for route in api if route['state'] != 'open'
                or not (route.get('lastFailure') or {}).get('reason')
                or (route.get('lastFailure') or {}).get('project', '') != (project or '')]
@@ -537,14 +539,14 @@ def failure_problem(provider, cwd, resolver_text=None):
     return None
 
 
-def brief_problem(text, cwd):
+def brief_problem(text, cwd, remote=None):
     # Treat each instruction separately; a negative opener cannot hide the next instruction.
     chunks = re.split(r'\n|(?<=[.!?;])\s+', text)
     active = [chunk for chunk in chunks
               if not re.match(r"\s*(?:[-*]\s*)?(?:do not|don't|never)\b", chunk, re.I)]
     if not any(PATH_WORDS.search(chunk) or URL.search(chunk) for chunk in active):
         return None
-    for provider, hosts in providers(cwd).items():
+    for provider, hosts in providers(cwd, remote).items():
         for chunk in active:
             urls = URL.findall(chunk)
             named = re.search(r'(?<![\w-])' + re.escape(provider) + r'(?![\w-])', chunk, re.I)
@@ -552,7 +554,7 @@ def brief_problem(text, cwd):
             named_path = named and PATH_WORDS.search(chunk) and (
                 not urls or re.search(r'\bdashboard\b', chunk, re.I))
             if vendor_url or named_path:
-                problem = failure_problem(provider, cwd, resolver_text=text)
+                problem = failure_problem(provider, cwd, resolver_text=text, remote=remote)
                 if problem:
                     return problem
     return None
@@ -627,12 +629,29 @@ def shell_problem(command, cwd):
         is_worker = base == 'worker_launch.py' or (base in {'python', 'python3'} and i + 1 < len(tokens)
                                                   and Path(tokens[i + 1]).name == 'worker_launch.py')
         if is_worker:
-            target = cwd
-            if '--on' not in tokens and '--cwd' in tokens[i + 1:]:
-                n = tokens.index('--cwd', i + 1)
-                if n + 1 < len(tokens):
-                    target = tokens[n + 1]
-            problem = brief_problem(tokens[-1], target)
+            options = tokens[i + 1:-1]
+            def option(flag):
+                for pos, value in enumerate(options):
+                    if value.startswith(flag+'='):
+                        return value[len(flag)+1:]
+                    if value == flag:
+                        return options[pos+1] if pos+1 < len(options) else ''
+                return None
+            from worker_launch import foreign_checkout, registered_origin
+            name, path, on = option('--repo'), option('--cwd'), option('--on')
+            target = str(Path(cwd) / Path(path or '.').expanduser())
+            foreign = foreign_checkout(target) if not on else None
+            if name is not None or foreign:
+                try:
+                    origin = registered_origin(name if name is not None else foreign[2])
+                except ValueError as exc:
+                    return str(exc)
+                problem = brief_problem(tokens[-1], '', remote=origin)
+            elif on and on != 'here' and path and Path(path).expanduser().is_absolute():
+                # Only the launcher can inspect this explicit destination checkout.
+                problem = None
+            else:
+                problem = brief_problem(tokens[-1], target)
             if problem:
                 return problem
         if (base in {'open', 'playwright', 'chrome', 'chromium', 'test-browser.sh'}

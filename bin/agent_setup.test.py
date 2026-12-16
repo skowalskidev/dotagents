@@ -591,6 +591,8 @@ class CommandTests(unittest.TestCase):
                                   if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment')
         (self.bin / 'agent_runtime.py').write_text('''import os, sys
 from pathlib import Path
+def ensure_native_python():
+    pass  # The runtime suite exercises interpreter selection; this fixture owns provider routing.
 def project(cwd):
     return None, {}, 'personal'
 def trust_own_claude_project(cwd, manifest_path, path=None):

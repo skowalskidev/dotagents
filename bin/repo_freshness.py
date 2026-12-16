@@ -168,22 +168,41 @@ def recently_used(gitdir: Path, now: float) -> bool:
     return False
 
 
-def discover() -> list[Path]:
-    now = time.time()
-    agents = Path(os.environ.get("AGENT_HOME", str(home() / ".agents"))).resolve()
-    found: dict[str, Path] = {}
+def checkout_roots(recent_only):
     dev = home() / "dev"
-    candidates = list(dev.glob("*/.git")) + list(dev.glob("*/*/.git"))
-    for gitdir in candidates:
-        if gitdir.is_dir() and recently_used(gitdir, now):
-            found[str(gitdir.parent.resolve())] = gitdir.parent.resolve()
+    for gitdir in (*dev.glob("*/.git"), *dev.glob("*/*/.git")):
+        if gitdir.is_dir() and (not recent_only or recently_used(gitdir,time.time())):
+            yield gitdir.parent.resolve()
     for wt in (home() / ".herdr" / "worktrees").glob("*/*"):
         if (wt / ".git").is_file():
             root = main_root(wt)
             if root:
-                found[str(root.resolve())] = root.resolve()
-    found.pop(str(agents), None)
-    return sorted(found.values())
+                yield root.resolve()
+
+
+def discover() -> list[Path]:
+    agents = Path(os.environ.get("AGENT_HOME", str(home() / ".agents"))).resolve()
+    return sorted(set(checkout_roots(True)) - {agents})
+
+
+def locate(slug):
+    """Resolve the native Git maintenance registry and established checkout inventory without fetching."""
+    import monitoring_only
+    if not monitoring_only.SLUG_RE.fullmatch(slug):
+        raise ValueError('expected a GitHub owner/repository')
+    registered = git(home(),'config','--global','--null','--get-all','maintenance.repo')
+    if registered.returncode not in (0,1):
+        raise ValueError('Git checkout inventory unavailable')
+    candidates = set(checkout_roots(False))
+    for value in registered.stdout.split('\0'):
+        if value and Path(value).expanduser().is_absolute():
+            root = main_root(Path(value).expanduser())
+            if root:
+                candidates.add(root.resolve())
+    hits = [root for root in candidates if (monitoring_only.repo_slug(out(root,'remote','get-url','origin')) or '').casefold()==slug.casefold()]
+    if len(hits)!=1:
+        raise ValueError('expected one checkout of the registered origin')
+    return hits[0]
 
 
 def stamp(repo: Path) -> Path:
@@ -264,6 +283,13 @@ def hook(event_arg: str) -> None:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:2]==["locate"] and len(argv)==3:
+        try:
+            print(locate(argv[2]))
+            return 0
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:
+            print(str(exc),file=sys.stderr)
+            return 1
     if os.environ.get("AGENT_REPO_FRESHNESS", "on") == "off":
         return 0
     cmd = argv[1] if len(argv) > 1 else "hook"

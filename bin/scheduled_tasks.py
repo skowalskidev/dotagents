@@ -37,8 +37,11 @@ import datetime as dt
 import json
 import os
 import re
+import select
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,6 +52,550 @@ CATCH_UP_DAYS = 7          # Desktop scheduled tasks and anacron look back a bou
 RECURRING_EXPIRY_DAYS = 7  # CronCreate recurring tasks auto-expire after 7 days in this build
 SCAN_DAYS = 400            # a pinned one-shot is at most a year out
 WAKE_CRON = '*/30 * * * *'
+FLEET_PERIOD = 300
+FLEET_GRACE = 60
+
+
+def fleet_state(directory):
+    try:
+        return json.loads((directory/'observation.json').read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def record_fleet(event):
+    import orchestrator_log
+    orchestrator_log._append([event], orchestrator_log.log_path())
+
+
+def native_parent(address, birth=None):
+    import worker_liveness
+    term = worker_liveness.hc_json(['get', address], timeout=2)
+    if (term.get('address') == address and term.get('created_ms') and term.get('state') == 'live'
+            and (birth is None or term['created_ms'] == birth)):
+        return term
+    return None
+
+
+def fleet_owner_directory(directory):
+    pointer=directory.parent/'observation-owner'
+    if pointer.is_symlink() or pointer.stat().st_size!=64:
+        raise ValueError('invalid observer owner pointer')
+    name=pointer.read_text()
+    if not re.fullmatch('[0-9a-f]{64}',name) or (directory.parent/name).is_symlink():
+        raise ValueError('invalid observer owner directory')
+    return directory.parent/name
+
+
+def remember_subscription(root,sid,directory,owner):
+    import decision_ledger
+    import machine_allocator as alloc
+    import work_queue
+    parent=os.environ.get('HC_TERMINAL_ID')
+    native_ids={os.environ.get(k) for k in ('CODEX_THREAD_ID','CODEX_SESSION_ID','CLAUDE_CODE_SESSION_ID')} - {None,''}
+    marker=directory/'subscription'
+    if (alloc.event_session(root,sid)!=(root,directory) or not owner or owner.get('address')!=parent
+            or not owner.get('cwd') or (native_ids and sid not in native_ids) or directory.is_symlink()
+            or marker.is_symlink() or not marker.is_file() or marker.read_text()!=str(root)):
+        return
+    project=work_queue.project_key(root)
+    cwd=Path(owner['cwd']).resolve()
+    if not project or not cwd.is_dir() or (cwd!=root and work_queue.project_key(cwd)!=project):
+        return
+    stat=marker.stat()
+    data=dict(root=str(root),sid=sid,project=project,parent=parent,birth=owner['created_ms'],
+              cwd=str(cwd),subscription=[stat.st_dev,stat.st_ino])
+    data['sig']=decision_ledger._sig(data)
+    path=directory/'observation-subscription.json'
+    encoded=json.dumps(data,sort_keys=True)
+    if path.is_symlink():
+        return
+    if not path.is_file() or path.stat().st_size!=len(encoded.encode()) or path.read_text()!=encoded:
+        atomic_file.write_text(path,encoded,mode=0o600)
+
+
+def subscription_binding(directory):
+    import decision_ledger
+    import hmac
+    import machine_allocator as alloc
+    try:
+        path=directory/'observation-subscription.json'
+        marker=directory/'subscription'
+        if directory.is_symlink() or path.is_symlink() or marker.is_symlink() or path.stat().st_size>8192:
+            return None
+        row=json.loads(path.read_text())
+        root=Path(row['root'])
+        stat=marker.stat()
+        if (not re.fullmatch('[0-9a-f]{64}',row.get('sig',''))
+                or not hmac.compare_digest(row['sig'],decision_ledger._sig(row))
+                or alloc.event_session(root,row['sid'])!=(root,directory)
+                or [stat.st_dev,stat.st_ino]!=row['subscription'] or marker.read_text()!=str(root)):
+            return None
+        return row
+    except (ValueError,KeyError,TypeError,OSError):
+        return None
+
+
+def arm_fleet(root, sid, directory):
+    """Arm one parent-bound Herdr sampler for the fleet leader, shared by subscribed sessions."""
+    import machine_allocator as alloc
+    import prompt_hook
+    parent = os.environ.get('HC_TERMINAL_ID', '')
+    if (not re.fullmatch(r't[0-9a-z]+', parent) or alloc.event_worker({})
+            or any(k.startswith('AGENT_ALLOCATOR_') and k.endswith('FIXTURE') for k in os.environ)):
+        return
+    owner=native_parent(parent)
+    if not owner:
+        return
+    try:
+        remember_subscription(root,sid,directory,owner)
+    except (ValueError,OSError,subprocess.SubprocessError):
+        pass  # A missing secondary binding cannot suppress sampling for the primary owner.
+    fd = prompt_hook._locked(directory.parent/'observation-launch.lock')
+    if fd is None:
+        return
+    try:
+        run_fd = prompt_hook._locked(directory.parent/'observation-run.lock')
+        if run_fd is None:
+            return
+        os.close(run_fd)
+        state = fleet_state(directory)
+        clock = time.time()
+        if clock-state.get('last_launch',0) < 15:
+            return
+        pointer = directory.parent/'observation-owner'
+        try:
+            prior_dir = fleet_owner_directory(directory)
+            previous = fleet_state(prior_dir)
+            if not previous.get('started') and clock-previous.get('last_launch',0)<15:
+                return
+            if previous.get('started') and not previous.get('ended'):
+                # Acquiring the fleet run lock proves the old sampler exited, even when
+                # its parent was killed without a SessionEnd event.
+                stop_fleet(prior_dir, reconciled=True)
+                state = fleet_state(directory)
+        except FileNotFoundError:
+            pass
+        except ValueError:
+            return
+        if state.get('birth') != owner['created_ms'] or state.get('ended'):
+            if state and not state.get('ended'):
+                stop_fleet(directory)
+            parts = ['fleet', 'queue', 'workers', 'hooks', 'deploys', 'config-outcomes']
+            parts.extend('balancer/'+m['name'] for m in alloc.read_registry()['machines'])
+            state = dict(watch=uuid.uuid4().hex, parent=parent, birth=owner['created_ms'], epoch=int(clock),
+                         parts=parts, interval_s=FLEET_PERIOD, grace_s=FLEET_GRACE)
+
+        atomic_file.write_text(pointer,directory.name,mode=0o600)
+        state['last_launch'] = clock
+        atomic_file.write_text(directory/'observation.json', json.dumps(state), mode=0o600)
+        # Native parent ownership couples lifetime; its completion note exposes an unexpected exit
+        # to the existing event handler without adding a second monitor or blocking dispatch.
+        cmd = ['hc','run','--bg','--parent',parent,'--rm','--name','obs-'+state['watch'][:16],
+               sys.executable, str(Path(__file__).resolve()), 'fleet-watch', str(root), sid]
+        try:
+            result = subprocess.run(cmd,capture_output=True,timeout=5)
+            code = result.returncode
+        except (OSError,subprocess.TimeoutExpired):
+            code = 'unknown'
+        if code:
+            record_fleet(dict(t='observation-unavailable',watch=state['watch'],epoch=clock,at=dt.datetime.now(dt.timezone.utc).isoformat(),reason='native launch failed'))
+            atomic_file.write_text(directory/'observation-launch-error', str(code), mode=0o600)
+    finally:
+        os.close(fd)
+
+
+def stop_fleet(directory,reconciled=False):
+    if not (directory/'subscription').is_file():
+        (directory/'observation-subscription.json').unlink(missing_ok=True)
+    state = fleet_state(directory)
+    if state and not state.get('ended'):
+        state['ended'] = time.time()
+        record_fleet(dict(t='observation-stop', watch=state.get('report_watch',state['watch']), epoch=state['ended'],end_unknown=reconciled,
+                          at=dt.datetime.now(dt.timezone.utc).isoformat()))
+        atomic_file.write_text(directory/'observation.json',json.dumps(state),mode=0o600)
+
+
+def notify_fleet(root, sid, directory, key):
+    if not re.fullmatch(r'[0-9a-f]{64}',key) or not os.environ.get('HC_TERMINAL_ID'):
+        return
+    arm_fleet(root,sid,directory)
+    try:
+        directory=fleet_owner_directory(directory)
+    except (ValueError,OSError):
+        return
+    state = fleet_state(directory)
+    if not state:
+        return
+    events = directory/'observation-events'
+    events.mkdir(mode=0o700,exist_ok=True)
+    marker = events/key
+    if marker.exists():
+        return
+    if sum(1 for _ in events.iterdir())>=128:
+        record_fleet(dict(t='observation-overflow',watch=state['watch'],event=key,epoch=time.time(),
+                          at=dt.datetime.now(dt.timezone.utc).isoformat(),result='unknown'))
+        return
+    marker.touch(mode=0o600)
+    try:
+        fd = os.open(directory/'observation-wake',os.O_WRONLY|os.O_NONBLOCK)
+        try:
+            os.write(fd,b'1')
+        finally:
+            os.close(fd)
+    except OSError:
+        pass  # The durable event survives a launch race or full pipe.
+
+
+def scheduled_slots(start, interval, alive, tick, clock=time.time, sleep=time.sleep):
+    """Anchor to wall-clock slots, skip expired slots, and never backdate a missed sample."""
+    slot = max(0, int((clock()-start)//interval))
+    while alive():
+        due = start + slot*interval
+        delay = due-clock()
+        if delay > 0:
+            sleep(delay)
+            continue
+        tick(due)
+        slot = max(slot+1, int((clock()-start)//interval))
+
+
+def fleet_tick(root, sid, state, due, event=None):
+    import machine_allocator as alloc
+    import prompt_hook
+    import obligations
+    directory = alloc.event_session(root, sid)[1]
+    cmd = [sys.executable, str(Path(__file__).resolve()), 'fleet-event-sample' if event else 'fleet-sample', str(root), sid]
+    readings, raw = {}, b''
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        raw, _ = proc.communicate(timeout=50)
+    except subprocess.TimeoutExpired as exc:
+        raw = exc.output or b''
+        prompt_hook._kill(proc)
+    except OSError:
+        pass
+    for line in raw.splitlines(keepends=True):
+        if not line.endswith(b'\n'):
+            continue
+        try:
+            reading = json.loads(line)
+            readings[reading['part']] = reading
+        except (ValueError,TypeError,KeyError):
+            continue
+    observed = time.time()
+    registered = readings.get('fleet-registry',{}).get('machines')
+    if isinstance(registered,list) and registered and (directory/'subscription').is_file():
+        parts = ['fleet']+[p for p in state['parts'] if p != 'fleet' and not p.startswith('balancer/')]
+        parts.extend('balancer/'+name for name in registered)
+        if set(parts)!=set(state['parts']):
+            # Keep the same native owner and clock phase. Start a new accounting window so a
+            # newly registered machine is expected and a removed machine stops acquiring misses.
+            boundary = due if due is not None else state['epoch']+(
+                int((observed-state['epoch'])//state['interval_s'])+1)*state['interval_s']
+            stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+            record_fleet(dict(t='observation-stop',watch=state.get('report_watch',state['watch']),
+                              epoch=boundary-1e-6,at=stamp))
+            state.update(parts=parts,report_watch=uuid.uuid4().hex)
+            record_fleet(dict(t='observation-start',watch=state['report_watch'],parts=parts,
+                              epoch=boundary,interval_s=state['interval_s'],grace_s=state['grace_s'],lease_s=state.get('lease_s'),at=stamp))
+            atomic_file.write_text(directory/'observation.json',json.dumps(state),mode=0o600)
+    alarm_path = directory/'observation-incidents.json'
+    try:
+        previous = json.loads(alarm_path.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    notices = []
+    for part in state['parts']:
+        if event and part in ('hooks','deploys','config-outcomes'):
+            continue
+        reading = readings.get(part, dict(part=part,result='unknown',source=None,reason='native reading unavailable'))
+        record_fleet(dict(reading,policy_id='live-acceptance-v1',t='observation-event' if event else 'observation-sample',
+                          event=event,watch=state.get('report_watch',state['watch']),due_at=due,
+                          epoch=observed,at=dt.datetime.now(dt.timezone.utc).isoformat()))
+        before = previous.get(part, {})
+        incidents, note = fleet_incident(reading, before, observed)
+        previous[part] = incidents
+        if note:
+            record_fleet(dict(note,t='observation-alert',part=part,watch=state['watch'],epoch=observed,
+                              at=dt.datetime.now(dt.timezone.utc).isoformat()))
+            notices.append(note['message'])
+    atomic_file.write_text(alarm_path,json.dumps(previous),mode=0o600)
+    if notices:
+        obligations.queue_context(root, sid, 'fleet-observation', notices)
+    if not event:
+        dispatch_subscribed_work(root,sid,state,due,directory,readings)
+
+
+def dispatch_subscribed_work(root,sid,state,due,directory,readings):
+    """Join the current eligible identities to the existing queue, without re-probing the machines."""
+    import hashlib
+    import machine_allocator as alloc
+    eligible={key for r in readings.values() for key in (r.get('values') or {}).get('eligible_ids',[]) }
+    if not eligible:
+        return
+    projects,paths=set(),set()
+    rows=alloc.read_parked()
+    for row in rows if isinstance(rows,list) else []:
+        if not isinstance(row,dict) or row.get('state','queued')!='queued' or any(row.get(k) for k in ('worker','to','decision_id','launch_attempted')):
+            continue
+        # The allocator emits hashes of this immutable project/task pair, never its potentially private label.
+        identity=[row.get('project_key') or row.get('cwd'),row.get('source_id') or row.get('label')]
+        if not all(identity) or hashlib.sha256(json.dumps(identity).encode()).hexdigest() not in eligible:
+            continue
+        projects.update(x for x in (row.get('project_key'),row.get('event_project')) if x)
+        paths.update(str(Path(x).resolve()) for x in (row.get('project_root'),row.get('cwd')) if x)
+    targets=set()
+    if any((r.get('values') or {}).get('eligible_here',0)>0 for r in readings.values()):
+        targets.add((str(root),sid))
+    deadline=time.monotonic()+10
+    directories=sorted(path for path in directory.parent.iterdir() if re.fullmatch('[0-9a-f]{64}',path.name))
+    if directories:
+        start=(int(due//FLEET_PERIOD)*128)%len(directories)
+        for candidate in (directories[start:]+directories[:start])[:128]:
+            if time.monotonic()>=deadline:
+                break
+            row=subscription_binding(candidate)
+            if row and (row['root'] in paths or row['project'] in projects):
+                targets.add((row['root'],row['sid']))
+    entries=sorted(targets)
+    if entries:
+        start=(int(due//FLEET_PERIOD)*4)%len(entries)
+        dispatched=set()
+        for target,session in (entries[start:]+entries[:start])[:4]:
+            if time.monotonic()>=deadline:
+                break
+            if target not in dispatched and request_queued_placement(Path(target),session,state,due):
+                dispatched.add(target)
+
+
+def observer_parent(root,sid):
+    """Validate the actual shared Herdr child, plus the independent native owner of a target scope."""
+    import machine_allocator as alloc
+    import worker_liveness
+    import work_queue
+    binding=alloc.event_session(root,sid)
+    if not binding:
+        return None
+    root,directory=binding
+    try:
+        owner_dir=fleet_owner_directory(directory)
+        state=fleet_state(owner_dir)
+        if not state or state.get('ended') or (directory/'subscription').read_text()!=str(root):
+            return None
+        addr=os.environ.get('HC_TERMINAL_ID','')
+        child=worker_liveness.hc_json(['get',addr],timeout=2) if addr else {}
+        argv=child.get('argv') or []
+        if (child.get('address')!=addr or child.get('state')!='live' or child.get('parent')!=state['parent']
+                or child.get('name')!='obs-'+state['watch'][:16] or child.get('die_with_parent') is not True
+                or len(argv)<4 or argv[-4]!=str(Path(__file__).resolve()) or argv[-3]!='fleet-watch'
+                or alloc.event_session(argv[-2],argv[-1])!=(Path(argv[-2]),owner_dir)
+                or (owner_dir/'subscription').read_text()!=argv[-2] or not native_parent(state['parent'],state['birth'])):
+            return None
+        if owner_dir==directory:
+            return state['parent']
+        row=subscription_binding(directory)
+        if not row or row['root']!=str(root) or row['sid']!=sid or row['project']!=work_queue.project_key(root):
+            return None
+        target=native_parent(row['parent'],row['birth'])
+        if target and target.get('cwd') and str(Path(target['cwd']).resolve())==row['cwd']:
+            return row['parent']
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+    return None
+
+
+def request_queued_placement(root,sid,state,due):
+    import hashlib
+    import machine_allocator as alloc
+    if not observer_parent(root,sid) or not alloc.event_leader():
+        return
+    root,directory = alloc.event_session(root,sid)
+    key = hashlib.sha256(f"{state['watch']}/{sid}/{due}".encode()).hexdigest()
+    # This timer never writes the foreground event mailbox. A live clock child is
+    # bounded by the existing reconcile deadline and consumes only its own event ID.
+    import prompt_hook
+    fd = prompt_hook._locked(directory/'observation-placement.lock')
+    if fd is None:
+        return
+    try:
+        argv = [sys.executable, str(Path(alloc.__file__).with_name('work_queue.py')), 'reconcile',
+                '--root',str(root),'--session',sid,'--event-id',key,'--drain-capacity','--json']
+        subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
+                         env=dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1', AGENT_PROMPT_BACKGROUND='1'))
+        return True
+    except OSError:
+        return False  # A deleted target or failed queue spawn must not terminate the shared sampler.
+    finally:
+        os.close(fd)
+
+
+def fleet_incident(row, previous, now):
+    values = row.get('values', {})
+    state = dict(last=now)
+    reason, failure = None, None
+    if (values.get('load_per_vcpu') or 0) > 1.5:
+        reason = 'load exceeds 1.5 per vCPU'
+        state['last_good'] = previous.get('last_good')
+    elif row.get('result') == 'unknown':
+        return state, None
+    elif (values.get('eligible_ids') and values.get('active_tasks') == 0
+          and values.get('assigned_tasks') == 0 and values.get('available')):
+        continuous = now-previous.get('last',0) <= FLEET_PERIOD+FLEET_GRACE
+        prior = previous.get('idle_tasks',{}) if continuous else {}
+        state['idle_tasks'] = {key:prior.get(key,now) for key in values['eligible_ids']}
+        since = min(state['idle_tasks'].values())
+        if now-since > 900:
+            reason, failure = 'spare capacity beside eligible work for over 15 minutes', since+900
+    elif row.get('result') == 'fail':
+        reason, failure = row.get('reason') or 'criterion failed', row.get('failed_at')
+    if not reason:
+        state["last_good"] = now
+        return state, None
+    state['reason'] = reason
+    if previous.get('reason') == reason:
+        return state, None
+    return state, dict(incident=uuid.uuid4().hex, source_incidents=row.get("incidents",[]), failed_at=failure, last_good_at=previous.get("last_good"), first_bad_at=now,
+                       message=f"{row['part']} reported {reason}. Readings {json.dumps(values,sort_keys=True)}")
+
+
+def hook_reading(now):
+    import config_events
+    import outcome_verification
+    folder = outcome_verification.state_path().parent/'config-events'
+    config_events.update(state=folder,budget_s=2)
+    status = json.loads((folder/'status.json').read_text())
+    now = time.time()
+    fresh = status.get('lastRunComplete') and 0 <= now-status['lastRun'] <= FLEET_PERIOD+FLEET_GRACE
+    latest = max(config_events.hook_ok(folder).values(),default=0)
+    # Read only a bounded suffix. An unfinished tail, or a suffix with more recent records than fit,
+    # cannot certify a clean interval.
+    month = dt.datetime.fromtimestamp(now,dt.timezone.utc).strftime('%Y-%m')
+    path = folder/('events-'+month+'.jsonl')
+    if fresh and not path.exists():
+        return dict(part='hooks',source='config-events',result='pass',heartbeat='pass',values=dict(recent_native_errors=0,last_clean_at=latest or None))
+    with path.open('rb') as stream:
+        size = stream.seek(0,2)
+        stream.seek(max(0,size-65536))
+        if size>65536:
+            stream.readline()
+        recent = [json.loads(line) for line in stream if line.endswith(b'\n')]
+    failures = [outcome_verification.event_time(e) for e in recent if e.get('kind')=='hook_error' and e.get('source_ref')]
+    active = [t for t in failures if t is not None and now-FLEET_PERIOD<=t<=now]
+    covered = (size<=65536 or any((outcome_verification.event_time(e) or now)>0 and
+                                  (outcome_verification.event_time(e) or now)<=now-FLEET_PERIOD for e in recent))
+    result = 'fail' if active else 'pass' if fresh and covered else 'unknown'
+    return dict(part='hooks',source='config-events',result=result,failed_at=min(active,default=None),
+                values=dict(recent_native_errors=len(active),last_clean_at=latest or None))
+
+
+def deployed_reading():
+    import obligations
+    import outcome_verification
+    limit = time.monotonic()+15
+    refresh = obligations.refresh_product_inventories(time.monotonic()+8)
+    readings = []
+    latest = {}
+    merged = {}
+    for data in obligations.product_inventories(outcome_verification.state_path().parent):
+        root = Path(data['root'])
+        if not root.is_dir():
+            continue
+        candidates = merged.setdefault(root,{})
+        for window in data['windows']:
+            latest[root] = max(latest.get(root,0),window['through'])
+            for pr in window['prs']:
+                candidates[pr['url']] = pr
+    roots = set(obligations.registered_product_roots(limit)) | set(merged)
+    for root in sorted(roots):
+        if time.monotonic() >= limit:
+            return dict(part='deploys',result='unknown',source='product-observation',reason='read budget exhausted')
+        try:
+            if merged.get(root):
+                seen = {(r['url'],r['headRefOid']) for r in obligations.product_known_merges(root)}
+                missing = [r for r in merged[root].values() if (r['url'],r['headRefOid']) not in seen]
+                # Repeated ticks resume any remaining backlog from the independent retained windows.
+                if missing:
+                    obligations.note_product_merges(root,missing[:16],blocking=False)
+            obligations.product_inventory_gap(root,latest.get(root),time.time())
+            readings.append(obligations.observe_due_products(root,limit))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            readings.append(dict(result='unknown',values={'missing':1}))
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified')}
+    result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
+              'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
+    return dict(part='deploys',result=result,source='product-observation',heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
+                incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
+                failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
+
+
+def fleet_command(cmd, root, sid):
+    import machine_allocator as alloc
+    import prompt_hook
+    binding = alloc.event_session(root, sid)
+    if not binding:
+        return 2
+    root, directory = binding
+    state = fleet_state(directory)
+    def subscribed():
+        try:
+            return not state.get('ended') and (directory/'subscription').read_text() == str(root)
+        except OSError:
+            return False
+    if not state or not subscribed() or not alloc.event_leader():
+        return 1
+    if not observer_parent(root,sid):
+        return 1
+    if cmd in ('fleet-sample','fleet-event-sample'):
+        import outcome_verification
+        collectors = [('fleet',lambda:alloc.observation_readings(root))]
+        if cmd=='fleet-sample':
+            collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
+                               ('config-outcomes',lambda:[outcome_verification.scan_acceptance()])])
+        for part, read in collectors:
+            try:
+                for reading in read():
+                    print(json.dumps(reading),flush=True)
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
+                print(json.dumps(dict(part=part,result='unknown',reason=type(exc).__name__)),flush=True)
+        return 0
+    fd = prompt_hook._locked(directory.parent/'observation-run.lock')
+    if fd is None:
+        return 0
+    state.update(started=True,epoch=time.time(),lease_s=2*state['interval_s']+state['grace_s'])
+    record_fleet(dict(state,t='observation-start',at=dt.datetime.now(dt.timezone.utc).isoformat()))
+    atomic_file.write_text(directory/'observation.json',json.dumps(state),mode=0o600)
+    pipe = directory/'observation-wake'
+    try:
+        try:
+            os.mkfifo(pipe, mode=0o600)
+        except FileExistsError:
+            pass
+        wake = os.open(pipe,os.O_RDWR|os.O_NONBLOCK)
+        def alive():
+            # Herdr kills this non-outliving child on parent exit. Check again in the bounded
+            # sampler subprocess before every native read; an unavailable metadata read is
+            # unknown for that tick, not a reason to leave a still-live owner blind forever.
+            return subscribed()
+        def wait_or_event(delay):
+            events = directory/'observation-events'
+            pending = [p for p in events.glob('*') if re.fullmatch(r'[0-9a-f]{64}',p.name)][:128]
+            if pending:
+                fleet_tick(root,sid,state,None,event=[p.name for p in pending])
+                for marker in pending:
+                    marker.unlink(missing_ok=True)
+                return
+            if select.select([wake],[],[],delay)[0]:
+                os.read(wake,4096)
+        try:
+            scheduled_slots(state['epoch'],state['interval_s'],alive,
+                            lambda due: fleet_tick(root,sid,state,due), sleep=wait_or_event)
+        finally:
+            os.close(wake)
+    finally:
+        os.close(fd)
+    return 0
 
 
 def wake_prompt(sid):
@@ -421,6 +968,17 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 2
     cmd = argv[0]
+    if cmd == 'fleet-notify' and len(argv) == 4:
+        import machine_allocator as alloc
+        _, root, sid, key = argv
+        binding = alloc.event_session(root,sid)
+        if binding and alloc.event_leader() and not alloc.event_worker({}):
+            root, directory = binding
+            if (directory/'subscription').read_text() == str(root):
+                notify_fleet(root,sid,directory,key)
+        return 0
+    if cmd in ('fleet-watch','fleet-sample','fleet-event-sample') and len(argv) == 3:
+        return fleet_command(cmd,argv[1],argv[2])
     if cmd in ("hook", "prompt-context"):
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0

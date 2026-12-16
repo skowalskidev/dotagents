@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid
+FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid mergeCommit { oid }
 author { login } mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }"""
@@ -168,7 +168,37 @@ def pull_request(route, repo, number):
     return pr
 
 
-def collect(cli, root, repo, session_prs, now, *, authored_only=False, individual=None):
+def refresh_merged(root,start,end,deadline,tracked=()):
+    """Background-only reconciled merged inventory, with the same native provider and identity checks."""
+    import guarded_rollback
+    import monitoring_only
+    import obligations
+    repo=monitoring_only.origin_slug(root)
+    if not repo:
+        raise ValueError('missing repository origin')
+    route=guarded_rollback.github(root,'github.read',deadline=deadline)
+    login=route.login
+    owner,name=repo.split('/')
+    identity=route.graphql('query {viewer{login} repository(owner:%s,name:%s){nameWithOwner}}' % (json.dumps(owner),json.dumps(name)),verify_viewer=True)['data']
+    if (identity.get('repository') or {}).get('nameWithOwner','').casefold()!=repo.casefold() or identity['viewer']['login'].casefold()!=login.casefold():
+        raise ValueError('unverified read scope')
+    floor=datetime.fromtimestamp(start,timezone.utc).replace(microsecond=0)
+    cutoff=datetime.fromtimestamp(end,timezone.utc).replace(microsecond=0)
+    rows=search(route,f'repo:{repo} is:pr is:merged author:{login} merged:{floor.isoformat()}..{cutoff.isoformat()}')
+    extras=[]
+    if tracked:
+        shift=(int(end//300)*4)%len(tracked)
+        seen={r['number'] for r in rows}
+        for number in (tracked[shift:]+tracked[:shift])[:4]:
+            if number not in seen and time.monotonic()<deadline:
+                pr=pull_request(route,repo,number)
+                if pr.get('state')=='MERGED':
+                    extras.append(pr)
+    obligations.retain_product_inventory(root,repo,login,floor.timestamp(),cutoff.timestamp(),rows,extras)
+    return rows+extras
+
+
+def collect(cli, root, repo, session_prs, now, *, authored_only=False, individual=None, retain_merged=None, retain_scope=None):
     import guarded_rollback
     import monitoring_only
     import shutil
@@ -180,6 +210,11 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
     repo = origin
     route = guarded_rollback.github(root, 'github.read', deadline=time.monotonic()+120)
     login = route.login
+    if retain_scope:
+        try:
+            retain_scope(root,repo,login,([individual] if individual else session_prs))
+        except (ValueError,OSError,subprocess.SubprocessError):
+            pass
     if individual is not None:
         pr = pull_request(route,repo,individual)
         observe_base_failures(route,[pr],3,repo=repo)
@@ -202,15 +237,23 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=authored,
                     authored_open=sorted(pr['number'] for pr in authored),review_requested=[],session_prs=[])
     reviewing = search(route, f"repo:{repo} is:pr is:open review-requested:{login}")
-    merged = search(route, f"repo:{repo} is:pr is:merged author:{login} merged:>={(now - timedelta(days=1)).date()}")
-    if not all(matches_repo(pr,repo) for pr in authored+reviewing+merged):
+    start = datetime.combine((now - timedelta(days=1)).date(), datetime.min.time(), tzinfo=timezone.utc)
+    queried = search(route, f"repo:{repo} is:pr is:merged author:{login} merged:>={start.date()}")
+    if not all(matches_repo(pr,repo) for pr in authored+reviewing+queried):
         raise RuntimeError("PR inventory returned a row outside the verified repository")
-    merged = [pr for pr in merged if datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00"))
+    merged = [pr for pr in queried if datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00"))
               .astimezone(now.tzinfo).date() == now.date()]
     rows = {pr["number"]: pr for pr in authored + reviewing + merged}
     for number in session_prs:
         if number not in rows:
             rows[number] = pull_request(route,repo,number)
+    if retain_merged is not None:
+        # The OPEN-only and single-PR routes never certify a coverage window.
+        extra = [rows[n] for n in set(session_prs) if rows[n].get('state') == 'MERGED']
+        try:
+            retain_merged(root,repo,login,start.timestamp(),now.timestamp(),queried,extra)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+            pass  # Existing receipts expire and the observation timer owns the missing-inventory obligation.
     observe_base_failures(route, [p for p in rows.values() if p.get('state')=='OPEN'], 3, repo=repo)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
@@ -836,15 +879,16 @@ def main():
             verify_answer(json.loads(args.snapshot.read_text()), args.verify_answer.read_text())
             print("PASS: every inventory PR appears exactly once")
             return 0
+        import obligations
         snapshot = collect(args.gh, args.root, args.repo, args.session_pr, datetime.now().astimezone(),
-                           authored_only=args.orchestrator, individual=args.pr)
+                           authored_only=args.orchestrator, individual=args.pr, retain_merged=obligations.retain_product_inventory,
+                           retain_scope=obligations.retain_product_scope)
         evidence = json.loads(args.evidence.read_text()) if args.evidence else {}
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
         if args.orchestrator:
             print(render_orchestrator(snapshot, orchestrator_facts(args.root.resolve(), snapshot)))
         else:
-            import obligations
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
             projection = orchestrator_facts(args.root.resolve(), snapshot) if same_repo else {}
             print(render(snapshot, evidence, projection))

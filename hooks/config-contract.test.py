@@ -447,10 +447,12 @@ CRITERIA: list[tuple[str, str]] = [
      "whose only failures are such timeouts exits 75 so the land check retries just those."),
     ("asks-close-only-after-observed-outcomes",
      "Every ask and config repair declares its intended outcome and bounded observation, requires consecutive real-use proof before completion, reopens misses and measures both closure and recurrence KPIs."),
-    ("kpis-file-holds-three-kpis-and-steers-every-change",
-     "KPIS.md names ask coverage, quality of results and speed of delivery with SLI/SLO rows; CLAUDE.md "
+    ("kpis-file-holds-five-kpis-and-steers-every-change",
+     "KPIS.md names coverage, quality, speed, observability and mainstream reuse with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("observable-builds-and-maintained-mainstream-evidence",
+     "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory. Rejecting a mainstream option requires a dated owner-supported material gap against a requested outcome."),
     ("config-changes-corroborate-local-records-and-practice",
      "Every config change is corroborated against the local record and outside practice, unskippably: "
      "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
@@ -4576,9 +4578,9 @@ def check_asks_close_only_after_observed_outcomes():
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
-def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
+def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
-    for need in ("Ask coverage", "Quality of results", "Speed of delivery", "| SLI | SLO |", "bin/kpi.py",
+    for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
                  "sre.google", "never decides"):
         check(need in kpis, f"KPIS.md lost: {need}")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
@@ -4593,6 +4595,23 @@ def check_kpis_file_holds_three_kpis_and_steers_every_change() -> None:
         check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
+
+
+def check_observable_builds_and_maintained_mainstream_evidence():
+    result = run([sys.executable,str(ROOT/'hooks/mainstream-first-guard.test.py')])
+    check(result.returncode==0,'mainstream receipt regression: '+result.stdout+result.stderr)
+    result = run([sys.executable,str(ROOT/'bin/machine_allocator.test.py'),'FleetEventHooks'])
+    check(result.returncode==0,'background observation isolation regression: '+result.stdout+result.stderr)
+    for path, words in (
+        ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy','reopen the original rejection')),
+        ('references/code-best-practices.md',('decision.kind','request_source','extension_limit','underperformance')),
+        ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),
+        ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('Evidence from plan through real use','Missing evidence')),
+        ('bin/config-land-check.py',('acceptance_errors','mainstream_errors')),
+        ('bin/pr-landing-gate.py',('product_gate',)),
+        ('bin/kpi.py',('observability',))):
+        for word in words:
+            check(word in read(path),path+' lost '+word)
 
 
 def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:

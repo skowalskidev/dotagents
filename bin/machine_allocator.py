@@ -268,14 +268,15 @@ def apply_reservations(data, loads, now_ts):
             charge(load, hw)
 
 
-def charge(load, hw):
+def charge(load, hw, *, reserve_ram=True):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
     and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
     load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 12)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
-    if load.get('mem_available_gib') is not None:
+    if reserve_ram and type(load.get('mem_available_gib')) in (int,float):
+        load.setdefault('measured_mem_available_gib',load['mem_available_gib'])
         load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
 
 
@@ -293,10 +294,25 @@ def reserve(placements, now_ts, task=None, label=None):
                'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
                'priority': (task or {}).get('priority'), 'boundary': (task or {}).get('boundary')}
               for p in placements if p.get('os')])
-    # Existing live placement events advance due outcome windows; no process or synthetic dispatch.
-    if not (os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE')):
-        import outcome_verification
-        outcome_verification.scan()
+    schedule_outcome_scan()
+
+
+def schedule_outcome_scan():
+    """Coalesce native placement evidence reads off the reservation and worker-start paths."""
+    if os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE'):
+        return
+    folder = Path(__file__).resolve().parent
+    try:
+        # Start through exec: the one-shot collector must never inherit a launch/reservation
+        # lock into its forked monitor. prompt_hook owns the worker limit and 30s timeout.
+        proc = subprocess.Popen([sys.executable,str(folder/'prompt_hook.py'),'--defer','--',
+                                 sys.executable,str(folder/'outcome_verification.py'),'scan'],
+                                cwd=folder.parent, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        with proc.stdin as stream:
+            stream.write(b'{}')
+    except (OSError,subprocess.SubprocessError):
+        pass  # The placement event remains available to the next scheduled scan.
 
 
 def _write_rows(path, rows):
@@ -473,24 +489,65 @@ def herdr_machines(run=subprocess.run):
         return None
 
 
-def herdr_name(machine, listing):
-    """(name, problem): the name Herdr knows this machine by, and why the registry's `herdr` is wrong (or None).
-    Herdr's name wins; a registry name missing from Herdr resolves through the ssh host when exactly one Herdr
-    machine has it (the fix for a box registered as its ssh alias while Herdr named it otherwise, so every
-    `worker_launch --on` failed machine_unknown). The local machine and an unreadable listing resolve to itself."""
+# Fixed argv on each endpoint. Herdr executes its registered transport itself.
+# Only the nonsecret server identity and effective user are returned to this caller.
+ROUTE_PROBE = ['python3','-c', (
+    "import json,os,shutil,subprocess; "
+    "hc=shutil.which('hc') or os.path.expanduser('~/.local/bin/hc'); "
+    "core=json.loads(subprocess.check_output([hc,'server','status','--json'],timeout=3))['core']['id']; "
+    "uid=int(subprocess.check_output(['id','-u'],timeout=1)); print(json.dumps([core,uid]))"
+)]
+
+
+def route_identity(machine, native, run, deadline):
+    """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
+    import shlex
+    remaining = deadline-time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        if native is None:
+            argv = ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
+        else:
+            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
+        result = run(argv,capture_output=True,text=True,timeout=min(remaining,6))
+        pair = json.loads(result.stdout) if result.returncode==0 else None
+        if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
+                and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
+            return tuple(pair)
+    except (OSError,ValueError,TypeError,subprocess.SubprocessError):
+        pass
+    return None
+
+
+def herdr_name(machine, listing, run=None, identities=None):
+    """Match the selected SSH endpoint to one native transport by server identity and effective UID."""
+    from concurrent.futures import ThreadPoolExecutor
     want = machine.get('herdr')
-    if machine.get('local') or listing is None:
-        return want, None
-    names = [m.get('name') for m in listing]
-    if want in names:
-        return want, None
-    keys = {k for k in (want, machine.get('ssh'), machine.get('name')) if k}
-    hits = [m.get('name') for m in listing if m.get('host') in keys]
-    if len(hits) == 1:
-        return hits[0], 'herdr name %s is not in Herdr\'s machine list; Herdr calls host %s %s' % (
-            want, machine.get('ssh') or want, hits[0])
-    return want, 'herdr name %s is not in Herdr\'s machine list (%s); run hc machine ls and register --herdr <name>' % (
-        want, ', '.join(n for n in names if n) or 'empty')
+    if machine.get('local'):
+        return want,None
+    failure = 'no unique verified Herdr server and user for selected SSH route; run hc machine ls'
+    if not isinstance(listing,list) or not listing:
+        return None,failure
+    names = [row.get('name') if isinstance(row,dict) else None for row in listing]
+    if any(not isinstance(n,str) or not n for n in names) or len(set(names))!=len(names):
+        return None,failure
+    # One invocation (or registry sync transaction) owns this cache. A later placement
+    # must observe fresh identity, including registered --via transports with opaque labels.
+    cache = {} if identities is None else identities
+    deadline = time.monotonic()+7
+    missing = [n for n in names if n not in cache]
+    with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
+        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        ssh = pool.submit(read,None)
+        cache.update(zip(missing,pool.map(read,missing)))
+        expected = ssh.result()
+    if expected is None:
+        return None,failure
+    hits = [n for n in names if cache[n]==expected]
+    if len(hits)!=1:
+        return None,failure
+    return hits[0],None if hits[0]==want else 'native server and user verified as '+hits[0]
 
 
 def sync_herdr_names(data, listing=None):
@@ -498,11 +555,12 @@ def sync_herdr_names(data, listing=None):
     Runs at status, place and register, so a renamed or mis-registered Herdr machine never fails a dispatch."""
     listing = herdr_machines() if listing is None else listing
     lines, changed = [], False
+    identities = {}
     for machine in data.get('machines', []):
-        name, problem = herdr_name(machine, listing)
+        name, problem = herdr_name(machine, listing, identities=identities)
         if not problem:
             continue
-        if name != machine.get('herdr'):
+        if name is not None and name != machine.get('herdr'):
             machine['herdr'], changed = name, True
             lines.append('%s: %s; registry corrected' % (machine['name'], problem))
         else:
@@ -527,9 +585,15 @@ def probe_load(machine):
     value, fixed = _fixture(machine, 'load')
     if fixed:
         return value
+    started = time.time()
     if machine.get('local'):
-        return host_platform.load(cpu_history=True) if machine.get('cpu_credit_policy') else host_platform.load()
-    return _remote(machine, '--load-json-cpu-history' if machine.get('cpu_credit_policy') else '--load-json')
+        reading = host_platform.load(cpu_history=True) if machine.get('cpu_credit_policy') else host_platform.load()
+    else:
+        reading = _remote(machine, '--load-json-cpu-history' if machine.get('cpu_credit_policy') else '--load-json')
+    if reading:
+        # Older hosts also execute a fresh native read in this request.
+        reading.setdefault('ram_sampled_at',started)
+    return reading
 
 
 def audit_stale(machine, now_ts=None):
@@ -926,6 +990,15 @@ def thrash_reason(load, machine=None):
     CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
     thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
     t = thresholds()
+    sampled = load.get('ram_sampled_at')
+    if sampled is not None and (type(sampled) not in (float,int) or not math.isfinite(sampled)
+                                or not -5 <= time.time()-sampled <= 60):
+        return 'available RAM sample is stale or invalid; refresh native load'
+    physical = load.get('measured_mem_available_gib',load.get('mem_available_gib'))
+    if sampled is not None and physical is None:
+        return 'native available RAM sample unavailable; refresh native load'
+    if physical is not None and (type(physical) not in (float,int) or not math.isfinite(physical) or physical < 0):
+        return 'invalid native available RAM sample; refresh native load'
     level = load.get('memory_pressure_level') or 0
     if level >= 2:
         return 'macOS memory pressure %s; queue heavy work' % ('critical' if level >= 4 else 'warn')
@@ -937,7 +1010,11 @@ def thrash_reason(load, machine=None):
         return 'swap paging %.1f MiB/s, at or over %s (memory thrash)' % (swap, t['busy_swap_mib_s'])
     floor = memory_floor_gib(machine, load)
     if load.get('mem_available_gib') is not None and load['mem_available_gib'] < floor:
-        return 'available RAM %.1f GiB under %g' % (load['mem_available_gib'], floor)
+        projected = load['mem_available_gib']
+        if physical != projected:
+            return ('available RAM %.1f GiB measured; %.1f GiB committed plus %g GiB floor exceeds it'
+                    % (physical,physical-projected,floor))
+        return 'available RAM %.1f GiB under %g' % (projected, floor)
     return None
 
 
@@ -1085,7 +1162,7 @@ def stretch(machine, load):
 # fill_*: `fill` resumes a parked (paused or queued) task only when its machine stays free with headroom to spare
 # (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got free capacity at any moment ... within
 # reason to keep things moving but don't overoptimise"; evidence: the 4-core box at 67% idle, 0.36 per core for hours
-# while five paused workers waited on a manual "resume heavy"). fill_reserve_slots: slots kept free beyond the one
+# while five paused workers waited on a manual "resume heavy"). fill_reserve_slots: CPU slots kept free beyond the one
 # the resumed task takes, so a running priority worker is never slowed. fill_window_min_s / fill_window_max_s:
 # hysteresis, free on two reads at least min apart with no read gap over max, so a passing dip never starts work.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
@@ -1468,7 +1545,7 @@ def fill_window_path():
 
 def fill_reason(machine, load, machines):
     """Why a machine cannot take one more parked task now, or None: it must stay under every busy line (budget,
-    steal, idle, thrash, overload) after charging the resumed task AND fill_reserve_slots more, so priority work
+    steal, idle, thrash, overload) after charging the resumed task and preserving fill_reserve_slots of CPU capacity, so priority work
     already running there keeps its room; the orchestrator also stays under its core cap."""
     if not load or not machine.get('audit'):
         return 'unreachable'
@@ -1476,8 +1553,11 @@ def fill_reason(machine, load, machines):
     if not hw.get('cores'):
         return 'no hardware audit'
     after = dict(load)
-    for _ in range(1 + int(thresholds()['fill_reserve_slots'])):
-        charge(after, hw)
+    charge(after, hw)
+    for _ in range(int(thresholds()['fill_reserve_slots'])):
+        # Spare scheduling capacity protects running work. Only actual candidates
+        # and pending launches consume the RAM budget; the kernel floor stays free.
+        charge(after, hw, reserve_ram=False)
     why = busy_reason(machine, after) or overload_reason(machine, after)
     if why:
         return 'no headroom with %d reserve slot(s): %s' % (thresholds()['fill_reserve_slots'], why)
@@ -2014,6 +2094,107 @@ def live_loads(data):
     return loads, changed
 
 
+def observation_readings(root):
+    """Sample current machines and native queue without reservations, audits, moves or dispatch."""
+    from concurrent.futures import ThreadPoolExecutor
+    import work_queue
+    import worker_liveness
+    data = read_registry()
+    machines = {m['name']:m for m in data['machines']}
+    inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+    workers = active_worker_counts(data, inventory) if isinstance(inventory, list) else None
+    readings = [dict(part='workers', result='unknown' if workers is None else 'pass', source='hc ls',
+                     values=dict(active_tasks=sum(map(len, workers.values())) if workers is not None else None))]
+    if machines:
+        readings.append(dict(part='fleet-registry',result='pass',source='registered fleet',machines=sorted(machines)))
+    try:
+        rows = json.loads(parked_path().read_text())
+        if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
+            raise ValueError('invalid queue')
+        def task_key(row):
+            import hashlib
+            identity = [row.get('project_key') or row.get('cwd'), row.get('source_id') or row.get('label')]
+            return hashlib.sha256(json.dumps(identity).encode()).hexdigest() if all(identity) else None
+        assigned = {task_key(r) for r in rows if r.get('state','queued') != 'queued' or
+                    any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}
+        pending = [r for r in rows if r.get('state','queued')=='queued' and task_key(r) and task_key(r) not in assigned]
+    except FileNotFoundError:
+        rows, pending = [], []
+    except (OSError, ValueError):
+        pending = None
+    readings.append(dict(part='queue',result='unknown' if pending is None else 'pass',source='allocator queue',
+                         values=dict(queued=len(pending) if pending is not None else None)))
+    def probe(machine):
+        try:
+            return probe_load(machine)
+        except (OSError,ValueError,subprocess.SubprocessError):
+            return None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        loads = dict(zip(machines,pool.map(probe,machines.values())))
+    ts = time.time()
+    project = work_queue.project_key(root)
+    for name, machine in machines.items():
+        load = loads[name] or {}
+        active = len(workers[name]) if workers is not None else None
+        if load and active is not None:
+            load['active_workers'] = active
+    physical = load_snapshot(loads)
+    apply_reservations(data,loads,ts)
+    measured = 0
+    for name, machine in machines.items():
+        live = physical[name] or {}
+        idle = live.get('cpu_idle_percent')
+        values = dict(cores=live.get("cores") or ((machine.get("audit") or {}).get("hardware") or {}).get("cores"), cpu_percent=None if idle is None else 100-idle, load_per_vcpu=live.get('load_per_core'),
+                      free_ram_gib=live.get('mem_available_gib'),active_tasks=len(workers[name]) if workers is not None else None,eligible=None)
+        if pending is not None and len(pending)<=128 and all(v is not None for k,v in values.items() if k!='eligible'):
+            try:
+                available = machine.get('state')=='ready' and fill_reason(machine,loads[name],list(machines.values())) is None
+                values['available'] = available
+                values['assigned_tasks'] = sum(
+                    r.get('state') in ('running','paused') and
+                    (r.get('to') or r.get('machine') or (work_queue.machine_of(r['worker'],machines)
+                     if r.get('worker') else None)) == name for r in rows)
+                keys = set()
+                local_count = 0
+                if available and not work_queue.quota_hold():
+                    for row in pending:
+                        # A different pin is a hard constraint. Apply the ordinary provider, source,
+                        # platform, capacity and queued-checkout filters to this target.
+                        if row.get('machine') not in (None,name):
+                            continue
+                        choice, _, _ = work_queue.select([dict(row,machine=name)],machines,loads,ts,
+                                                         record=False,require_headroom=True)
+                        if choice is not None:
+                            import boundaries
+                            origin = boundaries.origin(row.get('project_root') or row.get('cwd') or '')
+                            if not origin:
+                                continue
+                            try:
+                                work_queue.checkout_candidate(row,machine,machines,origin)
+                            except (ValueError,OSError,subprocess.SubprocessError):
+                                continue
+                            keys.add(task_key(row))
+                            if (project and project in (row.get('event_project'),row.get('project_key'))
+                                    or row.get('cwd') and Path(row['cwd']).resolve()==Path(root).resolve()):
+                                local_count += 1
+                values['eligible_ids'] = sorted(keys)
+                values['eligible'] = len(keys)
+                values['eligible_here'] = local_count
+            except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError):
+                pass
+        required = ('cores','cpu_percent','load_per_vcpu','free_ram_gib','active_tasks','eligible')
+        complete = all(type(values[k]) in (int,float) and math.isfinite(values[k]) for k in required)
+        measured += int(complete)
+        overloaded = values['load_per_vcpu'] is not None and values['load_per_vcpu']>1.5
+        readings.append(dict(part='balancer/'+name,source='native host load, hc ls, allocator queue',
+                             result='unknown' if not complete else 'fail' if overloaded else 'pass',values=values))
+    all_signals = measured == len(machines) if machines else None
+    readings.append(dict(part='fleet',source='registered machines and current native samples',
+                         result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
+                             measured_machines=measured,required_machines=len(machines))))
+    return readings
+
+
 def cmd_register(args):
     data = read_registry()
     data['machines'] = [m for m in data['machines'] if m['name'] != args.name]
@@ -2032,7 +2213,7 @@ def cmd_register(args):
     if args.dedicated:
         machine['dedicated'] = True
     name, problem = herdr_name(machine, herdr_machines())
-    if problem and name == machine['herdr']:
+    if problem and name is None:
         raise SystemExit('register: ' + problem)
     if problem:
         print('register: %s; using %s' % (problem, name))
@@ -2779,7 +2960,8 @@ def migration_log():
 
 
 def load_snapshot(loads):
-    fields = ('load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'reserved_workers',
+    fields = ('cores','load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
+              'ram_sampled_at', 'reserved_workers',
               'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
               'swap_used_percent')
     return {name: {k: reading[k] for k in fields if k in reading} if reading else None
@@ -2953,6 +3135,8 @@ def trigger_event(payload):
     event = payload['hook_event_name']
     if event == 'SessionEnd':
         marker.unlink(missing_ok=True)
+        import scheduled_tasks
+        scheduled_tasks.stop_fleet(directory)
         return
     if event == 'PostToolUse':
         tool_input = payload.get('tool_input')
@@ -2995,7 +3179,8 @@ def start_event_drainer(root, sid, directory):
                 '--session', sid]
         subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
-                         env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1'))
+                         env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1',
+                                  AGENT_FLEET_CLOCK_EVENT='0'))
     except OSError as exc:
         _write_rows(directory / 'last-result.json', dict(at=int(time.time()), state='spawn-failed',
                                                          error=type(exc).__name__))
@@ -3028,6 +3213,14 @@ def run_reconcile(argv, root, timeout):
 
 
 def deliver_event(root, sid, directory, key, timeout):
+    try:
+        if os.environ.get('HC_TERMINAL_ID'):
+            notify = [sys.executable, str(Path(__file__).with_name('scheduled_tasks.py')),
+                      'fleet-notify', str(root), sid, key]
+            subprocess.Popen(notify, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        pass  # Observation failure cannot interrupt a dispatch; its expected slot stays visible.
     receipt = {'at': int(time.time()), 'event_id': key, 'state': 'started'}
     result_path = directory / 'last-result.json'
     _write_rows(result_path, receipt)

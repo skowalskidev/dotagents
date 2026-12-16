@@ -16,6 +16,7 @@ import worker_launch  # noqa: E402
 
 # Transport handshakes are covered with real file locks in herdr_update.test.py. These tests fake hc/ssh.
 worker_launch.sync_worker_catalog = lambda *a: True
+worker_launch.machine_allocator.schedule_outcome_scan = mock.Mock()
 NATIVE_CONNECTOR_BRIEF = worker_launch.connector_brief
 worker_launch.connector_brief = lambda request, *a: request.brief
 NATIVE_UPDATE_ADMISSION = worker_launch.update_admission
@@ -36,23 +37,44 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
 
     def run(cmd, **kw):
         shell = cmd[-1] if cmd[0] in ('ssh', 'bash') else ''
+        if cmd[0]=='hc' and cmd[1]=='exec' and cmd[-1]==worker_launch.machine_allocator.ROUTE_PROBE[-1]:
+            native=cmd[cmd.index('--on')+1]
+            machines=worker_launch.machine_allocator.read_registry().get('machines',[])
+            host=next((m.get('ssh') or m['name'] for m in machines if m.get('herdr')==native),
+                      {'box-vps':'box-ssh','native-node':'compute-ssh'}.get(native,native))
+            return subprocess.CompletedProcess(cmd,0,json.dumps([host,1000]),'')
+        if cmd[0]=='ssh' and 'check_output' in shell and 'print(json.dumps([core,uid]))' in shell:
+            return subprocess.CompletedProcess(cmd,0,json.dumps([cmd[-2],1000]),'')
         if 'remote get-url origin' in shell:
             state['probes'].append(cmd)
             return subprocess.CompletedProcess(cmd, 0, origin + '\n', '')
         if 'claude auth status' in shell:
             state['probes'].append(cmd)
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
+        if cmd[:3] == ['hc','machine','ls']:
+            machines=worker_launch.machine_allocator.read_registry().get('machines',[])
+            names={m.get('herdr') or m['name']:m.get('ssh') or m['name'] for m in machines if not m.get('local')}
+            names.setdefault('server','server')
+            return subprocess.CompletedProcess(cmd,0,json.dumps({'machines':[dict(name=n,host=h) for n,h in names.items()]}),'')
+        if cmd[:2]==['hc','exec'] and '-c' in cmd and 'wrapper.stat()' in cmd[cmd.index('-c')+1]:
+            return subprocess.CompletedProcess(cmd,0,'available','')
         if cmd[:2] == ['hc', 'run']:
             state['runs'].append(cmd)
             launcher = cmd[-2]
             if 'codex-launch' in launcher and not codex_starts:
-                return subprocess.CompletedProcess(cmd, 1, '', 'spawn_failed: codex: not found')
+                return subprocess.CompletedProcess(cmd, 1, '', json.dumps({'error':{'kind':'spawn_failed','message':'codex: not found'}}))
             state['agent'] = 'codex' if 'codex-launch' in launcher else 'claude-code'
             return subprocess.CompletedProcess(cmd, 0, '{}', '')
         if cmd[:2] == ['hc', 'ls']:
-            address = 'box-vps/t7' if state['runs'] and '--on' in state['runs'][-1] else 't7'
+            call = state['runs'][-1] if state['runs'] else []
+            address = call[call.index('--on')+1]+'/t7' if '--on' in call else 't7'
             terms = [{'name': 'w1', 'address': address, 'agent': state['agent'], 'state': 'live'}] if state['agent'] else []
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'terminals': terms}), '')
+        if cmd[:2] == ['hc','get'] and state['runs'] and state['agent']:
+            call=state['runs'][-1]
+            receipt=dict(name='w1',address=cmd[2],created_ms=123,state='live',
+                         labels={'launch_id':next(t.split('=',1)[1] for t in call if t.startswith('launch_id='))})
+            return subprocess.CompletedProcess(cmd,0,json.dumps(receipt),'')
         if cmd[0] == 'ssh':
             return subprocess.CompletedProcess(cmd, 0, '/home/w', '')
         if cmd[:2] == ['hc', 'close']:
@@ -128,7 +150,7 @@ rc, result = worker_launch.launch(args('server'), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic', f'fallback: claude did not take over: {result}')
 check(result['fallback_from'][0]['provider'] == 'openai' and 'spawn_failed' in result['fallback_from'][0]['reason'],
       f'fallback: the codex failure reason was not kept: {result}')
-check(state['closed'] == 1, 'fallback: the failed terminal was not closed')
+check(state['closed'] == 0, 'spawn rejection cannot justify closing another terminal')
 entries = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 check(len(entries) == 1 and entries[0]['provider'] == 'anthropic', f'fallback: not logged: {entries}')
 
@@ -531,6 +553,162 @@ with tempfile.TemporaryDirectory(prefix='worker-cleanup-fixture-') as folder:
                             capture_output=True, text=True)
     check(result.returncode == 0 and not (owned / 'frame.png').exists() and (peer / 'frame.png').exists(),
           'guarded cleanup failed or removed peer output')
+
+# One launch transaction services named projects, caller-relative cwd and destination-only Linux paths.
+origin='https://github.com/example-org/project.git'
+roots=[dict(index=dict(projects={'project':{'match':['example-org/project']}}))]
+machine=dict(placement_machine('compute','linux'),ssh='compute-ssh',herdr='old-name')
+registry.write_text(json.dumps({'machines':[fleet[0],machine]}))
+shell_alias = [{'name':'native-node','host':'compute-ssh'}]
+local=Path(home)/'dev/example-org/project'
+local.mkdir(parents=True)
+remote='/home/w/dev/example-org/project'
+previous=Path.cwd()
+try:
+    os.chdir(local)
+    for mode in ('project','owner/project','relative','destination','wrong-origin','ambiguous','wrong-address','wrong-uuid','uncertain','uncertain-shape'):
+        run_state,base_run=fake_hc(True,origin=origin)
+        request=args(None)
+        request.cwd = '.' if mode=='relative' else remote
+        request.needs='linux'
+        if mode in ('project','owner/project','ambiguous'):
+            request.repo='example-org/project' if mode=='owner/project' else 'project'
+            request.cwd=None
+        def simulate(cmd,**kw):
+            if cmd[:2]==['hc','ls'] and mode=='wrong-address':
+                return subprocess.CompletedProcess(cmd,0,json.dumps({'terminals':[dict(name='w1',address='other/t7',agent='codex')]}),'')
+            if cmd[:2]==['hc','get'] and mode=='wrong-uuid':
+                return subprocess.CompletedProcess(cmd,0,json.dumps(dict(name='w1',address='t7',created_ms=2,
+                                                  labels={'launch_id':'previous-launch'})),'')
+            if cmd[:2]==['hc','run'] and mode in ('uncertain','uncertain-shape'):
+                run_state['runs'].append(cmd)
+                return subprocess.CompletedProcess(cmd,1,'',json.dumps({'error':'disconnected'}) if mode=='uncertain-shape' else 'transport disconnected')
+            if cmd[:3]==['hc','machine','ls']:
+                return subprocess.CompletedProcess(cmd,0,json.dumps({'machines':shell_alias}),'')
+            if cmd[0] in ('ssh','bash') and 'repo_freshness.py locate' in cmd[-1]:
+                return subprocess.CompletedProcess(cmd,0,remote+'\n','')
+            if cmd[0]=='bash' and 'remote get-url origin' in cmd[-1] and mode!='relative':
+                raise AssertionError('destination path checked on dispatch host')
+            if cmd[0]=='ssh' and 'remote get-url origin' in cmd[-1]:
+                assert 'compute-ssh' in cmd and remote in cmd[-1]
+                return subprocess.CompletedProcess(cmd,0,origin if mode!='wrong-origin' else 'https://github.com/other/project','')
+            return base_run(cmd,**kw)
+        picks=[(0,dict(name='compute',local=False),'fixture'),
+               (0,dict(name='mac',local=True),'unexpected reselection')]
+        with mock.patch.object(worker_launch,'place_worker',side_effect=picks) as place, mock.patch.object(
+                worker_launch.connector_fallback.registry,'load_all',return_value=roots*2 if mode=='ambiguous' else roots):
+            rc,result=worker_launch.launch(request,run=simulate,sleep=lambda s:None)
+        if mode in ('wrong-origin','ambiguous'):
+            check(rc!=0 and not run_state['runs'],'unverified project started: '+mode)
+            continue
+        if mode in ('wrong-address','wrong-uuid','uncertain','uncertain-shape'):
+            check(rc != 0 and len(run_state['runs']) == 1 and not run_state['closed'],
+                  'ambiguous native identity caused success, fallback, or unsafe close: '+mode)
+            continue
+        command=run_state['runs'][0] if run_state['runs'] else []
+        check(place.call_count==1 and rc==0 and command[command.index('--on')+1]=='native-node'
+              and command[command.index('--cwd')+1]==remote,'unstable host, cwd, or native alias: '+mode)
+finally:
+    os.chdir(previous)
+
+with mock.patch.object(alloc,'herdr_machines',return_value=None):
+    try:
+        worker_launch.targets('compute',None)
+        check(False,'unverified native machine was used')
+    except ValueError:
+        pass
+state,run=fake_hc(True)
+with mock.patch.object(alloc,'schedule_outcome_scan',side_effect=RuntimeError('fixture telemetry unavailable')), mock.patch.object(
+        worker_launch,'place_worker',return_value=(0,dict(name='mac',local=True),'fixture')):
+    rc,result=worker_launch.launch(args('here'),run=run,sleep=lambda s:None)
+check(rc==0 and result['address']=='t7','post-start telemetry failure masked native worker success')
+
+def parent_fixture(cmd, **kw):
+    rows={'t2':dict(address='t2',parent='t1',created_ms=21,state='live'),'t1':dict(address='t1',created_ms=11,state='live')}
+    data={'core':{'name':'dispatch-core'}} if cmd[1]=='server' else rows.get(cmd[2],{})
+    return subprocess.CompletedProcess(cmd,0,json.dumps(data),'')
+with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
+    for identifier, birth in [('t2',21),('t1',11)]:
+        check(worker_launch.remote_parent(identifier,parent_fixture)==('dispatch-core/'+identifier,birth,identifier),
+              'native parent could not be bound to verified local caller ancestry')
+    for other in ('t9','foreign/t1'):
+        try:
+            worker_launch.remote_parent(other,parent_fixture)
+        except ValueError:
+            pass
+        else:
+            check(False,'accepted unrelated native parent')
+with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
+    def ended_parent(cmd,**kw):
+        result=parent_fixture(cmd,**kw)
+        data=json.loads(result.stdout)
+        if cmd[1]=='get' and cmd[2]=='t1':data['state']='exited'
+        return subprocess.CompletedProcess(cmd,0,json.dumps(data),'')
+    try:worker_launch.remote_parent('t1',ended_parent)
+    except ValueError:pass
+    else:check(False,'finished native supervisor authorized a new worker')
+# A separate subscribed orchestrator is allowed only through the shared observer's native proof.
+import scheduled_tasks
+with mock.patch.dict(os.environ,HC_TERMINAL_ID='t2'):
+    def secondary_parent(cmd,**kw):
+        if cmd[1:3]==['get','t9']:
+            return subprocess.CompletedProcess(cmd,0,json.dumps(dict(address='t9',created_ms=91,state='live')),'')
+        return parent_fixture(cmd,**kw)
+    with mock.patch.object(scheduled_tasks,'observer_parent',return_value=None) as proof:
+        try:worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))
+        except ValueError:pass
+        else:check(False,'unsigned secondary scope authorized a native parent')
+        proof.return_value='t9'
+        check(worker_launch.remote_parent('t9',secondary_parent,scope=('/secondary','sid'))==('dispatch-core/t9',91,'t9'),
+              'verified shared observer could not use the subscribed native parent')
+# Execute the actual read-only preflight program against local fixture files, with no model calls.
+def execute_probe(cmd, **kw):
+    assert cmd[:2] == ['hc','exec']
+    return subprocess.run(cmd[cmd.index('--')+1:],**kw)
+with tempfile.TemporaryDirectory() as directory:
+    missing=str(Path(directory)/'codex-launch.py')
+    check(worker_launch.provider_available('openai',missing,None,[],execute_probe) is False,
+          'absent wrapper not detected before native start')
+    wrapper=str(Path(worker_launch.__file__).with_name('codex-launch.py'))
+    check(worker_launch.provider_available('openai',wrapper,None,['AGENT_CODEX_BIN='+missing],execute_probe) is False,
+          'absent underlying Codex binary escaped native executable preflight')
+state,base=fake_hc(True)
+def missing_first(cmd,**kw):
+    if cmd[:2]==['hc','exec'] and cmd[-1]=='openai':
+        return subprocess.CompletedProcess(cmd,0,'missing','')
+    return base(cmd,**kw)
+with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+    rc,result=worker_launch.launch(args(None),run=missing_first)
+check(rc==0 and len(state['runs'])==1 and result['provider']=='anthropic' and not state['closed'],
+      'missing first launcher did not fall back before native start')
+# An explicitly registered checkout may live outside the conventional development folders.
+with tempfile.TemporaryDirectory() as directory:
+    folder=Path(directory)/'unusual-folder'
+    folder.mkdir()
+    subprocess.run(['git','init','-q',str(folder)],check=True)
+    subprocess.run(['git','-C',str(folder),'remote','add','origin',origin],check=True)
+    config=Path(directory)/'gitconfig'
+    subprocess.run(['git','config','--file',str(config),'maintenance.repo',str(folder)],check=True)
+    with mock.patch.dict(os.environ,GIT_CONFIG_GLOBAL=str(config)):
+        check(worker_launch.registered_checkout(origin,None,None)==str(folder.resolve()),
+              'registered checkout with a nonmatching folder name was missed')
+check(not worker_launch.same_origin(origin,'git@foreign.example:o/r.git'),'foreign non-GitHub origin matched')
+# Direct preflight refusal releases this new transaction alone, including another reservation with the same name.
+request=args(None)
+request.brief='Codex only. Fix the unit check.'
+registry.write_text(json.dumps({'machines':[fleet[0],machine]}))
+epoch=worker_launch.time.time()
+prior=dict(name='compute',expires=epoch+600,task=dict(worker_name=request.name,launch_id='other-launch'))
+alloc._write_rows(alloc.reservations_path(),[prior])
+state,base_run=fake_hc(True)
+def refused(cmd,**kw):
+    if cmd[0]=='ssh' and 'remote get-url origin' in cmd[-1]:
+        return subprocess.CompletedProcess(cmd,128,'','absent')
+    return base_run(cmd,**kw)
+with mock.patch.object(worker_launch,'place_worker',real_place_worker),mock.patch.object(
+        alloc,'live_loads',side_effect=lambda data:({'mac':None,'compute':dict(cool_loads['server'])},[])):
+    rc,_=worker_launch.launch(request,run=refused,sleep=lambda s:None)
+check(rc!=0 and not state['runs'] and alloc._rows(epoch)==[prior],'failed preflight leaked or removed another reservation')
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
