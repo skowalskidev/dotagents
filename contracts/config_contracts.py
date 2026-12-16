@@ -49,7 +49,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
         "purpose": "Dispatch foreground intake and coalesce scoped one-shot maintenance jobs.",
         "criteria": ["Use a nonblocking worker lock per project and session. Return completed context once, cap its size, and keep raw event payloads out of persistent state.",
-                     "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py."],
+                     "Exercise the foreground deadline, process descendants, cold and warm transcript state and a contended index in bin/prompt_hook.test.py.",
+                     "Join native-dispatch test refreshes through worker.lock with a bounded failing wait outside frontend timing; verify every invocation's receipts before resetting or deleting its fixture (bin/prompt_hook.test.py)."],
     },
     "bin/intent_intake.py": {
         "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",

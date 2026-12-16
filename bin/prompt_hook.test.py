@@ -29,6 +29,16 @@ EXPECTED = {
 MIB = 1024 * 1024
 
 
+def wait_for_refresh(producer, payload, timeout=10):
+    """Join the test-owned monitor through its existing lock, outside frontend timing."""
+    lock = prompt_hook._directory(producer, payload, create=False) / "worker.lock"
+    if not lock.is_file():
+        return
+    code = "import fcntl,sys\nwith open(sys.argv[1], 'rb') as lock: fcntl.flock(lock, fcntl.LOCK_EX)"
+    subprocess.run([sys.executable, "-c", code, str(lock)], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout, check=True)
+
+
 @contextlib.contextmanager
 def cpu_load():
     deadline = time.monotonic() + 12
@@ -71,6 +81,17 @@ class PromptBudget(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 2)
         time.sleep(0.6)
         self.assertFalse(late.exists(), "A descendant survived the hook timeout")
+
+    def test_fixture_join_fails_on_timeout_and_waits_for_owned_lock_release(self):
+        folder = prompt_hook._directory("fixture", self.payload)
+        owner = prompt_hook._locked(folder / "worker.lock")
+        self.assertIsNotNone(owner)
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                wait_for_refresh("fixture", self.payload, timeout=.1)
+        finally:
+            os.close(owner)
+        wait_for_refresh("fixture", self.payload)
 
     def test_one_worker_per_producer_context_delivered_once(self):
         record = self.home / "launches"
@@ -184,22 +205,23 @@ class PromptBudget(unittest.TestCase):
                 for item in samples.iterdir():
                     item.unlink()
                 payload = dict(self.payload, session_id=f"fixture-{i}")
-                start = time.monotonic()
-                with cpu_load() if i else contextlib.nullcontext():
-                    result, status = agent_runtime.hook("UserPromptSubmit", payload)
-                walls.append(time.monotonic() - start)
-                self.assertEqual(status, 0)
-                self.assertLess(walls[-1], 2, "Combined Codex dispatch exceeded two seconds")
-                if i:
-                    continue
-                for h in catalog["handlers"]:
-                    if h["foreground"]:
-                        name = Path(shlex.split(h["command"])[0]).name
-                        self.assertTrue((samples / (name + ".finish")).exists(),
-                                        f"Missing durable receipt for {name} after {walls[-1]:.3f}s; receipts {sorted(p.name for p in samples.iterdir())}")
-                deadline = time.monotonic() + 10
-                while len(list(samples.glob("*.finish"))) < len(EXPECTED) and time.monotonic() < deadline:
-                    time.sleep(.02)
+                try:
+                    start = time.monotonic()
+                    with cpu_load() if i else contextlib.nullcontext():
+                        result, status = agent_runtime.hook("UserPromptSubmit", payload)
+                    walls.append(time.monotonic() - start)
+                    self.assertEqual(status, 0)
+                    self.assertLess(walls[-1], 2, "Combined Codex dispatch exceeded two seconds")
+                    if not i:
+                        for h in catalog["handlers"]:
+                            if h["foreground"]:
+                                name = Path(shlex.split(h["command"])[0]).name
+                                self.assertTrue((samples / (name + ".finish")).exists(),
+                                                f"Missing durable receipt for {name} after {walls[-1]:.3f}s; receipts {sorted(p.name for p in samples.iterdir())}")
+                finally:
+                    # The detached monitor owns worker.lock until all producer pipes close.
+                    # Join once before the next iteration deletes receipts or teardown prunes HOME.
+                    wait_for_refresh("advisory-bundle", payload)
                 self.assertEqual({p.stem for p in samples.glob("*.finish")}, EXPECTED)
                 for name in EXPECTED:
                     before = (samples / (name + ".start")).stat().st_mtime_ns
