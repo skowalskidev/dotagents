@@ -251,6 +251,12 @@ class Outcomes(unittest.TestCase):
                 data[row['id']].update(waiting=dict(trigger='merge',next='check',reason='human hold'),state='reopened')
             self.assertTrue(outcome.completion_problem(self.root,'session','Done.'))
 
+    def test_record_without_live_log_names_reset_then_observes_once_bound(self):
+        ident=outcome.register('session','ask','requested result holds','next 3 uses within 24 h',now=100)['id']
+        with self.assertRaisesRegex(ValueError,'reset <id> --live-log'):outcome.observe(ident,0,'ok','pass',101)
+        outcome.reset(ident,now=102,live_log=str(self.log))
+        pos=self.append('customer journey succeeded')
+        self.assertEqual(outcome.observe(ident,pos,'succeeded','pass',103)['successes'],1)
     def test_missing_fields_and_changed_registration_refuse(self):
         with self.assertRaises(ValueError):outcome.register('s','a','','later')
         self.register()
