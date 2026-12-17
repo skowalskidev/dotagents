@@ -886,7 +886,7 @@ def pressure_idle_hours():
         import session_park
         if session_park.pressure_reason():
             import machine_allocator
-            return float(machine_allocator.thresholds()["park_idle_min"]) / 60
+            return min(DONE_IDLE_HOURS, float(machine_allocator.thresholds()["park_idle_min"]) / 60)
     except Exception:  # noqa: BLE001 - an unreadable reading keeps the normal line
         pass
     return None
@@ -1056,7 +1056,8 @@ def worker_owner_reason(info: dict) -> str:
     labels = info.get("labels") or {}
     role = str(labels.get("role") or "").lower()
     name = str(info.get("name") or "").lower()
-    if "orchestrator" in role or "reviewer" in role or "orchestrator" in name or labels.get("herdr.pinned") == "1":
+    if "orchestrator" in role or "reviewer" in role or "orchestrator" in name or name.startswith("reviewer") or \
+            labels.get("herdr.pinned") == "1":
         return "protected role or pinned terminal"
     protected = set(filter(None, os.environ.get("AGENT_SESSION_REAPER_PROTECT", "").split(",")))
     if info.get("address") in protected or info.get("address") == os.environ.get("HC_TERMINAL_ID"):
@@ -1469,7 +1470,7 @@ def park_worker(term: dict, info: dict, item: str, children) -> str:
     row = {"address": term["address"], "where": str(info.get("name") or term.get("name") or ""),
            "cwd": (info.get("foreground") or {}).get("cwd") or term.get("cwd") or "",
            "idle_s": int(time.time() - float(info.get("status_ms") or 0) / 1000), "agent": term.get("agent"),
-           "tree": [pid, *children] if pid else [], "item": item,
+           "tree": [pid, *children] if pid else [], "item": item, "status_ms": info.get("status_ms"),
            "session": (term.get("_sessions") or [None])[-1] if len(term.get("_sessions") or []) == 1 else None}
     return "" if session_park.park([row]) else "park failed"
 

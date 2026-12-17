@@ -134,8 +134,12 @@ def candidates(terminals, details, holds, own_pids, now_ms, idle_min):
         pid = fg.get('pid')
         idle_s = (now_ms - info['status_ms']) / 1000.0 if info.get('status_ms') else None
         tree = ([pid] + descendants(pid)) if pid else []
-        if any(role in where for role in PROTECTED_ROLES):
+        labels = info.get('labels') or {}
+        roles = ' '.join(str(x) for x in (where, info.get('name'), labels.get('role'), labels.get('queue.role')))
+        if any(role.lower() in roles.lower() for role in PROTECTED_ROLES) or labels.get('herdr.pinned') == '1':
             kept[address] = 'role %s is never parked' % where
+        elif 'walk' in str(labels.get('role') or labels.get('queue.role') or '').lower():
+            kept[address] = 'walk owner'
         elif status not in PARKABLE:
             kept[address] = 'status %s' % status
         elif idle_s is None or idle_s < idle_min * 60:
@@ -264,11 +268,11 @@ def resume_note(row, session, resume):
     return str(note)
 
 
-def queue_row(row, resume, note):
-    """One waiting row in the machine's work queue (parked.json), so the item stays visible and resumable; a
-    reaper or a human event moves it on. Never fails the park."""
+def queue_row(row, resume, note, remove=False):
+    """One waiting row in the machine's work queue (parked.json), so the item stays visible and resumable; True once
+    written (or nothing to write). remove=True takes the row back after a refused kill."""
     if not row.get('item'):
-        return
+        return True
     try:
         import work_queue
         label = 'resume %s %s %s' % (row['address'], row.get('where') or '', (row.get('session') or '')[:8])
@@ -277,13 +281,30 @@ def queue_row(row, resume, note):
             # A resume row outlives its transcript only as a dead link: rows past the retention window go.
             rows = [r for r in machine_allocator.read_parked() if r.get('label') != label.strip()
                     and not (r.get('kind') == 'resume' and (r.get('at') or 0) < cutoff)]
+            if remove:
+                machine_allocator._write_rows(machine_allocator.parked_path(), rows)
+                return True
             rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': 'normal',
                          'machine': None, 'worker': None, 'kind': 'resume', 'at': time.time(),
                          'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': '', 'where': row.get('where') or '',
                          'brief': 'Resume from %s: %s' % (note or 'the transcript', resume)})
             machine_allocator._write_rows(machine_allocator.parked_path(), rows)
-    except Exception:  # noqa: BLE001 - the note and the ledger still carry the resume command
-        pass
+    except Exception:  # noqa: BLE001 - an unwritten row means no park
+        return False
+    return True
+
+
+def unchanged(row):
+    """True while the terminal still sits at the same finished turn the park was decided on (no row status_ms:
+    the memory-pressure path, which re-reads nothing)."""
+    if not row.get('status_ms'):
+        return True
+    try:
+        info = hc_json('get', row['address'])
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return False
+    state = (info.get('status') or {}).get('state') if isinstance(info.get('status'), dict) else info.get('status')
+    return state in PARKABLE and info.get('status_ms') == row['status_ms']
 
 
 def park(rows, path=None):
@@ -297,11 +318,18 @@ def park(rows, path=None):
         cwd = cwd or row['cwd']
         row = dict(row, cwd=cwd, session=session)
         resume = resume_command(row, session)
-        if subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True, timeout=20,
-                          check=False).returncode:
-            continue
+        # Checkpoint first, kill last: a park never reports success without its note and queue row, and a turn
+        # that resumed meanwhile (a new prompt, a human reply) is never killed.
         note = resume_note(row, session, resume)
-        queue_row(row, resume, note)
+        if not note or not queue_row(row, resume, note):
+            if note:
+                Path(note).unlink(missing_ok=True)
+            continue
+        if not unchanged(row) or subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True,
+                                                timeout=20, check=False).returncode:
+            Path(note).unlink(missing_ok=True)
+            queue_row(row, resume, note, remove=True)
+            continue
         entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
                  'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,
                  'item': row.get('item') or ''}
@@ -327,7 +355,7 @@ def parked_rows(path=None):
 def cmd_auto(_args):
     t = machine_allocator.thresholds()
     before = memory_reading()
-    if not under_pressure(before, t):
+    if not under_pressure(before, t) and not pressure_reason():
         print('no memory pressure (swap paging %s MiB/s); nothing parked' % before.get('swap_io_mib_s'))
         return 0
     try:

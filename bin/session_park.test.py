@@ -62,7 +62,11 @@ class LoopTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.ledger = Path(self.tmp.name) / 'parked.jsonl'
         self.thresholds = Path(self.tmp.name) / 'thresholds.json'
-        env = mock.patch.dict(os.environ, {'AGENT_PARK_LEDGER': str(self.ledger), 'AGENT_PARK_SETTLE_S': '0'})
+        quiet = mock.patch.object(park, 'pressure_reason', return_value='')  # the host's real load never decides
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        env = mock.patch.dict(os.environ, {'AGENT_PARK_LEDGER': str(self.ledger), 'AGENT_PARK_SETTLE_S': '0',
+                                           'AGENT_RESUME_NOTES': str(Path(self.tmp.name) / 'park-notes')})
         env.start()
         self.addCleanup(env.stop)
 
@@ -88,6 +92,12 @@ class LoopTests(unittest.TestCase):
                 self.tune = []
                 code = park.cmd_auto(None)
         return code, run
+
+    def test_load_only_pressure_also_parks(self):
+        row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}
+        with mock.patch.object(park, 'pressure_reason', return_value='load 3.1 per core at or over 1.5'):
+            code, run = self.run_auto({'swap_io_mib_s': 0.0, 'free_gib': 9}, {'swap_io_mib_s': 0.0, 'free_gib': 9.5}, [row])
+        self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't2'])
 
     def test_no_pressure_parks_nothing(self):
         code, run = self.run_auto({'swap_io_mib_s': 0.0, 'free_gib': 9}, None, [{'address': 't2'}])
@@ -155,7 +165,35 @@ class ParkWithItem(unittest.TestCase):
                 self.assertEqual(park.park([row], path=Path(tmp) / 'ledger.jsonl'), [])
                 os.environ.pop('AGENT_RESUME_NOTES')
             self.assertEqual(json.loads(queue.read_text()), [])
-            self.assertFalse((Path(tmp) / 'notes').exists(), 'a failed kill writes no note')
+            self.assertEqual(list((Path(tmp) / 'notes').glob('*')), [], 'a failed kill leaves no note')
+
+    def test_a_failed_queue_write_or_a_resumed_turn_kills_nothing_and_leaves_no_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ['AGENT_RESUME_NOTES'] = str(Path(tmp) / 'notes')
+            self.addCleanup(os.environ.pop, 'AGENT_RESUME_NOTES', None)
+            row = {'address': 't9', 'where': '', 'cwd': tmp, 'idle_s': 7200, 'agent': 'codex', 'tree': [],
+                   'item': 'has an open obligation', 'session': 's9', 'status_ms': 1000}
+            with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                    mock.patch.object(park, 'queue_row', return_value=False):
+                self.assertEqual(park.park([row], path=Path(tmp) / 'l.jsonl'), [])
+            run.assert_not_called()
+            with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+                    mock.patch.object(park, 'queue_row', return_value=True) as q, \
+                    mock.patch.object(park, 'hc_json', return_value={'status': {'state': 'blocked'}, 'status_ms': 2000}):
+                self.assertEqual(park.park([row], path=Path(tmp) / 'l.jsonl'), [])
+            run.assert_not_called()
+            self.assertTrue(q.call_args.kwargs.get('remove'), 'the queue row is taken back')
+            self.assertEqual(list((Path(tmp) / 'notes').glob('*')), [])
+
+    def test_reviewer_by_name_and_walk_owner_by_label_are_never_candidates(self):
+        terms = [term('t1', where='Task / 1'), term('t2', where='Task / 2')]
+        details = {'t1': dict(detail('t1', 300, 10), name='Reviewer'),
+                   't2': dict(detail('t2', 300, 20), labels={'queue.role': 'walk'})}
+        with mock.patch.object(park, 'descendants', return_value=[]):
+            rows, kept = park.candidates(terms, details, (set(), set()), [], NOW, 30)
+        self.assertEqual(rows, [])
+        self.assertIn('role', kept['t1'])
+        self.assertEqual(kept['t2'], 'walk owner')
 
     def test_resume_command_quotes_the_folder(self):
         cmd = park.resume_command({'cwd': '/a b/c', 'agent': 'claude-code'}, 'abc')
