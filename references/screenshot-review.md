@@ -695,6 +695,18 @@ Pixel-identical to main in all three.
 ### Variant B, compact header
 <img src="<url>" width="300" alt="Monthly compact header, phone"> <img src="<url>" width="300" alt="Yearly compact header, phone"> <img src="<url>" width="300" alt="Lifetime compact header, phone">
 ```
+**DO show whose words each change answers when the PR answers a report** (QA, a teammate, a customer),
+unprompted. Under that state's `###` heading the one text line is the reporter's sentence, verbatim, in
+quotation marks, linked to their message: `QA: ["<their words>"](<message link>)`. Copy it from the message,
+never from memory or a summary. Each reported point the PR fixes gets its own heading, quote and
+before/after pair; a point with no visible surface puts its quote in that row's `Why` cell in `## TLDR`.
+DO close `## TLDR` with one `Not followed:` line per reported point the PR leaves out: the quote, then the reason.
+DO leave out names, emails and health or payment details when the repo is public. WHY: a reviewer may
+not be able to open the link, so the body carries the words
+(https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
+TEST: count the report's points; each has a linked quote beside its evidence or a `Not followed:` line
+(Simon, 2026-12-17, on a QA fix PR: "add the screenshots to all the changes in the pr and the verbatim
+quotes from her message which they address").
 TEST: one opening line names both shas; every `###` under `## Screenshots` holds at most one text
 line, then only `<img>` tags of one width, alts ending in the device; groups list screens in one order
 (Simon, 2026-12-09, on a variant PR laid out this way: "this one has nice pr layout").

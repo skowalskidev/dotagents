@@ -1,6 +1,6 @@
 ---
 name: test-copilot
-description: Test a feature WITH Simon rather than for him. Claude exhausts every machine-checkable thing first (build, types, tests, seeded states, its own browser pass), instruments the code with reason-coded logs and a correlation id BEFORE starting, then boots and identity-verifies its own dev server and paces Simon through the real user journey ONE step at a time while watching the logs live — so his eyes catch the UX gaps automated tests structurally cannot see, and Claude diagnoses each from the logs and fixes it. Use for "co-pilot test this", "let's test this together", "walk me through testing X", "my tests pass but the app is broken", "test this while I watch in the test browser", or before shipping anything a human will click through.
+description: Test a feature WITH Simon rather than for him. Claude exhausts every machine-checkable thing first (build, types, tests, seeded states, its own browser pass), instruments the code with reason-coded logs and a correlation id BEFORE starting, then boots and identity-verifies its own dev server and paces Simon through the real user journey ONE step at a time while watching the logs live — so his eyes catch the UX gaps automated tests structurally cannot see, and Claude diagnoses each from the logs and fixes it. Use for "co-pilot test this", "let's test this together", "walk me through testing X", "guide me through the fixes on my phone", "my tests pass but the app is broken", "test this while I watch in the test browser", or before shipping anything a human will click through.
 argument-hint: "[what to test, e.g. 'the review queue' or 'this branch']"
 ---
 
@@ -260,7 +260,7 @@ viewport that fits the window. Load the start URL there yourself. Simon types on
 `take_screenshot` that tab with a
 `filePath` inside the workspace, read `list_console_messages` / `list_network_requests` when the step
 names a call, and judge it against the Expect line.
-**DON'T ask him to paste a screenshot of the web walk.** A real-phone walk keeps its own capture route.
+**DON'T ask him to paste a screenshot of the web walk.** Capture a wired phone over the cable (`references/human-pacing.md`).
 **DO diagnose a step whose capture misses its Expect line yourself before asking Simon anything:**
 read the full page text (never a truncated excerpt), the tab's navigation history, the logs and the
 provider state. DON'T ask him what he saw on a surface you can read. (the fix for asking "what

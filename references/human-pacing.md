@@ -63,11 +63,26 @@ then send the next step or report the finding. A comment they volunteer is a fin
 **DON'T ask what they see, ask them to describe the screen, or ask for a screenshot of a surface you can
 capture.** (the fix for a simulator walk whose every step ended "Reply 'done' or tell me what you see":
 Simon pasted screenshots twice, then asked whether Claude could see it without them)
-On a surface you cannot capture (a physical phone, another person's machine), keep `Reply "done".` and
+**DO capture a phone plugged into this Mac yourself, over the cable, at every step:** iPhone with
+`xcrun devicectl device capture screenshot --device <udid> --destination <png>` (Xcode 27; check
+`xcrun devicectl device capture --help` on an older one), Android with `adb exec-out screencap -p > <png>`.
+View the image, then read the stored record or server log the step should have changed, before you judge
+the Expect line. Say at the first step that you capture over the cable. (the fix for a walk on a wired
+iPhone whose first 3 steps rested on "done" alone, until Simon asked for screenshots and log checks)
+On a surface you cannot capture (a phone with no cable, another person's machine), keep `Reply "done".` and
 name in that step the 1 capture the step's Expect line needs, e.g. "Reply "done" with a screenshot of
 the receipt screen."; never a generic request.
-TEST: every step message ends with `Reply "done".` or that line plus 1 named capture on an uncapturable
+TEST: each step on a wired phone names 1 screenshot file Claude took and 1 record or log it read; every
+step message ends with `Reply "done".` or that line plus 1 named capture on an uncapturable
 surface; zero step messages contain "what you see", "describe" or an unnamed screenshot request.
+
+**DO run the cleanup of test data as checked steps of the walk.** List every place the data reached (the
+app, the server record, a connected app such as Apple Health), capture it there BEFORE anything is
+deleted, delete it in one place, then capture what happened in each other place. Reopen the app while the
+source entry still exists, to prove a deleted item does not come back. DON'T hand over a delete step for
+data whose arrival nobody has checked. (the fix for test weights deleted before anyone had looked at them
+in the connected app: "did you verify everything synced before i deleted?")
+TEST: each cleanup step names a before capture, an after capture and the expected result in every place.
 
 **DO wait for "done" before the next step, and DON'T advance past a failed one.** Collecting N
 failures with one root cause means the later steps were never really tested.

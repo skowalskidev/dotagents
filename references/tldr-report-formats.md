@@ -478,7 +478,8 @@ before/after).
 
 ## Before/after TLDR
 
-**DO open every PR body with `## TLDR`, above `## 🚀 Deploy TLDR`, holding exactly two parts:**
+**DO open every PR body with `## TLDR`, above `## 🚀 Deploy TLDR`, holding exactly two parts** (a PR that
+answers a report adds its `Not followed:` lines: `references/screenshot-review.md` § PR evidence template):
 1. A `| Change (biggest impact first) | Before | After | Why |` table, one numbered row per
    behaviour a user or the system shows or does differently against the CURRENT base (a behaviour
    the base already delivers is no row). Order rows by impact: people or money affected first, using
