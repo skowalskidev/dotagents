@@ -1072,6 +1072,36 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
+def receipt_problems(bodies, root):
+    """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import outcome_verification
+    problems = []
+    if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
+        problems.append("no `KPI:` line")
+    missing = evidence_missing(bodies)
+    if missing:
+        problems.append("no " + missing)
+    if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
+        problems.append("no `Outcome:` and bounded `Observe:` lines")
+    capabilities, _, errors = mainstream_errors(bodies)
+    problems += ["mainstream: " + e for e in errors]
+    problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root, capabilities)]
+    return problems
+
+
+def record_receipts(problems):
+    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=land-receipts). Never fails --diff."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import orchestrator_log
+        row = dict(t="land-receipts", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), missing=len(problems))
+        orchestrator_log._append([row], orchestrator_log.log_path())
+        return row
+    except Exception:  # Telemetry is side work: the review diff prints either way.
+        return None
+
+
 def record_mainstream_landing(root, head, bodies):
     """Publish a count only after a confirmed native landing. The gate owns the required receipts."""
     import outcome_verification
@@ -1658,6 +1688,10 @@ def main():
         git(root, "rev-parse", "--verify", base)
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
+        problems = receipt_problems(git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD"), root)
+        record_receipts(problems)
+        # The land check refuses these after a queue wait; say so now, before the branch is queued.
+        print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems))
         return 0
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
