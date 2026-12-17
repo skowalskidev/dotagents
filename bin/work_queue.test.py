@@ -16,6 +16,11 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'work_queue.py'
 _T = Path(tempfile.mkdtemp())
 os.environ.update(AGENT_MACHINE_REGISTRY=str(_T / 'machines.json'), AGENT_OBLIGATION_EVENTS=str(_T / 'ev.jsonl'))
+# The fixtures hold codex logins: a launching chat's native provider marker (CLAUDECODE inside Claude Code) must
+# not pick the queue's agent, and admission pacing state must not carry from one test's loads into the next.
+for _name in ('CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'AGENT_MODEL_PROVIDER'):
+    os.environ.pop(_name, None)
+os.environ['AGENT_ADMISSION_PACING'] = 'off'
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location('work_queue', SOURCE)
 wq = importlib.util.module_from_spec(spec)
