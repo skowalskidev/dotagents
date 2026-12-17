@@ -100,6 +100,8 @@ def reopen(row, reason, now, evidence=None):
 
 
 def fresh_record(row, offset, *, max_bytes=1024*1024):
+    if not row.get('live_log'):  # Path('') is '.', which crashed observe with IsADirectoryError
+        raise ValueError('no live log bound; run `outcome_verification.py reset <id> --live-log <path>` first')
     log = Path(row['live_log'])
     with log.open('rb') as stream:
         stat = os.fstat(stream.fileno())
