@@ -761,7 +761,7 @@ def docker_firewall(now: float) -> dict:
         r = subprocess.run(["sudo", "-n", "bash", str(FIREWALL), "ensure"], capture_output=True, text=True,
                            timeout=30, stdin=subprocess.DEVNULL)
         out["rule"] = (r.stdout.strip() or "failed") if r.returncode == 0 else \
-            "no-passwordless-sudo" if "password" in r.stderr else "failed"
+            "no-passwordless-sudo" if re.search(r"password|authentication is required", r.stderr) else "failed"
     except (OSError, subprocess.TimeoutExpired):
         out["rule"] = "failed"
     if out["rule"] not in ("present", "applied") and out["public_binds"]:

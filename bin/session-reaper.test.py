@@ -780,12 +780,15 @@ exit 0
         rec = json.loads((fw_state / "docker-firewall.json").read_text())
         run_sudo.rc, run_sudo.out, run_sudo.err = 1, "", "sudo: a password is required\n"
         no_sudo = rp.docker_firewall(1001.0)
+        run_sudo.err = "sudo: interactive authentication is required\n"  # sudo 1.9.15+ wording
+        no_sudo_new = rp.docker_firewall(1001.5)
     check("docker firewall: the tick runs this checkout's script with sudo -n ensure and records it",
           sudo[0][:3] == ["sudo", "-n", "bash"] and sudo[0][3].endswith("dotfiles/agents-docker-firewall.sh")
           and sudo[0][4] == "ensure" and ok["rule"] == "applied" and rec["at"] == 1000.0
           and ok["public_binds"] == ["api:8080"] and "warning" not in ok, (sudo, ok, rec))
     check("docker firewall: without passwordless sudo it applies nothing and warns about public binds",
-          no_sudo["rule"] == "no-passwordless-sudo" and "api:8080" in no_sudo.get("warning", ""), no_sudo)
+          no_sudo["rule"] == no_sudo_new["rule"] == "no-passwordless-sudo" and "api:8080" in no_sudo.get("warning", ""),
+          (no_sudo, no_sudo_new))
     with mock.patch.object(rp.sys, "platform", "darwin"), mock.patch.object(rp, "docker", side_effect=fake):
         check("docker firewall: a non-Linux host does nothing", rp.docker_firewall(1002.0) == {})
 finally:
