@@ -1085,7 +1085,7 @@ def hard_filter(machine, task):
         return 'no capability audit; run machine_allocator.py audit --name %s' % machine['name']
     # Only an iOS or Android task's native stage (simulator, emulator, Xcode build) needs the native machine;
     # its code stage (edits, unit and web tests, review, CI waits, PR work) places like general work.
-    cap = None if task.get('stage') == 'code' else KINDS[task['kind']]
+    cap = None if task.get('stage') == 'code' else KINDS[task.get('kind') or 'general']  # held rows may carry kind None
     if cap and not host_platform.has(cap, audit_data):
         return host_platform.reason(cap, audit_data)
     if task['boundary'] not in allowed_boundaries(machine):
@@ -1234,8 +1234,20 @@ def budget_reason(machine, load):
     return None
 
 
+def load_counts_io(machine, load):
+    """True when a macOS load average is no CPU signal: macOS counts disk-wait threads in it, so a measured CPU idle
+    at or over busy_idle_percent clears it (Simon 2026-12-18: load 22-224 at 53% idle refused his priority stack
+    for 25 minutes). A macOS host idle under that line keeps the load ceiling: the two agree it is saturated."""
+    idle = load.get('cpu_idle_percent')
+    return ((machine.get('audit') or {}).get('os') == 'macos' and isinstance(idle, (int, float))
+            and math.isfinite(idle) and idle >= thresholds()['busy_idle_percent'])
+
+
 def cpu_backlog_reason(machine, load):
-    """Every new dispatch observes the latest one-minute run queue on every platform."""
+    """Every new dispatch observes the latest one-minute run queue: on Linux always; on macOS only when no measured
+    CPU idle replaces it (busy_reason's idle line then decides)."""
+    if load_counts_io(machine, load):
+        return None
     if load.get('load_per_core', 0) > 1.5:
         return 'load backlog %.2f per vCPU exceeds 1.5 (overloaded); queue new work' % load['load_per_core']
     return None

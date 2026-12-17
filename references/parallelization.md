@@ -253,7 +253,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load over 1.5 per vCPU; steal) or thrash (macOS warn/critical kernel
+  under `busy_idle_percent`; load over 1.5 per vCPU on Linux, or on macOS only while idle is also under `busy_idle_percent`, since macOS load counts disk wait; steal) or thrash (macOS warn/critical kernel
   pressure, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
   machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run

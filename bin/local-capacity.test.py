@@ -66,6 +66,10 @@ def setUpModule():
     smoothing = mock.patch.object(gate.host_platform, "smoothed_idle", side_effect=lambda idle, now=None: idle)
     smoothing.start()
     unittest.addModuleCleanup(smoothing.stop)
+    # In-process samples default to the Linux load rule on any test host; MacLoadTests patch macOS in explicitly.
+    linux = mock.patch.object(gate, "load_counts_io", return_value=False)
+    linux.start()
+    unittest.addModuleCleanup(linux.stop)
     paging = mock.patch.object(gate.host_platform, "swap_pages", return_value=None)
     paging.start()
     unittest.addModuleCleanup(paging.stop)
@@ -1880,6 +1884,11 @@ class PriorityTests(unittest.TestCase):
                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
         self.assertEqual(io_wait.returncode, gate.BUSY, io_wait.stdout)
         self.assertIn("1-minute load 200.0 exceeds 1.5 x 8 logical cores", io_wait.stdout)
+        (self.root / "pressure.json").write_text(json.dumps({"load": 200, "cores": 8, "idle": 57, "os": "macos"}))
+        mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
+                             env=env, capture_output=True, text=True, timeout=wait_s(20))
+        self.assertEqual(mac.returncode, 0, mac.stdout)
+        self.assertTrue(mac.stdout.startswith("GO idle=57%"), mac.stdout)
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
@@ -2293,6 +2302,54 @@ class CooperativeTests(unittest.TestCase):
         with mock.patch.object(gate, "bridge_paths", return_value=["/one", "/two"]):
             with self.assertRaisesRegex(gate.Busy, "multiple legacy lanes"):
                 gate.acquire(self.root, "three", os.getpid(), None, compute_only=True, allow_bridge=True)
+
+
+class MacLoadTests(unittest.TestCase):
+    """macOS load counts disk wait: idle and memory pressure decide there (Simon 2026-12-18, 'not so anal').
+    Tonight's numbers: load 33-53 on 8 cores at 53% idle, the priority stack for PR #2408 refused 25 minutes."""
+    setUp = PriorityTests.setUp
+
+    def under(self, load, idle, memory=None):
+        stack = contextlib.ExitStack()
+        for patch in (mock.patch.object(gate, "load_counts_io", return_value=True),
+                      mock.patch.object(gate, "simulator_pressure", return_value=(load, 8)),
+                      mock.patch.object(gate, "cpu_idle_percent", return_value=idle),
+                      mock.patch.object(gate.host_platform, "memory_capacity",
+                                        return_value=memory or {"memory_pressure_level": 1, "mem_available_gib": 6.5})):
+            stack.enter_context(patch)
+        return stack
+
+    def test_tonights_load_at_53_percent_idle_admits_ordinary_work(self):
+        for load in (33, 53):
+            with self.under(load, 53):
+                line, reason = gate.host_reading()
+                self.assertIsNone(reason, line)
+                self.assertIn("idle decides", line)
+                gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
+
+    def test_low_idle_still_defers_ordinary_work_on_macos(self):
+        with self.under(200, 10):
+            self.assertIn("CPU idle 10% is below 20%", gate.host_reading()[1])
+            with self.assertRaises(gate.Busy):
+                gate.acquire(self.root, "ordinary", os.getpid(), None)
+
+    def test_linux_keeps_the_load_ceiling(self):
+        with mock.patch.object(gate, "simulator_pressure", return_value=(33, 8)), \
+             mock.patch.object(gate, "cpu_idle_percent", return_value=53):
+            self.assertIn("1-minute load 33.0 exceeds", gate.host_reading()[1])
+
+    def test_a_priority_run_admits_at_once_unless_memory_is_critical(self):
+        gate.prioritize(self.root, "primary", 30, False)  # Simon's grant, as `prioritize --pr 2408` records it
+        payload = [sys.executable, "-c", "pass"]
+        for memory in ({"memory_pressure_level": 2, "mem_available_gib": 0.5}, None):  # warn and low RAM: admit
+            with self.under(300, 2, memory):
+                self.assertEqual(gate.run_command(self.root, "primary", None, payload, wait_seconds=0), 0)
+        with self.under(53, 53, {"memory_pressure_level": 4}):
+            with self.assertRaises(gate.Busy) as refused:
+                gate.run_command(self.root, "primary", None, payload, wait_seconds=0)
+        self.assertIn("memory pressure critical", str(refused.exception))
+        self.assertIn("allowance is free", str(refused.exception))
+        self.assertNotIn("ended run", str(refused.exception))
 
 
 class PriorityAllowanceTests(unittest.TestCase):
@@ -3010,16 +3067,16 @@ class StackTests(unittest.TestCase):
         self.assertIn("2 of 2 local dev stacks in use", str(refused.exception))
         self.assertNotIn("/w/c", gate.read_stack_leases(self.root))
 
-    def test_stack_start_defers_every_owner_on_cpu_contention_or_an_unknown_probe(self):
-        gate.prioritize(self.root, "vip", 30, False)
-        for owner in ("vip", "other"):
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=10):
-                with self.assertRaises(gate.Busy) as refused:
-                    gate.stack_acquire(self.root, owner, "/w/c")
-            self.assertIn("stack start deferred: CPU idle 10% is below 20%", str(refused.exception))
-            with mock.patch.object(gate, "cpu_idle_percent", side_effect=gate.ProbeFailed("CPU probe failed")):
-                with self.assertRaises(gate.Busy):
-                    gate.stack_acquire(self.root, owner, "/w/c")
+    def test_stack_start_takes_the_stack_cap_and_memory_guard_never_the_cpu_gate(self):
+        # 2026-12-18: Simon's priority stack waited 25 minutes on CPU contention; a stack is mostly idle containers.
+        with mock.patch.object(gate, "cpu_idle_percent", return_value=10), \
+             mock.patch.object(gate, "simulator_pressure", return_value=(53, 8)):
+            gate.stack_acquire(self.root, "vip", "/w/c")
+        gate.stack_release(self.root, "/w/c")
+        with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 4}):
+            with self.assertRaises(gate.Busy) as refused:
+                gate.stack_acquire(self.root, "other", "/w/c")
+        self.assertIn("stack start deferred: macOS memory pressure critical", str(refused.exception))
         self.assertEqual(gate.read_stack_leases(self.root), {})
         gate.stack_acquire(self.root, "other", "/w/c")
         self.assertEqual(gate.read_stack_leases(self.root)["/w/c"]["owner"], "other")

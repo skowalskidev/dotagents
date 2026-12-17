@@ -1818,8 +1818,13 @@ class LoadAndCapacity(unittest.TestCase):
 
     def test_measured_idle_overrides_an_inflated_macos_load_average(self):
         # macOS counts I/O-blocked threads: load 2.5/core at 60% idle is not busy; load 0.2/core at 5% idle is
-        self.assertIn('overloaded', alloc.busy_reason(MAC, dict(IDLE_MAC, load_per_core=2.5, cpu_idle_percent=60)))
+        self.assertIsNone(alloc.busy_reason(MAC, dict(IDLE_MAC, load_per_core=2.5, cpu_idle_percent=60)))
         self.assertIn('CPU idle 5%', alloc.busy_reason(MAC, dict(IDLE_MAC, cpu_idle_percent=5)))
+        # 2026-12-18: load 33-53 on 8 cores at 53% idle refused Simon's priority stack for 25 minutes
+        for load in (33, 53):
+            self.assertIsNone(alloc.cpu_backlog_reason(MAC, dict(IDLE_MAC, load_per_core=load / 8, cpu_idle_percent=53)))
+        self.assertIn('overloaded', alloc.cpu_backlog_reason(MAC, dict(IDLE_MAC, load_per_core=4.1, cpu_idle_percent=5)))
+        self.assertIn('overloaded', alloc.cpu_backlog_reason(LINUX, dict(IDLE_LINUX, load_per_core=4.1, cpu_idle_percent=53)))
 
     def test_an_ios_code_stage_places_off_the_mac_and_the_native_stage_stays(self):
         loads = {'mac': BUSY_MAC, 'box': IDLE_LINUX}
@@ -1843,7 +1848,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertLess(alloc.headroom(mac_now, {'ram_gib': 24}, 1.5), alloc.headroom(box_idle, hw, 1.0))
         result = alloc.place([MAC, LINUX], {'mac': mac_now, 'box': box_idle}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('overloaded', result['busy']['mac'])
+        self.assertIn('memory thrash', result['busy']['mac'])
         for load, why in ((box_cpu, 'CPU idle 0%'), (box_mem, 'CPU idle 10%')):
             self.assertIn(why, alloc.busy_reason(LINUX, load))
         self.assertIn('memory stall', alloc.busy_reason(LINUX, dict(box_mem, cpu_idle_percent=50)))
@@ -1895,10 +1900,14 @@ class RemoteFirstRefusals(unittest.TestCase):
             with self.subTest(remote=remote, load=load):
                 result = alloc.place([MAC, remote], {'mac': hot, 'box': load}, task())
                 self.assertEqual(result['placements'], [])
-                self.assertIn('overloaded', result['busy']['mac'])
+                self.assertIn('orchestrator load 2.40', result['busy']['mac'])
                 native = alloc.place([MAC, remote], {'mac': hot, 'box': load},
                                      dict(task(kind='ios'), stage='native'))
-                self.assertEqual(native['placements'], [])
+                # macOS load counts disk wait; at 50% idle the Mac runs its own native work (Simon 2026-12-18)
+                self.assertEqual([p['name'] for p in native['placements']], ['mac'])
+                saturated = alloc.place([MAC, remote], {'mac': dict(hot, cpu_idle_percent=5), 'box': load},
+                                        dict(task(kind='ios'), stage='native'))
+                self.assertEqual(saturated['placements'], [])
 
     def test_setup_and_budget_refusals_queue_until_a_remote_is_ready(self):
         laptop = dict(LINUX, name='laptop', state='setup')

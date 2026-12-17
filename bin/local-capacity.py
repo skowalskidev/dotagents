@@ -730,7 +730,7 @@ def simulator_pressure():
     try:
         if PRESSURE_FIXTURE is not None:
             fixture = json.loads(PRESSURE_FIXTURE.read_text())
-            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle"}:
+            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os"}:
                 raise ValueError("invalid pressure fixture")
             load, cores = fixture["load"], fixture["cores"]
         else:
@@ -885,15 +885,40 @@ def full_budget_profile():
         return machine, {}  # a configured full-budget worker never treats a failed health probe as idle
 
 
+def load_counts_io():
+    """macOS counts threads blocked in uninterruptible disk I/O in its load average (Spotlight mdworker, storage
+    scans), so there load is no CPU signal; measured idle and memory pressure decide (Simon 2026-12-18: "the mac can
+    handle all that ... not so anal", after load 22-224 at 53% idle refused his priority stack for 25 minutes).
+    A pressure fixture names its platform with "os": "macos"; fixtures default to the Linux rule."""
+    if PRESSURE_FIXTURE is not None:
+        try:
+            return json.loads(PRESSURE_FIXTURE.read_text()).get("os") == "macos"
+        except (OSError, ValueError):
+            return False
+    return sys.platform == "darwin"
+
+
+def critical_memory_reason(memory):
+    """The one memory line a priority run still observes on macOS: kernel pressure critical."""
+    if (memory or {}).get("memory_pressure_level", 0) >= 4:
+        return "macOS memory pressure critical; even a priority run waits"
+    return None
+
+
 def host_reading(priority_allowance=False, sample=None, profile=None):
-    """Apply the fleet backlog ceiling and memory guard before local heavy work starts."""
+    """Apply the CPU and memory guards before local heavy work starts. Linux: 1-minute load over 1.5 per logical core
+    refuses, a priority allowance included. macOS: load counts disk wait, so measured CPU idle decides, and a
+    priority allowance (Simon's named PR or route) passes CPU contention and every memory line short of critical."""
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         return "DEFER quiet machine", "machine quiet by verified sleep order"
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
-    if load > LOAD_PER_CORE * cores:
+    macos = load_counts_io()
+    if load > LOAD_PER_CORE * cores and not (macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
         reason = "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
+        if macos:
+            reason += " and CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT)
         return "DEFER: " + reason, reason
     if profile is None and PRESSURE_FIXTURE is None and DEDICATED_FIXTURE is None:
         machine, health = full_budget_profile()
@@ -909,7 +934,10 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
         memory = host_platform.memory_capacity()
     import machine_allocator
     reading = dict(memory or {}, swap_io_mib_s=swap)
-    reason = machine_allocator.thrash_reason(reading, {"dedicated": dedicated})
+    if priority_allowance and macos:
+        reason = critical_memory_reason(reading)
+    else:
+        reason = machine_allocator.thrash_reason(reading, {"dedicated": dedicated})
     if reason:
         return 'DEFER: ' + reason, reason
     if dedicated:
@@ -920,9 +948,30 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
     reasons = []
     if not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
-    line = "%s idle=%.0f%% (min %d) load=%.1f (max %.1f on %d cores)" % (
-        "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load, LOAD_PER_CORE * cores, cores)
+    line = "%s idle=%.0f%% (min %d) load=%.1f (%s on %d cores)" % (
+        "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load,
+        "macOS: load counts disk wait, idle decides" if macos else "max %.1f" % (LOAD_PER_CORE * cores), cores)
     return line, "; ".join(reasons) or None
+
+
+def stack_memory_guard():
+    """A dev stack start is bounded by its own lease cap (max_stacks, from measured Docker VM memory) and the shared
+    memory guard, never the heavy CPU gate: a stack is mostly idle containers (Simon's priority stack waited 25
+    minutes on CPU contention, 2026-12-18). Quiet orders still hold."""
+    import machine_allocator
+    if machine_allocator.quiet_active(machine_allocator.read_hold()):
+        raise Busy("stack start deferred: machine quiet by verified sleep order")
+    if PRESSURE_FIXTURE is not None:
+        memory = {k: v for k, v in json.loads(PRESSURE_FIXTURE.read_text()).items()
+                  if k in ("memory_pressure_level", "mem_available_gib", "psi_memory_some10")}
+    else:
+        try:
+            memory = host_platform.memory_capacity()
+        except Exception:  # noqa: BLE001 - an unreadable probe leaves the stack cap in charge
+            memory = {}
+    reason = machine_allocator.thrash_reason(memory)
+    if reason:
+        raise Busy("stack start deferred: %s; retry when memory recovers" % reason)
 
 
 def admission_guard(what):
@@ -1923,7 +1972,7 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
         if len(others) >= stack_ceiling(running, others)[0]:
             swept += stack_sweep(True, exclude=workspace, leases=leases, at_cap=True)
             running = observe_stacks()
-        admission_guard("stack start")
+        stack_memory_guard()
     with locked(root):
         running = observe_stacks()
         leases = read_stack_leases(root)
@@ -2138,6 +2187,9 @@ def deferral_text(reason, priority, is_priority, child_pending, allowance_holder
     if not child_pending:
         return ("heavy work deferred: %s; the priority allowance needs a supervised foreground run; use "
                 "local-capacity.py run (or native-slot.sh run) instead of acquire" % reason)
+    if allowance_holder is None:  # nothing holds the allowance: name the line the priority run itself hit
+        return ("heavy work deferred: %s; the priority allowance is free but this line still holds; this waits "
+                "for it to clear" % reason)
     return ("heavy work deferred: %s; the one machine-wide priority allowance is held by %s; this waits for it to "
             "finish" % (reason, allowance_holder))
 
@@ -2227,14 +2279,17 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
+        priority_reason = (host_reading(priority_allowance=True, sample=sample)[1]
+                           if reason and is_priority and child_pending and not allowance_held else None)
         priority_allowance = bool(reason and is_priority and child_pending and not allowance_held
-                                  and host_reading(priority_allowance=True, sample=sample)[1] is None)
+                                  and priority_reason is None)
         if reason and not priority_allowance:
-            _, holder = find_lease(root, lambda item: allowance_held is not None
-                                   and secrets.compare_digest(item["token"], allowance_held))
-            raise Busy(deferral_text(reason, priority, is_priority, child_pending,
-                                     holder_text(holder) if holder else "an ended run", requested_owner,
-                                     ownership_unknown=scope is None))
+            holder_desc = None
+            if allowance_held is not None:
+                _, holder = find_lease(root, lambda item: secrets.compare_digest(item["token"], allowance_held))
+                holder_desc = holder_text(holder) if holder else "an ended run"
+            raise Busy(deferral_text(priority_reason or reason, priority, is_priority, child_pending,
+                                     holder_desc, requested_owner, ownership_unknown=scope is None))
         if admission is not None:
             admission.update(owner=owner, priority_allowance=priority_allowance,
                              priority_binding=priority_binding(priority) if is_priority else None)

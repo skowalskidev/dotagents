@@ -320,9 +320,10 @@ accept when the step must run now. Call the lease through a shell function or an
 command stored in a string variable, which zsh does not word-split, so nothing runs.
 DON'T run a later step that reads a deferred step's output (the fix for two chained verification runs
 whose 75 under host contention let later steps read missing output for about 20 minutes).
-TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`, `claim-sim`,
-`stack-acquire`) defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
-`iostat -d -C -n 0 -c 2 -w 1` sample), the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`), or swap paging (pages in + out over the
+TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
+`claim-sim`) defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
+`iostat -d -C -n 0 -c 2 -w 1` sample), on Linux the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`;
+on macOS load counts disk wait, so measured idle decides: load 33-53 at 53% idle admits), or swap paging (pages in + out over the
 same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
 (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
 CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
@@ -345,7 +346,10 @@ refused every heavy step, the prioritized one included, for hours. DO count CPU 
 macOS's background QoS band (`ps` priority 4 or lower: mdworker, mediaanalysisd, backupd) as idle: the
 scheduler throttles that band behind user work, so a heavy step admits beside it instead of waiting to
 timeout (the fix for a review walk deferred to timeout at load 15 while mediaanalysisd ran ~170%). Use the session-priority allowance below for a prioritized foreground command, a
-simulator run included; a stack start takes ordinary admission for every owner. WHY: load is
+simulator run included: on macOS it admits at once unless kernel memory pressure is critical (Simon 2026-12-18:
+his PR stack waited 25 minutes at 53% idle). DO start a Docker dev stack (`npm run local:up`, `supabase start`)
+under `stack-acquire`, never `run`: it is bounded by the stack cap (`max_stacks`) and the memory guard, not the
+CPU gate. WHY: load is
 a lagging one-minute average that reads low while the CPU is pegged and high long after, so idle is the
 saturation measure and load only adds a signal while idle confirms it. TEST: load 200 at 57% idle prints
 `GO`; load 200 at 10% idle prints `DEFER`; memory warning or critical with CPU headroom and no paging admits;

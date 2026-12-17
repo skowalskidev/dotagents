@@ -3195,7 +3195,8 @@ def check_allocator_sleep_quiet() -> None:
 
 
 def check_allocator_rebalance_measures_migration_cost() -> None:
-    for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement"]),
+    for test, args in (("machine_allocator.test.py", ["HardFilters", "PriorityPlacement", "LoadAndCapacity",
+                                                      "RemoteFirstRefusals"]),
                        ("work_queue.test.py", []), ("scheduled_tasks.test.py", []),
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
