@@ -21,6 +21,19 @@ RUN_BUDGET_S = 15 * 60
 OBLIGATION_ID = 'machine-health'
 
 
+def _disk_used_max():
+    """Used % at which disk headroom is a finding: the same floor that makes the reaper sweep at once
+    (bin/state_retention.py FLOOR_FREE, 15% free), so one threshold drives both."""
+    try:
+        import state_retention
+        return 100 - state_retention.FLOOR_FREE * 100
+    except Exception:  # noqa: BLE001
+        return 85
+
+
+DISK_USED_MAX = _disk_used_max()
+
+
 def read_json(path, default):
     try:
         return json.loads(path.read_text())
@@ -44,7 +57,7 @@ def findings(rows):
             add('memory-pressure', 'native pressure or PSI at admission warning')
         if available is not None and available < max(1, (total or 0) * 0.1) and (row.get('swap_percent') or 0) >= 95:
             add('swap-headroom', 'swap %.1f%% used' % row['swap_percent'])
-        if (row.get('disk_percent') or 0) >= 90 or (row.get('inode_percent') or 0) >= 95:
+        if (row.get('disk_percent') or 0) >= DISK_USED_MAX or (row.get('inode_percent') or 0) >= 95:
             add('disk-headroom', 'disk or inode reserve below its threshold')
         logs = row.get('logs') or {}
         if logs.get('new_oom_events'):

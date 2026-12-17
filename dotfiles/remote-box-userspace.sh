@@ -26,6 +26,13 @@ if ! grep -q '# agent-box PATH' "$HOME/.bashrc" 2>/dev/null; then
     echo; cat "$HOME/.bashrc" 2>/dev/null || true; } > "$HOME/.bashrc.new" && mv "$HOME/.bashrc.new" "$HOME/.bashrc"
 fi
 export PATH="$HOME/.local/bin:$HOME/.deno/bin:$HOME/.local/share/fnm:$PATH"
+# Node's compile cache defaults to /tmp/node-compile-cache, unbounded (3.1 GB on a VPS); keep it in ~/.cache,
+# where bin/state_retention.py cap_node_cache bounds it. Above the interactive guard, like the PATH block.
+if ! grep -q '# agent-box node cache' "$HOME/.bashrc" 2>/dev/null; then
+  { echo '# agent-box node cache'
+    echo 'export NODE_COMPILE_CACHE="$HOME/.cache/node-compile-cache"'
+    echo; cat "$HOME/.bashrc" 2>/dev/null || true; } > "$HOME/.bashrc.new" && mv "$HOME/.bashrc.new" "$HOME/.bashrc"
+fi
 
 # fnm (no checksum file is published; GitHub release over TLS) + Node from the pin
 if ! command -v fnm >/dev/null; then

@@ -369,6 +369,21 @@ machine, so no session prunes by hand and nothing runs on a timer.
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
   Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
   `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
+- PR evidence media (videos, screenshots, frames) under a task worktree's `.context`, judged by the PR its
+  own branch backs, before the reaper judges the worktree: MERGED, all of it goes; OPEN or CLOSED, a video
+  goes once its SHA-256 sits on the body's `Playback: PASS` line, with the AFTER captures its `<video>.json`
+  `raw[]` lists, and BEFORE captures stay; no PR, kept and listed. A main-checkout `.context` folder naming one
+  PR by a separated number (`pr1968-final-mac`, `fix-1931-evidence`) is judged by that PR. Locked worktrees,
+  symlinked folders and files written in the last hour are skipped. Media left after the pass blocks the
+  worktree's removal (it may be the only copy); a merged worktree's `.context` text is archived as a
+  timestamped tar.gz on removal, so its size no longer pins it.
+- Outside the repo: Node's compile cache (`NODE_COMPILE_CACHE`, set to `~/.cache/node-compile-cache` by
+  `bin/node-runtime.zsh` and the Linux `.bashrc` block) loses entries unused 7 days, then oldest first to 512 MiB;
+  temp entries our tests create (a prefix read from the test sources) go after 2 idle days with no process
+  inside; a Python-default `tmp*` dir goes only when empty. The config suite runs in its own `TMPDIR`, removed at its end.
+- Free-space floor 15% (journald's `SystemKeepFree` default): under it, a reaper run or tick sweeps at once,
+  past the hourly debounce but through every gate, and prints one `disk floor:` line (machine, % free, MiB
+  swept, largest remaining item) at most every 6 h. `bin/machine_health.py` reports `disk-headroom` at the same floor.
 - A prompt hook re-injects only the delta: a standing order prints in full when it is logged, ejected
   or 6 h stale, and as one line naming its PR otherwise; a merged, closed or superseded order prints
   nothing.

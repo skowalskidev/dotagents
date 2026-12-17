@@ -366,6 +366,15 @@ CRITERIA: list[tuple[str, str]] = [
      "Every runtime package a bin script needs outside the Brewfile (Node Playwright behind "
      "bin/node_playwright.py, Python Playwright in a test) has its install command in README.md "
      "§ Agent setup. Without it a fresh or cleaned machine silently loses the visual hand-off check."),
+    ("state-retention-bounds-disk",
+     "Evidence media leaves once its PR merges or the open PR proves it posted, temp and the Node cache stay capped, "
+     "the 15% free floor is one threshold, and each sweep records a disk-retention row whose write can never fail "
+     "the sweep (bin/state_retention.test.py)."),
+
+    ("suite-leaves-no-temp-entries",
+     "Every suite run gets its own TMPDIR, removed when it ends, so no criterion or child test adds an entry to "
+     "the machine's temp dir (10,354 leaked tmp dirs in 3 days on a Linux box, 17 Dec 2026)."),
+
     ("repro-readme-counts-are-live",
      "README.md quotes no hardcoded count that has since drifted. A stale 'expect 65 pass' teaches "
      "the next agent to accept a wrong number as correct."),
@@ -553,6 +562,8 @@ REQUIRES: dict[str, str] = {
 }
 
 CRITERION_IDS = [cid for cid, _ in CRITERIA]
+# Read before isolated_tmpdir() swaps TMPDIR: the last-failed cache and durations outlive one run.
+MACHINE_TMP = os.environ.get("AGENT_SUITE_MACHINE_TMP") or tempfile.gettempdir()
 CONTRACT_SELECTION_PROTOCOL = 1
 
 # --------------------------------------------------------------------------------------
@@ -1793,6 +1804,25 @@ def check_repro_agent_setup_declares_runtimes() -> None:
         for cmd in commands if users else ():
             check(cmd in setup, f"{', '.join(users)} need(s) a runtime that README.md § Agent setup never "
                                 f"installs: add `{cmd}` there, so a fresh machine can run them.")
+
+
+def check_state_retention_bounds_disk() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "state_retention.test.py")])
+    check(result.returncode == 0, "bin/state_retention.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-1000:])
+
+
+def check_suite_leaves_no_temp_entries() -> None:
+    """A child Python test run like the suite runs it: its mkdtemp lands inside a fresh isolated root, and the
+    root is gone after the context ends; the machine temp dir gains nothing."""
+    machine = Path(MACHINE_TMP)
+    before = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
+    with isolated_tmpdir() as root:
+        child = run([sys.executable, "-c", "import tempfile; print(tempfile.mkdtemp(prefix='leak-probe-'))"])
+        made = child.stdout.strip()
+        check(made.startswith(root.rstrip("/") + "/"), f"a child's mkdtemp must land in the run's TMPDIR, got {made!r}")
+    check(not os.path.exists(root), "the run's TMPDIR must be removed when the run ends")
+    after = {p.name for p in machine.iterdir()} if machine.is_dir() else set()
+    check(not {n for n in after - before if n.startswith("leak-probe-")}, "the machine temp dir gained a probe entry")
 
 
 def check_repro_readme_counts_are_live() -> None:
@@ -3352,6 +3382,15 @@ def check_copilot_walk_is_visible() -> None:
         check(phrase in browser, f"Test-browser visibility owner must preserve: {phrase}")
     check('When he says done or "next"' not in walk,
           "Claude-driven captures must not wait for Simon's next signal")
+    pacing = (ROOT / "references/human-pacing.md").read_text()
+    for phrase in ("DO capture a phone plugged into this Mac yourself", "devicectl device capture screenshot",
+                   "adb exec-out screencap", "then read the stored record or server log",
+                   "DO run the cleanup of test data as checked steps of the walk", "BEFORE anything is\ndeleted"):
+        check(phrase in pacing, f"A wired-phone walk must preserve: {phrase}")
+    check("cannot capture (a physical phone" not in pacing, "A wired phone is a surface Claude captures itself")
+    evidence = (ROOT / "references/screenshot-review.md").read_text()
+    for phrase in ("DO show whose words each change answers when the PR answers a report", "`Not followed:` line"):
+        check(phrase in evidence, f"PR evidence for a reported defect must preserve: {phrase}")
 
 
 def check_scenario_preconditions_before_every_walk() -> None:
@@ -4724,7 +4763,7 @@ def last_failed_path() -> Path:
     if ok and git_dir:
         return Path(git_dir) / LAST_FAILED_NAME
     import hashlib
-    return Path(tempfile.gettempdir()) / f"{hashlib.sha1(str(ROOT).encode()).hexdigest()[:12]}-{LAST_FAILED_NAME}"
+    return Path(MACHINE_TMP) / f"{hashlib.sha1(str(ROOT).encode()).hexdigest()[:12]}-{LAST_FAILED_NAME}"
 
 
 def read_last_failed(path: Path) -> list[str]:
@@ -5426,9 +5465,34 @@ def run_in_background_priority() -> None:
     if os.environ.get("AGENT_CONFIG_SUITE_BG") or not os.access(policy, os.X_OK):
         return
     os.environ["AGENT_CONFIG_SUITE_BG"] = "1"
+    _INTAKE_TEMP.cleanup()  # execv skips its finalizer; the re-exec'd run makes its own inside isolated_tmpdir
     os.execv(policy, [policy, "-c", "utility", sys.executable, *sys.argv])
+
+
+@contextlib.contextmanager
+def isolated_tmpdir():
+    """One temp root per suite run, removed at the end: every child test and in-process criterion inherits it
+    through TMPDIR (Python's tempfile, mktemp), so no test can leave entries in the machine's temp dir (asus
+    held 10,354 tmp* dirs from 3 days of runs, 17 Dec 2026). The pytest tmp_path / Bazel TEST_TMPDIR pattern.
+    A short base (/tmp) keeps AF_UNIX socket paths under macOS's 104-byte limit."""
+    base = "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) else None
+    root = tempfile.mkdtemp(prefix="cfgsuite-", dir=base)
+    saved = os.environ.get("TMPDIR")
+    os.environ.setdefault("AGENT_SUITE_MACHINE_TMP", MACHINE_TMP)  # the macOS re-exec and children keep the cache home
+    os.environ["TMPDIR"] = root
+    tempfile.tempdir = None  # re-read TMPDIR on the next tempfile call
+    try:
+        yield root
+    finally:
+        if saved is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = saved
+        tempfile.tempdir = None
+        shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":
     run_in_background_priority()
-    sys.exit(main())
+    with isolated_tmpdir():
+        sys.exit(main())

@@ -53,7 +53,7 @@ still runs after learning. No new background service is installed.
 DO keep one machine-health obligation in the driving workspace, addressed to its orchestrator. New
 or changed findings refresh that item; a quiet next window does not erase an unresolved OOM incident.
 The owner closes it after triage. Report low available memory, native pressure, swap >=95% used,
-disk >=90%, inodes >=95%, new OOM/Jetsam events, errors, failed units, zombies, login gaps and idle
+disk >=85% (the reaper's 15% free floor, `bin/state_retention.py` FLOOR_FREE), inodes >=95%, new OOM/Jetsam events, errors, failed units, zombies, login gaps and idle
 candidates. CPU utilization alone is not an error on a dedicated box. Admission remains owned by
 machine_allocator.py/local-capacity.py, separate from these diagnostic thresholds.
 `AGENT_MACHINE_HEALTH=off` disables triggers for offline tests and explicit holds.

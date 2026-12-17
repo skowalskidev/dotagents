@@ -1,5 +1,9 @@
 # Source from .zshenv, and after PATH setup in .zprofile and .zshrc.
 # Login shells run path_helper after .zshenv; reapply the same selection afterward.
+# Node's compile cache defaults to <tmp>/node-compile-cache, unbounded; keep it in ~/.cache, where
+# bin/state_retention.py cap_node_cache bounds it by age and size.
+: ${NODE_COMPILE_CACHE:=$HOME/.cache/node-compile-cache}
+export NODE_COMPILE_CACHE
 () {
   emulate -L zsh
   local node_root="${NVM_DIR:-$HOME/.nvm}/versions/node"

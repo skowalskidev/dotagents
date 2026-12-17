@@ -30,6 +30,10 @@ class ConnectorFirstTests(unittest.TestCase):
         binary = patch.object(worker_launch, 'provider_available',return_value=True)
         binary.start()
         self.addCleanup(binary.stop)
+        # The fixture terminal below is a Codex one; the host's live provider order must not pick another.
+        providers = patch.object(worker_launch, 'order', return_value=['openai'])
+        providers.start()
+        self.addCleanup(providers.stop)
         receipt = patch.object(worker_launch, 'bound_terminal', return_value={'address':'t7','agent':'codex','state':'live','created_ms':7})
         receipt.start()
         self.addCleanup(receipt.stop)
