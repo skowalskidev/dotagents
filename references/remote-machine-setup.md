@@ -578,6 +578,21 @@ line names a capability above.
   branch). Docker's daemon is the one persistent service Simon's box ask covers; he runs the sudo.
   Stage any script for the box as base64 through `hc exec` and compare `sha256sum` both ends: stdin
   piped over `hc exec` writes an empty file. (Simon, 2026-12-11: "make it fully capable remote machine".)
+- **DO keep every Docker-published port off the box's public and LAN interfaces, at the host.** Docker
+  publishes a port through nat-table DNAT, so the packet takes FORWARD and never meets ufw's INPUT rules
+  ([packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)).
+  `remote-box-sudo.sh` (`# cap: docker-firewall`) installs `dotfiles/agents-docker-firewall.sh` as
+  `/usr/local/sbin/agents-docker-firewall` and the oneshot `agents-docker-firewall.service`
+  (`After=` and `PartOf=docker.service`, so it re-applies after every Docker start and reboot). It fills
+  Docker's documented `DOCKER-USER` chain ([iptables](https://docs.docker.com/engine/network/firewall-iptables/)),
+  IPv4 and IPv6, through one jump to `AGENT-PUBLISHED`: RELATED,ESTABLISHED, `lo`, `tailscale0` and
+  Docker bridges return; every other new connection into `docker0`/`br-+` drops. Other forwarding,
+  ufw's INPUT rules (SSH) and Tailscale's `ts-*` chains stay untouched. It is the host layer under a
+  repo's own `127.0.0.1` binds, not a replacement for them. Rollback, both families:
+  `sudo systemctl disable --now agents-docker-firewall.service && sudo agents-docker-firewall remove`.
+  It fails loud on Docker's nftables firewall backend (no `DOCKER-USER` chain). (Simon, 2026-12-17:
+  local test stacks on a public VPS and a home-LAN box answered on every interface, Postgres included.)
+TEST: § 7 row 7d passes.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
@@ -644,6 +659,14 @@ worktree or change the live checkout to make a fixture pass.
 7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
    `BUILD SUCCESSFUL` under a heavy lease; with `/dev/kvm`, `emulator -avd agent -no-window -no-audio
    -no-snapshot` boots until `adb shell getprop sys.boot_completed` prints `1`, then `adb emu kill`.
+7d. **Docker ports stay off public and LAN** (§ Host platform): `systemctl is-enabled
+   agents-docker-firewall.service` prints `enabled` and `sudo agents-docker-firewall status` shows one
+   `-j AGENT-PUBLISHED` jump per family. Probe: `docker run -d --name fwprobe -p 0.0.0.0:18089:8080
+   busybox httpd -f -p 8080` (any served file); `curl 127.0.0.1:18089` on the box and
+   `curl <tailnet ip>:18089` from the home machine answer, `curl -m 5 <public or LAN ip>:18089` from
+   the home machine (IPv4, and IPv6 when the box has a global address) times out; a container still
+   reaches the internet; `docker rm -f fwprobe` after. SSH over the public address, Tailscale, Herdr
+   (`hc exec`) and any running stack still answer.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,

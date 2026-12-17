@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep Docker-published ports off public and LAN interfaces (DOCKER-USER)
+Documentation=https://docs.docker.com/engine/network/firewall-iptables/
+# Docker creates DOCKER-USER when it starts; PartOf re-runs this on every docker restart.
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/agents-docker-firewall apply
+
+[Install]
+WantedBy=docker.service
