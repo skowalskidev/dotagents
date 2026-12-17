@@ -599,6 +599,21 @@ class EverySourceHistory(unittest.TestCase):
         self.assertIn('Ready to merge: No', row)
 
 
+class QaTelemetry(unittest.TestCase):
+    def test_qa_counts_are_recorded_and_a_failed_write_keeps_the_answer(self):
+        import tempfile, orchestrator_log
+        data, facts = inventory_48()
+        facts['history'] = {'3': dict(questions=[dict(q='Ready?', a='Yes', at=1)], findings=[], unread=2)}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_ORCHESTRATOR_LOG': tmp + '/log.jsonl'}):
+            row = ps.record_qa(data, facts)
+            self.assertEqual((row['t'], row['rows'], row['with_qa'], row['unread']), ('pr-status-qa', 48, 1, 2))
+            self.assertEqual(json.loads(Path(tmp, 'log.jsonl').read_text())['with_qa'], 1)
+        answer = ps.render_orchestrator(data, facts)
+        with patch.object(orchestrator_log, '_append', side_effect=OSError('disk full')):
+            self.assertIsNone(ps.record_qa(data, facts))
+        self.assertEqual(answer, ps.render_orchestrator(data, facts))
+
+
 class StatusReplyRefusals(unittest.TestCase):
     TABLE = '| PR | State |\n|---|---|\n' + ''.join(f'| [#{n} T](u) | being built |\n' for n in (1, 2, 3))
 

@@ -1275,6 +1275,21 @@ def render_orchestrator(snapshot, facts):
     return answer
 
 
+def record_qa(snapshot, facts):
+    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=pr-status-qa). Never fails the answer."""
+    try:
+        import orchestrator_log
+        history = facts.get('history', {})
+        with_qa = sum(1 for pr in snapshot['prs'] if (history.get(str(pr['number'])) or {}).get('questions'))
+        unread = max([(h or {}).get('unread', 0) for h in history.values()] or [0])
+        row = dict(t='pr-status-qa', at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                   rows=len(snapshot['prs']), with_qa=with_qa, unread=unread)
+        orchestrator_log._append([row], orchestrator_log.log_path())
+        return row
+    except Exception:  # Telemetry is side work: a failed write leaves the status answer unchanged.
+        return None
+
+
 def verify_answer(snapshot, answer):
     """Reject the reported failure: a session subset substituted for the full inventory."""
     expected = {pr["url"] for pr in snapshot["prs"]}
@@ -1319,7 +1334,9 @@ def main():
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
         if args.orchestrator:
-            print(render_orchestrator(snapshot, orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)))
+            facts = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)
+            print(render_orchestrator(snapshot, facts))
+            record_qa(snapshot, facts)
         else:
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
             projection = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
