@@ -231,19 +231,34 @@ def verdict(before, after, parked):
     return ('keep' if ok else 'revert'), round(gained, 2)
 
 
+RESUME_KEEP_S = 30 * 86400  # Claude Code deletes transcripts after 30 days by default (code.claude.com/docs/en/sessions)
+
+
+def notes_dir():
+    return Path(os.environ.get('AGENT_RESUME_NOTES') or state_dir() / 'resume-notes')
+
+
+def resume_command(row, session):
+    """The exact conversation: `claude --resume <id>` / `codex resume <id>` in its quoted cwd; the latest-session
+    forms only when no id is known."""
+    import shlex
+    cwd = shlex.quote(row['cwd'] or '.')
+    if row['agent'] == 'codex':
+        return 'cd %s && codex resume %s' % (cwd, shlex.quote(session) if session else '--last')
+    return 'cd %s && claude %s' % (cwd, '--resume ' + shlex.quote(session) if session else '--continue')
+
+
 def resume_note(row, session, resume):
-    """Write <cwd>/.context/resume-<address>.md: what the parked agent waited on and how to bring it back. A fresh
-    worker can start from it without loading the old conversation; '' when the folder cannot take it."""
-    cwd = Path(row['cwd'] or '.')
-    if not cwd.is_dir():
-        return ''
-    note = cwd / '.context' / ('resume-%s.md' % row['address'].replace('/', '-'))
+    """Write state/resume-notes/<address>-<session>.md (outside every repo, so no worktree turns dirty): what the
+    parked agent waited on and how to bring it back. '' when it cannot be written."""
+    note = notes_dir() / ('%s-%s.md' % (row['address'].replace('/', '-'), (session or 'unknown')[:36]))
     try:
-        note.parent.mkdir(exist_ok=True)
+        note.parent.mkdir(parents=True, exist_ok=True)
         note.write_text('# Resume %s (%s)\n\n- Parked: %s, idle %d min\n- Waiting on: %s\n- Session: %s\n'
-                        '- Resume: `%s`\n' % (row['address'], row.get('where') or '', now_iso(), row['idle_s'] // 60,
-                                               row.get('item') or 'idle, no open item recorded', session or 'unknown',
-                                               resume))
+                        '- Folder: %s\n- Resume: `%s`\n- Pass again any launch flags it was started with '
+                        '(--add-dir, --mcp-config, --settings); background commands are not restored.\n'
+                        % (row['address'], row.get('where') or '', now_iso(), row['idle_s'] // 60,
+                           row.get('item') or 'idle, no open item recorded', session or 'unknown', row['cwd'], resume))
     except OSError:
         return ''
     return str(note)
@@ -256,9 +271,12 @@ def queue_row(row, resume, note):
         return
     try:
         import work_queue
-        label = 'resume %s %s' % (row['address'], row.get('where') or '')
+        label = 'resume %s %s %s' % (row['address'], row.get('where') or '', (row.get('session') or '')[:8])
+        cutoff = time.time() - RESUME_KEEP_S
         with work_queue.queue_lock():
-            rows = [r for r in machine_allocator.read_parked() if r.get('label') != label.strip()]
+            # A resume row outlives its transcript only as a dead link: rows past the retention window go.
+            rows = [r for r in machine_allocator.read_parked() if r.get('label') != label.strip()
+                    and not (r.get('kind') == 'resume' and (r.get('at') or 0) < cutoff)]
             rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': 'normal',
                          'machine': None, 'worker': None, 'kind': 'resume', 'at': time.time(),
                          'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': '', 'where': row.get('where') or '',
@@ -275,14 +293,14 @@ def park(rows, path=None):
     parked = []
     for row in rows:
         session, cwd = claude_session(row['tree']) if row['agent'] == 'claude-code' else (None, None)
+        session = row.get('session') or session  # the reaper passes the transcript's own id
         cwd = cwd or row['cwd']
-        row = dict(row, cwd=cwd)
-        resume = ('cd %s && claude --resume %s' % (cwd, session) if session
-                  else 'cd %s && %s' % (cwd, 'codex resume --last' if row['agent'] == 'codex' else 'claude --continue'))
-        note = resume_note(row, session, resume)
+        row = dict(row, cwd=cwd, session=session)
+        resume = resume_command(row, session)
         if subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True, timeout=20,
                           check=False).returncode:
             continue
+        note = resume_note(row, session, resume)
         queue_row(row, resume, note)
         entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
                  'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,

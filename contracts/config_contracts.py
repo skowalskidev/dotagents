@@ -4376,7 +4376,7 @@ CONTRACTS: dict[str, dict] = {
             "auto acts only at swap paging over busy_swap_mib_s or Linux PSI memory over busy_psi_memory, parks at most park_batch, records each resume command before reporting, measures after park_settle_s and records the experiment row.",
             "A park that frees under park_min_gain_gib per session without halving paging doubles park_idle_min through orchestrator_log.set_threshold with its evidence; parked sessions stay resumable with resume <terminal>.",
             "Runs from a local-capacity memory deferral, an explicit call, or the reaper's worker pass (each tick and swept session event), which parks an idle open-item worker; no daemon, cron or LaunchAgent.",
-            "park writes <cwd>/.context/resume-<address>.md and, for an open item, one waiting-human resume row in parked.json before reporting; a failed hc kill writes no queue row; pressure_reason reports memory thrash (machine_allocator.thrash_reason) or a run queue at BUSY_LOAD_PER_CORE, and an unreadable machine is not pressure (bin/session_park.test.py).",
+            "park, only after hc kill succeeds, writes state/resume-notes/<address>-<session>.md (the exact session id, quoted folder) and, for an open item, one waiting-human resume row in parked.json before reporting; a failed hc kill writes no queue row; pressure_reason reports memory thrash (machine_allocator.thrash_reason) or a run queue at BUSY_LOAD_PER_CORE, and an unreadable machine is not pressure (bin/session_park.test.py).",
         ],
     },
     "bin/session-reaper.py": {

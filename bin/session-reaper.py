@@ -52,8 +52,8 @@ A sweep removes ONLY:
   7. a finished worker terminal of this machine (`hc ls`: claude-code or codex, its turn ended over 2 h ago)
      whose process-bound Claude/Codex transcript is on disk, with no open obligation, background task or lease,
      and clean merged work: `hc kill`, which keeps it in `hc ls --all`. One idle as long with an OPEN item (an open PR
-     it resumes, an obligation, dirty or unmerged work) is parked instead (bin/session_park.py park: resume note
-     in its .context, a waiting `resume` row in parked.json, then hc kill); protected roles, walk owners, live
+     it resumes, an obligation, dirty or unmerged work) is parked instead (bin/session_park.py park: resume note under state/resume-notes/,
+     a waiting `resume` row in parked.json, then hc kill); protected roles, walk owners, live
      prompts, background jobs and capacity holds stay. Under memory thrash or load per core at the allocator's
      line the idle line drops to park_idle_min;
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
@@ -919,8 +919,13 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
                 report["workers"] = finished_workers(real, False, pressure_idle_hours())
                 report["spaces"] = stale_spaces(False)
                 fh.close()
-        elif pressure_idle_hours() is not None:  # a pressured machine parks idle agents on every event, swept or not
-            report["workers"] = finished_workers(real, False, pressure_idle_hours())
+        else:
+            pressured = pressure_idle_hours()
+            if pressured is not None:  # a pressured machine parks idle agents on every event, swept or not
+                fh, _ = lock(real)
+                if fh is not None:  # another pass holds the repo: it is parking already
+                    report["workers"] = finished_workers(real, False, pressured)
+                    fh.close()
         if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
             if pr_still_open(real, pr):
                 time.sleep(MERGE_LAG_S)
@@ -1334,6 +1339,7 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     if set([pid, *children]) & lease_pids or any(inside(c, h) for c in cwds for h in held):
         return "holds a heavy lease, simulator or stack"
     sessions = {p.stem[-36:] for p in found}
+    term["_sessions"] = sorted(sessions)
     import supervisor
     tasks = [f for f in supervisor.task_files(now) if f.get("sid") in sessions]
     if tasks and any(supervisor.holders_of([f["path"] for f in tasks]).values()):
@@ -1436,7 +1442,10 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
                 if rc or not isinstance(latest, dict) or latest.get('status_ms') != term.get('_proof_status_ms'):
                     why = 'terminal changed during child snapshot'
                 elif item:
-                    why = park_worker(term, latest, item, children)
+                    try:
+                        why = park_worker(term, latest, item, children)
+                    except Exception as e:  # noqa: BLE001 - one failed park never stops the pass
+                        why = f"park failed: {type(e).__name__}"
                     if not why:
                         out['children'] = out.get('children', {})
                         out['children'][addr] = stop_owned_children(children)
@@ -1460,7 +1469,8 @@ def park_worker(term: dict, info: dict, item: str, children) -> str:
     row = {"address": term["address"], "where": str(info.get("name") or term.get("name") or ""),
            "cwd": (info.get("foreground") or {}).get("cwd") or term.get("cwd") or "",
            "idle_s": int(time.time() - float(info.get("status_ms") or 0) / 1000), "agent": term.get("agent"),
-           "tree": [pid, *children] if pid else [], "item": item}
+           "tree": [pid, *children] if pid else [], "item": item,
+           "session": (term.get("_sessions") or [None])[-1] if len(term.get("_sessions") or []) == 1 else None}
     return "" if session_park.park([row]) else "park failed"
 
 

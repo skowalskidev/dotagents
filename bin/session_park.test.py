@@ -120,7 +120,11 @@ class ParkWithItem(unittest.TestCase):
             queue = Path(tmp) / 'parked.json'
             queue.write_text('[]')
             row = {'address': 't7', 'where': 'pr-2432 push', 'cwd': str(cwd), 'idle_s': 7200, 'agent': 'codex',
-                   'tree': [], 'item': 'PR #2432 is open; this terminal is its resume point'}
+                   'tree': [], 'item': 'PR #2432 is open; this terminal is its resume point', 'session': 'sess-7'}
+            queue.write_text(json.dumps([{'label': 'resume old', 'kind': 'resume', 'at': 1.0},
+                                         {'label': 'other work', 'state': 'queued', 'at': 1.0}]))
+            os.environ['AGENT_RESUME_NOTES'] = str(Path(tmp) / 'notes')
+            self.addCleanup(os.environ.pop, 'AGENT_RESUME_NOTES', None)
             killed = mock.Mock(returncode=0)
             with mock.patch.object(park.subprocess, 'run', return_value=killed) as run, \
                     mock.patch.object(park.machine_allocator, 'parked_path', return_value=queue), \
@@ -128,13 +132,15 @@ class ParkWithItem(unittest.TestCase):
                                       side_effect=lambda: json.loads(queue.read_text())):
                 out = park.park([row], path=Path(tmp) / 'ledger.jsonl')
             self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't7'])
-            note = cwd / '.context' / 'resume-t7.md'
+            note = Path(tmp) / 'notes' / 't7-sess-7.md'
             self.assertTrue(note.is_file())
             self.assertIn('PR #2432 is open', note.read_text())
-            self.assertIn('codex resume --last', note.read_text())
+            self.assertIn("codex resume sess-7", note.read_text(), 'the exact conversation, never --last')
+            self.assertFalse((cwd / '.context').exists(), 'no note inside the repo')
             rows = json.loads(queue.read_text())
-            self.assertEqual([(r['state'], r['on'], r['kind']) for r in rows],
-                             [('waiting-human', row['item'], 'resume')])
+            self.assertEqual([(r.get('state'), r.get('on'), r.get('kind')) for r in rows],
+                             [('queued', None, None), ('waiting-human', row['item'], 'resume')],
+                             'a resume row past the 30-day transcript window goes; other work stays')
             self.assertEqual(out[0]['note'], str(note))
 
     def test_a_failed_kill_leaves_no_queue_row(self):
@@ -145,8 +151,15 @@ class ParkWithItem(unittest.TestCase):
                    'item': 'has an open obligation'}
             with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
                     mock.patch.object(park.machine_allocator, 'parked_path', return_value=queue):
+                os.environ['AGENT_RESUME_NOTES'] = str(Path(tmp) / 'notes')
                 self.assertEqual(park.park([row], path=Path(tmp) / 'ledger.jsonl'), [])
+                os.environ.pop('AGENT_RESUME_NOTES')
             self.assertEqual(json.loads(queue.read_text()), [])
+            self.assertFalse((Path(tmp) / 'notes').exists(), 'a failed kill writes no note')
+
+    def test_resume_command_quotes_the_folder(self):
+        cmd = park.resume_command({'cwd': '/a b/c', 'agent': 'claude-code'}, 'abc')
+        self.assertEqual(cmd, "cd '/a b/c' && claude --resume abc")
 
 
 class Pressure(unittest.TestCase):

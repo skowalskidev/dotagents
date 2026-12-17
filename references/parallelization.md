@@ -1217,7 +1217,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
   - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open
     (an open PR it is the resume point for, an open obligation, dirty or unmerged work, no PR yet) is parked
-    by the same reaper pass: `bin/session_park.py park` writes `<cwd>/.context/resume-<address>.md` (what it
+    by the same reaper pass: `bin/session_park.py park` writes `~/.agents/state/resume-notes/<address>-<session>.md` (what it
     waits on, its session, the resume command), adds a `waiting-human` row of kind `resume` to the machine's
     `parked.json`, then `hc kill`. Its transcript, worktree and files stay; the next event resumes it from the
     note. Under memory thrash or a run queue at the allocator's load-per-core line, the idle line drops to
