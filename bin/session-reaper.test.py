@@ -69,7 +69,9 @@ ENV = {**os.environ, "AGENT_HERDR_UPDATE": "off", "AGENT_SUPERVISOR": "off", "AG
        "CONDUCTOR_WORKSPACE_ROOTS": str(tmp / "conductor" / "workspaces"),
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
        "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity"),
-       "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json")}
+       "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"),
+       "AGENT_DISK_FREE_FRACTION": "0.5", "AGENT_DISK_FLOOR_PATHS": str(tmp),
+       "AGENT_ORCHESTRATOR_LOG": str(tmp / "orchestrator-log.jsonl")}  # the host's real disk never decides
 for k in ("AGENT_SESSION_ROOT_DIR", "AGENT_SESSION_REAPER", "AGENT_SESSION_REAPER_DOCKER"):
     ENV.pop(k, None)
 
@@ -105,7 +107,15 @@ repo = tmp / "proj"
 sh("git", "clone", "-q", str(origin), str(repo), env=ENV)
 git(repo, "checkout", "-q", "-b", "main")
 (repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\nstate/\n"
-                                  ".gradle/\n.mcp-widget/\nLocal.xcconfig\n")
+                                  ".gradle/\n.mcp-widget/\nLocal.xcconfig\nsupabase/.branches/\n"
+                                  "ios/App.xcodeproj/\nandroid/local.properties\n")
+(repo / "ios").mkdir()
+(repo / "ios" / "project.yml").write_text("name: App\n")
+(repo / "android").mkdir()
+(repo / "android" / "build.gradle").write_text("// tracked\n")
+(repo / "supabase").mkdir()
+(repo / "supabase" / "config.toml").write_text("# tracked\n")
+git(repo, "add", "ios/project.yml", "android/build.gradle", "supabase/config.toml")
 git(repo, "add", ".gitignore")
 git(repo, "commit", "-q", "-m", "init")
 git(repo, "push", "-q", "-u", "origin", "main")
@@ -233,7 +243,12 @@ media(squashed / ".context" / "ev" / "walk.mp4", b"\0" * (21 * 1024 * 1024))  # 
 (squashed / ".mcp-widget").mkdir()
 (squashed / ".mcp-widget" / "fare-board.html").write_text("<p>")
 (squashed / ".env.local").write_text("KEY=differs-from-main\n")
-media(closed / ".context" / "after.png")
+(squashed / "supabase" / ".branches").mkdir()          # Supabase CLI branch state: generated
+(squashed / "supabase" / ".branches" / "_current_branch").write_text("main")
+(squashed / "ios" / "App.xcodeproj").mkdir(parents=True)           # XcodeGen output beside its project.yml
+(squashed / "ios" / "App.xcodeproj" / "project.pbxproj").write_text("x")
+(squashed / "android" / "local.properties").write_text("sdk.dir=/somewhere\n")  # machine-local: archived
+(closed / ".context").mkdir()
 (closed / ".context" / "plan.md").write_text("plan")
 import hashlib  # noqa: E402
 video = b"composed-video"
@@ -243,12 +258,16 @@ before_clip = media(openpr / ".context" / "ev" / "before-1.mp4", b"before-clip")
 loose = media(openpr / ".context" / "ev" / "loose.mp4", b"not-on-the-pr")
 fresh_video = openpr / ".context" / "ev" / "fresh.mp4"
 fresh_video.write_bytes(video)  # same bytes, written just now: may still be uploading
-(openpr / ".context" / "ev" / "review.mp4.json").write_text(json.dumps({
+(openpr / ".context" / "ev" / "review.mp4.json").write_text(json.dumps({  # bin/pr-evidence.py's record shape
     "sha256": hashlib.sha256(video).hexdigest(),
-    "scenes": [{"before": "before-1.mp4", "after": "after-1.mp4",
-                "before_sha256": hashlib.sha256(b"before-clip").hexdigest(),
-                "after_sha256": hashlib.sha256(b"after-clip").hexdigest()}]}))
+    "raw": [{"name": "s1", "steps": [], "before_sha256": hashlib.sha256(b"before-clip").hexdigest(),
+             "after_sha256": hashlib.sha256(b"after-clip").hexdigest()}]}))
+main_merged = media(repo / ".context" / "pr101-final-mac" / "walk.mp4")       # names merged PR #101
+main_unnamed = media(repo / ".context" / "load101x-next" / "walk.mp4")        # no separated number: kept
 (tmp / "bodies.json").write_text(json.dumps({"103": "Playback: PASS, video SHA-256 " + hashlib.sha256(video).hexdigest()}))
+closed2 = add(".shut-pr", "closed-two")
+closed2_tip = commit_in(closed2, "c2.txt")
+closed_unposted = media(closed2 / ".context" / "unposted.png")
 ENV["AGENT_SESSION_REAPER_PR_BODIES"] = str(tmp / "bodies.json")
 gone_pid = subprocess.Popen(["true"])
 gone_pid.wait()
@@ -263,12 +282,13 @@ git(repo, "worktree", "lock", "--reason", f"claude agent agent-y (pid {os.getpid
 lock_text = add(".lock-text", "lock-text")
 lock_text_tip = commit_in(lock_text, "lt.txt")
 git(repo, "worktree", "lock", "--reason", "PR1967 verification evidence; parent t6g acceptance required", str(lock_text))
-for wt in (lock_dead, lock_live, lock_text):
+for wt in (lock_dead, lock_live, lock_text, closed2):
     age(wt)
 (tmp / "prs.json").write_text(json.dumps([
     {"number": 110, "state": "MERGED", "headRefName": "lock-dead", "headRefOid": lock_dead_tip},
     {"number": 111, "state": "MERGED", "headRefName": "lock-live", "headRefOid": lock_live_tip},
     {"number": 112, "state": "MERGED", "headRefName": "lock-text", "headRefOid": lock_text_tip},
+    {"number": 113, "state": "CLOSED", "headRefName": "closed-two", "headRefOid": closed2_tip},
     {"number": 101, "state": "MERGED", "headRefName": "squashed", "headRefOid": squashed_tip},
     {"number": 102, "state": "CLOSED", "headRefName": "closed-pr", "headRefOid": closed_tip},
     {"number": 103, "state": "OPEN", "headRefName": "open-pr", "headRefOid": open_tip},
@@ -361,17 +381,21 @@ try:
           and arch[0].read_text() == "KEY=differs-from-main\n"
           and "differs-from-main" not in (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text(),
           arch)
-    tars = list((home / ".agents" / "state" / "ledger-archive").glob("*/contexts/.closed-*.tar.gz"))
+    tars = list((home / ".agents" / "state" / "ledger-archive").glob("*/contexts/.squashed-*.tar.gz"))
     import tarfile
     names = tarfile.open(tars[0]).getnames() if tars else []
-    check("a closed PR's worktree goes and its .context text is archived without its media",
-          gone(closed) and "plan.md" in names and "after.png" not in names, (tars, names, kept.get(str(closed))))
+    check("a merged PR's .context text is archived without its media", "ev/report.md" in names
+          and not any(n.endswith(".mp4") for n in names), (tars, names))
     check("an open PR keeps its worktree; the video whose SHA-256 its body carries goes with its AFTER clip",
           openpr.exists() and not review.exists() and not after_clip.exists())
     check("an open PR's BEFORE clip, unattached video and a just-written file stay",
           before_clip.exists() and loose.exists() and fresh_video.exists())
     check("the sweep reports evidence bytes it freed", rep.get("evidence", {}).get("bytes", 0) >= 21 * 1024 * 1024,
           rep.get("evidence"))
+    check("a closed PR's capture with no proof on the PR keeps its worktree", closed_unposted.exists()
+          and "evidence media" in kept.get(str(closed2), ""), kept.get(str(closed2)))
+    check("main checkout: a folder naming a merged PR loses its media, an unnamed folder keeps it",
+          not main_merged.exists() and main_unnamed.exists())
     check("a lock whose recorded owner pid is gone no longer pins a merged worktree", gone(lock_dead),
           kept.get(str(lock_dead)))
     check("a lock whose owner is alive keeps the worktree", lock_live.exists() and kept.get(str(lock_live)) == "locked")
@@ -391,7 +415,8 @@ try:
     check("its branch is deleted", sh("git", "-C", str(repo), "show-ref", "--verify", "--quiet",
                                       "refs/heads/squashed").returncode != 0)
     check("a closed PR's worktree (head kept at GitHub's refs/pull/N/head) is removed", gone(closed),
-          kept.get(str(closed)))
+          (kept.get(str(closed)), str(closed) in rep["removed"], closed.exists() and sorted(
+              str(x.relative_to(closed)) for x in closed.rglob("*"))[:8]))
     check("a worktree backing an OPEN PR is retained", openpr.exists() and "open PR" in kept.get(str(openpr), ""),
           kept.get(str(openpr)))
     check("a merged-commit worktree named after an open PR number is retained",
@@ -706,6 +731,28 @@ exit 0
     off = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo)}),
                          capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER": "off"})
     check("AGENT_SESSION_REAPER=off disables the hook", off.returncode == 0)
+
+    # ---- free-space floor: under 15% free a run sweeps past the debounce and alerts once; 16% does nothing
+    key_stamp = list(stamp_dir.glob("*.stamp"))
+    for st_ in key_stamp:
+        st_.touch()  # every repo was just swept: the hourly debounce holds
+    fenv = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_DISK_FREE_FRACTION": "0.16"}
+    n1 = len(rlog.read_text().splitlines())
+    sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
+    last = json.loads(rlog.read_text().splitlines()[-1])
+    check("16% free: the debounce holds and nothing alerts", "removed" not in last and "disk_floor" not in last, last)
+    for st_ in key_stamp:
+        os.utime(st_, (time.time() - 700, time.time() - 700))  # past the floor debounce, inside the hourly one
+    fenv["AGENT_DISK_FREE_FRACTION"] = "0.14"
+    a1 = sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
+    last = json.loads(rlog.read_text().splitlines()[-1])
+    for st_ in key_stamp:
+        os.utime(st_, (time.time() - 700, time.time() - 700))
+    a2 = sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
+    check("14% free: the run sweeps past the hourly debounce and prints one disk floor line",
+          "removed" in last and a1.stderr.count("disk floor:") == 1, (last.keys(), a1.stderr[-300:]))
+    check("a second floor sweep within 6 h does not alert again", "disk floor:" not in a2.stderr, a2.stderr[-300:])
+    check("a floor sweep keeps every gate: unmerged and dirty worktrees survive", unmerged.exists() and dirty.exists())
 finally:
     sleeper.kill()
     time.sleep(1.5)  # let a detached sweep from the hook check finish before the temp tree goes

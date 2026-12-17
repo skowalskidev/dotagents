@@ -366,6 +366,11 @@ CRITERIA: list[tuple[str, str]] = [
      "Every runtime package a bin script needs outside the Brewfile (Node Playwright behind "
      "bin/node_playwright.py, Python Playwright in a test) has its install command in README.md "
      "§ Agent setup. Without it a fresh or cleaned machine silently loses the visual hand-off check."),
+    ("state-retention-bounds-disk",
+     "Evidence media leaves once its PR merges or the open PR proves it posted, temp and the Node cache stay capped, "
+     "the 15% free floor is one threshold, and each sweep records a disk-retention row whose write can never fail "
+     "the sweep (bin/state_retention.test.py)."),
+
     ("suite-leaves-no-temp-entries",
      "Every suite run gets its own TMPDIR, removed when it ends, so no criterion or child test adds an entry to "
      "the machine's temp dir (10,354 leaked tmp dirs in 3 days on a Linux box, 17 Dec 2026)."),
@@ -1797,6 +1802,11 @@ def check_repro_agent_setup_declares_runtimes() -> None:
         for cmd in commands if users else ():
             check(cmd in setup, f"{', '.join(users)} need(s) a runtime that README.md § Agent setup never "
                                 f"installs: add `{cmd}` there, so a fresh machine can run them.")
+
+
+def check_state_retention_bounds_disk() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "state_retention.test.py")])
+    check(result.returncode == 0, "bin/state_retention.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-1000:])
 
 
 def check_suite_leaves_no_temp_entries() -> None:
@@ -5444,6 +5454,7 @@ def run_in_background_priority() -> None:
     if os.environ.get("AGENT_CONFIG_SUITE_BG") or not os.access(policy, os.X_OK):
         return
     os.environ["AGENT_CONFIG_SUITE_BG"] = "1"
+    _INTAKE_TEMP.cleanup()  # execv skips its finalizer; the re-exec'd run makes its own inside isolated_tmpdir
     os.execv(policy, [policy, "-c", "utility", sys.executable, *sys.argv])
 
 

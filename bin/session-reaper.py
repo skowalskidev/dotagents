@@ -116,7 +116,7 @@ GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "build", ".turbo", "co
                   ".svelte-kit", ".expo", "Pods", ".gradle", ".mcp-widget", ".cxx", ".dart_tool"}
 GENERATED_FILES = re.compile(r"(^|/)(next-env\.d\.ts|[^/]*\.tsbuildinfo|\.DS_Store|[^/]*\.pyc)$")
 # exact repo-relative paths: a port-slot claim file (bin/port-slot.sh) and the Supabase CLI's temp dir
-GENERATED_PATHS = {".claude-slot.json", "supabase/.temp"}
+GENERATED_PATHS = {".claude-slot.json", "supabase/.temp", "supabase/.branches"}
 # The config repo's runtime store: a worktree's `state/` is what that checkout's scripts and tests wrote; the
 # canonical store is the main checkout's. Every merged config-update worktree held one, so none was ever swept
 # (8 merged worktrees kept 3 days, 2026-12-13).
@@ -126,7 +126,8 @@ LOG_KEEP = 1000
 # Machine-local config a worktree may hold with values of its own (a copied .env.local, a Local.xcconfig). A
 # byte-identical twin of the main checkout's file is disposable; one that differs is archived mode 600 under
 # LOCAL_ARCHIVE before a PR-proven worktree goes, never dropped and never logged by value.
-LOCAL_FILES = re.compile(r"(^|/)(\.env(\.[\w-]+)?|\.dev\.vars(\.[\w-]+)?|[\w.-]*\.xcconfig|CLAUDE\.local\.md)$")
+LOCAL_FILES = re.compile(r"(^|/)(\.env(\.[\w-]+)?|\.dev\.vars(\.[\w-]+)?|[\w.-]*\.xcconfig|CLAUDE\.local\.md|"
+                         r"local\.properties)$")
 LOCAL_ARCHIVE = Path(os.environ.get("AGENT_LOCAL_ARCHIVE") or HOME / ".agents" / "state" / "local-archive")
 # `git worktree lock --reason` as Claude Code's agent isolation writes it: "claude agent <id> (pid N start <lstart>)"
 LOCK_OWNER = re.compile(r"\(pid (\d+) start ([^)]+)\)")
@@ -244,7 +245,8 @@ def dir_size_capped(path: Path, cap: int) -> int:
 
 def ignored_verdict(path: str, main: str, proven: str = "", archive: list = None) -> str:
     """'' when every ignored path is disposable, else the first path that is not. For a PR-proven worktree
-    (`proven`), a .context over the cap is fine (its evidence was pruned and its text is archived on removal),
+    (`proven`), a .context over the cap is fine once the PR MERGED (its media was pruned, its text is archived on
+    removal); a CLOSED PR's unposted media may be its only copy, so the cap still applies there,
     and a machine-local file that differs from the main checkout's is appended to `archive` instead of blocking."""
     try:
         r = subprocess.run(["git", "-C", path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-z"],
@@ -258,10 +260,12 @@ def ignored_verdict(path: str, main: str, proven: str = "", archive: list = None
         top = rel.split("/")
         if top[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel) or rel in GENERATED_PATHS:
             continue
+        if rel.endswith(".xcodeproj") and (Path(path) / rel).parent.joinpath("project.yml").is_file():
+            continue  # XcodeGen regenerates an ignored .xcodeproj from the project.yml beside it
         if rel in CONFIG_RUNTIME_PATHS and os.path.realpath(main) == CONFIG_REPO:
             continue
         if rel == ".context":
-            if not proven and dir_size_capped(Path(path) / rel, CONTEXT_CAP) > CONTEXT_CAP:
+            if "MERGED" not in proven and dir_size_capped(Path(path) / rel, CONTEXT_CAP) > CONTEXT_CAP:
                 return ".context is over 20 MB"
             continue
         src, twin = Path(path) / rel, Path(main) / rel
@@ -424,8 +428,10 @@ def evidence_pr(wt: dict, ctx: dict) -> tuple:
     n = n or prs["open_by_oid"].get(tip)
     if n:
         return "OPEN", n
-    done = pr_done(ctx["root"], tip, prs, branch) if tip else ""
-    if done:
+    # Only the PR's own branch: a detached or other-branch checkout at a merged head (a verify or walk tree) may
+    # hold new captures that were never posted.
+    done = pr_done(ctx["root"], tip, prs, branch) if tip and branch else ""
+    if done and int(done.lstrip("#").split()[0]) in prs["by_branch"].get(branch, set()):
         num, state = done.lstrip("#").split()
         return state, int(num)
     return "", 0
@@ -442,8 +448,11 @@ def evidence_pass(all_wt: list, ctx: dict, dry: bool) -> dict:
         if not path or not os.path.isdir(path) or wt.get("bare") or is_managed(path, ctx["managed"]) or \
                 any(inside(x, real) for x in ctx["exclude"]):
             continue
+        if wt.get("locked") and not lock_owner_gone(wt["locked"]):
+            continue  # a held worktree (a human or live-agent lock) keeps every file until its lock clears
         if real == ctx["main"]:
-            state, n = "", 0
+            main_evidence(path, ctx, dry, out)
+            continue
         else:
             try:
                 state, n = evidence_pr(wt, ctx)
@@ -463,6 +472,35 @@ def evidence_pass(all_wt: list, ctx: dict, dry: bool) -> dict:
     return out
 
 
+# A main-checkout evidence folder named for one PR: "pr1968-final-mac", "native-final-2116", "fix-1931-evidence".
+# The number must stand apart (a separator or a "pr" prefix before it); "load1784-next" names no PR and is kept.
+FOLDER_PR = re.compile(r"(?:^|[^0-9A-Za-z]|(?<=pr)|(?<=pr-))([0-9]{3,6})(?![0-9])", re.I)
+
+
+def main_evidence(path: str, ctx: dict, dry: bool, out: dict) -> None:
+    """The main checkout's .context has no branch: each top-level folder naming exactly one PR is judged by that PR;
+    a folder naming none, or several, is kept and listed."""
+    import state_retention
+    base = Path(path) / ".context"
+    if base.is_symlink() or not base.is_dir():
+        return
+    for d in sorted(base.iterdir()):
+        if not d.is_dir() or d.is_symlink() or (d / ".git").exists():
+            continue
+        nums = {int(n) for n in FOLDER_PR.findall(d.name) if int(n) in ctx["prs"]["state"]}
+        state = ctx["prs"]["state"].get(next(iter(nums))) if len(nums) == 1 else ""
+        if not state:
+            size = state_retention.media_bytes_dir(d)
+            if size:
+                out["unmatched"].append({"worktree": str(d), "bytes": size})
+            continue
+        n = next(iter(nums))
+        body = pr_body(ctx["root"], n) if state != "MERGED" else ""
+        r = state_retention.prune_evidence_dir(d, d, state, body, ctx["cwds"], dry)
+        out["removed"] += r["removed"]
+        out["bytes"] += r["bytes"]
+
+
 def archive_ledger(path: str) -> None:
     ledger = Path(path) / ".context" / "intent-ledger.md"
     if ledger.is_file():
@@ -472,13 +510,23 @@ def archive_ledger(path: str) -> None:
         (dest / f"{Path(path).name}-{key}.md").write_bytes(ledger.read_bytes())
 
 
+def _epoch(text: str):
+    """`ps -o lstart` / Date.toString start text ("Sat Dec  5 22:00:12 2026") as local epoch, None if unparseable."""
+    try:
+        return time.mktime(time.strptime(" ".join(text.split()), "%a %b %d %H:%M:%S %Y"))
+    except (ValueError, OverflowError):
+        return None
+
+
 def lock_owner_gone(reason) -> bool:
     """True only when the lock reason names a pid and that process is provably gone: no such pid, or a pid
     reused by a process with another start time. No reason, an unparseable one or any doubt keeps the lock."""
     m = LOCK_OWNER.search(reason) if isinstance(reason, str) else None
     if not m:
         return False
-    pid, start = int(m.group(1)), " ".join(m.group(2).split())
+    pid, start = int(m.group(1)), _epoch(m.group(2))
+    if start is None:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -486,11 +534,12 @@ def lock_owner_gone(reason) -> bool:
     except OSError:
         return False  # alive, owned by someone else
     try:
-        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.TimeoutExpired):
         return False
-    now_start = " ".join(r.stdout.split())
-    return r.returncode == 0 and bool(now_start) and now_start != start
+    now_start = _epoch(r.stdout) if r.returncode == 0 else None
+    return now_start is not None and abs(now_start - start) > 2  # pid reused by a later process
 
 
 def judge(wt: dict, ctx: dict) -> str:
@@ -544,6 +593,10 @@ def judge(wt: dict, ctx: dict) -> str:
     why = ignored_verdict(path, ctx["main"], proven, wt["archive"])
     if why:
         return why
+    import state_retention
+    why = state_retention.media_blocks(Path(path), "MERGED" in proven)
+    if why:
+        return why
     sids, _ = sessions_in(path)
     left = unlearned(sids, path)
     if left and not proven:
@@ -556,7 +609,7 @@ def archive_local_files(path: str, rels: list) -> bool:
     if not rels:
         return True
     key = hashlib.sha1(os.path.realpath(path).encode()).hexdigest()[:12]
-    dest = LOCAL_ARCHIVE / f"{Path(path).name}-{key}"
+    dest = LOCAL_ARCHIVE / f"{Path(path).name}-{key}-{time.strftime('%Y%m%d%H%M%S')}"  # never overwrites one
     try:
         for rel in rels:
             target = dest / rel
@@ -591,9 +644,15 @@ def remove(wt: dict, ctx: dict) -> str:
         except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
             return ".context archive failed"
     if wt.get("stale_lock"):
+        now_lock = next((w.get("locked") for w in worktrees(ctx["root"])
+                         if os.path.realpath(w.get("worktree", "")) == os.path.realpath(path)), None)
+        if now_lock != wt["locked"]:
+            return "lock changed since it was judged"
         git(ctx["root"], "worktree", "unlock", path)
     rc, out = git(ctx["root"], "worktree", "remove", path, timeout=900)
     if rc:
+        if wt.get("stale_lock"):  # a refused removal leaves it exactly as found
+            git(ctx["root"], "worktree", "lock", "--reason", str(wt["locked"]), path)
         return f"git worktree remove refused: {out[:120]}"
     if branch and branch != ctx["default_name"]:
         rc2, now_tip = git(ctx["root"], "rev-parse", f"refs/heads/{branch}")
@@ -817,7 +876,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
                "exclude": [os.path.realpath(x) for x in exclude if x], "managed": conductor_managed(),
                "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows),
-               "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root]}
+               "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry}
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
         try:
             report["evidence"] = evidence_pass(all_wt, ctx, dry)
@@ -858,6 +917,10 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
             report["retention"] = {"error": type(e).__name__}
     report["docker"] = docker_sweep(root, dry, now) if os.environ.get("AGENT_SESSION_REAPER_DOCKER") != "off" else {}
     report["unlearned_sessions"] = len(learning.pending())
+    if not dry and "skipped" not in report:
+        import state_retention
+        blocked = sum(1 for v in report["retained"].values() if v.startswith(("unclassified ignored", "local file")))
+        state_retention.record_sweep(True, report.get("evidence"), blocked)
     return report
 
 
@@ -1037,6 +1100,9 @@ def pr_still_open(root: str, number: str) -> bool:
 
 
 FLOOR_ALERT_S = 6 * 3600
+# Under the floor the hourly debounce shrinks to this, not to zero: a disk that safe sweeps cannot lift (this Mac
+# sat at 13.7% free with ~110 worktrees, 17 Dec 2026) would otherwise re-sweep on every session event.
+FLOOR_DEBOUNCE_S = 600
 
 
 def floor_check() -> list:
@@ -1080,6 +1146,24 @@ def floor_alert(low: list, repos: list) -> dict:
     import state_retention
     stamp = STATE / "disk-floor.stamp"
     path, before = low[0]
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "disk-floor.lock", "a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"alerted": False, "free": round(before, 4)}  # another sweep is alerting now
+        try:
+            if time.time() - stamp.stat().st_mtime < FLOOR_ALERT_S:
+                return {"alerted": False, "free": round(before, 4)}  # alerted recently: skip the du walk too
+        except OSError:
+            pass
+        stamp.touch()
+        return _floor_line(path, before, repos)
+
+
+def _floor_line(path: str, before: float, repos: list) -> dict:
+    import socket
+    import state_retention
     try:
         after = state_retention.free_fraction(path)
         total = __import__("shutil").disk_usage(path).total
@@ -1089,13 +1173,6 @@ def floor_alert(low: list, repos: list) -> dict:
     line = (f"disk floor: {socket.gethostname()} {path} {after * 100:.1f}% free "
             f"(floor {state_retention.FLOOR_FREE * 100:.0f}%), swept {freed / 1048576:.0f} MiB, "
             f"largest remaining {largest_item(repos)}")
-    try:
-        if time.time() - stamp.stat().st_mtime < FLOOR_ALERT_S:
-            return {"line": line, "alerted": False}
-    except OSError:
-        pass
-    STATE.mkdir(parents=True, exist_ok=True)
-    stamp.touch()
     print(line, file=sys.stderr)
     return {"line": line, "alerted": True}
 
@@ -1113,23 +1190,32 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
             time.sleep(ENDED_WAIT_S)  # let the ending session's process leave its cwd
         key = hashlib.sha1(real.encode()).hexdigest()[:16]
         stamp = STATE / f"{key}.stamp"
+        low = floor_check()
+        floor_stamp = STATE / f"{key}.floor-stamp"
         try:
-            fresh = time.time() - stamp.stat().st_mtime < DEBOUNCE_S
+            fresh = time.time() - (floor_stamp if low else stamp).stat().st_mtime < (
+                FLOOR_DEBOUNCE_S if low else DEBOUNCE_S)
         except OSError:
             fresh = False
         if event in PR_EVENTS:
             (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
-        low = floor_check()
-        if not fresh or event in PR_EVENTS or ended or low:
+        swept = False
+        if not fresh or event in PR_EVENTS or ended:
             fh, _ = lock(real)
             if fh is not None:
                 stamp.touch()
+                if low:
+                    floor_stamp.touch()
+                swept = True
                 report.update(sweep(repo, exclude, False, ended))
                 report["workers"] = finished_workers(real, False)
                 report["spaces"] = stale_spaces(False)
                 fh.close()
-        if low:
+        if low and swept:
             report["disk_floor"] = floor_alert(low, [real])
+        elif low and not fresh:  # under the floor, due, and still not swept (the repo lock was held): a real miss
+            import state_retention
+            state_retention.record_sweep(False)
         if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
             if pr_still_open(real, pr):
                 time.sleep(MERGE_LAG_S)

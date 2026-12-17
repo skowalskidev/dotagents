@@ -341,7 +341,7 @@ def evidence_case():
     check(sr.prune_evidence(closed, "CLOSED", cwds={os.path.realpath(closed)})["removed"] == 0 and clip.exists(),
           "a process cwd inside the worktree keeps its evidence")
     sr.prune_evidence(closed, "CLOSED", cwds=set())
-    check(not clip.exists(), "closed PR: media goes")
+    check(clip.exists(), "closed PR: media with no proof on the PR stays (it can be reopened or superseded)")
     nopr = wt("nopr")
     kept = media(nopr / ".context" / "ev" / "a.mp4")
     check(sr.prune_evidence(nopr, "", cwds=set())["removed"] == 0 and kept.exists()
@@ -352,8 +352,23 @@ def evidence_case():
     shot = media(openpr / ".context" / "ev" / "after.png", b"png")
     import hashlib
     check(sr.prune_evidence(openpr, "OPEN", "", cwds=set())["removed"] == 0, "open PR with no body keeps everything")
-    sr.prune_evidence(openpr, "OPEN", "sha " + hashlib.sha256(b"vid").hexdigest().upper(), cwds=set())
+    h = hashlib.sha256(b"vid").hexdigest()
+    sr.prune_evidence(openpr, "OPEN", "upload failed; expected SHA-256 " + h, cwds=set())
+    check(vid.exists(), "a hash outside a Playback: PASS line is not proof the video is on the PR")
+    sr.prune_evidence(openpr, "OPEN", "Playback: PASS, Chrome 140, video SHA-256 " + h.upper(), cwds=set())
     check(not vid.exists() and shot.exists(), "open PR: the attached video goes, an unproven still stays")
+    check(sr.media_blocks(openpr, merged=True) == "", "merged: old media is pruned before removal, nothing blocks")
+    check(sr.media_blocks(openpr, merged=False) != "", "closed or no PR: remaining media blocks worktree removal")
+    fresh = openpr / ".context" / "ev" / "new.png"
+    fresh.write_bytes(b"n")
+    check(sr.media_blocks(openpr, merged=True) != "", "a capture written in the last hour blocks removal")
+    link = wt("linked")
+    import shutil as _sh
+    _sh.rmtree(link / ".context")
+    (link / ".context").symlink_to(merged / ".context")
+    media(merged / ".context" / "ev" / "shared.png")
+    sr.prune_evidence(link, "MERGED", cwds=set())
+    check((merged / ".context" / "ev" / "shared.png").exists(), "a symlinked .context is never walked")
 
 
 def node_cache_case():
@@ -372,6 +387,17 @@ def node_cache_case():
     r = sr.cap_node_cache(cap=250)
     check([f.exists() for f in files[1:]] == [False, False, False, True, True], f"over the cap, oldest first: {r}")
     os.environ["AGENT_NODE_CACHE_DIRS"] = ""
+    home_cache = TMP / "fakehome" / ".cache"
+    target = TMP / "precious"
+    target.mkdir(parents=True)
+    home_cache.mkdir(parents=True)
+    (home_cache / "node-compile-cache").symlink_to(target)
+    with patch.object(sr, "HOME", TMP / "fakehome"), patch.dict(os.environ, {"NODE_COMPILE_CACHE": str(TMP / "precious")}):
+        os.environ.pop("AGENT_NODE_CACHE_DIRS", None)
+        dirs = sr.node_cache_dirs()
+        os.environ["AGENT_NODE_CACHE_DIRS"] = ""
+    check(not any(os.path.realpath(d) == os.path.realpath(target) for d in dirs),
+          f"a symlinked cache root or a NODE_COMPILE_CACHE not named node-compile-cache is never walked: {dirs}")
 
 
 def temp_case():
@@ -379,13 +405,15 @@ def temp_case():
     base.mkdir()
     old = NOW - 3 * 86400
     ours, default, foreign = base / "switch-test-abc", base / "tmpab_cd123", base / "ibtoold-xyz"
-    live, recent = base / "sched-live", base / "quota-test-new"
-    for d in (ours, default, foreign, live, recent):
+    live, recent, held = base / "sched-live", base / "quota-test-new", base / "tmpzz_full1"
+    for d in (ours, default, foreign, live, recent, held):
         d.mkdir()
         (d / "f").write_text("x")
-    for d in (ours, default, foreign, live):
+    for d in (ours, default, foreign, live, held):
         os.utime(d / "f", (old, old))
         os.utime(d, (old, old))
+    (default / "f").unlink()
+    os.utime(default, (old, old))
     os.environ["AGENT_TEMP_ROOTS"] = str(base)
     with patch.object(sr.os, "getuid", return_value=os.getuid() + 1):
         check(sr.prune_temp(set())["removed"] == 0, "another user's entries are never removed")
@@ -393,9 +421,29 @@ def temp_case():
     check(not ours.exists() and not default.exists(), f"our idle test prefix and Python's default name go: {r}")
     check(foreign.exists() and live.exists() and recent.exists(),
           "a foreign name, a live cwd and a recent entry stay")
+    check(held.exists(), "a non-empty default-named tmp dir may be another program's: it stays")
     check("switch-test-" in sr.temp_prefixes() and "cfgsuite-" in sr.temp_prefixes(),
           "prefixes are read from the test sources")
     os.environ["AGENT_TEMP_ROOTS"] = ""
+
+
+def telemetry_case():
+    log = TMP / "orch.jsonl"
+    os.environ["AGENT_ORCHESTRATOR_LOG"] = str(log)
+    os.environ["AGENT_DISK_FLOOR_PATHS"] = str(TMP)
+    os.environ["AGENT_DISK_FREE_FRACTION"] = "0.14"
+    ol = load("orchestrator_log", "orchestrator_log.py")
+    with patch.object(ol, "log_path", return_value=str(log)), patch.dict(sys.modules, {"orchestrator_log": ol}):
+        sr.record_sweep(True, {"bytes": 5}, 2)
+        row = json.loads(log.read_text().splitlines()[-1])
+        check(row["t"] == "disk-retention" and row["below_floor"] and row["unswept_below_floor"] == 0
+              and row["evidence_bytes"] == 5 and row["classification_blocked"] == 2, f"sweep row: {row}")
+        sr.record_sweep(False)
+        check(json.loads(log.read_text().splitlines()[-1])["unswept_below_floor"] == 1, "unswept under the floor is 1")
+        with patch.object(ol, "_append", side_effect=OSError("disk full")):
+            sr.record_sweep(True)  # must not raise
+    check(True, "a failing telemetry write never raises")
+    os.environ.pop("AGENT_DISK_FREE_FRACTION")
 
 
 def floor_case():
@@ -425,6 +473,7 @@ def main():
     node_cache_case()
     temp_case()
     floor_case()
+    telemetry_case()
     import shutil
     shutil.rmtree(TMP, ignore_errors=True)
     print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")

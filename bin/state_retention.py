@@ -474,9 +474,12 @@ def prune_caches(root: Path, cwds, dry: bool = False) -> dict:
 # ------------------------------------------------------------------ PR evidence media
 # Simon, 17 Dec 2026: "if something is on the PR already, like videos, et cetera, then clean those up". Evidence
 # media matched no GENERATED name, so it stayed and then pinned its worktree through the reaper's 20 MB .context cap.
-MEDIA = re.compile(r"\.(mp4|mov|webm|mkv|m4v|gif|png|jpe?g|webp|heic|tiff?|bmp)$", re.I)
-VIDEO = re.compile(r"\.(mp4|mov|webm|mkv|m4v)$", re.I)
+MEDIA = re.compile(r"\.(mp4|mov|webm|mkv|m4v|avi|y4m|gif|png|jpe?g|webp|heic|tiff?|bmp)$", re.I)
+VIDEO = re.compile(r"\.(mp4|mov|webm|mkv|m4v|avi|y4m)$", re.I)
 SHA256 = re.compile(r"\b[0-9a-f]{64}\b")
+# The PR body proves a video posted only on its verified playback line (references/screenshot-review.md § Post
+# under Verification runs: "Playback: PASS ... video SHA-256"); a hash anywhere else (a failed upload note) is not proof.
+PLAYBACK_PASS = re.compile(r"^.*\bplayback:\s*pass\b.*$", re.I | re.M)
 EVIDENCE_IDLE_S = 3600  # a file written in the last hour may still be uploading or composing
 
 
@@ -497,10 +500,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def attached_hashes(body: str) -> set:
+    return {h for line in PLAYBACK_PASS.findall(body or "") for h in SHA256.findall(line.lower())}
+
+
 def _attached_after_clips(ctx: Path, attached: set) -> set:
-    """AFTER source clips of a composed video whose SHA-256 the PR body carries (bin/pr-evidence.py writes
-    <video>.json with sha256 and per-scene after/after_sha256): their frames are already on the PR."""
-    out = set()
+    """SHA-256s of the AFTER captures composed into a video the PR body proves posted (bin/pr-evidence.py writes
+    <video>.json: sha256 plus raw[].before_sha256/after_sha256), minus any hash that is also a BEFORE."""
+    after, before = set(), set()
     for rec in ctx.rglob("*.json"):
         try:
             if rec.stat().st_size > 1024 * 1024:
@@ -510,30 +517,36 @@ def _attached_after_clips(ctx: Path, attached: set) -> set:
             continue
         if not isinstance(data, dict) or data.get("sha256") not in attached:
             continue
-        for s in data.get("scenes") or []:
-            after = s.get("after") if isinstance(s, dict) else None
-            if after:
-                p = Path(after) if os.path.isabs(after) else rec.parent / after
-                out.add((os.path.realpath(p), s.get("after_sha256", "")))
-    return out
+        for s in (data.get("raw") or []) + (data.get("scenes") or []):
+            if isinstance(s, dict):
+                if s.get("after_sha256"):
+                    after.add(str(s["after_sha256"]).lower())
+                if s.get("before_sha256"):
+                    before.add(str(s["before_sha256"]).lower())
+    return after - before
 
 
 def prune_evidence(worktree: Path, state: str, body: str = "", cwds=(), dry: bool = False) -> dict:
     """Evidence media under one worktree's .context, decided by the PR its branch backs (`state`):
-    MERGED or CLOSED: every video, screenshot and frame goes; text (plans, ledgers, reports, JSON) stays.
-    OPEN: a video goes once its SHA-256 is in the PR body (the Playback line records it), and so do the AFTER
+    MERGED: every video, screenshot and frame goes; text (plans, ledgers, reports, JSON) stays.
+    OPEN or CLOSED (a closed PR can be reopened or superseded, and its BEFORE reused): a video goes once its
+    SHA-256 is in the PR body (the Playback line records it), and so do the AFTER
     clips composed into it; BEFORE captures stay, because every refresh reuses them
     (references/screenshot-review.md § BEFORE is the PR's original base). Anything else, or no PR: kept.
     Files written in the last hour and worktrees with a process cwd inside are skipped."""
+    return prune_evidence_dir(Path(worktree) / ".context", Path(worktree), state, body, cwds, dry)
+
+
+def prune_evidence_dir(ctx: Path, owner: Path, state: str, body: str = "", cwds=(), dry: bool = False) -> dict:
+    """prune_evidence for one evidence folder; `owner` is the folder a process cwd inside of keeps it all."""
     out = {"removed": 0, "bytes": 0}
-    ctx = Path(worktree) / ".context"
-    if state not in ("MERGED", "CLOSED", "OPEN") or not ctx.is_dir() or cwds is None or _busy(Path(worktree), cwds):
+    if state not in ("MERGED", "CLOSED", "OPEN") or ctx.is_symlink() or not ctx.is_dir() or cwds is None \
+            or _busy(owner, cwds):
         return out
-    attached = set(SHA256.findall((body or "").lower())) if state == "OPEN" else set()
-    if state == "OPEN" and not attached:
+    attached = attached_hashes(body) if state != "MERGED" else set()
+    if state != "MERGED" and not attached:
         return out
     after = _attached_after_clips(ctx, attached) if attached else set()
-    after_paths = {p for p, _ in after}
     cutoff = now() - EVIDENCE_IDLE_S
     for f in _media_files(ctx):
         try:
@@ -542,24 +555,42 @@ def prune_evidence(worktree: Path, state: str, body: str = "", cwds=(), dry: boo
             continue
         if st.st_mtime > cutoff or not f.is_file() or f.is_symlink():
             continue
-        if state == "OPEN":
-            real = os.path.realpath(f)
-            if VIDEO.search(f.name) and _sha256(f) in attached:
-                pass
-            elif real in after_paths and any(p == real and (not h or _sha256(f) == h) for p, h in after):
-                pass
-            else:
+        if state != "MERGED":
+            h = _sha256(f)
+            if not ((VIDEO.search(f.name) and h in attached) or h in after):
+                continue
+        if not dry:
+            try:
+                f.unlink()
+            except OSError:
                 continue
         out["removed"] += 1
         out["bytes"] += st.st_size
-        if not dry:
-            with contextlib.suppress(OSError):
-                f.unlink()
     return out
 
 
-def media_bytes(worktree: Path) -> int:
+def media_blocks(worktree: Path, merged: bool) -> str:
+    """Why removing this worktree would lose evidence media, '' when it would not: after prune_evidence, media
+    still in .context is its only copy (a CLOSED or unmatched PR's capture, or one written in the last hour)."""
     ctx = Path(worktree) / ".context"
+    if ctx.is_symlink() or not ctx.is_dir():
+        return ""
+    cutoff = now() - EVIDENCE_IDLE_S
+    for f in _media_files(ctx):
+        try:
+            recent = f.lstat().st_mtime > cutoff
+        except OSError:
+            continue
+        if recent or not merged:
+            return f".context holds evidence media with no proof it is on a PR ({f.name})"
+    return ""
+
+
+def media_bytes(worktree: Path) -> int:
+    return media_bytes_dir(Path(worktree) / ".context")
+
+
+def media_bytes_dir(ctx: Path) -> int:
     total = 0
     if ctx.is_dir():
         for f in _media_files(ctx):
@@ -584,11 +615,15 @@ def archive_context(worktree: Path, repo: Path) -> str:
     dest = archive_dir(Path(repo)) / "contexts"
     dest.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha1(os.path.realpath(worktree).encode()).hexdigest()[:12]
-    out = dest / f"{Path(worktree).name}-{key}.tar.gz"
-    with tarfile.open(out, "w:gz") as tar:
-        for f in keep:
-            with contextlib.suppress(OSError):
-                tar.add(f, arcname=str(f.relative_to(ctx)), recursive=False)
+    stamp = dt.datetime.fromtimestamp(now()).strftime("%Y%m%d%H%M%S")
+    out = dest / f"{Path(worktree).name}-{key}-{stamp}.tar.gz"  # a reused worktree path never overwrites one
+    try:
+        with tarfile.open(out, "w:gz") as tar:
+            for f in keep:
+                tar.add(f, arcname=str(f.relative_to(ctx)), recursive=False)  # any unreadable file fails the archive
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
     return str(out)
 
 
@@ -602,6 +637,7 @@ TEMP_IDLE_D = 2
 # Temp entries our own tools make: Python's default mkdtemp name, and every prefix our tests pass to
 # mkdtemp/TemporaryDirectory/mktemp, read from the test sources so the list cannot drift.
 TEMP_DEFAULT = re.compile(r"^tmp[a-z0-9_]{8}$")
+CLAUDE_SCRATCH = re.compile(r"^claude-\d+$")  # Claude Code's per-user scratch root: prune_scratch owns it
 PREFIX_SRC = re.compile(r"""prefix\s*=\s*["']([A-Za-z][\w.-]{1,40})["']|mktemp\s+-d\s+(?:-t\s+)?["']?(?:\$\{?TMPDIR[^/]*/)?([A-Za-z][\w.-]{1,40}?)[.-]?X{3,}""")
 
 
@@ -612,14 +648,27 @@ def node_cache_dirs() -> list:
     dirs = {Path(os.environ.get("NODE_COMPILE_CACHE") or HOME / ".cache" / "node-compile-cache"),
             HOME / ".cache" / "node-compile-cache", Path(tempfile.gettempdir()) / "node-compile-cache",
             Path("/tmp/node-compile-cache")}
-    return sorted({Path(os.path.realpath(d)) for d in dirs})
+    # Only a real directory named node-compile-cache: a symlink or an inherited NODE_COMPILE_CACHE pointing at a
+    # mixed-use folder is never walked.
+    seen, out = set(), []
+    for d in sorted(dirs):
+        if d.name != "node-compile-cache" or d.is_symlink() or any(p.is_symlink() for p in d.parents):
+            continue
+        real = os.path.realpath(d)
+        if real not in seen:
+            seen.add(real)
+            out.append(d)
+    return out
 
 
 def cap_node_cache(cap: int = NODE_CACHE_CAP, dry: bool = False) -> dict:
     """Entries unused NODE_CACHE_AGE_D days go; then oldest first until the cache is under `cap`."""
     out = {"removed": 0, "bytes": 0}
+    given = os.environ.get("AGENT_NODE_CACHE_DIRS")
     for d in node_cache_dirs():
         if not d.is_dir() or d.is_symlink():
+            continue
+        if given is None and (d.name != "node-compile-cache"):
             continue
         try:
             if d.stat().st_uid != os.getuid():
@@ -639,12 +688,14 @@ def cap_node_cache(cap: int = NODE_CACHE_CAP, dry: bool = False) -> dict:
         for used, size, p in rows:
             if used >= cutoff and total <= cap:
                 break
+            if not dry:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    continue
             total -= size
             out["removed"] += 1
             out["bytes"] += size
-            if not dry:
-                with contextlib.suppress(OSError):
-                    os.unlink(p)
     return out
 
 
@@ -685,7 +736,8 @@ def prune_temp(cwds, dry: bool = False) -> dict:
             continue
         for e in entries:
             name = e.name
-            if not (TEMP_DEFAULT.match(name) or name.startswith(prefixes)) or name.startswith(("claude-", ".")):
+            ours = name.startswith(prefixes)
+            if not (ours or TEMP_DEFAULT.match(name)) or CLAUDE_SCRATCH.match(name) or name.startswith("."):
                 continue
             try:
                 st = e.stat(follow_symlinks=False)
@@ -693,6 +745,16 @@ def prune_temp(cwds, dry: bool = False) -> dict:
                 continue
             path = Path(e.path)
             if st.st_uid != uid or e.is_symlink() or _busy(path, cwds) or _recent(path, TEMP_IDLE_D * DAY):
+                continue
+            if not ours:  # Python's default name could be any program's: only an empty directory goes (rmdir)
+                if e.is_dir(follow_symlinks=False) and not dry:
+                    try:
+                        os.rmdir(path)
+                    except OSError:
+                        continue
+                elif not e.is_dir(follow_symlinks=False) or any(path.iterdir()):
+                    continue
+                out["removed"] += 1
                 continue
             size = _du(path) if e.is_dir(follow_symlinks=False) else st.st_size
             out["removed"] += 1
@@ -734,6 +796,26 @@ def free_fraction(path: str) -> float:
         return float(fake)
     u = shutil.disk_usage(path)
     return u.free / u.total if u.total else 1.0
+
+
+def record_sweep(swept: bool, evidence: dict = None, blocked: int = 0) -> None:
+    """One `disk-retention` row in state/orchestrator-log.jsonl per non-dry sweep, the native signal the landing's
+    acceptance check reads: free fraction, whether the disk was under the floor, and unswept_below_floor (1 only when
+    it was under the floor and no sweep ran). Telemetry: any failure is swallowed, the sweep never waits on it."""
+    try:
+        import socket
+        import orchestrator_log
+        low = below_floor()
+        frac = min((f for _, f in low), default=min(
+            (free_fraction(p) for p in floor_paths()), default=1.0))
+        orchestrator_log._append([{
+            "t": "disk-retention", "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "host": socket.gethostname(), "free_fraction": round(frac, 4), "below_floor": bool(low),
+            "swept": bool(swept), "unswept_below_floor": int(bool(low) and not swept),
+            "evidence_bytes": int((evidence or {}).get("bytes", 0) or 0), "classification_blocked": int(blocked)}],
+            orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side telemetry never fails the sweep
+        pass
 
 
 def below_floor() -> list:
