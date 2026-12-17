@@ -111,6 +111,48 @@ replaces a feature the kept package already does (the fix for a health-data pack
 hand-written native bridge over a version-pin clash a one-line bump would clear, reversed two weeks later).
 TEST: each declared new capability has a valid maintained mainstream receipt; URL-only markers, missing capabilities and low-adoption or unmaintained selected alternatives fail the gate. The standing inventory of our own reimplementations is `references/mainstream-audit.md`.
 
+### Reuse table: one row per component, model-native first
+
+A capability receipt covers the dependency; the hand-rolled logic hides one level down, in the
+components built on top of it. **DO write a `## Reuse` table in the plan before any code, one row per
+component the change implements**: a transport or session loop, turn-taking, interruption, retry, a
+parser or extractor, routing, a validation or answer guard, a state machine. Look for each in this order
+and take the first that covers it:
+0. **A model-native feature, when the product drives a model.** Hand the model the judgement: function
+   or tool calling for routing and actions, structured outputs for extraction (dates, amounts, picks), the
+   model's own turn detection and interruption, its built-in retrieval. DON'T write a regex, keyword list
+   or heuristic over what a person said or what the model answered.
+1. **The service's official SDK** over its raw protocol (a vendor's agents or realtime SDK session over a
+   hand-written WebSocket loop, its streaming helper over a hand-parsed event stream).
+2. An OS or runtime facility, then the most-adopted library (§ Mainstream first above).
+3. Our own code.
+
+Format, copied into the PR body as `## Reuse` (`/sk:ship-pr`):
+
+| Component | Upstream | Source | Verdict |
+|---|---|---|---|
+| Realtime session loop | Agents SDK `RealtimeSession` | owner doc https link | reuse |
+| Talk-over cancel | model turn detection with interrupt-response | owner doc https link | replace |
+| Partner rounding | nothing upstream does partner-specific rounding | closest owner doc checked | custom |
+
+Verdict is `reuse`, `extend` (thin code over it for a gap), `replace` (delete our existing handling for
+the upstream feature in this change) or `custom`. A `custom` row reads `nothing upstream does <X>` with
+the closest owner doc checked; it is the exception, never the default. When a change touches a
+component whose own handling duplicates an upstream feature, its row is `replace`: remove ours.
+**DO verify each row against the owner's current docs this run** (`references/research.md` § Claims
+about third parties); a remembered capability is a guess.
+Enforced by: `hooks/mainstream-first-guard.py` notes a new client protocol loop or language-parsing
+regex at the edit; `bin/pr-landing-gate.py` refuses a Standard or Deep PR whose `## Reuse` table is
+missing or invalid (`reuse_errors`, the one parser); `/sk:ship-review` raises hand-rolled logic over a
+listed or findable upstream as a blocker and records each with `python3 ~/.agents/bin/kpi.py
+reuse-finding --pr <url> --component <c> --upstream <u> --source <owner doc>`; `bin/kpi.py reuse` measures
+both (KPIS.md Build on giants).
+TEST: every Standard or Deep PR body holds a valid Reuse table, and its review finds zero components
+hand-rolled over an upstream the table missed (the fix for a voice feature that hand-rolled a realtime
+socket loop, its own talk-over cancel, an answer guard that cut correct replies, an owed-answer retry and
+regex matching of spoken dates and amounts, each a bug in live use, over the vendor's agents SDK and the
+model's own turn detection, interruption and function calling).
+
 ## Code quality
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.

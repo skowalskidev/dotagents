@@ -858,6 +858,20 @@ def cleanup() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def reuse_kpi() -> str:
+    """Record the Build-on-giants reuse observation once a night (KPIS.md; bin/kpi.py reuse --record): counts of
+    standard/deep PRs with no valid Reuse table and custom-over-upstream findings, read through gh."""
+    try:
+        p = subprocess.run([sys.executable, str(CODE / "bin" / "kpi.py"), "reuse", "--record"],
+                           capture_output=True, text=True, timeout=600, env={**os.environ, "PATH": PATH})
+        if p.returncode:
+            return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+        got = json.loads(p.stdout)
+        return f"{got['validTable']}/{got['prs']} PRs with a valid Reuse table, {got['findings']} findings"
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def quota_soft_stop() -> str:
     """A reason to skip while the plan sits past the quota soft stop (references/usage-limits.md); the bookmark
     keeps the backlog, so the next start after the reset catches it up."""
@@ -891,6 +905,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
     code = learn(trigger, catch_up, dry_run, max_batches)
     if trigger == "launchd" and not dry_run:
         print(f"nightly cleanup: {cleanup()}")
+        print(f"reuse kpi: {reuse_kpi()}")
     return code
 
 

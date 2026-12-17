@@ -136,6 +136,12 @@ PASSING = """## TLDR
 
 1. The status read returns the limit and its period.
 
+## Reuse
+
+| Component | Upstream | Source | Verdict |
+|---|---|---|---|
+| Monthly quota window | Postgres date_trunc | https://www.postgresql.org/docs/current/functions-datetime.html | reuse |
+
 ## Verification
 
 | Leg | Result |
@@ -514,6 +520,14 @@ check(all(k in matrix_need for k in ("tier", "COVERED", "Real-environment walk")
       f"The missing Test matrix line did not name the tier, counts and walk: {matrix_need}")
 check(set(gate.SECTIONS) - {"Verification runs"} <= set(gate.NEEDS), "A gated section has no NEEDS entry")
 
+# references/code-best-practices.md § Reuse table: required on a standard or deep PR, one parser (the guard).
+no_reuse = PASSING.split("## Reuse\n", 1)[0] + "## Test matrix" + PASSING.split("## Reuse\n", 1)[1].split("## Test matrix", 1)[1]
+check(any(m.startswith("Reuse: no ## Reuse section") for m in gate.check_body(no_reuse, HTML, 0)),
+      "A deep PR with no Reuse table passed")
+custom = PASSING.replace("| Postgres date_trunc |", "| hand-written window |").replace("| reuse |\n", "| custom |\n", 1)
+check(any("nothing upstream does" in m for m in gate.check_body(custom, HTML, 0)),
+      "A custom Reuse row with no 'nothing upstream does' line passed")
+
 # references/tldr-report-formats.md § Part verdicts: checked when posted, so an older body still passes.
 PARTS = ("\n## Part verdicts\n\n"
          "| Part | Verdict | Mainstream practice | Regression evidence | Claude judge | OpenAI judge |\n"
@@ -862,6 +876,9 @@ check(len([m for m in gate.check_body(light, HTML, 0, (), True) if m.startswith(
 check(not [m for m in gate.check_body(light + PARTS.replace(" OpenAI judge |", "").replace(" agrees |\n", "\n"),
                                       HTML, 0) if m.startswith("Part verdicts")],
       "A Light PR's Part verdicts section was held to two judge columns")
+check(not [m for m in gate.check_body(light.split("## Reuse\n", 1)[0] + "## Test matrix" + light.split("## Reuse\n", 1)[1].split("## Test matrix", 1)[1],
+                                      HTML, 0) if m.startswith("Reuse")],
+      "A Light PR was held to the Reuse table")
 
 # A Light PR needs only the rows its tier runs (references/testing-strategy.md § Size the checks to the
 # change): no Prod data or Deploy safety heading, no Base-vs-head column, no walk line, and in a native-app

@@ -79,6 +79,10 @@ evidence and a judge column per provider, with a primary-source link in every ro
 written before it existed still passes; the work harness's TEST requires it on Standard and Deep build,
 adopt and rebuild PRs. A Light PR's Part verdicts section is never checked: its judges are not required
 (references/research.md § Independent judges).
+A Standard or Deep PR holds a Reuse section: one | Component | Upstream | Source | Verdict | row per
+component the diff implements, an https owner doc per row, Verdict reuse, extend, replace or custom, and
+each custom row reading `nothing upstream does <X>` (references/code-best-practices.md § Reuse table;
+hooks/mainstream-first-guard.py reuse_errors is the one parser, shared with bin/kpi.py reuse).
 A PR whose title or --brief text (the ticket or brief) names a port, counterpart or "same as" another app,
 platform or flow (PORT_CLAIM) holds a Parity section: a | State | Source | Port | Test | Verdict | table, one
 row per source state, each with a test and MATCH or CANT, and one '### Can't match, why' line with a policy
@@ -118,6 +122,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from outbound_message import rendered_table_problems
+import importlib.util as _ilu
+
+_spec = _ilu.spec_from_file_location("mainstream_first_guard", HERE.parent / "hooks" / "mainstream-first-guard.py")
+REUSE = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(REUSE)
 
 # The PR body's section headings, in body order. Key = gate row name, value = canonical heading.
 SECTIONS = {
@@ -126,6 +135,7 @@ SECTIONS = {
     "Existing accounts": "Existing accounts",
     "User journey": "User journey",
     "System journey": "System journey",
+    "Reuse": "Reuse",
     "Test matrix": "Test matrix",
     "Regression check": "Regression check",
     "Prod data": "Prod data",
@@ -152,6 +162,9 @@ NEEDS = {
     "Existing accounts": "when behaviour changes for existing accounts: activation model, interacting settings, who sees it and when",
     "User journey": "what the user goes through",
     "System journey": "what the system does, in steps",
+    "Reuse": ("on a standard or deep PR, a | Component | Upstream | Source | Verdict | table, one row per component "
+              "the diff implements, an https owner doc in Source, Verdict reuse, extend, replace or custom, and a "
+              "custom row reading 'nothing upstream does <X>' (references/code-best-practices.md § Reuse table)"),
     "Test matrix": ("a tier named (hotfix, light, standard or deep) with its trigger; counts for "
                     + ", ".join(MATRIX_COUNTS) + "; a results table; a 'Real-environment walk:' line "
                     "with PASS, a reasoned does-not-apply or a skip line; on a deep PR touching native app "
@@ -445,6 +458,11 @@ def check_no_regression(text):
 
 PART_COLUMNS = ("Verdict", "Mainstream", "Regression")
 LINK = re.compile(r"https?://|\]\(")
+
+
+def check_reuse(body):
+    """Missing-row strings for the Reuse table; the parser is hooks/mainstream-first-guard.py reuse_errors."""
+    return ["Reuse: " + e for e in REUSE.reuse_errors(body)]
 
 
 def check_part_verdicts(text):
@@ -1269,6 +1287,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     if not light and not hotfix:
         missing += check_part_verdicts(found.get("Part verdicts"))
+        missing += check_reuse(body)
 
     design = found.get("Design match")
     claimed = DESIGN_CLAIM.search(prose_mask(body)) is not None

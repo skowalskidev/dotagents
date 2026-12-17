@@ -461,6 +461,11 @@ CRITERIA: list[tuple[str, str]] = [
      "KPIS.md names coverage, quality, speed, observability and mainstream reuse with SLI/SLO rows; CLAUDE.md "
      "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
      "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+    ("reuse-table-from-plan-through-review-and-kpi",
+     "Every Standard or Deep change names, per component, the model-native feature, SDK or library covering it in a "
+     "Reuse table: the work plan writes it, the PR landing gate refuses a body without a valid one, the guard notes "
+     "new protocol loops and language parsers at the edit, ship-review and the judges raise hand-rolled logic over "
+     "an upstream as a blocker and record it, and bin/kpi.py reuse measures missing tables and findings per PR."),
     ("observable-builds-and-maintained-mainstream-evidence",
      "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory. Rejecting a mainstream option requires a dated owner-supported material gap against a requested outcome."),
     ("config-changes-corroborate-local-records-and-practice",
@@ -4643,6 +4648,25 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
         check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
+
+
+def check_reuse_table_from_plan_through_review_and_kpi():
+    result = run([sys.executable,str(ROOT/'hooks/mainstream-first-guard.test.py')])
+    check(result.returncode==0,'reuse table or hand-rolled note regression: '+result.stdout+result.stderr)
+    result = run([sys.executable,str(ROOT/'bin/kpi.test.py')])
+    check(result.returncode==0,'reuse KPI regression: '+result.stdout[-1500:]+result.stderr)
+    for path, words in (
+        ('references/code-best-practices.md',('### Reuse table','nothing upstream does','model-native','replace')),
+        ('rules/engineering-standards.md',('§ Reuse table',)),
+        ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('## Reuse` table',)),
+        ('skills/sk/skills/ship-review/SKILL.md',('reuse lens','kpi.py reuse-finding','HIGH blocker')),
+        ('skills/sk/skills/ship-pr/SKILL.md',('Reuse (the plan',)),
+        ('references/research.md',('reuse lens',)),
+        ('bin/pr-landing-gate.py',('check_reuse','reuse_errors')),
+        ('bin/nightly_learning.py',('"reuse", "--record"',)),
+        ('KPIS.md',('kpi.py reuse','findingsPerPr'))):
+        for word in words:
+            check(word in read(path),path+' lost '+word)
 
 
 def check_observable_builds_and_maintained_mainstream_evidence():

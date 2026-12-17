@@ -867,6 +867,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
+            "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is hooks/mainstream-first-guard.py reuse_errors (bin/pr-landing-gate.test.py).",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
             "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
@@ -1244,6 +1245,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "DRY/SRP, reuse before building, observability, UX standards, scope discipline.",
         "criteria": [
             "Owns the mainstream-first check: OS or runtime facility, then official CLI, then the most-adopted package (built on for the part it covers), then own code; a proven package that blocks is kept by resolving the blocker or extending for the gap, and a research verdict naming a package binds the build; one line names option, adoption signal, link and verdict, as a mainstream: comment in a new config-repo script or in the PR body elsewhere; stdlib-only config Python cites a pip package instead of importing it.",
+            "Owns the Reuse table: the plan names, per component, a model-native feature first when the product drives a model (function calling, structured outputs, turn detection, interruption), then the official SDK over a raw protocol, then a facility or library, then own code; verdict reuse, extend, replace or custom, custom only on a 'nothing upstream does <X>' row; existing handling an upstream covers is replaced.",
             "Owns the single-source-of-truth guidance the other catalogs point at.",
             "Owns the shared-boundary method: governed rules apply in a view, policy, scope, middleware, trigger or base class, new members are captured at the source event, and a drift-guard test fails any consumer reading around the owner.",
             "Stop every watcher, poll, monitor or scheduled wake when its target finishes or its owner hands back; none wakes a finished agent.",
@@ -2253,6 +2255,10 @@ CONTRACTS: dict[str, dict] = {
             "emptied or unparseable manifest stays silent.",
             "The first playwright test, jest, vitest, pytest, xcodebuild test or cargo test of a session with no worker "
             "cap gets one resource-preflight note; a capped or repeated run stays silent.",
+            "An edit to a non-test code file in any repo that adds a client protocol loop (raw WebSocket, EventSource, "
+            "message handler, stream reader) or a regex parsing what a person said (dates, weekdays, K/M amounts, yes/no) "
+            "gets a reuse-first note naming the Reuse table; editing an existing loop, a plain regex, a test or a non-code "
+            "file stays silent; reuse_rows and reuse_errors are the one Reuse-table parser.",
             "Fails open on a malformed payload; hooks/mainstream-first-guard.test.py covers every case above and "
             "contracts/routing_scenarios.py fails when settings.json stops wiring it.",
         ],
@@ -2761,6 +2767,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Schedule review-fix tests, typechecks and pathway coverage under the shared batch policy; native runtime and screenshots follow the shared simulator default.",
             "Use the selected subscription setup for every review pass and preserve project service boundaries. Run a model-API review only through pal, when Simon asks for it by name, with a key from the repo's own boundary, and never for Codex.",
+            "Every review runs a reuse lens: per component, the model-native feature, SDK or library from its owner's current docs against the PR's Reuse table; hand-rolled logic where one exists is a HIGH blocker recorded with kpi.py reuse-finding.",
             "Carries the journey pass as a step, reading references/user-journey-review.md rather "
             "than restating it. The reviewers judge the diff; only that pass judges whether a person "
             "can get through what the diff produced.",
@@ -3647,6 +3654,7 @@ CONTRACTS: dict[str, dict] = {
             "trend buckets each session by its first timestamp and excludes delegated workers and automated pipeline sessions.",
             "Streams each transcript line by line, so a multi-day orchestrator transcript over 64 MB is measured, not skipped; re-asks include 'I already told you' and 'i told you' (bin/kpi.test.py).",
             "Prints and stores counts only, never command, prompt or tool-input text.",
+            "reuse counts the viewer's non-draft Standard and Deep PRs of the window with no valid Reuse table and the custom-over-upstream findings recorded by reuse-finding, per PR, against KPIS.md targets; an unread repo leaves the SLO unknown; --record appends counts only as t=reuse-kpi (bin/kpi.test.py).",
             "Reports wall minutes; SLO verdicts use counts only.",
             "bin/kpi.test.py drives it on a synthetic transcript.",
         ],

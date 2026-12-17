@@ -288,8 +288,49 @@ def test_partial_product_merge_inventory_and_owned_repair():
             check(obligations.store_state(root)[0][opens[0]['id']]['state']=='closed','an actual fresh paginated read clears that repair')
 
 
+def test_reuse_table_coverage_and_findings_per_pr():
+    import os
+    table = ("## Reuse\n\n| Component | Upstream | Source | Verdict |\n|---|---|---|---|\n"
+             "| Session loop | Agents SDK | https://openai.github.io/openai-agents-js/ | reuse |\n")
+    prs = {"o/a": [dict(url="https://github.com/o/a/pull/1", body="## TLDR\n" + table, isDraft=False),
+                   dict(url="https://github.com/o/a/pull/2", body="## TLDR\nno table", isDraft=False),
+                   dict(url="https://github.com/o/a/pull/3", body=table.replace("| reuse |", "| custom |"), isDraft=False),
+                   dict(url="https://github.com/o/a/pull/4", body="## Test matrix\nTier: light (a CSS fix)", isDraft=False),
+                   dict(url="https://github.com/o/a/pull/5", body="draft", isDraft=True)],
+           "o/b": None}
+    with tempfile.TemporaryDirectory() as td:
+        state = Path(td)
+        os.environ.pop("AGENT_REUSE_FINDINGS", None)
+        now = time.time()
+        kpi.record_reuse_finding("https://github.com/o/a/pull/1", "talk-over cancel", "semantic_vad interrupt_response",
+                                 "https://platform.openai.com/docs/guides/realtime-vad", state, now - 60)
+        kpi.record_reuse_finding("https://github.com/o/a/pull/1", "old", "x", "https://x.dev", state, now - 30 * 86400)
+        try:
+            kpi.record_reuse_finding("not a url", "c", "u", "https://x.dev", state)
+            check(False, "a finding with no PR URL was recorded")
+        except ValueError:
+            check(True, "a finding with no PR URL is refused")
+        got = kpi.reuse(7, state, now, ["o/a", "o/b"], lambda repo, since: prs[repo])
+        check(got["prs"] == 3, f"light, hotfix and draft PRs are outside the denominator: {got['prs']}")
+        check((got["validTable"], got["missingTable"], got["invalidTable"]) == (1, 1, 1),
+              f"valid, missing and unjustified-custom tables counted: {got}")
+        check(got["findings"] == 1 and got["findingsPerPr"] == round(1 / 3, 3), "only findings in the window count")
+        check(got["unreadRepos"] == ["o/b"] and got["slo"]["met"] is None, "an unread repo leaves the SLO unknown")
+        clean = kpi.reuse(7, state, now, ["o/a"], lambda repo, since: prs[repo][:1])
+        check(clean["slo"]["met"] is False, "findings over 0.1 per PR miss the SLO even with every table present")
+        log = state / "orch.jsonl"
+        os.environ["AGENT_ORCHESTRATOR_LOG"] = str(log)
+        try:
+            row = kpi.record_reuse(got, now)
+        finally:
+            os.environ.pop("AGENT_ORCHESTRATOR_LOG", None)
+        check(row["t"] == "reuse-kpi" and row["gap"] == 3 and json.loads(log.read_text())["gap"] == 3,
+              "the recorded observation counts missing, invalid and unread repos as the gap")
+
+
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
+test_reuse_table_coverage_and_findings_per_pr()
 test_partial_product_merge_inventory_and_owned_repair()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

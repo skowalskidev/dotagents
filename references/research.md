@@ -84,6 +84,9 @@ A Hotfix diff's ship verdict takes one judge, from the provider that did not wri
 DO give each judge the raw evidence: the question, the query output, the source rows or files, and
 the primary-source links. DON'T give a judge the author's conclusion or another judge's answer before
 it has written its own.
+DO give every code judge the reuse lens: per component the diff implements, the model-native feature,
+official SDK or library from its owner's current docs; hand-rolled logic where one exists is a blocker
+(`references/code-best-practices.md` § Reuse table).
 DO brief a design-fidelity judge with the inputs and pass bar in `references/workflow-loops.md` § Build
 from a supplied design source; restate none of them here.
 DO launch the OpenAI judge read-only from a Claude chat, with the brief on stdin:

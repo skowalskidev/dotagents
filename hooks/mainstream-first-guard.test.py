@@ -102,8 +102,57 @@ def test_mainstream_capability_decision():
     assert not valid(dict(replacement,decision=decision,selected_evidence={'adoption':{'kind':'stars','value':23}}))
 
 
+REUSE_OK = """## Reuse
+
+| Component | Upstream | Source | Verdict |
+|---|---|---|---|
+| Realtime session loop | OpenAI Agents SDK RealtimeSession | https://openai.github.io/openai-agents-js/guides/voice-agents/ | reuse |
+| Talk-over cancel | semantic_vad with interrupt_response | https://platform.openai.com/docs/guides/realtime-vad | replace |
+| Points ledger rounding | nothing upstream does our partner-specific rounding | https://example.com/partner-api | custom |
+
+## Test matrix
+"""
+
+
+def test_reuse_table_and_hand_rolled_notes():
+    check = lambda cond, label: None if cond else FAILS.append(label)
+    check(guard.reuse_errors(REUSE_OK) == [], f"valid reuse table: {guard.reuse_errors(REUSE_OK)}")
+    check(len(guard.reuse_rows(REUSE_OK)) == 3, "reuse table rows stop at the next heading")
+    check(guard.reuse_errors("## TLDR\nno table") and "no ## Reuse" in guard.reuse_errors("x")[0], "missing section")
+    check("no table rows" in guard.reuse_errors("## Reuse\n\nsee plan\n")[0], "section with no table")
+    check("header" in guard.reuse_errors("## Reuse\n| A | B |\n|---|---|\n| x | y |\n")[0], "wrong columns")
+    bad = REUSE_OK.replace("| custom |", "| bespoke |").replace("https://platform.openai.com/docs/guides/realtime-vad", "docs")
+    errs = guard.reuse_errors(bad)
+    check(any("verdict" in e for e in errs) and any("Source" in e for e in errs), f"bad verdict and link: {errs}")
+    unjustified = REUSE_OK.replace("nothing upstream does our partner-specific rounding", "hand-written")
+    check(any("nothing upstream does" in e for e in guard.reuse_errors(unjustified)), "custom row needs justification")
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "app" / "src"
+        src.mkdir(parents=True)
+        voice = src / "voice.ts"
+        voice.write_text("export const x = 1;\n")
+        w = lambda path, content: {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
+        expect("websocket loop added", run(w(voice, "const ws = new WebSocket(url);\nws.onmessage = (e) => handle(e);\n")),
+               "note", "client protocol loop")
+        expect("spoken date regex added", run({"tool_name": "Edit", "tool_input": {"file_path": str(voice),
+               "old_string": "export const x = 1;", "new_string": "const d = /(tomorrow|today|monday|tuesday)/i;"}}),
+               "note", "natural-language parser")
+        expect("python K/M regex", run(w(src / "pick.py", "import re\nAMT = re.compile(r'(\\d+(?:\\.\\d+)?)\\s*[kKmM]')\n")),
+               "note", "natural-language parser")
+        expect("python stream reader", run(w(src / "sse.py", "for line in resp.iter_lines():\n    pass\n")),
+               "note", "client protocol loop")
+        voice.write_text("const ws = new WebSocket(url);\n")
+        expect("existing loop edited", run({"tool_name": "Edit", "tool_input": {"file_path": str(voice),
+               "old_string": "url", "new_string": "realtimeUrl"}}), "silent")
+        expect("plain code", run(w(src / "math.ts", "export const add = (a, b) => a + b;\nconst r = /^[a-z]+$/;\n")),
+               "silent")
+        expect("test file", run(w(src / "voice.test.ts", "const ws = new WebSocket(url);\n")), "silent")
+        expect("markdown", run(w(src / "notes.md", "new WebSocket(url)\n")), "silent")
+
+
 def main() -> int:
     test_mainstream_capability_decision()
+    test_reuse_table_and_hand_rolled_notes()
     with tempfile.TemporaryDirectory() as td:
         cfg = Path(td) / ".agents" / "bin"
         cfg.mkdir(parents=True)

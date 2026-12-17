@@ -26,6 +26,9 @@ claimed gap in current owner docs before rejecting it. Keep the option for minor
 When our implementation misses acceptance, reopen the original rejection before another patch.**
 Adoption signals, exceptions, examples and the tested decision receipt: `references/code-best-practices.md`
 § Mainstream first and `hooks/mainstream-first-guard.py`.
+- **DO give the model the judgement and the vendor SDK the protocol: the plan's `## Reuse` table names,
+  per component, the model feature, SDK or library covering it; own code only on a `nothing upstream
+  does <X>` row:** `references/code-best-practices.md` § Reuse table.
 - **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
   `references/research.md` § Source order.
 - **DO research the name before the first new artifact exists,** naming from the majority vendor

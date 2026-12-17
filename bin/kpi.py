@@ -11,6 +11,9 @@ Commands:
                                                       them to state/kpi-history.jsonl
   kpi.py trend [--days N]                             the last N days against the N before, over
                                                       sessions with 3+ typed messages (default 14)
+  kpi.py reuse [--days N] [--record]                  Reuse-table coverage of your standard/deep PRs and
+                                                      custom-over-upstream findings per PR (gh; default 7)
+  kpi.py reuse-finding --pr URL --component C --upstream U --source URL   record one review finding
 
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
@@ -689,6 +692,93 @@ def _gh_pr(repo, pr):
         return {}
 
 
+# KPIS.md Build on giants, reuse rows: every standard or deep PR names, per component, the model-native feature,
+# official SDK or library that covers it (references/code-best-practices.md § Reuse table), and review findings of
+# hand-rolled logic over a listed upstream stay rare. The one parser is hooks/mainstream-first-guard.py.
+REUSE_SLO = {"missingTable": 0, "findingsPerPr": 0.1}
+EXEMPT_TIER = re.compile(r"(?im)^\W*tier\W*:?\W*(?:light|hotfix)\b")
+
+
+def _reuse_guard():
+    spec = importlib.util.spec_from_file_location("mainstream_first_guard", CODE / "hooks/mainstream-first-guard.py")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    return guard
+
+
+def _gh_authored_prs(repo, since_date):
+    """The viewer's PRs in one repo created on or after since_date, with bodies; None when the read failed."""
+    try:
+        p = subprocess.run(["gh", "pr", "list", "-R", repo, "--author", "@me", "--state", "all", "--limit", "300",
+                            "--search", f"created:>={since_date}", "--json", "url,body,createdAt,isDraft"],
+                           capture_output=True, text=True, timeout=90)
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def reuse_repos(state=STATE):
+    import obligations
+    return sorted({d["repo"] for d in obligations.product_inventories(state)})
+
+
+def reuse_findings_path(state=STATE):
+    return Path(os.environ.get("AGENT_REUSE_FINDINGS") or state / "reuse-findings.jsonl")
+
+
+def record_reuse_finding(pr, component, upstream, source, state=STATE, now=None):
+    """One review finding: hand-rolled logic where the named upstream covers it (sk:ship-review records each)."""
+    if not re.fullmatch(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+", pr or "") or not str(source).startswith("https://"):
+        raise ValueError("needs --pr <GitHub PR URL> and an https --source owner doc")
+    if not (component or "").strip() or not (upstream or "").strip():
+        raise ValueError("needs --component and --upstream")
+    row = dict(at=now or time.time(), pr=pr, component=component.strip()[:120], upstream=upstream.strip()[:120],
+               source=source)
+    path = reuse_findings_path(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return row
+
+
+def reuse(days=7, state=STATE, now=None, repos=None, list_prs=_gh_authored_prs):
+    """Reuse-table coverage of the viewer's standard and deep PRs and custom-over-upstream findings per PR."""
+    now = now or time.time()
+    since = now - days * DAY
+    guard = _reuse_guard()
+    repos = reuse_repos(state) if repos is None else repos
+    prs, unread = [], []
+    for repo in repos:
+        rows = list_prs(repo, time.strftime("%Y-%m-%d", time.gmtime(since)))
+        if rows is None:
+            unread.append(repo)
+            continue
+        prs += [r for r in rows if not r.get("isDraft") and not EXEMPT_TIER.search(r.get("body") or "")]
+    missing = [r["url"] for r in prs if guard.reuse_rows(r.get("body") or "") is None]
+    invalid = [r["url"] for r in prs if r["url"] not in missing and guard.reuse_errors(r.get("body") or "")]
+    findings = [f for f in _jsonl(reuse_findings_path(state)) if isinstance(f.get("at"), (int, float)) and f["at"] >= since]
+    out = dict(windowDays=days, repos=len(repos), unreadRepos=unread, prs=len(prs), validTable=len(prs) - len(missing) - len(invalid),
+               missingTable=len(missing), invalidTable=len(invalid), missingUrls=missing, invalidUrls=invalid,
+               findings=len(findings), findingsByPr={u: sum(f["pr"] == u for f in findings) for u in sorted({f["pr"] for f in findings})},
+               findingsPerPr=round(len(findings) / len(prs), 3) if prs else None)
+    out["validTableRatio"] = round(out["validTable"] / len(prs), 3) if prs else None
+    out["slo"] = dict(REUSE_SLO, met=None if unread or not prs else
+                      (out["missingTable"] + out["invalidTable"] == 0 and out["findingsPerPr"] <= REUSE_SLO["findingsPerPr"]))
+    return out
+
+
+def record_reuse(result, now=None):
+    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=reuse-kpi)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import orchestrator_log
+    row = dict(t="reuse-kpi", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
+               prs=result["prs"], missing_table=result["missingTable"], invalid_table=result["invalidTable"],
+               unread_repos=len(result["unreadRepos"]), findings=result["findings"],
+               gap=result["missingTable"] + result["invalidTable"] + len(result["unreadRepos"]))
+    orchestrator_log._append([row], orchestrator_log.log_path())
+    return row
+
+
 def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     """One view over every unit's own record, judged together (KPIS.md § Units): the finish-line verdicts and
     post-deploy follow-ups, placement and rebalancing, heavy-step admission, split or whole. With --with-gh it
@@ -794,6 +884,8 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                                 productInventory=inventory,**cadence)
     out['buildOnGiants'] = dict(config=adoption_coverage(config_features),products=product_features,
                                 productInventory=inventory)
+    if with_gh:
+        out['buildOnGiants']['reuse'] = reuse(days, state, now)
     return out
 
 
@@ -808,6 +900,14 @@ def main(argv=None):
     u = sub.add_parser("units", help="every unit's own SLIs in one view, plus the whole-system SLI with --with-gh")
     u.add_argument("--days", type=int, default=7)
     u.add_argument("--with-gh", action="store_true")
+    r = sub.add_parser("reuse", help="Reuse-table coverage of your PRs and custom-over-upstream findings per PR (gh)")
+    r.add_argument("--days", type=int, default=7)
+    r.add_argument("--record", action="store_true")
+    f = sub.add_parser("reuse-finding", help="record one review finding: hand-rolled logic a listed upstream covers")
+    f.add_argument("--pr", required=True)
+    f.add_argument("--component", required=True)
+    f.add_argument("--upstream", required=True)
+    f.add_argument("--source", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "session":
         path = transcript_for(a.target)
@@ -824,6 +924,19 @@ def main(argv=None):
             HISTORY.parent.mkdir(parents=True, exist_ok=True)
             with open(HISTORY, "a", encoding="utf-8") as f:
                 f.write(json.dumps(summary) + "\n")
+        return 0
+    if a.cmd == "reuse":
+        result = reuse(a.days)
+        if a.record:
+            record_reuse(result)
+        print(json.dumps(result, indent=1))
+        return 0
+    if a.cmd == "reuse-finding":
+        try:
+            print(json.dumps(record_reuse_finding(a.pr, a.component, a.upstream, a.source)))
+        except ValueError as exc:
+            print(f"kpi: {exc}", file=sys.stderr)
+            return 2
         return 0
     if a.cmd == "units":
         print(json.dumps(units(a.days, a.with_gh), indent=1))

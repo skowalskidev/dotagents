@@ -98,7 +98,8 @@ affected on deploy:
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
   home of names and order): TLDR, Deploy TLDR, Existing accounts, User journey, System journey,
-  `Test matrix (head <sha>)`, Regression check, Prod data, Value safety, Deploy safety, Review,
+  Reuse (the plan's table, `references/code-best-practices.md` § Reuse table; required on Standard and
+  Deep), `Test matrix (head <sha>)`, Regression check, Prod data, Value safety, Deploy safety, Review,
   `Verification runs (head <sha>)`, Screenshots; skip only a section its tier or change does not need.
   `## Review` holds one line naming the full-diff pass's sha, files covered and its CRITICAL/HIGH
   result, a `| Finding | Verdict |` table (`FIXED <sha>`, or `KEPT: <why>`), then one `Security:` line.

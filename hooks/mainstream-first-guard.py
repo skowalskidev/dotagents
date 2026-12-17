@@ -19,6 +19,13 @@ failing (rules/engineering-standards.md § Choose mainstream; references/code-be
      blocker on a proven package is resolved (constraint bump, supported version, override, upstream fix) and a
      feature gap gets a thin extension beside it, before our own code replaces it (the fix for a health-data
      package swapped for a hand-written native bridge over a version-pin clash a one-line bump would clear).
+  6. Hand-rolled component: an edit to a non-test code file in any repo that adds a client protocol loop (a raw
+     WebSocket, EventSource, message handler or stream reader) or a regex parsing what a person said (dates,
+     weekdays, K/M amounts, yes/no intents) gets a note: name the model-native feature, official SDK or library
+     for it in the Reuse table, or a `nothing upstream does <X>` row (the fix for a voice feature that hand-rolled
+     a realtime socket loop, talk-over cancel and regex parsing of spoken picks over the vendor's agents SDK and
+     the model's own turn detection and function calling). reuse_rows/reuse_errors here are the one Reuse-table
+     parser for bin/pr-landing-gate.py and bin/kpi.py.
 
 Notes go through hookSpecificOutput.additionalContext (code.claude.com/docs/en/hooks, "Add context for Claude").
 Fails open on a malformed payload or any error.
@@ -453,6 +460,106 @@ def removed_message(names) -> str:
             f"blockers tried and put the switch to Simon as a decision. {GUIDE}.")
 
 
+# references/code-best-practices.md § Reuse table: the plan and the PR body name, per component, the
+# model-native feature, official SDK or maintained library that covers it. This is the one parser; the PR
+# landing gate (bin/pr-landing-gate.py) and bin/kpi.py reuse read through it.
+REUSE_GUIDE = "references/code-best-practices.md § Reuse table"
+REUSE_HEAD = re.compile(r"^(#{2,3})[ \t]*Reuse\b[^\n]*$", re.M | re.I)
+REUSE_COLUMNS = ("component", "upstream", "source", "verdict")
+REUSE_VERDICTS = ("reuse", "extend", "replace", "custom")
+NOTHING_UPSTREAM = re.compile(r"nothing upstream does\s+\S", re.I)
+WEB_LINK = re.compile(r"https://\S+|\]\(https://")
+
+
+def reuse_rows(text: str) -> list[dict] | None:
+    """Rows of the `## Reuse` table keyed by its four columns; None with no section, [] with no table."""
+    match = REUSE_HEAD.search(text or "")
+    if not match:
+        return None
+    rest = (text or "")[match.end():]
+    end = re.search(r"^#{1,%d}[ \t]" % len(match.group(1)), rest, re.M)
+    lines = [ln.strip() for ln in (rest[:end.start()] if end else rest).splitlines() if ln.strip().startswith("|")]
+    if len(lines) < 2 or not re.fullmatch(r"\|[\s:|-]*-[\s:|-]*\|", lines[1]):
+        return []
+    header = [c.strip().lower() for c in lines[0].strip("|").split("|")]
+    index = {col: next((i for i, h in enumerate(header) if h.startswith(col)), None) for col in REUSE_COLUMNS}
+    if None in index.values():
+        return [dict(_header=header)]
+    rows = []
+    for line in lines[2:]:
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        rows.append({col: cells[i] if i < len(cells) else "" for col, i in index.items()})
+    return rows
+
+
+def reuse_errors(text: str) -> list[str]:
+    """What a plan or PR body's Reuse table lacks; [] when every component row is usable."""
+    rows = reuse_rows(text)
+    if rows is None:
+        return ["no ## Reuse section (one row per component: Component | Upstream | Source | Verdict)"]
+    if not rows:
+        return ["## Reuse has no table rows"]
+    if "_header" in rows[0]:
+        return ["## Reuse table header needs Component, Upstream, Source and Verdict columns"]
+    errors = []
+    for row in rows:
+        name = row["component"] or "unnamed component"
+        verdict = (row["verdict"].lower().split() or [""])[0].strip("*`.:")
+        if verdict not in REUSE_VERDICTS:
+            errors.append(f"{name}: verdict must be one of {', '.join(REUSE_VERDICTS)}")
+        if not WEB_LINK.search(row["source"]):
+            errors.append(f"{name}: Source needs the owner's https doc link")
+        if verdict == "custom" and not NOTHING_UPSTREAM.search(row["upstream"]):
+            errors.append(f"{name}: a custom row reads `nothing upstream does <X>` in Upstream")
+    return errors
+
+
+# Hand-written client protocol loops and natural-language parsers: the components a vendor SDK or the model
+# itself usually covers (a realtime session client, function calling, structured outputs, turn detection).
+PROTOCOL = re.compile(r"new\s+WebSocket\s*\(|\bwebsockets?\.connect\s*\(|WebSocketChannel\.connect|webSocketTask\s*\("
+                      r"|new\s+EventSource\s*\(|\.onmessage\s*=|addEventListener\(\s*['\"]message['\"]"
+                      r"|\.on\(\s*['\"]message['\"]|\.getReader\(\s*\)|\baiter_lines\(|\biter_lines\(")
+REGEX_SOURCE = re.compile(r"\bre\.(?:compile|search|match|fullmatch|findall|finditer|sub)\(\s*[rbuf]*(['\"])(.+?)\1"
+                          r"|\bRegExp\(\s*r?(['\"`])(.+?)\3|\bRegex\(\s*(?:#)?(['\"])(.+?)\5"
+                          r"|[=(,:!&|?]\s*/((?:\\/|[^/\n*])(?:\\/|[^/\n])*)/[dgimsuy]*")
+LANGUAGE = re.compile(r"(?i)\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(?:\)|\?)?\||"
+                      r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s*(?:\)|\?)?\||\btomorrow\b|\btonight\b|\byesterday\b|"
+                      r"\byes\s*\||\|\s*yes\b|\byeah\b|\bnope\b|\bthousand\b|\bmillion\b|\\d[^a-z\n]{0,12}\[?k\b|"
+                      r"\[km\]|\[kKmM\]|\(\?:k\|m\)")
+CODE_FILE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".swift", ".kt", ".go", ".rb"}
+TEST_PATH = re.compile(r"(?:\.test\.|_test\.|\.spec\.|/tests?/|/__tests__/|/test_[^/]*$)")
+
+
+def hand_rolled(text: str) -> dict[str, int]:
+    """Counts of client protocol loops and language-parsing regexes in a code text."""
+    parsers = 0
+    for m in REGEX_SOURCE.finditer(text or ""):
+        source = next((g for g in (m.group(2), m.group(4), m.group(6), m.group(7)) if g), "")
+        parsers += bool(LANGUAGE.search(source))
+    return {"client protocol loop": len(PROTOCOL.findall(text or "")), "natural-language parser": parsers}
+
+
+def reuse_message(kinds) -> str:
+    return (f"reuse-first: this adds a hand-written {' and a '.join(sorted(kinds))}. Before writing it, the plan's "
+            "Reuse table (and the PR body's ## Reuse) names the component, the model-native feature, official SDK or "
+            "maintained library that covers it, and the owner doc: e.g. the vendor SDK's session client over its raw "
+            "socket, model function calling or structured outputs over regex extraction of what a user said, the "
+            "model's own turn detection and interruption over our timers. Keep this code only on a row reading "
+            f"`nothing upstream does <X>` with the closest owner doc checked. {REUSE_GUIDE}.")
+
+
+def code_decision(tool: str, ti: dict, path: str) -> dict | None:
+    if Path(path).suffix not in CODE_FILE or TEST_PATH.search(path):
+        return None
+    try:
+        before = Path(path).read_text() if os.path.exists(path) else ""
+    except (OSError, UnicodeDecodeError):
+        before = ""
+    old, new = hand_rolled(before), hand_rolled(after_edit(tool, ti, before))
+    kinds = [kind for kind, n in new.items() if n > old[kind]]
+    return note(reuse_message(kinds)) if kinds else None
+
+
 def file_decision(tool: str, ti: dict) -> dict | None:
     path = str(ti.get("file_path", ""))
     name = Path(path).name
@@ -478,7 +585,8 @@ def file_decision(tool: str, ti: dict) -> dict | None:
             return note(added_message(new - old))
         if old - new and new:  # a parseable manifest that lost a name, not one emptied or unparsed
             return note(removed_message(old - new))
-    return None
+        return None
+    return code_decision(tool, ti, path)
 
 
 def install_targets(command: str, pattern: re.Pattern = INSTALL) -> set[str]:
