@@ -688,7 +688,11 @@ def save(rows):
             if row.get("unknown"):
                 continue
             old += [dict(s, machine=row["machine"]) for s in row.get("history", [])]
-            old.append({k: row.get(k) for k in ("at", "machine", *METRICS)})
+            sample = {k: row.get(k) for k in ("at", "machine", *METRICS)}
+            load, cores = row.get("load") or [None], row.get("cores")
+            if isinstance(load[0], (int, float)) and cores:
+                sample["load_per_vcpu"] = round(load[0] / cores, 3)  # bin/usage_history.py reads it
+            old.append(sample)
         unique = {(r["machine"], r["at"], tuple(r.get(m) for m in METRICS)): r
                   for r in old if r.get("at", 0) >= now - 7 * DAY}
         data = "".join(json.dumps(r) + "\n" for r in sorted(unique.values(), key=lambda r: r["at"]))

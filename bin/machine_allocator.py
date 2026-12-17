@@ -93,6 +93,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
+import admission_pacing  # noqa: E402
 import host_platform  # noqa: E402
 
 BUSY = 75
@@ -280,6 +281,61 @@ def charge(load, hw, *, reserve_ram=True):
         load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
 
 
+# ---------- admission pacing: a bounded ramp toward the target CPU band (bin/admission_pacing.py) ----------
+def pacing_path():
+    return registry_path().with_name('admission-pacing.json')
+
+
+def read_pacing():
+    try:
+        value = json.loads(pacing_path().read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_pacing(state):
+    try:
+        pacing_path().parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(pacing_path(), json.dumps(state), mode=0o600)
+    except OSError:
+        pass  # pacing is advisory state: a write failure leaves the hard lines in charge, never blocks a placement
+
+
+def pacing_on():
+    return os.environ.get('AGENT_ADMISSION_PACING', 'on') != 'off'
+
+
+def apply_pacing(machines, loads, now_ts):
+    """Fold each fresh native reading into its machine's pacing state and mark the reading with pace_left (slots
+    this window) and pace_reason (why none). Runs on the RAW reading, before reservations are charged."""
+    if not pacing_on():
+        return loads
+    t = thresholds()
+    state = read_pacing()
+    for machine in machines:
+        load = loads.get(machine['name'])
+        if not load or not machine.get('audit'):
+            continue
+        limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+        row = admission_pacing.observe(state.get(machine['name']), admission_pacing.used_share(load, limit),
+                                       None if load_counts_io(machine, load) else load.get('load_per_core'), now_ts, t)
+        state[machine['name']] = row
+        load['pace_left'], load['pace_reason'] = admission_pacing.allowance(row, now_ts, t)
+        load['pace_util'], load['pace_zone'] = row.get('ewma'), admission_pacing.zone(row, t)
+    _write_pacing(state)
+    return loads
+
+
+def record_admits(names, now_ts):
+    if not names or not pacing_on():
+        return
+    state = read_pacing()
+    for name in names:
+        state[name] = admission_pacing.admit(state.get(name), now_ts)
+    _write_pacing(state)
+
+
 def reserve(placements, now_ts, task=None, label=None):
     path = reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -289,6 +345,7 @@ def reserve(placements, now_ts, task=None, label=None):
     rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
                                   'task': task, 'label': label}, **hold) for p in placements]
     _write_rows(path, rows)
+    record_admits([p['name'] for p in placements], now_ts)
     log_rows([{'t': 'placement', 'at': now(), 'epoch': now_ts, 'machine': p['name'],
                'os': p.get('os'), 'expected_throughput': p.get('expected_throughput'),
                'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
@@ -1462,7 +1519,9 @@ THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, '
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
               'worker_full_idle_percent': 5, 'fill_reserve_slots': 1, 'fill_window_min_s': 120,
-              'fill_window_max_s': 1800}
+              'fill_window_max_s': 1800,
+              **{k: v for k, v in admission_pacing.DEFAULTS.items() if k != 'backlog_load_per_core'},
+              'backlog_load_per_core': 1.5}
 
 
 def thresholds():
@@ -1668,6 +1727,9 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
                 continue
+            if load.get('pace_reason') and not (high or native or measure):
+                busy[machine['name']] = load['pace_reason']
+                continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
             if lead and not native and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
@@ -1742,6 +1804,10 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                                      'orchestrator': is_orchestrator(machine, names), 'tier': tier,
                                      'broker': broker.get(machine['name'], []),
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
+        if load.get('pace_left') is not None and not (high or native or measure):
+            load['pace_left'] -= 1
+            if load['pace_left'] <= 0:
+                load['pace_reason'] = load.get('pace_reason') or 'paced: this window\'s admission step is used'
         if high:
             result['yield'] += [{'label': r.get('label'), 'from': machine['name']}
                                 for r in low_rows if r['name'] == machine['name']]
@@ -2392,7 +2458,10 @@ def capacity_rows(machines, loads, parked, now_iso=None):
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
                      'free': fill_reason(m, load, machines) is None, 'quiet': quiet_active(m.get('_quiet_order')),
                      'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
-                     'parked': len([r for r in parked if r.get('machine') in (None, m['name'])])})
+                     'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
+                     'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent'),
+                     'util': load.get('pace_util'), 'zone': load.get('pace_zone'),
+                     'paced': bool(load.get('pace_reason'))})
     return rows
 
 
@@ -2485,6 +2554,7 @@ def live_loads(data):
                 changed.append(machine['name'])
     if changed:
         write_registry(data)
+    apply_pacing(data['machines'], loads, time.time())
     return loads, changed
 
 

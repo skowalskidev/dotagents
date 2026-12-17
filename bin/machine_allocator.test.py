@@ -24,6 +24,7 @@ _HERDR.write_text('null')  # Herdr unreadable in tests: never shell out to the r
 os.environ['AGENT_ALLOCATOR_HERDR_FIXTURE'] = str(_HERDR)
 os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
 os.environ['AGENT_ORCHESTRATOR_LOG'] = str(_HERDR.with_name('orchestrator-log.jsonl'))  # never the real state log
+os.environ['AGENT_ADMISSION_PACING'] = 'off'  # AdmissionPacing turns it on against a temp registry
 
 MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
 LINUX_CAPS = {'macos': False, 'ios-simulator': False, 'android-emulator': False, 'apt': True}
@@ -3222,6 +3223,61 @@ class FleetEventHooks(unittest.TestCase):
             self.drain()
         self.assertEqual(run.call_count, 1)
         self.assertFalse((self.directory / 'subscription').exists())
+
+
+
+class AdmissionPacing(unittest.TestCase):
+    """bin/admission_pacing.py wired into place: a paced machine is skipped by normal work, never by high work, and
+    a multi-placement request stops at the window's step; reserve() records each admission."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {'AGENT_MACHINE_REGISTRY': str(Path(tmp.name) / 'machines.json'),
+                                           'AGENT_ADMISSION_PACING': 'on', 'AGENT_HOME': tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_paced_machine_is_skipped_by_normal_work_and_named(self):
+        paced = dict(IDLE_LINUX, pace_left=0, pace_reason='paced: 1 admitted in the last 120s')
+        result = alloc.place([MAC, LINUX], {'mac': dict(IDLE_MAC), 'box': paced}, task())
+        self.assertEqual([p['name'] for p in result['placements']], ['mac'])
+        self.assertIn('paced', result['busy']['box'])
+
+    def test_high_priority_bypasses_pacing(self):
+        paced = dict(IDLE_LINUX, pace_left=0, pace_reason='paced: 1 admitted in the last 120s')
+        result = alloc.place([LINUX], {'box': paced}, dict(task(), priority='high'))
+        self.assertEqual([p['name'] for p in result['placements']], ['box'])
+
+    def test_one_request_cannot_burst_past_the_step(self):
+        result = alloc.place([LINUX], {'box': dict(IDLE_LINUX, pace_left=2, pace_reason=None)}, task(), count=5)
+        self.assertEqual(len(result['placements']), 2)
+
+    def test_reserve_records_admissions_and_live_reading_is_paced(self):
+        alloc.record_admits(['box'], 1000.0)
+        alloc.record_admits(['box'], 1001.0)
+        loads = {'box': dict(IDLE_LINUX, cpu_idle_percent=30.0)}  # 70% used: inside the default band
+        alloc.apply_pacing([LINUX], loads, 1002.0)
+        self.assertEqual(loads['box']['pace_left'], 0)
+        self.assertIn('band', loads['box']['pace_reason'])
+        self.assertIn('box', alloc.read_pacing())
+
+    def test_overload_then_hysteresis_then_release(self):
+        loads = lambda lp: {'box': dict(IDLE_LINUX, load_per_core=lp, cpu_idle_percent=50.0)}  # noqa: E731
+        first = loads(1.8)
+        alloc.apply_pacing([LINUX], first, 0.0)
+        self.assertIn('hysteresis', first['box']['pace_reason'])
+        mid = loads(1.3)  # under the 1.5 line but over the 1.2 release: stays closed
+        alloc.apply_pacing([LINUX], mid, 60.0)
+        self.assertIn('hysteresis', mid['box']['pace_reason'])
+        alloc.apply_pacing([LINUX], loads(1.0), 120.0)
+        done = loads(1.0)
+        alloc.apply_pacing([LINUX], done, 240.0)  # at or under release for a full window
+        self.assertIsNone(done['box']['pace_reason'])
+
+    def test_pacing_thresholds_are_tunable(self):
+        for key in ('target_util_low', 'target_util_high', 'pace_window_s', 'pace_step_max',
+                    'backlog_release_load_per_core'):
+            self.assertIn(key, alloc.THRESHOLDS)
 
 
 if __name__ == '__main__':

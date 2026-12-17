@@ -256,6 +256,15 @@ regressions replay a worker at five times its core count beside a cool capable w
   under `busy_idle_percent`; load over 1.5 per vCPU on Linux, or on macOS only while idle is also under `busy_idle_percent`, since macOS load counts disk wait; steal) or thrash (macOS warn/critical kernel
   pressure, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
   machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
+- **DO let admission pacing smooth normal and low work; never launch a burst around it.** `bin/admission_pacing.py`
+  runs on every live read: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
+  default 0.60-0.75), an AIMD step per `pace_window_s` below the band, one admission per window inside it,
+  one per three windows above it, and after an overload the machine stays closed until its one-minute load is at
+  or under `backlog_release_load_per_core` for a full window. A `paced:` busy reason means wait for the next
+  slot (exit 75, `--wait-min`), not a broken machine. Live, high, native and timing work bypass it; the 1.5 line
+  and thrash still hold for all. The nightly run tunes the band from `bin/usage_history.py summary`
+  (saturated over 10% lowers it, starved over 10% raises it, 0.05 per night, bounded).
+  TEST: `admission_pacing.test.py` Simulation: zero overload crossings where the old rule swings.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got

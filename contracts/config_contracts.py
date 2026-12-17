@@ -806,6 +806,24 @@ CONTRACTS: dict[str, dict] = {
             "Preserves owner rules, credentials, paid-call approval and production write boundaries.",
         ],
     },
+    "bin/admission_pacing.py": {
+        "mission": "Each machine runs at a steady utilisation instead of swinging between all-queued and all-running.",
+        "purpose": "Pure admission-pacing logic for machine_allocator.py: damped CPU signal, target band, AIMD step and overload hysteresis.",
+        "criteria": [
+            "One spike moves the damped signal only part way; below the band the per-window step grows by one up to pace_step_max; inside it one admission per window; above it one per three windows, never a hard cap (admission_pacing.test.py).",
+            "An overload read over 1.5 per vCPU halves the step once and closes the machine until load stays at or under backlog_release_load_per_core for a full window (admission_pacing.test.py).",
+            "In the deterministic replay the old threshold rule crosses the overload line at least twice while pacing crosses it zero times and keeps mean load over 0.4 per vCPU (admission_pacing.test.py Simulation).",
+        ],
+    },
+    "bin/usage_history.py": {
+        "mission": "The fleet keeps its own usage records and tunes its admission band from them without Simon reading dashboards.",
+        "purpose": "Per-machine per-day histograms and percentiles from existing samples and allocator log rows, and the nightly bounded tune of the admission band.",
+        "criteria": [
+            "Readings fold every machine alias into its registry name and average into ten-minute bins; each machine-day reports CPU, RAM and load p50/p90/p99, idle, band, saturated and starved shares, a 10-bin CPU histogram, admitted, queued and paced counts and queue wait (usage_history.test.py).",
+            "Tuning uses only days with at least 36 bins in the last 7; saturated over 10% lowers the band 0.05, else starved over 10% raises it 0.05, within fixed bounds and a 0.10 gap, each change written through orchestrator_log set-threshold with its evidence (usage_history.test.py Tune).",
+            "Runs from the nightly launchd run with failures caught and printed; reads no network and adds no daemon or store.",
+        ],
+    },
     "bin/machine_status.py": {
         "mission": "Simon and agents can inspect every machine from one terminal without opening a vendor dashboard or exposing credentials.",
         "purpose": "One read-only collector for native fleet metrics, sanitized log metadata, sysstat history and private local records.",
@@ -4074,6 +4092,7 @@ CONTRACTS: dict[str, dict] = {
             "Join accepted decisions and observed end-to-end completion by ID, rechecking load at acceptance. Refuse expired advice, duplicate events, nonfinite durations and completion without acceptance; queued placement remains enabled (allocator regression tests).",
             "All registry-backed SSH callers share ssh_argv: validated private HostKeyAlias/UserKnownHostsFile/IdentityFile/Port metadata, mandatory BatchMode and connection timeout, strict host-key checks and argument arrays. Ambiguous identifiers and rejected settings fail closed for that host while healthy hosts continue; evidence listing and rsync reuse one route and failed writebacks remain queued.",
             "Every Linux host queues new work when one-minute load exceeds 1.5 per logical CPU, including dedicated, full-budget, native and urgent work; a macOS host whose measured CPU idle is at or over busy_idle_percent is judged by idle and memory instead, because its load counts disk wait (load 33-53 on 8 cores at 53% idle admits). Local heavy admission observes the same rule (machine_allocator.test.py LoadAndCapacity).",
+            "Normal and low work is paced by bin/admission_pacing.py on every live read: a machine past its window's admission step, or held by overload hysteresis, is busy with a paced reason; one multi-placement request never exceeds the step; live, high, native and timing work bypass pacing; reserve() records each admission (machine_allocator.test.py AdmissionPacing).",
             "Dedicated heavy capacity equals min(cores, floor((RAM minus max(1 GiB, 10% RAM)) / 2.5 GiB)). Dedicated workers may use full CPU subject to backlog, budget, steal, and memory gates.",
             "Partial budgets retain the 15-minute share limit. Full-budget workers require current CPU and memory samples. Severe steal above 60% for 300 seconds defers work. Advisory credit estimates never block placement.",
             "Healthy available RAM permits high swap occupancy. Active paging, kernel pressure, Linux memory stalls and insufficient available RAM defer new work. Native tasks also wait above the backlog ceiling.",

@@ -132,6 +132,11 @@ uses MemoryHigh for throttling and MemoryMax as the final bound. Existing dedica
 scopes remain in place; memory headroom and pressure pause new work before those final limits. No finite
 admission policy guarantees that an arbitrary unmanaged process can never be killed.
 
+DO read usage over days with `python3 ~/.agents/bin/usage_history.py summary [--days 7]`: per machine per UTC day,
+ten-minute bins, CPU/RAM/load p50/p90/p99, idle/band/saturated/starved shares, a CPU histogram, admitted and
+queued counts and queue wait. The nightly run saves it to `state/machine-health/usage-summary.json` and tunes the
+admission band from it (`references/parallelization.md` § Place tasks across machines).
+
 DO use `host_platform.linux_cpu_average` for both the headline and allocator input. The allocator's
 existing conservative smoothing consumes that average, not probe startup noise. A Linux queue at
 or above 1.5 load per vCPU for one minute and 1.0 for five minutes refuses another launch,

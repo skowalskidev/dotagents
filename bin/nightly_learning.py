@@ -902,6 +902,12 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
             machine_health.start_due(str(AGENTS), force=True, cleanup=False)
         except Exception as exc:
             print("machine health: nightly trigger failed (" + type(exc).__name__ + ")")
+    if trigger == "launchd" and not dry_run and os.environ.get("AGENT_USAGE_TUNE") != "off":
+        try:  # usage histogram for the fleet's own records, then one bounded admission-band step
+            import usage_history
+            print(usage_history.nightly())
+        except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
+            print("usage history: nightly summary failed (" + type(exc).__name__ + ")")
     code = learn(trigger, catch_up, dry_run, max_batches)
     if trigger == "launchd" and not dry_run:
         print(f"nightly cleanup: {cleanup()}")

@@ -98,6 +98,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
+    ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks."),
     ("learning-candidates-have-root-cause-verdicts",
@@ -1503,6 +1504,15 @@ def check_ready_machine_hands_queued_work_out() -> None:
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
         check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
+
+
+def check_allocator_paces_admission_and_records_usage() -> None:
+    for test, args in (("admission_pacing.test.py", []), ("usage_history.test.py", []),
+                       ("machine_allocator.test.py", ["AdmissionPacing"])):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
+        check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    check("usage_history" in (ROOT / "bin" / "nightly_learning.py").read_text(),
+          "the nightly run no longer records usage history or tunes the admission band")
 
 
 def check_machine_health_native_and_owner_safe() -> None:
