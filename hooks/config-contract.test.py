@@ -1494,6 +1494,8 @@ def check_session_cleanup_learns_first() -> None:
     check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     workers = run(["/usr/bin/python3", str(ROOT / "bin/session-reaper-workers.test.py")])
     check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
+    parking = run(["/usr/bin/python3", str(ROOT / "bin/session_park.test.py")])
+    check(parking.returncode == 0, "bin/session_park.test.py failed:\n" + parking.stdout[-2000:] + parking.stderr[-1000:])
     settings = json.loads((ROOT / "settings.json").read_text())
     for event in ("SessionStart", "SessionEnd", "PostToolUse"):
         cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])

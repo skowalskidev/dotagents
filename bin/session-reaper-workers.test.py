@@ -282,7 +282,8 @@ class Workers(unittest.TestCase):
             return 0, dict(self.info, status_ms=2000)
         with patch.object(r, "hc", side_effect=hc), patch.object(r, "pr_list", return_value=[]), \
                 patch.object(r, "origin_slug", return_value="acme/repo"), \
-                patch.object(r, "worktrees", return_value=[]), patch.object(r, "worker_verdict", return_value=""):
+                patch.object(r, "worktrees", return_value=[]), patch.object(r, "worker_verdict", return_value=""), \
+                patch.object(session_park, "record_pass"):
             out = r.finished_workers(self.root, False)
         self.assertFalse(any(a[0] == "kill" for a in calls))
         self.assertIn("changed", out["kept"]["t2 pr-123"])
@@ -296,8 +297,10 @@ class Workers(unittest.TestCase):
         with patch.object(r, "hc", side_effect=hc), patch.object(r, "pr_list", return_value=[]), \
                 patch.object(r, "origin_slug", return_value="acme/repo"), patch.object(r, "child_receipts", return_value={}), \
                 patch.object(r, "worktrees", return_value=[]), patch.object(r, "worker_verdict", return_value=verdict), \
-                patch.object(session_park, "park", return_value=[{"address": "t2"}]) as park:
+                patch.object(session_park, "park", return_value=[{"address": "t2"}]) as park, \
+                patch.object(session_park, "record_pass") as record:
             out = r.finished_workers(self.root, False, pressure_hours)
+        record.assert_called_once_with(out)
         return out, calls, park
 
     def test_open_item_worker_is_parked_with_its_item_and_not_killed_directly(self):
@@ -319,6 +322,7 @@ class Workers(unittest.TestCase):
     def test_pressure_lowers_the_idle_line_only_for_that_pass(self):
         seen = []
         with patch.object(r, "worker_verdict", side_effect=lambda *a: seen.append(r.DONE_IDLE_HOURS) or "kept"), \
+                patch.object(session_park, "record_pass"), \
                 patch.object(r, "hc", return_value=(0, {"terminals": [self.term]})), \
                 patch.object(r, "pr_list", return_value=[]), patch.object(r, "worktrees", return_value=[]), \
                 patch.object(r, "origin_slug", return_value="acme/repo"):

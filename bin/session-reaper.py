@@ -1411,6 +1411,9 @@ def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
         _finished_workers(data, root, dry, prs, slug_, now, listed, out)
     finally:
         DONE_IDLE_HOURS = saved
+    if not dry:
+        import session_park
+        session_park.record_pass(out)
     return out
 
 

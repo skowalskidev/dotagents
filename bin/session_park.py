@@ -252,6 +252,20 @@ def resume_command(row, session):
     return 'cd %s && claude %s' % (cwd, '--resume ' + shlex.quote(session) if session else '--continue')
 
 
+def record_pass(out):
+    """One `idle-agents` row in state/orchestrator-log.jsonl per reaper worker pass, the native signal the landing's
+    acceptance check reads (park_failed must stay 0). Telemetry: a failed write never stops the pass."""
+    try:
+        import socket
+        kept = (out.get('kept') or {}).values()
+        orchestrator_log._append([{
+            't': 'idle-agents', 'at': now_iso(), 'host': socket.gethostname(), 'ended': len(out.get('ended') or []),
+            'parked': len(out.get('parked') or []), 'kept': len(out.get('kept') or {}),
+            'park_failed': sum(1 for why in kept if str(why).startswith('park failed'))}], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side telemetry
+        pass
+
+
 def resume_note(row, session, resume):
     """Write state/resume-notes/<address>-<session>.md (outside every repo, so no worktree turns dirty): what the
     parked agent waited on and how to bring it back. '' when it cannot be written."""
