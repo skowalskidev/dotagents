@@ -196,7 +196,9 @@ class Health(unittest.TestCase):
 
     def test_docker_firewall_finding_and_telemetry_row_never_raise(self):
         base = {'herdr_available': True, 'logs': {}, 'auth': {}, 'memory': {'ram_gib': 16, 'mem_available_gib': 8}}
-        rows = {'vps': dict(base, docker_firewall='active'), 'lan': dict(base, docker_firewall='inactive'),
+        rows = {'vps': dict(base, docker_firewall='active', docker_public_binds=3),
+                'lan': dict(base, docker_firewall='no-passwordless-sudo', docker_public_binds=1),
+                'quiet': dict(base, docker_firewall='no-passwordless-sudo', docker_public_binds=0),
                 'mac': dict(base, docker_firewall=None)}
         self.assertEqual([(f['machine'], f['kind']) for f in h.findings(rows)], [('lan', 'docker-firewall')])
         log = Path(self.tmp.name) / 'orchestrator-log.jsonl'
@@ -205,7 +207,7 @@ class Health(unittest.TestCase):
             h.record_docker_firewall(rows)
             h.record_docker_firewall({'mac': dict(base, docker_firewall=None)})
         written = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertEqual([(r['t'], r['docker_machines'], r['unprotected']) for r in written], [('docker-firewall', 2, 1)])
+        self.assertEqual([(r['t'], r['docker_machines'], r['unprotected']) for r in written], [('docker-firewall', 3, 1)])
         with patch.object(orchestrator_log, '_append', side_effect=OSError('disk full')):
             h.record_docker_firewall(rows)
 

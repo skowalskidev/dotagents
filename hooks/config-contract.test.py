@@ -548,8 +548,9 @@ CRITERIA: list[tuple[str, str]] = [
      "with an Android app; § 7 verifies hello-world, the local stack, a Gradle unit run and an emulator "
      "boot (the fix for asus handed back with no Docker or Android, 2026-12-11)."),
     ("remote-box-docker-ports-stay-off-public-interfaces",
-     "remote-box-sudo.sh installs agents-docker-firewall and its PartOf=docker.service oneshot, which fill "
-     "Docker's DOCKER-USER chain so a port published on 0.0.0.0 answers on loopback and tailscale0 only; "
+     "The hourly reaper tick runs agents-docker-firewall.sh ensure with sudo -n (no unit, no new service), "
+     "filling Docker's DOCKER-USER chain so a port published on 0.0.0.0 answers on loopback and tailscale0 "
+     "only, and warns about public binds on a box without passwordless sudo; "
      "the reference states the rule with its rollback and § 7 row 7d probes public, LAN, tailnet and "
      "loopback (the fix for local stacks answering on a VPS public IP and a home LAN, 2026-12-17)."),
     ("walk-preflight-resolves-providers-before-setup",
@@ -4938,7 +4939,7 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
     sudo = read("dotfiles/remote-box-sudo.sh")
     caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
     want = ["reboot-permission", "tailnet", "boot-services", "apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
-            "performance", "docker", "docker-memory-cap", "docker-firewall", "groups", "android-libs", "user-manager"]
+            "performance", "docker", "docker-memory-cap", "groups", "android-libs", "user-manager"]
     check(caps == want, f"remote-box-sudo.sh must carry one `# cap:` section per capability, in order: {want}; got {caps}")
     check(caps and caps[-1] == "user-manager" and 'systemctl restart "user@$(id -u).service"' in sudo,
           "remote-box-sudo.sh must end by restarting the user manager after a group change.")
@@ -5276,18 +5277,20 @@ def check_remote_box_docker_ports_stay_off_public_interfaces() -> None:
     code = "\n".join(l for l in fw.splitlines() if not l.lstrip().startswith("#"))
     check(" INPUT" not in code and "ufw" not in code,
           "agents-docker-firewall.sh must never touch INPUT or ufw (SSH lives there).")
-    unit = read("dotfiles/agents-docker-firewall.service")
-    for key in ("Type=oneshot", "RemainAfterExit=yes", "After=docker.service", "PartOf=docker.service",
-                "WantedBy=docker.service", "ExecStart=/usr/local/sbin/agents-docker-firewall apply"):
-        check(key in unit, f"agents-docker-firewall.service must re-apply on every Docker start: {key} is missing.")
-    check("ExecStop" not in unit, "agents-docker-firewall.service must not remove the rule when Docker stops.")
-    sudo = read("dotfiles/remote-box-sudo.sh")
-    for key in ("# cap: docker-firewall", "/usr/local/sbin/agents-docker-firewall",
-                "agents-docker-firewall.service", "docker-firewall, groups"):
-        check(key in sudo, f"remote-box-sudo.sh must install the Docker firewall: {key} is missing.")
+    check("ensure)" in fw and "present" in fw and "applied" in fw,
+          "agents-docker-firewall.sh must have an idempotent ensure mode that reports present or applied.")
+    check(not (ROOT / "dotfiles/agents-docker-firewall.service").exists()
+          and "agents-docker-firewall" not in read("dotfiles/remote-box-sudo.sh"),
+          "The Docker firewall must run from the existing hourly tick, never a unit or a root-script install.")
+    reaper = read("bin/session-reaper.py")
+    tick = reaper.split("def tick(", 1)[-1].split("\ndef ", 1)[0]
+    check('"sudo", "-n", "bash", str(FIREWALL), "ensure"' in reaper and "docker_firewall(" in tick,
+          "The reaper tick must run the firewall's ensure with sudo -n on every tick.")
+    check("docker firewall: without passwordless sudo" in read("bin/session-reaper.test.py"),
+          "bin/session-reaper.test.py (run by session-cleanup-learns-first) must prove the tick's firewall step.")
     ref = read("references/remote-machine-setup.md")
     sec = ref.split("## 7 · Verify before calling it ready", 1)[-1]
-    check("DOCKER-USER" in ref and "agents-docker-firewall remove" in ref,
+    check("DOCKER-USER" in ref and "agents-docker-firewall.sh remove" in ref and "AGENT_DOCKER_FIREWALL=off" in ref,
           "references/remote-machine-setup.md must state the DOCKER-USER rule and its rollback.")
     check("7d." in sec and "tailnet ip" in sec and "public or LAN ip" in sec,
           "§ 7 row 7d must probe loopback, tailnet and the public or LAN address.")

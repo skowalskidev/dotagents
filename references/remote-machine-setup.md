@@ -581,17 +581,20 @@ line names a capability above.
 - **DO keep every Docker-published port off the box's public and LAN interfaces, at the host.** Docker
   publishes a port through nat-table DNAT, so the packet takes FORWARD and never meets ufw's INPUT rules
   ([packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)).
-  `remote-box-sudo.sh` (`# cap: docker-firewall`) installs `dotfiles/agents-docker-firewall.sh` as
-  `/usr/local/sbin/agents-docker-firewall` and the oneshot `agents-docker-firewall.service`
-  (`After=` and `PartOf=docker.service`, so it re-applies after every Docker start and reboot). It fills
-  Docker's documented `DOCKER-USER` chain ([iptables](https://docs.docker.com/engine/network/firewall-iptables/)),
-  IPv4 and IPv6, through one jump to `AGENT-PUBLISHED`: RELATED,ESTABLISHED, `lo`, `tailscale0` and
-  Docker bridges return; every other new connection into `docker0`/`br-+` drops. Other forwarding,
-  ufw's INPUT rules (SSH) and Tailscale's `ts-*` chains stay untouched. It is the host layer under a
-  repo's own `127.0.0.1` binds, not a replacement for them. Rollback, both families:
-  `sudo systemctl disable --now agents-docker-firewall.service && sudo agents-docker-firewall remove`.
-  It fails loud on Docker's nftables firewall backend (no `DOCKER-USER` chain). (Simon, 2026-12-17:
-  local test stacks on a public VPS and a home-LAN box answered on every interface, Postgres included.)
+  `dotfiles/agents-docker-firewall.sh` fills Docker's documented `DOCKER-USER` chain
+  ([iptables](https://docs.docker.com/engine/network/firewall-iptables/)), IPv4 and IPv6, through one jump
+  to `AGENT-PUBLISHED`: RELATED,ESTABLISHED, `lo`, `tailscale0` and Docker bridges return; every other
+  new connection into `docker0`/`br-+` drops. Other forwarding, ufw's INPUT rules (SSH) and Tailscale's
+  `ts-*` chains stay untouched. No unit and no new service: the existing hourly reaper tick
+  (`bin/session-reaper.py` `docker_firewall`, timer `OnBootSec=10min`, `OnCalendar=hourly`) runs its
+  `ensure` from this checkout through `sudo -n`, so the rule is back within 10 minutes of a boot and an
+  hour of anything removing it. A box without passwordless sudo applies nothing; the tick warns on
+  stderr and fleet health reports `docker-firewall` when a container port binds `0.0.0.0` or `::` there,
+  so that box relies on the repo's own `127.0.0.1` binds. Rollback, both families:
+  `sudo bash ~/.agents/dotfiles/agents-docker-firewall.sh remove` plus `AGENT_DOCKER_FIREWALL=off` in the
+  tick's environment. It fails loud on Docker's nftables firewall backend (no `DOCKER-USER` chain).
+  (Simon, 2026-12-17: local test stacks on a public VPS and a home-LAN box answered on every interface,
+  Postgres included.)
 TEST: § 7 row 7d passes.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
@@ -659,9 +662,10 @@ worktree or change the live checkout to make a fixture pass.
 7c. **Android** when the repo has an Android app: `./gradlew testDebugUnitTest` in `android/` ends
    `BUILD SUCCESSFUL` under a heavy lease; with `/dev/kvm`, `emulator -avd agent -no-window -no-audio
    -no-snapshot` boots until `adb shell getprop sys.boot_completed` prints `1`, then `adb emu kill`.
-7d. **Docker ports stay off public and LAN** (§ Host platform): `systemctl is-enabled
-   agents-docker-firewall.service` prints `enabled` and `sudo agents-docker-firewall status` shows one
-   `-j AGENT-PUBLISHED` jump per family. Probe: `docker run -d --name fwprobe -p 0.0.0.0:18089:8080
+7d. **Docker ports stay off public and LAN** (§ Host platform): with passwordless sudo,
+   `~/.agents/state/session-reaper/docker-firewall.json` is under 2 hours old with `rule` `present` or
+   `applied`, and `sudo -n bash ~/.agents/dotfiles/agents-docker-firewall.sh ensure` prints `present`.
+   Without it, the record's `public_binds` is empty (the repo binds `127.0.0.1`). Probe: `docker run -d --name fwprobe -p 0.0.0.0:18089:8080
    busybox httpd -f -p 8080` (any served file); `curl 127.0.0.1:18089` on the box and
    `curl <tailnet ip>:18089` from the home machine answer, `curl -m 5 <public or LAN ip>:18089` from
    the home machine (IPv4, and IPv6 when the box has a global address) times out; a container still

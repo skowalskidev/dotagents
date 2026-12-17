@@ -732,6 +732,49 @@ def docker(*args, timeout=60):
     return r.returncode, r.stdout.strip()
 
 
+FIREWALL = Path(__file__).resolve().parent.parent / "dotfiles" / "agents-docker-firewall.sh"
+PUBLIC_BIND = re.compile(r"(?:0\.0\.0\.0|\[::\]|::):(\d+)->")
+
+
+def public_binds() -> list:
+    """`name:port` for every running container port published on all interfaces (0.0.0.0 or ::)."""
+    rc, listing = docker("ps", "--format", "{{.Names}}\t{{.Ports}}", timeout=10)
+    out = []
+    for line in listing.splitlines() if rc == 0 else []:
+        name, _, ports = line.partition("\t")
+        out += [f"{name}:{p}" for p in dict.fromkeys(PUBLIC_BIND.findall(ports))]
+    return out
+
+
+def docker_firewall(now: float) -> dict:
+    """THE owner of the Docker host firewall on a Linux box (references/remote-machine-setup.md § Host platform):
+    every tick runs `sudo -n agents-docker-firewall.sh ensure` from this checkout, so the DOCKER-USER rule is back
+    within 10 minutes of a boot (the timer's OnBootSec) and an hour of anything removing it, with no service of
+    its own. Without passwordless sudo it applies nothing and warns when a container port binds 0.0.0.0 or ::.
+    Writes STATE/docker-firewall.json, which the fleet health probe reads. Never fails the tick."""
+    if not sys.platform.startswith("linux") or os.environ.get("AGENT_DOCKER_FIREWALL") == "off":
+        return {}
+    if docker("info", "--format", "{{.ServerVersion}}", timeout=5)[0]:
+        return {"skipped": "Docker daemon not running"}
+    out = {"public_binds": public_binds()}
+    try:
+        r = subprocess.run(["sudo", "-n", "bash", str(FIREWALL), "ensure"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
+        out["rule"] = (r.stdout.strip() or "failed") if r.returncode == 0 else \
+            "no-passwordless-sudo" if "password" in r.stderr else "failed"
+    except (OSError, subprocess.TimeoutExpired):
+        out["rule"] = "failed"
+    if out["rule"] not in ("present", "applied") and out["public_binds"]:
+        out["warning"] = "Docker ports published on all interfaces with no host firewall: " + ", ".join(out["public_binds"])
+        print("WARNING: " + out["warning"], file=sys.stderr)
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / "docker-firewall.json").write_text(json.dumps({"at": now, **out}) + "\n")
+    except OSError:
+        pass
+    return out
+
+
 def known_repos(swept: str) -> dict:
     """{repo name: root} from Conductor's repo table plus the swept repo."""
     repos = {Path(swept).name.lower(): swept}
@@ -1862,6 +1905,12 @@ def tick(event: str = "Timer") -> list:
     if event == "Timer":
         import herdr_update
         print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
+    try:
+        fw = docker_firewall(time.time())
+        if fw:
+            log({"event": event, "docker_firewall": fw})
+    except Exception as e:  # noqa: BLE001 - the firewall step never stops the sweep
+        log({"event": event, "docker_firewall": {"error": type(e).__name__}})
     reports = []
     low = floor_check()
     for root in machine_repos():

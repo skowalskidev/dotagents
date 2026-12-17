@@ -759,6 +759,35 @@ exit 0
           "removed" in last and a1.stderr.count("disk floor:") == 1, (last.keys(), a1.stderr[-300:]))
     check("a second floor sweep within 6 h does not alert again", "disk floor:" not in a2.stderr, a2.stderr[-300:])
     check("a floor sweep keeps every gate: unmerged and dirty worktrees survive", unmerged.exists() and dirty.exists())
+    # ---- docker firewall: the tick ensures the DOCKER-USER rule, or warns about public binds without sudo
+    import importlib.util
+    from unittest import mock
+    fw_state = tmp / "fw-state"
+    spec = importlib.util.spec_from_file_location("reaper_fw", REAPER)
+    rp = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(os.environ, {"AGENT_SESSION_REAPER_STATE": str(fw_state)}):
+        spec.loader.exec_module(rp)
+    ps = "db\t127.0.0.1:54322->5432/tcp\napi\t0.0.0.0:8080->80/tcp, [::]:8080->80/tcp\nedge\t"
+    fake = lambda *a, **k: (0, "29.1") if a[0] == "info" else (0, ps)  # noqa: E731
+    sudo = []
+    def run_sudo(argv, **k):
+        sudo.append(argv)
+        return subprocess.CompletedProcess(argv, run_sudo.rc, run_sudo.out, run_sudo.err)
+    with mock.patch.object(rp.sys, "platform", "linux"), mock.patch.object(rp, "docker", side_effect=fake), \
+            mock.patch.object(rp.subprocess, "run", side_effect=run_sudo):
+        run_sudo.rc, run_sudo.out, run_sudo.err = 0, "applied\n", ""
+        ok = rp.docker_firewall(1000.0)
+        rec = json.loads((fw_state / "docker-firewall.json").read_text())
+        run_sudo.rc, run_sudo.out, run_sudo.err = 1, "", "sudo: a password is required\n"
+        no_sudo = rp.docker_firewall(1001.0)
+    check("docker firewall: the tick runs this checkout's script with sudo -n ensure and records it",
+          sudo[0][:3] == ["sudo", "-n", "bash"] and sudo[0][3].endswith("dotfiles/agents-docker-firewall.sh")
+          and sudo[0][4] == "ensure" and ok["rule"] == "applied" and rec["at"] == 1000.0
+          and ok["public_binds"] == ["api:8080"] and "warning" not in ok, (sudo, ok, rec))
+    check("docker firewall: without passwordless sudo it applies nothing and warns about public binds",
+          no_sudo["rule"] == "no-passwordless-sudo" and "api:8080" in no_sudo.get("warning", ""), no_sudo)
+    with mock.patch.object(rp.sys, "platform", "darwin"), mock.patch.object(rp, "docker", side_effect=fake):
+        check("docker firewall: a non-Linux host does nothing", rp.docker_firewall(1002.0) == {})
 finally:
     sleeper.kill()
     time.sleep(1.5)  # let a detached sweep from the hook check finish before the temp tree goes

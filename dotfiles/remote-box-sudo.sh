@@ -5,7 +5,7 @@
 #   bash ~/.agents/dotfiles/remote-box-sudo.sh
 #
 # Installs gh from GitHub's apt repository, dotfiles/apt-packages.txt, Playwright's Chromium
-# libraries, Docker Engine (memory-capped, published ports kept off public and LAN interfaces; the user joins docker and kvm), the Android emulator's
+# libraries, Docker Engine (memory-capped; the user joins docker and kvm), the Android emulator's
 # libraries, keeps the box from ever sleeping (screen blanks, box stays up), and puts claude, codex (the config launcher with user-space native discovery) and any
 # user-installed gitleaks on the non-login PATH in /usr/local/bin. Idempotent.
 #
@@ -14,7 +14,7 @@
 # and ends by restarting the user manager when it added a group, so Herdr terminals and hc exec get it.
 # Simon runs it once, checksum-verified, in the one ssh -t line; nothing else on the box needs root.
 #   cap ids: reboot-permission, tailnet, boot-services, apt-tools, browser-deps, launchers, never-sleep, console-password, screen-off,
-#            performance, docker, docker-memory-cap, docker-firewall, groups, android-libs, user-manager
+#            performance, docker, docker-memory-cap, groups, android-libs, user-manager
 set -euo pipefail
 DOT="${AGENT_HOME:-$HOME/.agents}"
 [ -r "$DOT/dotfiles/apt-packages.txt" ] || { echo 'remote-box-sudo: apt package manifest missing' >&2; exit 1; }
@@ -58,9 +58,6 @@ check_root_setup() {
   need grep -q 'cgroup-parent.*docker-cap.slice' /etc/docker/daemon.json
   need grep -q 'MemoryHigh=40%' /etc/systemd/system/docker-cap.slice
   need grep -q 'MemoryMax=55%' /etc/systemd/system/docker-cap.slice
-  need cmp -s "$DOT/dotfiles/agents-docker-firewall.sh" /usr/local/sbin/agents-docker-firewall
-  need cmp -s "$DOT/dotfiles/agents-docker-firewall.service" /etc/systemd/system/agents-docker-firewall.service
-  need systemctl is-enabled --quiet agents-docker-firewall.service
   for group in docker kvm; do
     if ! id -nG | tr ' ' '\n' | grep -qx "$group"; then echo "missing: group $group" >&2; missing=1; fi
   done
@@ -244,19 +241,6 @@ DJ
 sudo systemctl daemon-reload
 sudo systemctl enable --now containerd docker >/dev/null 2>&1
 sudo systemctl restart docker
-# cap: docker-firewall
-# Docker publishes a port through nat-table DNAT, so the packet never meets ufw's INPUT rules
-# (docs.docker.com/engine/network/packet-filtering-firewalls/). agents-docker-firewall fills Docker's
-# documented DOCKER-USER chain (docs.docker.com/engine/network/firewall-iptables/): replies, loopback,
-# tailscale0 and Docker bridges pass; every other new connection into a Docker network drops, so a
-# port published on 0.0.0.0 answers on 127.0.0.1 and the tailnet, never the public or LAN address.
-# The oneshot unit is PartOf docker.service: it re-applies after every Docker start and reboot.
-# Rollback: sudo systemctl disable --now agents-docker-firewall.service && sudo agents-docker-firewall remove
-sudo install -o root -g root -m 0755 "$DOT/dotfiles/agents-docker-firewall.sh" /usr/local/sbin/agents-docker-firewall
-sudo install -o root -g root -m 0644 "$DOT/dotfiles/agents-docker-firewall.service" /etc/systemd/system/agents-docker-firewall.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now agents-docker-firewall.service >/dev/null 2>&1
-sudo systemctl restart agents-docker-firewall.service
 # cap: groups
 getent group kvm >/dev/null || sudo groupadd --system kvm
 sudo usermod -aG docker,kvm "$USER"
@@ -267,7 +251,7 @@ sudo apt-get install -y -q "${android_packages[@]}" >/dev/null
 sudo apt-get install -y -q libasound2t64 >/dev/null 2>&1 || sudo apt-get install -y -q libasound2 >/dev/null
 hello="$(sudo docker run --rm hello-world 2>&1 | grep -q 'Hello from Docker' && echo ok || echo FAIL)"
 
-echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), printk $(cut -f1 /proc/sys/kernel/printk), profile $(powerprofilesctl get 2>/dev/null || echo none), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), docker $(sudo docker version --format '{{.Server.Version}}') hello-world $hello cap $(systemctl show docker-cap.slice -p MemoryMax --value) firewall $(systemctl is-active agents-docker-firewall.service) groups $(id -nG "$USER" | tr ' ' '\n' | grep -xE 'docker|kvm' | sort | paste -sd,), $(ls /usr/local/bin | tr '\n' ' ')"
+echo "remote-box-sudo: done: suspend.target $(systemctl is-enabled suspend.target 2>/dev/null), console-tmout $(grep -o 'TMOUT=[0-9]*' /etc/profile.d/99-console-tmout.sh), printk $(cut -f1 /proc/sys/kernel/printk), profile $(powerprofilesctl get 2>/dev/null || echo none), gh $(gh --version | head -1 | awk '{print $3}'), $(command -v bwrap), docker $(sudo docker version --format '{{.Server.Version}}') hello-world $hello cap $(systemctl show docker-cap.slice -p MemoryMax --value) groups $(id -nG "$USER" | tr ' ' '\n' | grep -xE 'docker|kvm' | sort | paste -sd,), $(ls /usr/local/bin | tr '\n' ' ')"
 
 # cap: user-manager
 # hc exec and Herdr terminals run under the lingering systemd user manager, which keeps the groups it started

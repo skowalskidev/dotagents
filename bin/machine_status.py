@@ -439,13 +439,22 @@ def mark_agent_foregrounds(details, procs):
     return raw
 
 
-def docker_firewall_state():
-    """The DOCKER-USER host rule's unit state on a Docker box (references/remote-machine-setup.md § 7 row 7d):
-    None without Docker, else systemd's is-active word. Read-only; no root needed."""
+def docker_firewall_state(now=None):
+    """(state, public binds) of the DOCKER-USER host rule on a Docker box, read from the hourly reaper tick's
+    record (bin/session-reaper.py docker_firewall; references/remote-machine-setup.md § 7 row 7d). State is
+    None without Docker; 'active' when the tick found or applied the rule; its rule word when it could not;
+    'unknown' when the record is missing or older than 2 hours. Read-only; no root."""
     if not (shutil.which("docker") or Path("/usr/bin/docker").exists()):
-        return None
-    rc, out = run(["systemctl", "is-active", "agents-docker-firewall.service"], 4)
-    return out.strip() or "unknown"
+        return None, None
+    state = Path(os.environ.get("AGENT_SESSION_REAPER_STATE") or Path.home() / ".agents/state/session-reaper")
+    try:
+        rec = json.loads((state / "docker-firewall.json").read_text())
+    except (OSError, ValueError):
+        return "unknown", None
+    binds = len(rec.get("public_binds") or [])
+    if (now or time.time()) - float(rec.get("at") or 0) > 2 * 3600:
+        return "unknown", binds
+    return ("active" if rec.get("rule") in ("present", "applied") else rec.get("rule") or "unknown"), binds
 
 
 def snapshot(since):
@@ -526,6 +535,7 @@ def snapshot(since):
         uptime = now - int(match[1]) if match else None
     swap_total, swap_free = memory.get("swap_total_gib"), memory.get("swap_free_gib")
     swap_used = swap_total - swap_free if swap_total is not None and swap_free is not None else None
+    firewall, public_binds = docker_firewall_state(now) if linux else (None, None)
     row = dict(at=now, host=socket.gethostname(), os="linux" if linux else "macos", since=since, cores=os.cpu_count() or 1,
                cpu_instant_percent=100-load["cpu_idle_raw_percent"] if load["cpu_idle_raw_percent"] is not None else None,
                cpu_average_source=load.get("cpu_average_source", "native macOS sample"),
@@ -547,7 +557,7 @@ def snapshot(since):
                logs=linux_logs(since) if linux else mac_logs(since), auth=auth_status(),
                history=native_history(now, total), herdr_available=herdr_available,
                herdr_update=herdr_update_status(now),
-               docker_firewall=docker_firewall_state() if linux else None,
+               docker_firewall=firewall, docker_public_binds=public_binds,
                io_network=network_rate(counters, network_counters(), time.monotonic() - counter_at),
                storage_metadata=storage_metadata())
     return row

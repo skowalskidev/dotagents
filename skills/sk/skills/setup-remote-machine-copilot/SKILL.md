@@ -18,7 +18,7 @@ whole verification passes.
   `ssh <alias>`: OS, `~/.agents` HEAD and status, `~/.claude` links, `claude`/`codex`/`gh` versions,
   `gh auth status`, `agent_runtime.py subscriptions`, `codex sandbox -- /bin/echo ok` (needs `bubblewrap`
   on Ubuntu 24.04+, reference § 4), runtime versions, and whether a Docker-published port answers on
-  the public or LAN address (reference § 7 row 7d; the root script's `docker-firewall` cap closes it). Mark each section done,
+  the public or LAN address (reference § 7 row 7d; the hourly reaper tick's Docker firewall step closes it). Mark each section done,
   partial or missing.
 - With no argument, run this survey on every machine Herdr knows and report it as the pass table.
 
