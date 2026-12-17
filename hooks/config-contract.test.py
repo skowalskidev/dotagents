@@ -547,6 +547,11 @@ CRITERIA: list[tuple[str, str]] = [
      "docker and kvm; remote-box-userspace.sh installs the JDK, Android SDK and an agent AVD for a repo "
      "with an Android app; § 7 verifies hello-world, the local stack, a Gradle unit run and an emulator "
      "boot (the fix for asus handed back with no Docker or Android, 2026-12-11)."),
+    ("remote-box-docker-ports-stay-off-public-interfaces",
+     "remote-box-sudo.sh installs agents-docker-firewall and its PartOf=docker.service oneshot, which fill "
+     "Docker's DOCKER-USER chain so a port published on 0.0.0.0 answers on loopback and tailscale0 only; "
+     "the reference states the rule with its rollback and § 7 row 7d probes public, LAN, tailnet and "
+     "loopback (the fix for local stacks answering on a VPS public IP and a home LAN, 2026-12-17)."),
     ("walk-preflight-resolves-providers-before-setup",
      "The production-equivalent stack preflight in references/testing-strategy.md starts by resolving every "
      "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
@@ -2235,7 +2240,8 @@ def _declared_config_parts() -> set[str]:
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
-                    "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.service"):
+                    "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
+                    "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
                   if p.is_file() and not p.name.endswith(".test.py")}
     for p in (ROOT / "hooks").glob("*"):
@@ -4932,7 +4938,7 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
     sudo = read("dotfiles/remote-box-sudo.sh")
     caps = re.findall(r"^# cap: ([\w-]+)$", sudo, re.M)
     want = ["reboot-permission", "tailnet", "boot-services", "apt-tools", "browser-deps", "launchers", "never-sleep", "console-password", "screen-off",
-            "performance", "docker", "docker-memory-cap", "groups", "android-libs", "user-manager"]
+            "performance", "docker", "docker-memory-cap", "docker-firewall", "groups", "android-libs", "user-manager"]
     check(caps == want, f"remote-box-sudo.sh must carry one `# cap:` section per capability, in order: {want}; got {caps}")
     check(caps and caps[-1] == "user-manager" and 'systemctl restart "user@$(id -u).service"' in sudo,
           "remote-box-sudo.sh must end by restarting the user manager after a group change.")
@@ -5259,6 +5265,32 @@ def check_remote_box_runs_docker_and_android() -> None:
           "the groups inside hc exec.")
     check("base64" in ref and "sha256sum" in ref,
           "references/remote-machine-setup.md must stage box scripts as base64 over hc exec with a sha256sum check.")
+
+
+def check_remote_box_docker_ports_stay_off_public_interfaces() -> None:
+    fw = read("dotfiles/agents-docker-firewall.sh")
+    for key in ("DOCKER-USER", "--ctstate RELATED,ESTABLISHED -j RETURN", "-i lo -j RETURN",
+                "-i tailscale0 -j RETURN", "-i br-+ -j RETURN", "-o docker0 -j DROP", "-o br-+ -j DROP",
+                "ip6tables", "remove)", "no DOCKER-USER chain"):
+        check(key in fw, f"agents-docker-firewall.sh must keep published ports off public interfaces: {key} is missing.")
+    code = "\n".join(l for l in fw.splitlines() if not l.lstrip().startswith("#"))
+    check(" INPUT" not in code and "ufw" not in code,
+          "agents-docker-firewall.sh must never touch INPUT or ufw (SSH lives there).")
+    unit = read("dotfiles/agents-docker-firewall.service")
+    for key in ("Type=oneshot", "RemainAfterExit=yes", "After=docker.service", "PartOf=docker.service",
+                "WantedBy=docker.service", "ExecStart=/usr/local/sbin/agents-docker-firewall apply"):
+        check(key in unit, f"agents-docker-firewall.service must re-apply on every Docker start: {key} is missing.")
+    check("ExecStop" not in unit, "agents-docker-firewall.service must not remove the rule when Docker stops.")
+    sudo = read("dotfiles/remote-box-sudo.sh")
+    for key in ("# cap: docker-firewall", "/usr/local/sbin/agents-docker-firewall",
+                "agents-docker-firewall.service", "docker-firewall, groups"):
+        check(key in sudo, f"remote-box-sudo.sh must install the Docker firewall: {key} is missing.")
+    ref = read("references/remote-machine-setup.md")
+    sec = ref.split("## 7 · Verify before calling it ready", 1)[-1]
+    check("DOCKER-USER" in ref and "agents-docker-firewall remove" in ref,
+          "references/remote-machine-setup.md must state the DOCKER-USER rule and its rollback.")
+    check("7d." in sec and "tailnet ip" in sec and "public or LAN ip" in sec,
+          "§ 7 row 7d must probe loopback, tailnet and the public or LAN address.")
 
 
 def check_remote_machine_named_after_its_hostname() -> None:

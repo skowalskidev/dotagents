@@ -4015,6 +4015,7 @@ CONTRACTS: dict[str, dict] = {
             "A woken console asks for a password: readonly TMOUT=60 in /etc/profile.d/99-console-tmout.sh, scoped to /dev/tty[0-9]* so ssh, tmux and Herdr shells keep running, and an open console login is ended.",
             "The screen stays off across logouts: a getty@tty1 drop-in re-applies setterm --blank 1 --powerdown 1, and kernel.printk 3 keeps kernel messages from waking the console.",
             "Installs Docker Engine from download.docker.com, runs every container in docker-cap.slice (MemoryHigh 40%, MemoryMax 55%) via cgroup-parent, adds the user to docker and kvm, and its done line reports hello-world.",
+            "Installs agents-docker-firewall and its unit (cap docker-firewall) so Docker-published ports drop on public and LAN interfaces; --check fails while either installed copy differs from dotfiles or the unit is not enabled.",
         ],
     },
     "dotfiles/herdr-startup.sh": {
@@ -4030,6 +4031,20 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "A default-target user oneshot calls the vendor startup entry point; linger belongs to initial root setup.",
         "criteria": [
             "Uses Type=oneshot, RemainAfterExit=yes and WantedBy=default.target with the native user-owned hc server start command; an explicit stable user/system PATH works without login-shell profiles or mutable fnm-default selection. No serve loop or restart policy.",
+        ],
+    },
+    "dotfiles/agents-docker-firewall.service": {
+        "mission": "A Docker-published port on a remote box answers on loopback and the tailnet only, after every reboot and Docker restart.",
+        "purpose": "A system oneshot ordered After= and PartOf=docker.service that runs agents-docker-firewall apply each time Docker starts.",
+        "criteria": [
+            "Uses Type=oneshot, RemainAfterExit=yes, After=docker.service, PartOf=docker.service and WantedBy=docker.service with ExecStart /usr/local/sbin/agents-docker-firewall apply; no ExecStop, so a Docker restart under live-restore never opens a window.",
+        ],
+    },
+    "dotfiles/agents-docker-firewall.sh": {
+        "mission": "No Docker-published port of a remote box is reachable from its public or LAN address.",
+        "purpose": "Fill Docker's documented DOCKER-USER chain (IPv4 and IPv6) through one jump to AGENT-PUBLISHED: RELATED,ESTABLISHED, lo, tailscale0 and Docker bridges return; other new connections into docker0 or br-+ drop.",
+        "criteria": [
+            "apply is idempotent (one jump per family after repeated runs) and fails loud with no DOCKER-USER chain; remove deletes the jump and the chain in both families; status prints both; it never touches INPUT, ufw or Tailscale's ts-* chains.",
         ],
     },
     "dotfiles/remote-box-login.sh": {
