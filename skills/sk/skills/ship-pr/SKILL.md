@@ -91,6 +91,9 @@ affected on deploy:
   the fetched `pr-landing-gate.py` checks GitHub-rendered HTML too. Flag missing rendered tables,
   never a blank-line style difference that GitHub renders correctly.
 
+- **DO put the reporter's verbatim, linked quote beside each change's before/after pair when the PR answers
+  a report,** and a `Not followed:` line for each point left out: `references/screenshot-review.md`
+  § PR evidence template.
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one

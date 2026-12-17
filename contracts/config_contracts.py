@@ -1450,6 +1450,8 @@ CONTRACTS: dict[str, dict] = {
             "A surface handed to the human is theirs alone until they reply: Claude only reads it, and any follow-up action there is announced as its own step first, never run while their step is open.",
             "A step the human hands back by name is the only one Claude drives; steps go out in plan order, and any skip or reorder is named with its reason.",
             "Every step ends with Reply \"done\"; Claude captures the surface, logs and state itself and judges the Expect line, never asking what they see; an uncapturable surface names 1 capture.",
+            "A phone wired to the Mac is a capturable surface: Claude screenshots it over the cable and reads the changed record or log at every step.",
+            "Cleanup of test data is a checked part of the walk: capture every place the data reached before a delete, and again after it.",
             "Claude walks each step's path first on the human's build and account state; the step names every screen passed by its visible title and control, and ends with an Expect line naming the goal screen.",
             "Owned here; /sk:test-copilot and /sk:work-hyperspeed point to it and do not restate it.",
         ],
@@ -2729,6 +2731,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "The body opens with ## TLDR: a Change | Before | After | Why table ordered biggest impact first and a **Do:** line, shape owned by references/tldr-report-formats.md; the Deploy TLDR follows it, before any template section.",
             "Name bin/pr-landing-gate.py as the one home of the body's section headings and run it on the fetched PR.",
+            "A PR that answers a report carries the reporter's verbatim linked quote beside each change's before/after pair, and names each point left out with its reason; shape owned by references/screenshot-review.md.",
             "Every PR body section is a visible ## or ### heading; the fetched body_html holds zero collapsed <details>: every <details> carries open, as GitHub's own attached-video wrapper does.",
             "Every production-changing step carries its order, a precondition check, a post-step smoke with its expected result, and a rollback written as an action, never a caveat.",
             "In a repo that ships a native app, the Deploy TLDR opens with the app build line above step 1, pointing to references/git-pr-deploy.md § Deploy safety check 4 for its rule and shape.",

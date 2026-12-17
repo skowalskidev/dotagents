@@ -3380,6 +3380,15 @@ def check_copilot_walk_is_visible() -> None:
         check(phrase in browser, f"Test-browser visibility owner must preserve: {phrase}")
     check('When he says done or "next"' not in walk,
           "Claude-driven captures must not wait for Simon's next signal")
+    pacing = (ROOT / "references/human-pacing.md").read_text()
+    for phrase in ("DO capture a phone plugged into this Mac yourself", "devicectl device capture screenshot",
+                   "adb exec-out screencap", "then read the stored record or server log",
+                   "DO run the cleanup of test data as checked steps of the walk", "BEFORE anything is\ndeleted"):
+        check(phrase in pacing, f"A wired-phone walk must preserve: {phrase}")
+    check("cannot capture (a physical phone" not in pacing, "A wired phone is a surface Claude captures itself")
+    evidence = (ROOT / "references/screenshot-review.md").read_text()
+    for phrase in ("DO show whose words each change answers when the PR answers a report", "`Not followed:` line"):
+        check(phrase in evidence, f"PR evidence for a reported defect must preserve: {phrase}")
 
 
 def check_scenario_preconditions_before_every_walk() -> None:

@@ -637,7 +637,7 @@ TEMP_IDLE_D = 2
 # Temp entries our own tools make: Python's default mkdtemp name, and every prefix our tests pass to
 # mkdtemp/TemporaryDirectory/mktemp, read from the test sources so the list cannot drift.
 TEMP_DEFAULT = re.compile(r"^tmp[a-z0-9_]{8}$")
-CLAUDE_SCRATCH = re.compile(r"^claude-\d+$")  # Claude Code's per-user scratch root: prune_scratch owns it
+SESSION_SCRATCH_ROOT = re.compile(r"^claude-\d+$")  # Claude Code's per-user scratch root: prune_scratch owns it
 PREFIX_SRC = re.compile(r"""prefix\s*=\s*["']([A-Za-z][\w.-]{1,40})["']|mktemp\s+-d\s+(?:-t\s+)?["']?(?:\$\{?TMPDIR[^/]*/)?([A-Za-z][\w.-]{1,40}?)[.-]?X{3,}""")
 
 
@@ -737,7 +737,7 @@ def prune_temp(cwds, dry: bool = False) -> dict:
         for e in entries:
             name = e.name
             ours = name.startswith(prefixes)
-            if not (ours or TEMP_DEFAULT.match(name)) or CLAUDE_SCRATCH.match(name) or name.startswith("."):
+            if not (ours or TEMP_DEFAULT.match(name)) or SESSION_SCRATCH_ROOT.match(name) or name.startswith("."):
                 continue
             try:
                 st = e.stat(follow_symlinks=False)

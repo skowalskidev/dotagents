@@ -115,6 +115,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "be the reviewer", "expect": "meta-reviewer-conveyor-belt-review-priority-queue"},
     {"phrase": "walk me through testing", "expect": "test-copilot"},
     {"phrase": "my tests pass but the app is broken", "expect": "test-copilot"},
+    {"phrase": "guide me through the fixes on my phone", "expect": "test-copilot"},
 
     {"phrase": "test this while I watch in the test browser", "expect": "test-copilot"},
 
