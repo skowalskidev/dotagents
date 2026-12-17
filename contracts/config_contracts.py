@@ -788,7 +788,7 @@ CONTRACTS: dict[str, dict] = {
             "A driving orchestrator heartbeat schedules at most one detached pass every two hours; the existing nightly job forces a read-only pass before learning. No new persistent service.",
             "A pass keeps memory, OOM, logs, stale workers and subscription gaps visible; unknown probes never imply healthy.",
             "Reports disk-headroom at the reaper's free-space floor (bin/state_retention.py FLOOR_FREE), one threshold for both (bin/state_retention.test.py floor).",
-            "Reports docker-firewall for a Docker box whose agents-docker-firewall unit is not active, and appends one swallowed-failure `docker-firewall` row (docker_machines, unprotected) to orchestrator-log.jsonl per pass that saw a Docker box (bin/machine_health.test.py).",
+            "Reports docker-firewall for a Docker box with a container port on all interfaces and no confirmed host rule, and appends one swallowed-failure `docker-firewall` row (docker_machines, unprotected) to orchestrator-log.jsonl per pass that saw a Docker box (bin/machine_health.test.py).",
             "Cleanup is explicit and only invokes the existing reaper; no name-based kills or new deletion policy.",
             "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
             "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
@@ -813,7 +813,7 @@ CONTRACTS: dict[str, dict] = {
 
             "Show native Herdr session count as the agent headline and raw executable matches separately as a lower bound; unknown Herdr stays unknown. Use native foreground PID ownership to attribute version-named Claude RSS, never a MainThread wildcard (machine_status.test.py).",
             "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
-            "A Linux row carries docker_firewall: None without Docker, else the read-only systemctl is-active word for agents-docker-firewall.service, 'unknown' when unreadable (machine_status.test.py).",
+            "A Linux row carries docker_firewall and docker_public_binds from the reaper tick's docker-firewall.json: None without Docker, active when the tick found or applied the rule, unknown when the record is missing or over 2 hours old; no root (machine_status.test.py).",
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
             "Read existing sysstat history without installing a service; CPU rows expose interval start/end, actual busy excluding idle/iowait/steal, and steal for the allocator local estimator; retain seven days of samples and thirty days of safe event metadata in private state.",
@@ -4016,9 +4016,7 @@ CONTRACTS: dict[str, dict] = {
             "Keeps a dedicated box awake: a logind drop-in ignoring suspend, hibernate, lid and idle, masked sleep targets, consoleblank=60, and a logind reload to apply it.",
             "A woken console asks for a password: readonly TMOUT=60 in /etc/profile.d/99-console-tmout.sh, scoped to /dev/tty[0-9]* so ssh, tmux and Herdr shells keep running, and an open console login is ended.",
             "The screen stays off across logouts: a getty@tty1 drop-in re-applies setterm --blank 1 --powerdown 1, and kernel.printk 3 keeps kernel messages from waking the console.",
-            "Installs Docker Engine from download.docker.com, runs every container in docker-cap.slice (MemoryHigh 40%, MemoryMax 55%) via cgroup-parent, adds the user to docker and kvm, and its done line reports hello-world.",
-            "Installs agents-docker-firewall and its unit (cap docker-firewall) so Docker-published ports drop on public and LAN interfaces; --check fails while either installed copy differs from dotfiles or the unit is not enabled.",
-        ],
+            "Installs Docker Engine from download.docker.com, runs every container in docker-cap.slice (MemoryHigh 40%, MemoryMax 55%) via cgroup-parent, adds the user to docker and kvm, and its done line reports hello-world.",        ],
     },
     "dotfiles/herdr-startup.sh": {
         "mission": "An unattended Linux worker starts its native Herdr core before the first remote probe.",
@@ -4035,18 +4033,11 @@ CONTRACTS: dict[str, dict] = {
             "Uses Type=oneshot, RemainAfterExit=yes and WantedBy=default.target with the native user-owned hc server start command; an explicit stable user/system PATH works without login-shell profiles or mutable fnm-default selection. No serve loop or restart policy.",
         ],
     },
-    "dotfiles/agents-docker-firewall.service": {
-        "mission": "A Docker-published port on a remote box answers on loopback and the tailnet only, after every reboot and Docker restart.",
-        "purpose": "A system oneshot ordered After= and PartOf=docker.service that runs agents-docker-firewall apply each time Docker starts.",
-        "criteria": [
-            "Uses Type=oneshot, RemainAfterExit=yes, After=docker.service, PartOf=docker.service and WantedBy=docker.service with ExecStart /usr/local/sbin/agents-docker-firewall apply; no ExecStop, so a Docker restart under live-restore never opens a window.",
-        ],
-    },
     "dotfiles/agents-docker-firewall.sh": {
         "mission": "No Docker-published port of a remote box is reachable from its public or LAN address.",
-        "purpose": "Fill Docker's documented DOCKER-USER chain (IPv4 and IPv6) through one jump to AGENT-PUBLISHED: RELATED,ESTABLISHED, lo, tailscale0 and Docker bridges return; other new connections into docker0 or br-+ drop.",
+        "purpose": "Fill Docker's documented DOCKER-USER chain (IPv4 and IPv6) through one jump to AGENT-PUBLISHED: RELATED,ESTABLISHED, lo, tailscale0 and Docker bridges return; other new connections into docker0 or br-+ drop. Run by the hourly reaper tick, never a unit.",
         "criteria": [
-            "apply is idempotent (one jump per family after repeated runs) and fails loud with no DOCKER-USER chain; remove deletes the jump and the chain in both families; status prints both; it never touches INPUT, ufw or Tailscale's ts-* chains.",
+            "ensure prints present when both families hold exactly the policy with one top jump, else applies and prints applied; apply is idempotent and fails loud with no DOCKER-USER chain; remove deletes the jump and the chain in both families; it never touches INPUT, ufw or Tailscale's ts-* chains.",
         ],
     },
     "dotfiles/remote-box-login.sh": {
@@ -4413,6 +4404,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart/SessionEnd safety net: one detached one-shot run removes gated leftovers of "
                    "ended sessions, learn-first.",
         "criteria": [
+            "On Linux every tick runs this checkout's dotfiles/agents-docker-firewall.sh ensure through sudo -n, writes STATE/docker-firewall.json (rule, public_binds) and warns on stderr when a container port binds 0.0.0.0 or :: with no rule; it never installs a unit and never fails the tick (session-reaper.test.py docker firewall).",
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
             "Cleanup needs no session to end: `tick` sweeps every repo of the machine from the nightly LaunchAgent on macOS (bin/nightly_learning.py run, after the learning) and from the hourly systemd user timer on Linux (`install-timer`, installed by dotfiles/cloud-setup.sh; Simon asked for automatic cleanup on both machines, 2026-12-10); no other cron, daemon or LaunchAgent.",
             "The existing Linux timer uses OnCalendar=hourly and Persistent=true; Timer ticks call herdr_update.scheduled, with no new service or worker interruption.",

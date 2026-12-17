@@ -240,17 +240,18 @@ class Status(unittest.TestCase):
         self.assertIn('unknown', rows['box'])
         self.assertNotIn('secret-value', json.dumps(rows))
 
-    def test_docker_firewall_state_reads_the_unit_only_on_a_docker_box(self):
-        calls = []
-        with patch.object(m.shutil, 'which', return_value=None), patch.object(m.Path, 'exists', return_value=False), \
-                patch.object(m, 'run', side_effect=lambda *a, **k: calls.append(a) or (0, 'active\n')):
-            self.assertIsNone(m.docker_firewall_state())
-        self.assertEqual(calls, [])
-        with patch.object(m.shutil, 'which', return_value='/usr/bin/docker'), \
-                patch.object(m, 'run', return_value=(3, 'inactive\n')):
-            self.assertEqual(m.docker_firewall_state(), 'inactive')
-        with patch.object(m.shutil, 'which', return_value='/usr/bin/docker'), patch.object(m, 'run', return_value=(-1, '')):
-            self.assertEqual(m.docker_firewall_state(), 'unknown')
+    def test_docker_firewall_state_reads_the_tick_record_only_on_a_docker_box(self):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, AGENT_SESSION_REAPER_STATE=d):
+            rec = Path(d) / 'docker-firewall.json'
+            with patch.object(m.shutil, 'which', return_value=None), patch.object(m.Path, 'exists', return_value=False):
+                self.assertEqual(m.docker_firewall_state(1000), (None, None))
+            with patch.object(m.shutil, 'which', return_value='/usr/bin/docker'):
+                self.assertEqual(m.docker_firewall_state(1000), ('unknown', None))
+                rec.write_text(json.dumps({'at': 1000, 'rule': 'applied', 'public_binds': ['db:5432']}))
+                self.assertEqual(m.docker_firewall_state(1100), ('active', 1))
+                rec.write_text(json.dumps({'at': 1000, 'rule': 'no-passwordless-sudo', 'public_binds': []}))
+                self.assertEqual(m.docker_firewall_state(1100), ('no-passwordless-sudo', 0))
+                self.assertEqual(m.docker_firewall_state(1000 + 3 * 3600), ('unknown', 0))
 
 
 if __name__ == '__main__':

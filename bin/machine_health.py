@@ -78,9 +78,9 @@ def findings(rows):
             add('zombies', '%d zombie processes; inspect parent' % row['zombies'])
         for alert in row.get('auth', {}).get('alerts', []):
             add('subscription-auth', alert)
-        if row.get('docker_firewall') not in (None, 'active'):
-            add('docker-firewall', 'agents-docker-firewall.service is %s; published ports may answer on public/LAN'
-                % row['docker_firewall'])
+        if unprotected(row):
+            add('docker-firewall', 'host firewall %s and %d container port(s) bound on all interfaces'
+                % (row['docker_firewall'], row['docker_public_binds']))
         update = row.get('herdr_update')
         if update is not None:
             if update.get('status') == 'failed':
@@ -210,16 +210,21 @@ def cleanup_machines(rows):
     return results
 
 
+def unprotected(row):
+    """A Docker box with a container port on all interfaces and no confirmed host rule (an unknown count counts)."""
+    return row.get('docker_firewall') not in (None, 'active') and row.get('docker_public_binds') != 0
+
+
 def record_docker_firewall(rows):
     """One `docker-firewall` row in state/orchestrator-log.jsonl per pass that saw a Docker box: how many run
-    Docker and how many lack an active agents-docker-firewall unit. Telemetry: any failure is swallowed."""
+    Docker and how many expose a port with no host rule. Telemetry: any failure is swallowed."""
     try:
         import orchestrator_log
-        states = [r.get('docker_firewall') for r in rows.values() if r.get('docker_firewall') is not None]
-        if not states:
+        boxes = [r for r in rows.values() if r.get('docker_firewall') is not None]
+        if not boxes:
             return
-        orchestrator_log._append([{'t': 'docker-firewall', 'at': time.time(), 'docker_machines': len(states),
-                                   'unprotected': sum(s != 'active' for s in states)}], orchestrator_log.log_path())
+        orchestrator_log._append([{'t': 'docker-firewall', 'at': time.time(), 'docker_machines': len(boxes),
+                                   'unprotected': sum(map(unprotected, boxes))}], orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
         pass
 

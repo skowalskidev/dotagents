@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # agents-docker-firewall — keep Docker-published ports off a box's public and LAN interfaces
-# (references/remote-machine-setup.md § Docker firewall). Installed by remote-box-sudo.sh as
-# /usr/local/sbin/agents-docker-firewall and run by agents-docker-firewall.service after every
-# docker.service start, so it survives reboots and Docker restarts.
+# (references/remote-machine-setup.md § Host platform, Docker firewall). No service of its own: the hourly
+# reaper tick (bin/session-reaper.py, docker_firewall) runs `sudo -n ... ensure` from this checkout, so the
+# rule returns within 10 minutes of a boot (the timer's OnBootSec) and within an hour of anything that
+# removed it. A box without passwordless sudo skips it and the tick warns about public binds instead.
 #
 # Why: Docker DNATs a published port in the nat table, so the packet takes the FORWARD path and
 # never meets ufw's INPUT rules (docs.docker.com/engine/network/packet-filtering-firewalls/).
@@ -17,13 +18,24 @@
 # The drop targets Docker bridges only, so other forwarding (a VPN, libvirt) is untouched. ufw, SSH
 # and Tailscale live in INPUT and ts-* chains, which this script never touches.
 #
-#   agents-docker-firewall apply    idempotent (re)build; the systemd unit's ExecStart
+#   agents-docker-firewall ensure   no-op when the rule is current, else apply; prints present|applied
+#   agents-docker-firewall apply    idempotent (re)build
 #   agents-docker-firewall remove   rollback: drop the jump and the chain, both families
 #   agents-docker-firewall status   print the live rules
 set -euo pipefail
 CHAIN=AGENT-PUBLISHED
-mode="${1:-apply}"
+mode="${1:-ensure}"
 [ "$(id -u)" -eq 0 ] || { echo 'agents-docker-firewall: run as root' >&2; exit 1; }
+
+RULES=(
+  "-m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
+  "-i lo -j RETURN"
+  "-i tailscale0 -j RETURN"
+  "-i docker0 -j RETURN"
+  "-i br-+ -j RETURN"
+  "-o docker0 -j DROP"
+  "-o br-+ -j DROP"
+)
 
 families() {
   local bin
@@ -33,17 +45,22 @@ families() {
   return 0
 }
 
+current() {
+  local ipt="$1" rule want
+  want="$(printf -- "-N $CHAIN\n"; for rule in "${RULES[@]}"; do printf -- "-A $CHAIN %s\n" "$rule"; done)"
+  [ "$("$ipt" -w -S "$CHAIN" 2>/dev/null)" = "$want" ] || return 1
+  [ "$("$ipt" -w -S DOCKER-USER | sed -n 2p)" = "-A DOCKER-USER -j $CHAIN" ] || return 1
+  [ "$("$ipt" -w -S DOCKER-USER | grep -c -- "-j $CHAIN\$")" -eq 1 ]
+}
+
 apply_family() {
-  local ipt="$1"
+  local ipt="$1" rule
   "$ipt" -w -N "$CHAIN" 2>/dev/null || true
   "$ipt" -w -F "$CHAIN"
-  "$ipt" -w -A "$CHAIN" -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
-  "$ipt" -w -A "$CHAIN" -i lo -j RETURN
-  "$ipt" -w -A "$CHAIN" -i tailscale0 -j RETURN
-  "$ipt" -w -A "$CHAIN" -i docker0 -j RETURN
-  "$ipt" -w -A "$CHAIN" -i br-+ -j RETURN
-  "$ipt" -w -A "$CHAIN" -o docker0 -j DROP
-  "$ipt" -w -A "$CHAIN" -o br-+ -j DROP
+  for rule in "${RULES[@]}"; do
+    # shellcheck disable=SC2086 # each rule is a fixed list of iptables words
+    "$ipt" -w -A "$CHAIN" $rule
+  done
   while "$ipt" -w -D DOCKER-USER -j "$CHAIN" 2>/dev/null; do :; done
   "$ipt" -w -I DOCKER-USER 1 -j "$CHAIN"
 }
@@ -56,10 +73,18 @@ remove_family() {
 }
 
 fams="$(families)"
+need_chain() {
+  # Docker's nftables backend (firewall-backend) has no DOCKER-USER chain: fail loud, never silently open.
+  [ -n "$fams" ] || { echo 'agents-docker-firewall: no DOCKER-USER chain; is docker running with the iptables backend?' >&2; exit 1; }
+}
 case "$mode" in
+  ensure)
+    need_chain
+    changed=0
+    for f in $fams; do current "$f" || { apply_family "$f"; changed=1; }; done
+    if [ "$changed" -eq 1 ]; then echo applied; else echo present; fi ;;
   apply)
-    # Docker's nftables backend (firewall-backend) has no DOCKER-USER chain: fail loud, never silently open.
-    [ -n "$fams" ] || { echo 'agents-docker-firewall: no DOCKER-USER chain; is docker running with the iptables backend?' >&2; exit 1; }
+    need_chain
     for f in $fams; do apply_family "$f"; done
     echo "agents-docker-firewall: applied ($(echo $fams))" ;;
   remove)
@@ -67,5 +92,5 @@ case "$mode" in
     echo 'agents-docker-firewall: removed' ;;
   status)
     for f in $fams; do echo "== $f"; "$f" -w -S DOCKER-USER; "$f" -w -S "$CHAIN" 2>/dev/null || echo "($CHAIN missing)"; done ;;
-  *) echo 'usage: agents-docker-firewall [apply|remove|status]' >&2; exit 2 ;;
+  *) echo 'usage: agents-docker-firewall [ensure|apply|remove|status]' >&2; exit 2 ;;
 esac
