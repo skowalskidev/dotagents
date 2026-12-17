@@ -3183,6 +3183,52 @@ def bare_option_reason(said, payload):
             "the recommendation and the reply words (references/tldr-report-formats.md § Human-facing messages).")
 
 
+STATUS_ROW = re.compile(r'^\s*\|\s*\[?#\d+', re.M)
+
+
+def ran_pr_status_this_turn(path, sid):
+    """True when a tool call since Simon's latest typed prompt ran bin/pr_status.py."""
+    import typed_messages
+    if not path:
+        return False
+    for raw in _transcript_index().reverse_lines(str(path), max_bytes=32 * 1024 * 1024):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get('isSidechain') or (sid and row.get('sessionId') not in (None, sid)):
+            continue
+        content = (row.get('message') or {}).get('content')
+        if row.get('type') == 'assistant' and isinstance(content, list):
+            if any(isinstance(c, dict) and c.get('type') == 'tool_use' and
+                   'pr_status.py' in json.dumps(c.get('input') or {}) for c in content):
+                return True
+        elif (row.get('type') == 'user' and not row.get('isMeta') and typed_messages.typed_origin(row) and
+              (isinstance(content, str) or isinstance(content, list) and
+               not any(isinstance(c, dict) and c.get('type') == 'tool_result' for c in content))):
+            return False
+    return False
+
+
+def status_reply_reason(said, payload):
+    """One Stop block for a hand-written PR status table, or a waiting-on-Simon item without its full question."""
+    if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
+        return ''
+    reasons = []
+    if len(set(re.findall(r'^\s*\|\s*\[?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
+            payload.get('transcript_path'), payload.get('session_id')):
+        reasons.append('Your reply lists PR status rows without a pr_status.py run this turn. Run '
+                       '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
+                       'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
+    from outbound_message import decision_question_problems
+    found = decision_question_problems(said)
+    if found:
+        reasons.append('An item waits on Simon without a self-contained question (' + '; '.join(found)[:500] + '). In its '
+                       'row AND in the end block, state what the choice is about in one line, each option with its '
+                       'consequence, the recommendation and the exact reply words.')
+    return ' '.join(reasons)
+
+
 def needs_driver(payload):
     guard = _sibling('needs_role', '../hooks/foreground-wait-guard.py')
     return guard.is_orchestrator(payload)
@@ -3231,6 +3277,9 @@ def hook(payload):
         bare = bare_option_reason(said, payload)
         if bare:
             return json.dumps({'decision': 'block', 'reason': bare})
+        status = status_reply_reason(said, payload)
+        if status:
+            return json.dumps({'decision': 'block', 'reason': status})
         final = payload.get("last_assistant_message")
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
@@ -4209,7 +4258,8 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if kind == 'decision':
             choices = p['options']
             words = list(choices)
-            what = row['item'] + ' · ' + ' / '.join(f'{key}: {description}' for key, description in choices.items())
+            what = ((p.get('question') or row['item']) + ' · ' +
+                    ' / '.join(f'‘{key}’: {description}' for key, description in choices.items()))
             what += ' · Recommend ' + p['recommend']
         elif kind == 'feedback':
             what = p['changed'] + ' · Look at ' + p['inspect']
@@ -4513,7 +4563,13 @@ def add_needs_handback(root, args):
         if (owner_kind(row.get('owner')) != 'simon' or len(options) < 2 or args.recommend not in options or
                 any(not k.strip() or not v.strip() or '\n' in k + v or not re.search(r'(?<!\w)' + re.escape(target) + r'(?!\w)', k, re.I) for k, v in options.items())):
             raise ValueError('decision needs human ownership, two scoped reply=meaning options and a recommended reply')
-        p.update(options=options, recommend=args.recommend)
+        from outbound_message import QUESTION_MIN_WORDS
+        question = ' '.join((args.question or '').split())
+        if (not question.endswith('?') or len(re.findall(r"[A-Za-z0-9’']+", question)) < QUESTION_MIN_WORDS or
+                any(len(v.split()) < 3 for v in options.values())):
+            raise ValueError(f'decision needs --question: one self-contained question of at least {QUESTION_MIN_WORDS} words '
+                             'saying what the choice is about, and each option meaning naming its consequence (3+ words)')
+        p.update(options=options, recommend=args.recommend, question=question)
     elif not n:
         raise ValueError('merge and close handbacks require a PR')
     old = row.get('needs_you') or {}
@@ -4633,6 +4689,7 @@ def main(argv):
     hand.add_argument('--inspect')
     hand.add_argument('--option', action='append', default=[], metavar='REPLY=MEANING')
     hand.add_argument('--recommend')
+    hand.add_argument('--question', help='decision: the self-contained question, with one line of context')
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")
     ss.add_argument("--plan", help="default: the workspace's active dashboard plan")

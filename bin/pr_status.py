@@ -19,7 +19,8 @@ from ci_checks import latest_checks
 FIELDS = """number title url state isDraft updatedAt mergedAt headRefOid mergeCommit { oid }
 author { login } mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
-commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }"""
+commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }
+comments(last: 30) { nodes { author { login } body createdAt } }"""
 SEARCH = """query($search: String!, $endCursor: String) {
   viewer { login }
   search(query: $search, type: ISSUE, first: 100, after: $endCursor) {
@@ -384,8 +385,9 @@ def render(snapshot, evidence=None, projection=None):
         if projection is not None:
             n = str(pr['number'])
             action = projection.get('actions',{}).get(n) or {}
-            verified = (current_merge_handback(pr,action) and n not in projection.get('owners',{}) and
-                        n not in projection.get('orders',set()))
+            verified = ((current_merge_handback(pr,action) and n not in projection.get('owners',{}) or
+                         live_merge_clean(pr) and ready_at_head(projection.get('ready',{}),n,pr.get('headRefOid')))
+                        and n not in projection.get('orders',set()))
             context = projection.get('history',{}).get(n,{})
             blockers = pending_findings(context,pr.get('headRefOid'),action)
             if blockers:
@@ -545,7 +547,7 @@ def finding_disposition(lifecycle, detail):
     return 'unverified', False
 
 
-def pr_context(roots, numbers, session='', handbacks=None):
+def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_budget=0.0, max_backlog=4 * 1024 * 1024):
     """Rebuild from existing typed ledgers and verified native turn pairs, without keeping a new journal."""
     import obligations
     wanted = set(map(str, numbers))
@@ -589,6 +591,8 @@ def pr_context(roots, numbers, session='', handbacks=None):
             item = str(row.get('item') or '')
             if not re.search(r'\b(?:research|review|finding|feedback)\b',item,re.I) and not (row.get('needs_you') or {}).get('changed'):
                 continue
+            if READY_REPORT.search(item):
+                continue  # a worker's READY hand-back is readiness evidence (readiness_evidence), never an open finding
             title = safe_history_line(item,number,root)
             if not title:
                 continue
@@ -686,8 +690,363 @@ def pr_context(roots, numbers, session='', handbacks=None):
                         explicit = bool(re.search(r'\b(?:correction|corrected|actually)\b',answer,re.I))
                         item.update(a=answer,answer_at=ts,corrected=changed or explicit or item['corrected'])
                     item['pending'] = bool(item['a'] and item['at']>item['answer_at'])
-    return {n:dict(questions=sorted(items.values(),key=lambda item:item['at']),
-                   findings=list(findings[n].values())) for n,items in history.items()}
+    contexts = {n:dict(questions=sorted(items.values(),key=lambda item:item['at']),
+                       findings=list(findings[n].values())) for n,items in history.items()}
+    # Every other source of the PR's history: all repository transcripts, signed decisions, PR comments.
+    sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
+                                          max_backlog=max_backlog) if history_budget else ({}, 0)
+    decisions = decision_history(roots, wanted)
+    by_number = {str(pr.get('number')): pr for pr in (prs or [])}
+    for n in contexts:
+        contexts[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
+                                    comment_history(by_number.get(n, {})))
+        contexts[n]['unread'] = unread
+    return contexts
+
+
+# --- Question history from every native transcript of this repository --------------------------------
+# The ledger-matched reader above sees only intent-ledger asks and the last 2 MB of one transcript, so an
+# orchestrator transcript of hundreds of MB kept 35 of 39 PRs at "No verified question history" (2026-12-17).
+# This fold reads every Claude transcript of the repository's checkouts once through the incremental
+# transcript index (bin/transcript_index.py) and keeps only turns whose typed prompt names a PR.
+PR_TURNS_FOLD = 'pr-turns'
+PR_TURNS_VERSION = '1'  # bump when _turn_step changes what it keeps; a bump rebuilds every index
+PR_MENTION = re.compile(r'(?<![\w/.-])#?\d{3,6}\b|/pull/\d+|\bPR\s+\d+', re.I)
+
+
+# An orchestrator's `hc send` into a worker terminal lands as a typed prompt. Its brief carries the markers the
+# orchestrator-status skill mandates for every brief, so a prompt carrying one is an agent's words, never Simon's.
+BRIEF_MARKERS = re.compile(r"\bMy reading:|Report to your parent|REPORT TO ORCHESTRATOR|\bhc (?:send|run)\b|"
+                           r"When done, run your end-of-session|^\s*Simon(?:\s*\([^)]*\))?:\s*[\"“]|^\s*(?:Make|Create) a fresh worktree",
+                           re.I | re.M)
+BRIEF_MIN_CHARS = 2000  # a typed question is short; a pasted brief or plan is not a question about one PR
+
+
+def _turn_init():
+    return {'q': None, 'a': ''}
+
+
+def _turn_flush(state, streams):
+    q = state.get('q')
+    if q:
+        streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], state.get('a') or '']) + '\n')
+    state['q'], state['a'] = None, ''
+
+
+def _turn_step(state, e, streams):
+    """One transcript entry: a typed prompt opens a turn, the latest end_turn text is its delivered answer."""
+    import typed_messages
+    kind, message = e.get('type'), e.get('message') or {}
+    if e.get('isSidechain'):
+        return state
+    if kind == 'assistant':
+        if state.get('q') and message.get('stop_reason') == 'end_turn':
+            text = typed_messages.part_text(message.get('content'))
+            if text.strip():
+                state['a'] = text
+        return state
+    text = None
+    if kind == 'attachment':
+        att = e.get('attachment') or {}
+        origin = att.get('origin') if isinstance(att.get('origin'), dict) else {}
+        if (att.get('type') == 'queued_command' and not att.get('isMeta') and att.get('commandMode') != 'task-notification'
+                and origin.get('kind') not in ('task-notification', 'peer')):
+            text = typed_messages._content_text(att.get('prompt') or '')
+    elif (kind == 'user' and not e.get('isMeta') and not e.get('isCompactSummary') and typed_messages.typed_origin(e)):
+        content = message.get('content')
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list) and not any(isinstance(x, dict) and x.get('type') == 'tool_result' for x in content):
+            text = typed_messages.part_text(content)
+    if text is None:
+        return state
+    own = typed_messages.own_text(text)
+    if not own:
+        return state
+    _turn_flush(state, streams)
+    if PR_MENTION.search(own):
+        state['q'] = {'at': str(e.get('timestamp') or ''), 'cwd': str(e.get('cwd') or ''), 'text': own[:4000]}
+    return state
+
+
+def _encoded(path):
+    return re.sub(r'[^A-Za-z0-9]', '-', str(path))
+
+
+def repo_transcripts(roots, days=45):
+    """Every Claude transcript of the repository's checkouts and worktrees changed in the last `days` days."""
+    base = Path.home() / '.claude' / 'projects'
+    names = {_encoded(Path(r).resolve()) for r in roots}
+    stems = {Path(r).resolve().name for r in roots[:1]}
+    cutoff = time.time() - days * 86400
+    found = []
+    try:
+        dirs = [d for d in base.iterdir() if d.is_dir()]
+    except OSError:
+        return []
+    for d in dirs:
+        if d.name not in names and not any(name and d.name.startswith(name + '-') for name in names) \
+                and not any(re.search(r'(?:^|-)' + re.escape(s) + r'(?:-|$)', d.name) for s in stems):
+            continue
+        for path in d.glob('*.jsonl'):
+            try:
+                if path.stat().st_mtime >= cutoff:
+                    found.append(path)
+            except OSError:
+                continue
+    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def transcript_turns(path, max_backlog=None):
+    """[(stamp, cwd, prompt, delivered answer)] for one transcript, incremental after the first read."""
+    ti = __import__('typed_messages')._transcript_index()
+    state, streams = ti.fold(str(path), PR_TURNS_FOLD, PR_TURNS_VERSION, _turn_init, _turn_step, streams=('turns',),
+                             max_bytes=max_backlog)
+    rows = []
+    for line in streams.lines('turns'):
+        try:
+            rows.append(tuple(json.loads(line)))
+        except ValueError:
+            continue
+    if state.get('q'):
+        q = state['q']
+        rows.append((q['at'], q['cwd'], q['text'], state.get('a') or ''))
+    return rows
+
+
+def prompt_prs(text, root, wanted):
+    """PR numbers a typed prompt names: #N, PR N, this repo's PR URL, or a bare number that is an inventory PR."""
+    import obligations
+    refs = obligations.user_pr_refs(text, root) & wanted
+    stripped = obligations._strip_quoted(text)
+    bare = {n for n in re.findall(r'(?<![\w/#.-])(\d{3,6})(?![\w/.-])', re.sub(r'https?://\S+', ' ', stripped))}
+    return refs | (bare & wanted)
+
+
+def _mentions(line, n):
+    return bool(re.search(r'(?<![\w/.-])#?' + n + r'(?![\d])|/pull/' + n + r'(?!\d)', line))
+
+
+def plain_line(text, limit=240):
+    """One readable line: markdown links reduced to their label, PR URLs to #N, emphasis and bullets removed, secrets refused."""
+    import decision_ledger, human_record
+    text = re.sub(r'\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)', r'\1', text or '')
+    text = re.sub(r'https?://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)\S*', r'#\1', text)
+    text = re.sub(r'<br>\s*•?', ' · ', text)
+    text = re.sub(r'^\s*(?:[-*•]|\d+[.)])\s+', '', text)
+    text = ' '.join(text.replace('**', '').replace('`', '').split())
+    if not text or decision_ledger.sensitive(text) or human_record._SENSITIVE.search(text) or re.search(r'[A-Za-z0-9_-]{40,}', text):
+        return ''
+    return text if len(text) <= limit else text[:limit - 3].rsplit(' ', 1)[0] + '…'
+
+
+ANSWER_SKIP = re.compile(r'^\s*(?:#{1,6}\s|\||<|>|```|Action needed|No action needed|Priority:|Needs you\b|Questions\b|Your call\b|'
+                         r'You can archive|PR status|Coverage:)', re.I)
+
+
+def question_for(prompt, n):
+    """The prompt's own words about PR n: its question sentences naming n, else its sentence naming n."""
+    parts = [p.strip() for p in re.split(r'(?<=[?.!])\s+|\n+', prompt) if p.strip()]
+    named = [p for p in parts if _mentions(p, n)]
+    questions = [p for p in parts if '?' in p]
+    if named and any('?' in p for p in named):
+        pick = [p for p in named if '?' in p]
+    elif named and questions:
+        # "2408 What countdown choice?": the number opens the message, the question follows it.
+        pick = named[:1] + questions[:2]
+    else:
+        pick = named[:1] or parts[:1]
+    return plain_line(' '.join(dict.fromkeys(pick)), 220)
+
+
+def answer_for(reply, n, only):
+    """The delivered reply's answer about PR n: its first prose line naming n, else (one-PR prompt) its first prose line."""
+    body = re.split(r'(?m)^(?:#{1,4}\s+)?(?:Needs you|Questions|Your call)\b', reply or '', maxsplit=1)[0]
+    lines = [l for l in body.splitlines() if l.strip() and not ANSWER_SKIP.match(l)]
+    reply_only = re.compile(r'^[\s>*_-]*(?:reply|say)\b', re.I)
+    named = [l for l in lines if _mentions(l, n)]
+    prose = [l for l in named if not reply_only.match(l)]
+    # A one-PR prompt may be answered without the number, never by a line about another PR.
+    others = [l for l in lines if not re.search(r'(?<![\w/.-])#\d{3,6}\b|/pull/\d+', l) and not reply_only.match(l)]
+    pick = (prose or (others if only else []) or named or [''])[0]
+    return plain_line(pick)
+
+
+def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None):
+    """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread."""
+    wanted = set(map(str, wanted))
+    found = {n: [] for n in wanted}
+    if not wanted or not roots:
+        return found, 0
+    root = Path(roots[0])
+    accepted = [Path(r).resolve() for r in roots]
+    deadline = time.monotonic() + budget
+    paths = repo_transcripts(roots, days)
+    unread = 0
+    for path in paths:
+        if time.monotonic() >= deadline:
+            unread += 1
+            continue
+        try:
+            turns = transcript_turns(path, max_backlog)
+        except Exception:  # A busy or unreadable index leaves that transcript unread, never the inventory.
+            unread += 1
+            continue
+        for stamp, cwd, prompt, reply in turns:
+            if len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt):
+                continue
+            try:
+                here = Path(cwd).resolve() if cwd else None
+            except OSError:
+                here = None
+            if here is None or not any(here == r or r in here.parents for r in accepted):
+                continue
+            named = prompt_prs(prompt, root, wanted)
+            for n in named:
+                q = question_for(prompt, n)
+                if not q:
+                    continue
+                a = answer_for(reply, n, len(named) == 1)
+                found[n].append(dict(q=q, a=a, at=obligations_stamp(stamp), corrected=bool(
+                    re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
+    return found, unread
+
+
+def obligations_stamp(text):
+    try:
+        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0
+
+
+def decision_history(roots, wanted):
+    """{pr: [decision rows]} from the signed decision ledger: merge orders, holds and cancellations Simon typed."""
+    import decision_ledger
+    out = {n: [] for n in map(str, wanted)}
+    try:
+        rows = decision_ledger.status_decisions([Path(r) for r in roots])
+    except Exception:
+        return out
+    for row in rows:
+        n = str(row.get('pr') or row.get('target') or '')
+        if n not in out or row.get('kind') == 'standing':
+            continue
+        quote = plain_line(row.get('quote') or '', 160)
+        if not quote:
+            continue
+        out[n].append(dict(action=row.get('action') or '', status=row.get('status') or '', quote=quote,
+                           at=obligations_stamp(row.get('ts') or '')))
+    return out
+
+
+def comment_history(pr):
+    """Question/answer pairs from the PR's own conversation: a human question, then the next other author's reply."""
+    nodes = ((pr.get('comments') or {}).get('nodes') or [])
+    rows = []
+    for i, c in enumerate(nodes):
+        who = ((c.get('author') or {}).get('login') or '')
+        body = c.get('body') or ''
+        if who.endswith('[bot]') or '?' not in body:
+            continue
+        question = next((plain_line(l, 220) for l in body.splitlines()
+                         if '?' in l and not re.match(r'^\s*(?:\||<|>|```)', l) and '<code>' not in l), '')
+        reply = next((r for r in nodes[i + 1:] if ((r.get('author') or {}).get('login') or '') != who), None)
+        answer = plain_line(next((l for l in (reply.get('body') or '').splitlines()
+                                  if l.strip() and not ANSWER_SKIP.match(l)), ''), 240) if reply else ''
+        if question:
+            rows.append(dict(q=question, a=answer, at=obligations_stamp(c.get('createdAt') or ''), corrected=False,
+                             verified=bool(answer), source='PR comment'))
+    return rows
+
+
+def merge_history(context, sessions, decisions, comments):
+    """Fold every source into one context; questions dedupe by text and keep the latest answer."""
+    questions = {' '.join(q['q'].casefold().split()): dict(q, verified=bool(q.get('a'))) for q in context.get('questions', [])}
+    for q in sessions + comments:
+        key = ' '.join(q['q'].casefold().split())
+        old = questions.get(key)
+        if old is None or (q['at'] >= old.get('at', 0) and q.get('a')) or (not old.get('a') and q.get('a')):
+            if old and old.get('a') and q.get('a') and old['a'] != q['a']:
+                q = dict(q, corrected=True)
+            questions[key] = q
+    merged = dict(context)
+    merged['questions'] = sorted(questions.values(), key=lambda q: q.get('at', 0))
+    merged['decisions'] = sorted(decisions, key=lambda d: d['at'])
+    return merged
+
+
+def conclusion(context):
+    """The latest verified answer or Simon's latest decision, whichever is newer."""
+    answered = [q for q in context.get('questions', []) if q.get('a')]
+    latest = max(answered, key=lambda q: q.get('at', 0), default=None)
+    decided = max(context.get('decisions', []), key=lambda d: d['at'], default=None)
+    if decided and (not latest or decided['at'] >= latest.get('at', 0)):
+        return f"Conclusion: your {decided['action']} order ({decided['status']}): “{decided['quote']}”"
+    if latest:
+        return 'Conclusion: ' + latest['a']
+    return ''
+
+
+# --- Readiness evidence beyond the native handback ------------------------------------------------------
+READY_REPORT = re.compile(r'\bREADY\b[^\n]*?#(\d+)\b[^\n]*?\b([0-9a-f]{7,40})\b')
+
+
+def readiness_evidence(roots, reports_dir=None):
+    """{pr: set(head prefixes)} a worker reported READY at, or a landing gate recorded PASS at.
+    Sources: worker reports (references/parallelization.md § Herdr spaces) and each checkout's intent-ledger gates."""
+    import importlib.util
+    out = {}
+    reports = Path(reports_dir) if reports_dir else Path.home() / '.local' / 'state' / 'agents' / 'worker-reports'
+    try:
+        files = list(reports.glob('*.md'))
+    except OSError:
+        files = []
+    for f in files:
+        try:
+            head = f.read_text(errors='replace')[:4000]
+        except OSError:
+            continue
+        for n, sha in READY_REPORT.findall(head):
+            out.setdefault(n, set()).add(('report', sha.lower()))
+    try:
+        spec = importlib.util.spec_from_file_location('_ship_evidence', Path(__file__).with_name('ship_evidence.py'))
+        evidence = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(evidence)
+    except Exception:
+        evidence = None
+    import obligations
+    for root in roots:
+        try:
+            rows = obligations.store_state(root)[0].values()
+        except Exception:
+            rows = ()
+        for row in rows:
+            for n, sha in READY_REPORT.findall(str(row.get('item') or '')):
+                out.setdefault(n, set()).add(('report', sha.lower()))
+        ledger = Path(root) / '.context' / 'intent-ledger.md'
+        if evidence is None or not ledger.is_file():
+            continue
+        try:
+            records = evidence._gate_records(ledger.read_text(errors='replace')) or []
+        except Exception:
+            continue
+        for record in records:
+            if record[2] == 'PASS' and re.fullmatch(r'[0-9a-f]{7,40}', str(record[1]).lower()):
+                out.setdefault('*', set()).add(('gate', str(record[1]).lower()))
+    return out
+
+
+def ready_at_head(evidence, n, head):
+    head = (head or '').lower()
+    rows = set(evidence.get(str(n), ())) | set(evidence.get('*', ()))
+    return bool(head) and any(head.startswith(sha) for _, sha in rows if len(sha) >= 7)
+
+
+def live_merge_clean(pr):
+    """Live GitHub state that lets the PR merge now: open, not draft, checks pass, mergeable and clean, no blocking review."""
+    return (pr.get('state') == 'OPEN' and not pr.get('isDraft') and ci_state(pr) == 'pass' and
+            pr.get('mergeable') == 'MERGEABLE' and pr.get('mergeStateStatus') in ('CLEAN', 'HAS_HOOKS') and
+            pr.get('reviewDecision') not in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED'))
 
 
 def commit_summary(pr, root):
@@ -719,12 +1078,25 @@ def current_merge_handback(pr, action):
             pr.get('reviewDecision') not in ('REVIEW_REQUIRED','CHANGES_REQUESTED'))
 
 
+QA_SHOWN = 5  # newest question rows per PR; the conclusion line carries the latest answer either way
+
+
 def context_lines(context, ready, reason, head=None):
-    lines = ['Q: '+item['q']+' · '+('Corrected answer: ' if item['corrected'] else 'A: ')+
-             (item['a'] or 'Answer unverified')+(' · Latest repeat awaits an attributable reply' if item.get('pending') else '')
-             for item in context.get('questions',[])]
-    if not lines:
-        lines.append('Q&A: No verified question history available.')
+    lines = []
+    concluded = conclusion(context)
+    if concluded:
+        lines.append(concluded)
+    questions = context.get('questions',[])
+    if len(questions) > QA_SHOWN:
+        lines.append(f'Q&A: {len(questions) - QA_SHOWN} earlier questions not shown')
+    lines += ['Q: '+item['q']+' · '+('Corrected answer: ' if item.get('corrected') else 'A: ')+
+              (item['a'] or 'Answer unverified')+(' ('+item['source']+')' if item.get('source') == 'PR comment' else '')+
+              (' · Latest repeat awaits an attributable reply' if item.get('pending') else '')
+              for item in questions[-QA_SHOWN:]]
+    lines += [f"Decision: {d['action']} ({d['status']}) · “{d['quote']}”" for d in context.get('decisions', [])[-3:]]
+    if not questions and not context.get('decisions'):
+        lines.append('Q&A: No question about this PR in any session transcript, decision or PR comment' +
+                     (f" ({context['unread']} transcripts unread this run)" if context.get('unread') else '') + '.')
     added, pending = [], pending_findings(context, head)
     for finding in context.get('findings',[]):
         state = finding['state']
@@ -742,7 +1114,7 @@ def context_lines(context, ready, reason, head=None):
     return lines
 
 
-def orchestrator_facts(root, snapshot):
+def orchestrator_facts(root, snapshot, history_budget=120.0):
     """Join native handbacks and signed orders to the inventory without filtering its rows."""
     import obligations
     import decision_ledger
@@ -783,14 +1155,15 @@ def orchestrator_facts(root, snapshot):
             unknown = True
         else:
             verified.append(row)
-    history = pr_context(sources,[pr['number'] for pr in snapshot['prs']])
+    history = pr_context(sources,[pr['number'] for pr in snapshot['prs']],prs=snapshot['prs'],
+                         history_budget=history_budget,max_backlog=None)
     for pr in snapshot['prs']:
         number = str(pr['number'])
         if number in history:
             history[number]['change'] = commit_summary(pr,root)
     return dict(actions={r['pr']: r for r in verified if r['pr']},
                 other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders, unknown=unknown,
-                history=history)
+                history=history, ready=readiness_evidence(sources))
 
 
 @lru_cache(maxsize=1)
@@ -842,8 +1215,16 @@ def render_orchestrator(snapshot, facts):
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
+        reported = (not unfinished and live_merge_clean(pr) and not pr.get('autoMergeRequest') and
+                    not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry') or n in facts['orders']:
             group, detail = 'Merging', 'Merge ordered or queued'
+        elif reported and not (action and action.get('kind') == 'decision'):
+            group = 'Actionable'
+            detail = (f"Ready at {pr['headRefOid'][:9]}: READY report or gate PASS at this head, live checks pass"
+                      ' · Reply ' + reply_links([f"merge #{n}"], urls))
+            action = dict(kind='merge', head=pr['headRefOid'], at=0)
+            owner = 'Simon'
         elif owner:
             group, detail = 'In progress', 'Worker owns this PR'
         elif (action and action['head'] == pr['headRefOid'] and ci == 'pass' and not pr['isDraft']
@@ -866,7 +1247,7 @@ def render_orchestrator(snapshot, facts):
                       'Waiting for checks' if ci == 'pending' else 'Current readiness unverified')
         if refresh:
             detail += ' · Needs main merge at merge time'
-        merge_ready = group == 'Actionable' and current_merge_handback(pr,action)
+        merge_ready = group == 'Actionable' and (current_merge_handback(pr,action) or reported)
         if merge_ready:
             reason = 'Current-head handback and required checks pass'
         elif group == 'Actionable':
@@ -876,7 +1257,7 @@ def render_orchestrator(snapshot, facts):
         context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
         detail += ''.join('<br>• '+line for line in context)
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
-        groups[group].append((-(action['at'] if group == 'Actionable' else 0), pr['number'], row))
+        groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
     lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
     for group, rows in groups.items():
         lines.extend(['', f"## {group} ({len(rows) + (len(facts.get('other_actions', [])) if group == 'Actionable' else 0)})", ''])
@@ -892,6 +1273,21 @@ def render_orchestrator(snapshot, facts):
     answer = '\n'.join(lines)
     verify_answer(snapshot, answer)
     return answer
+
+
+def record_qa(snapshot, facts):
+    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=pr-status-qa). Never fails the answer."""
+    try:
+        import orchestrator_log
+        history = facts.get('history', {})
+        with_qa = sum(1 for pr in snapshot['prs'] if (history.get(str(pr['number'])) or {}).get('questions'))
+        unread = max([(h or {}).get('unread', 0) for h in history.values()] or [0])
+        row = dict(t='pr-status-qa', at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                   rows=len(snapshot['prs']), with_qa=with_qa, unread=unread)
+        orchestrator_log._append([row], orchestrator_log.log_path())
+        return row
+    except Exception:  # Telemetry is side work: a failed write leaves the status answer unchanged.
+        return None
 
 
 def verify_answer(snapshot, answer):
@@ -915,6 +1311,8 @@ def main():
     parser.add_argument("--gh", default="gh", help="CLI executable from the resolved connector route")
     parser.add_argument("--session-pr", type=int, action="append", default=[])
     parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason, decision, remaining")
+    parser.add_argument("--history-seconds", type=float, default=120.0,
+                        help="Budget for reading every repository transcript's PR question history (incremental index)")
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
     parser.add_argument("--verify-answer", type=Path, help="Verify a final draft against the saved --snapshot; no service calls")
     scope = parser.add_mutually_exclusive_group()
@@ -936,10 +1334,12 @@ def main():
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
         if args.orchestrator:
-            print(render_orchestrator(snapshot, orchestrator_facts(args.root.resolve(), snapshot)))
+            facts = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)
+            print(render_orchestrator(snapshot, facts))
+            record_qa(snapshot, facts)
         else:
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
-            projection = orchestrator_facts(args.root.resolve(), snapshot) if same_repo else {}
+            projection = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
             print(render(snapshot, evidence, projection))
         return 0
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
