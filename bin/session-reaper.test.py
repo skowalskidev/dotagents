@@ -441,7 +441,9 @@ exit 0
     (shim / "herdr-app").chmod(0o755)
     git(repo, "remote", "set-url", "origin", "https://github.com/acme/proj.git")
     tick_env = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_SESSION_REAPER_REPOS": str(repo),
-                "AGENT_CLAUDE_SESSIONS_DIR": str(sessions)}
+                "AGENT_CLAUDE_SESSIONS_DIR": str(sessions), "AGENT_RESUME_NOTES": str(tmp / "resume-notes"),
+                "AGENT_PARK_LEDGER": str(tmp / "parked-sessions.jsonl"),
+                "AGENT_ORCHESTRATOR_LOG": str(tmp / "orchestrator-log.jsonl")}
     n0 = len(rlog.read_text().splitlines())
     tk = sh(sys.executable, str(REAPER), "tick", env=tick_env)
     git(repo, "remote", "set-url", "origin", str(origin))
@@ -454,14 +456,18 @@ exit 0
     check("a finished worker whose PR merged and whose worktree is gone is ended (hc kill)",
           killed >= {"t5", "t10"}, (calls, tick_rep.get("workers")))
     wk = (tick_rep.get("workers") or {}).get("kept", {})
-    check("a worker whose PR is still open is kept", "t6" not in killed and "open" in wk.get("t6 open-worker", ""), wk)
+    parked = " ".join((tick_rep.get("workers") or {}).get("parked", []))
+    notes = sorted(p.name for p in (tmp / "resume-notes").glob("*.md"))
+    # Simon, 17 Dec 2026: idle open-item workers are parked (resume note, queue row, hc kill), not kept forever
+    check("an idle worker whose PR is still open is parked with a resume note", "t6" in killed
+          and "t6 open-worker: PR #" in parked and any(n.startswith("t6-") for n in notes), (parked, notes, wk))
     check("a working worker is kept", "t7" not in killed, wk)
-    check("a worker whose worktree has unmerged work is kept", "t8" not in killed
-          and "unmerged" in wk.get("t8 pr-102-ship", ""), wk)
+    check("an idle worker whose worktree has unmerged work is parked", "t8" in killed
+          and "t8 pr-102-ship: its worktree has unmerged work" in parked, (parked, wk))
     check("a worker that finished under 2 h ago is kept", "t9" not in killed, wk)
     check("a finished no-PR worker idle over 24 h is ended (2026-12-13)", "t12" in killed, wk)
-    check("a finished no-PR worker idle under 24 h is kept", "t13" not in killed
-          and "no PR" in wk.get("t13 fresh-research", ""), wk)
+    check("a finished no-PR worker idle under 24 h is parked, not ended", "t13" in killed
+          and "t13 fresh-research: no PR" in parked, (parked, wk))
     check("another machine's terminal is left to that machine's sweep", "box/t3" not in killed, calls)
     closed = [l for l in calls.splitlines() if "space.close" in l]
     check("a space whose folder is gone and whose agents are done is closed, on this machine and a remote one",
