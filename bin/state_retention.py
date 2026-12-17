@@ -44,6 +44,10 @@ Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process in
 state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
 idle SCRATCH_IDLE_D days, its rebuildable index files (fold state, assistant-text corpus) are deleted, the typed
 stream kept.
+Also machine-wide: Node's compile cache capped by age (7 days) and size (512 MiB), and temp entries our own tools
+and tests create (Python's default tmp* name or a prefix read from the test sources) idle 2 days with no process
+inside. For the reaper: prune_evidence (PR evidence media of one worktree), archive_context (a removed
+worktree's .context text) and below_floor (the 15% free-space floor, one threshold with bin/machine_health.py).
 Archives are never deleted (soft archive); measure reports their size.
 Wired: bin/session-reaper.py sweep calls compact() on every repo sweep (SessionStart, SessionEnd, a PR merge or
 close, hourly at most), on every machine, the remote ones through its merge trigger. No cron, no daemon.
@@ -467,6 +471,282 @@ def prune_caches(root: Path, cwds, dry: bool = False) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ PR evidence media
+# Simon, 17 Dec 2026: "if something is on the PR already, like videos, et cetera, then clean those up". Evidence
+# media matched no GENERATED name, so it stayed and then pinned its worktree through the reaper's 20 MB .context cap.
+MEDIA = re.compile(r"\.(mp4|mov|webm|mkv|m4v|gif|png|jpe?g|webp|heic|tiff?|bmp)$", re.I)
+VIDEO = re.compile(r"\.(mp4|mov|webm|mkv|m4v)$", re.I)
+SHA256 = re.compile(r"\b[0-9a-f]{64}\b")
+EVIDENCE_IDLE_S = 3600  # a file written in the last hour may still be uploading or composing
+
+
+def _media_files(ctx: Path):
+    """Media under .context, never inside a nested worktree or a generated cache (those have their own owners)."""
+    for dirpath, dirs, files in os.walk(ctx):
+        dirs[:] = [d for d in dirs if d not in GENERATED and not os.path.exists(os.path.join(dirpath, d, ".git"))]
+        for f in files:
+            if MEDIA.search(f):
+                yield Path(dirpath) / f
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _attached_after_clips(ctx: Path, attached: set) -> set:
+    """AFTER source clips of a composed video whose SHA-256 the PR body carries (bin/pr-evidence.py writes
+    <video>.json with sha256 and per-scene after/after_sha256): their frames are already on the PR."""
+    out = set()
+    for rec in ctx.rglob("*.json"):
+        try:
+            if rec.stat().st_size > 1024 * 1024:
+                continue
+            data = json.loads(rec.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("sha256") not in attached:
+            continue
+        for s in data.get("scenes") or []:
+            after = s.get("after") if isinstance(s, dict) else None
+            if after:
+                p = Path(after) if os.path.isabs(after) else rec.parent / after
+                out.add((os.path.realpath(p), s.get("after_sha256", "")))
+    return out
+
+
+def prune_evidence(worktree: Path, state: str, body: str = "", cwds=(), dry: bool = False) -> dict:
+    """Evidence media under one worktree's .context, decided by the PR its branch backs (`state`):
+    MERGED or CLOSED: every video, screenshot and frame goes; text (plans, ledgers, reports, JSON) stays.
+    OPEN: a video goes once its SHA-256 is in the PR body (the Playback line records it), and so do the AFTER
+    clips composed into it; BEFORE captures stay, because every refresh reuses them
+    (references/screenshot-review.md § BEFORE is the PR's original base). Anything else, or no PR: kept.
+    Files written in the last hour and worktrees with a process cwd inside are skipped."""
+    out = {"removed": 0, "bytes": 0}
+    ctx = Path(worktree) / ".context"
+    if state not in ("MERGED", "CLOSED", "OPEN") or not ctx.is_dir() or cwds is None or _busy(Path(worktree), cwds):
+        return out
+    attached = set(SHA256.findall((body or "").lower())) if state == "OPEN" else set()
+    if state == "OPEN" and not attached:
+        return out
+    after = _attached_after_clips(ctx, attached) if attached else set()
+    after_paths = {p for p, _ in after}
+    cutoff = now() - EVIDENCE_IDLE_S
+    for f in _media_files(ctx):
+        try:
+            st = f.lstat()
+        except OSError:
+            continue
+        if st.st_mtime > cutoff or not f.is_file() or f.is_symlink():
+            continue
+        if state == "OPEN":
+            real = os.path.realpath(f)
+            if VIDEO.search(f.name) and _sha256(f) in attached:
+                pass
+            elif real in after_paths and any(p == real and (not h or _sha256(f) == h) for p, h in after):
+                pass
+            else:
+                continue
+        out["removed"] += 1
+        out["bytes"] += st.st_size
+        if not dry:
+            with contextlib.suppress(OSError):
+                f.unlink()
+    return out
+
+
+def media_bytes(worktree: Path) -> int:
+    ctx = Path(worktree) / ".context"
+    total = 0
+    if ctx.is_dir():
+        for f in _media_files(ctx):
+            with contextlib.suppress(OSError):
+                total += f.lstat().st_size
+    return total
+
+
+def archive_context(worktree: Path, repo: Path) -> str:
+    """Soft-archive a removed worktree's .context text (media and generated caches left out) as one gzip tar
+    under state/ledger-archive/<repo>/contexts/; returns its path, '' when there was nothing to keep."""
+    import tarfile
+    ctx = Path(worktree) / ".context"
+    if not ctx.is_dir():
+        return ""
+    keep = []
+    for dirpath, dirs, files in os.walk(ctx):
+        dirs[:] = [d for d in dirs if d not in GENERATED and not os.path.exists(os.path.join(dirpath, d, ".git"))]
+        keep += [Path(dirpath) / f for f in files if not MEDIA.search(f) and not os.path.islink(os.path.join(dirpath, f))]
+    if not keep:
+        return ""
+    dest = archive_dir(Path(repo)) / "contexts"
+    dest.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha1(os.path.realpath(worktree).encode()).hexdigest()[:12]
+    out = dest / f"{Path(worktree).name}-{key}.tar.gz"
+    with tarfile.open(out, "w:gz") as tar:
+        for f in keep:
+            with contextlib.suppress(OSError):
+                tar.add(f, arcname=str(f.relative_to(ctx)), recursive=False)
+    return str(out)
+
+
+# ------------------------------------------------------------------ caches and temp outside the repo
+# Node's compile cache defaults to <tmp>/node-compile-cache and nothing bounded it (395 MB and 42,045 files in
+# 3 days on a Linux box, 3.1 GB on the VPS). bin/node-runtime.zsh and the Linux .bashrc block point
+# NODE_COMPILE_CACHE at ~/.cache; deleting entries is safe, Node recreates them (nodejs.org module docs).
+NODE_CACHE_CAP = 512 * 1024 * 1024
+NODE_CACHE_AGE_D = 7
+TEMP_IDLE_D = 2
+# Temp entries our own tools make: Python's default mkdtemp name, and every prefix our tests pass to
+# mkdtemp/TemporaryDirectory/mktemp, read from the test sources so the list cannot drift.
+TEMP_DEFAULT = re.compile(r"^tmp[a-z0-9_]{8}$")
+PREFIX_SRC = re.compile(r"""prefix\s*=\s*["']([A-Za-z][\w.-]{1,40})["']|mktemp\s+-d\s+(?:-t\s+)?["']?(?:\$\{?TMPDIR[^/]*/)?([A-Za-z][\w.-]{1,40}?)[.-]?X{3,}""")
+
+
+def node_cache_dirs() -> list:
+    given = os.environ.get("AGENT_NODE_CACHE_DIRS")  # tests point this at a temp dir; "" disables
+    if given is not None:
+        return [Path(p) for p in given.split(os.pathsep) if p]
+    dirs = {Path(os.environ.get("NODE_COMPILE_CACHE") or HOME / ".cache" / "node-compile-cache"),
+            HOME / ".cache" / "node-compile-cache", Path(tempfile.gettempdir()) / "node-compile-cache",
+            Path("/tmp/node-compile-cache")}
+    return sorted({Path(os.path.realpath(d)) for d in dirs})
+
+
+def cap_node_cache(cap: int = NODE_CACHE_CAP, dry: bool = False) -> dict:
+    """Entries unused NODE_CACHE_AGE_D days go; then oldest first until the cache is under `cap`."""
+    out = {"removed": 0, "bytes": 0}
+    for d in node_cache_dirs():
+        if not d.is_dir() or d.is_symlink():
+            continue
+        try:
+            if d.stat().st_uid != os.getuid():
+                continue
+        except OSError:
+            continue
+        rows = []
+        for dirpath, _, files in os.walk(d):
+            for f in files:
+                p = os.path.join(dirpath, f)
+                with contextlib.suppress(OSError):
+                    st = os.lstat(p)
+                    rows.append((max(st.st_atime, st.st_mtime), st.st_size, p))
+        rows.sort()
+        total = sum(r[1] for r in rows)
+        cutoff = now() - NODE_CACHE_AGE_D * DAY
+        for used, size, p in rows:
+            if used >= cutoff and total <= cap:
+                break
+            total -= size
+            out["removed"] += 1
+            out["bytes"] += size
+            if not dry:
+                with contextlib.suppress(OSError):
+                    os.unlink(p)
+    return out
+
+
+def temp_prefixes() -> set:
+    found = {"cfgsuite-"}
+    for pattern in ("bin/*.test.*", "hooks/*.test.*", "contracts/*.test.*"):
+        for f in AGENTS_CODE.glob(pattern):
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            for a, b in PREFIX_SRC.findall(text):
+                name = a or b
+                if len(name) >= 3:
+                    found.add(name)
+    return found
+
+
+def temp_roots() -> list:
+    given = os.environ.get("AGENT_TEMP_ROOTS")  # tests point this at a temp dir; "" disables
+    if given is not None:
+        return [Path(p) for p in given.split(os.pathsep) if p and Path(p).is_dir()]
+    return sorted({Path(os.path.realpath(p)) for p in (tempfile.gettempdir(), "/tmp") if Path(p).is_dir()})
+
+
+def prune_temp(cwds, dry: bool = False) -> dict:
+    """Temp entries our own tools and tests created (TEMP_DEFAULT or a prefix from temp_prefixes()), owned by
+    this user, untouched TEMP_IDLE_D days and with no process cwd inside. Never a foreign name or user."""
+    out = {"removed": 0, "bytes": 0}
+    if cwds is None:
+        return out
+    prefixes = tuple(sorted(temp_prefixes()))
+    uid = os.getuid()
+    for base in temp_roots():
+        try:
+            entries = list(os.scandir(base))
+        except OSError:
+            continue
+        for e in entries:
+            name = e.name
+            if not (TEMP_DEFAULT.match(name) or name.startswith(prefixes)) or name.startswith(("claude-", ".")):
+                continue
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            path = Path(e.path)
+            if st.st_uid != uid or e.is_symlink() or _busy(path, cwds) or _recent(path, TEMP_IDLE_D * DAY):
+                continue
+            size = _du(path) if e.is_dir(follow_symlinks=False) else st.st_size
+            out["removed"] += 1
+            out["bytes"] += size
+            if dry:
+                continue
+            if e.is_dir(follow_symlinks=False):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+    return out
+
+
+# ------------------------------------------------------------------ free-space floor
+# One threshold for the sweep trigger and the machine-health `disk-headroom` finding: journald's default keeps
+# 15% of the file system free (SystemKeepFree, freedesktop journald.conf).
+FLOOR_FREE = 0.15
+
+
+def floor_paths() -> list:
+    given = os.environ.get("AGENT_DISK_FLOOR_PATHS")
+    paths = given.split(os.pathsep) if given is not None else ["/", str(HOME), tempfile.gettempdir()]
+    seen, out = set(), []
+    for p in paths:
+        try:
+            dev = os.stat(p).st_dev
+        except OSError:
+            continue
+        if dev not in seen:
+            seen.add(dev)
+            out.append(p)
+    return out
+
+
+def free_fraction(path: str) -> float:
+    fake = os.environ.get("AGENT_DISK_FREE_FRACTION")  # tests simulate a full disk; never set in real use
+    if fake:
+        return float(fake)
+    u = shutil.disk_usage(path)
+    return u.free / u.total if u.total else 1.0
+
+
+def below_floor() -> list:
+    """[(path, free fraction)] for every file system under FLOOR_FREE free."""
+    out = []
+    for p in floor_paths():
+        with contextlib.suppress(OSError):
+            f = free_fraction(p)
+            if f < FLOOR_FREE:
+                out.append((p, f))
+    return out
+
+
 @contextlib.contextmanager
 def _machine_lock():
     """One machine-wide sweep at a time (several repos' reaper sweeps can start together); None when busy."""
@@ -525,6 +805,11 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["remote_evidence_removed"] = [d.name for d in old_ev]
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
+    for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry))):
+        try:
+            out[name] = fn()
+        except Exception as e:  # noqa: BLE001 - one step never stops the others
+            out[name] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
     return out
 
 

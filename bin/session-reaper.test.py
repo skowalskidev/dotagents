@@ -104,7 +104,8 @@ sh("git", "init", "-q", "--bare", "-b", "main", str(origin), env=ENV)
 repo = tmp / "proj"
 sh("git", "clone", "-q", str(origin), str(repo), env=ENV)
 git(repo, "checkout", "-q", "-b", "main")
-(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\nstate/\n")
+(repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\nstate/\n"
+                                  ".gradle/\n.mcp-widget/\nLocal.xcconfig\n")
 git(repo, "add", ".gitignore")
 git(repo, "commit", "-q", "-m", "init")
 git(repo, "push", "-q", "-u", "origin", "main")
@@ -216,7 +217,58 @@ git(repo, "branch", "-m", "mo-src", "merged-only")       # a branch-only ref at 
 git(repo, "branch", "open-only", open_tip)
 status_read = add(".status-read", "status-read")
 status_read_tip = commit_in(status_read, "sr.txt")
+# ---- disk growth (Simon, 17 Dec 2026): PR evidence, generated build output, local files, dead-owner locks
+def media(path: Path, data: bytes = b"frame") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (OLD, OLD))
+    return path
+
+
+(squashed / ".context" / "ev").mkdir(parents=True)
+media(squashed / ".context" / "ev" / "walk.mp4", b"\0" * (21 * 1024 * 1024))  # over the 20 MB .context cap
+(squashed / ".context" / "ev" / "report.md").write_text("verdicts")
+(squashed / ".gradle").mkdir()
+(squashed / ".gradle" / "x.bin").write_text("x")
+(squashed / ".mcp-widget").mkdir()
+(squashed / ".mcp-widget" / "fare-board.html").write_text("<p>")
+(squashed / ".env.local").write_text("KEY=differs-from-main\n")
+media(closed / ".context" / "after.png")
+(closed / ".context" / "plan.md").write_text("plan")
+import hashlib  # noqa: E402
+video = b"composed-video"
+review = media(openpr / ".context" / "ev" / "review.mp4", video)
+after_clip = media(openpr / ".context" / "ev" / "after-1.mp4", b"after-clip")
+before_clip = media(openpr / ".context" / "ev" / "before-1.mp4", b"before-clip")
+loose = media(openpr / ".context" / "ev" / "loose.mp4", b"not-on-the-pr")
+fresh_video = openpr / ".context" / "ev" / "fresh.mp4"
+fresh_video.write_bytes(video)  # same bytes, written just now: may still be uploading
+(openpr / ".context" / "ev" / "review.mp4.json").write_text(json.dumps({
+    "sha256": hashlib.sha256(video).hexdigest(),
+    "scenes": [{"before": "before-1.mp4", "after": "after-1.mp4",
+                "before_sha256": hashlib.sha256(b"before-clip").hexdigest(),
+                "after_sha256": hashlib.sha256(b"after-clip").hexdigest()}]}))
+(tmp / "bodies.json").write_text(json.dumps({"103": "Playback: PASS, video SHA-256 " + hashlib.sha256(video).hexdigest()}))
+ENV["AGENT_SESSION_REAPER_PR_BODIES"] = str(tmp / "bodies.json")
+gone_pid = subprocess.Popen(["true"])
+gone_pid.wait()
+lock_dead = add(".lock-dead", "lock-dead")
+lock_dead_tip = commit_in(lock_dead, "ld.txt")
+git(repo, "worktree", "lock", "--reason", f"claude agent agent-x (pid {gone_pid.pid} start Mon Jan  5 00:00:00 2026)",
+    str(lock_dead))
+lock_live = add(".lock-live", "lock-live")
+lock_live_tip = commit_in(lock_live, "ll.txt")
+live_start = sh("ps", "-o", "lstart=", "-p", str(os.getpid())).stdout.strip()
+git(repo, "worktree", "lock", "--reason", f"claude agent agent-y (pid {os.getpid()} start {live_start})", str(lock_live))
+lock_text = add(".lock-text", "lock-text")
+lock_text_tip = commit_in(lock_text, "lt.txt")
+git(repo, "worktree", "lock", "--reason", "PR1967 verification evidence; parent t6g acceptance required", str(lock_text))
+for wt in (lock_dead, lock_live, lock_text):
+    age(wt)
 (tmp / "prs.json").write_text(json.dumps([
+    {"number": 110, "state": "MERGED", "headRefName": "lock-dead", "headRefOid": lock_dead_tip},
+    {"number": 111, "state": "MERGED", "headRefName": "lock-live", "headRefOid": lock_live_tip},
+    {"number": 112, "state": "MERGED", "headRefName": "lock-text", "headRefOid": lock_text_tip},
     {"number": 101, "state": "MERGED", "headRefName": "squashed", "headRefOid": squashed_tip},
     {"number": 102, "state": "CLOSED", "headRefName": "closed-pr", "headRefOid": closed_tip},
     {"number": 103, "state": "OPEN", "headRefName": "open-pr", "headRefOid": open_tip},
@@ -270,6 +322,9 @@ try:
     report = json.loads(dry.stdout or "{}")
     check("dry run changes nothing", dry.returncode == 0 and merged.exists() and not report.get("state"),
           dry.stderr[-400:])
+    check("dry run deletes no evidence and lists what it would free",
+          review.exists() and (squashed / ".context" / "ev" / "walk.mp4").exists()
+          and report.get("evidence", {}).get("bytes", 0) >= 21 * 1024 * 1024, report.get("evidence"))
 
     run = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env={**ENV, "AGENT_CONFIG_REPO": str(repo)})
     check("sweep exits 0", run.returncode == 0, run.stderr[-400:])
@@ -297,6 +352,31 @@ try:
     check("a process cwd inside retains it", busy.exists() and "cwd" in kept.get(str(busy), ""))
     check("Conductor-managed workspace is never touched", managed.exists()
           and kept.get(str(managed)) == "Conductor-managed workspace")
+    # disk growth (Simon, 17 Dec 2026)
+    check("a merged PR's worktree with a .context over 20 MB, .gradle, .mcp-widget and a differing .env.local "
+          "is removed once its evidence is pruned", gone(squashed), kept.get(str(squashed)))
+    arch = list((home / ".agents" / "state" / "local-archive").glob(".squashed-*/.env.local"))
+    check("the differing .env.local is archived at mode 600 and its value never logged",
+          len(arch) == 1 and (arch[0].stat().st_mode & 0o777) == 0o600
+          and arch[0].read_text() == "KEY=differs-from-main\n"
+          and "differs-from-main" not in (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text(),
+          arch)
+    tars = list((home / ".agents" / "state" / "ledger-archive").glob("*/contexts/.closed-*.tar.gz"))
+    import tarfile
+    names = tarfile.open(tars[0]).getnames() if tars else []
+    check("a closed PR's worktree goes and its .context text is archived without its media",
+          gone(closed) and "plan.md" in names and "after.png" not in names, (tars, names, kept.get(str(closed))))
+    check("an open PR keeps its worktree; the video whose SHA-256 its body carries goes with its AFTER clip",
+          openpr.exists() and not review.exists() and not after_clip.exists())
+    check("an open PR's BEFORE clip, unattached video and a just-written file stay",
+          before_clip.exists() and loose.exists() and fresh_video.exists())
+    check("the sweep reports evidence bytes it freed", rep.get("evidence", {}).get("bytes", 0) >= 21 * 1024 * 1024,
+          rep.get("evidence"))
+    check("a lock whose recorded owner pid is gone no longer pins a merged worktree", gone(lock_dead),
+          kept.get(str(lock_dead)))
+    check("a lock whose owner is alive keeps the worktree", lock_live.exists() and kept.get(str(lock_live)) == "locked")
+    check("a lock with an unparseable reason keeps the worktree",
+          lock_text.exists() and kept.get(str(lock_text)) == "locked")
     check("a worktree with another nested inside is retained", nest_parent.exists()
           and "nests" in kept.get(str(nest_parent), ""))
     check("the nested worktree itself is removable", gone(nested), kept.get(str(nested)))

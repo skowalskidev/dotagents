@@ -315,6 +315,102 @@ def transcript_index_case():
           "index: rebuildable files of a week-idle session stayed")
 
 
+def evidence_case():
+    def wt(name):
+        root = TMP / "ev" / name
+        (root / ".context" / "ev").mkdir(parents=True)
+        return root
+    old = NOW - 2 * 3600
+
+    def media(path, data=b"x"):
+        path.write_bytes(data)
+        os.utime(path, (old, old))
+        return path
+    merged = wt("merged")
+    shot, text = media(merged / ".context" / "ev" / "after.png"), merged / ".context" / "ev" / "plan.md"
+    text.write_text("plan")
+    nested = merged / ".context" / "inner"
+    (nested / ".git").parent.mkdir(parents=True)
+    (nested / ".git").write_text("gitdir: x")
+    nested_media = media(nested / "x.png")
+    r = sr.prune_evidence(merged, "MERGED", cwds=set())
+    check(not shot.exists() and text.exists() and nested_media.exists() and r["removed"] == 1,
+          f"merged PR: media goes, text and a nested worktree's files stay: {r}")
+    closed = wt("closed")
+    clip = media(closed / ".context" / "ev" / "a.mp4")
+    check(sr.prune_evidence(closed, "CLOSED", cwds={os.path.realpath(closed)})["removed"] == 0 and clip.exists(),
+          "a process cwd inside the worktree keeps its evidence")
+    sr.prune_evidence(closed, "CLOSED", cwds=set())
+    check(not clip.exists(), "closed PR: media goes")
+    nopr = wt("nopr")
+    kept = media(nopr / ".context" / "ev" / "a.mp4")
+    check(sr.prune_evidence(nopr, "", cwds=set())["removed"] == 0 and kept.exists()
+          and sr.media_bytes(nopr) == 1, "no PR: kept and measured")
+    check(sr.prune_evidence(nopr, "MERGED", cwds=None)["removed"] == 0, "no cwd snapshot deletes nothing")
+    openpr = wt("open")
+    vid = media(openpr / ".context" / "ev" / "v.mp4", b"vid")
+    shot = media(openpr / ".context" / "ev" / "after.png", b"png")
+    import hashlib
+    check(sr.prune_evidence(openpr, "OPEN", "", cwds=set())["removed"] == 0, "open PR with no body keeps everything")
+    sr.prune_evidence(openpr, "OPEN", "sha " + hashlib.sha256(b"vid").hexdigest().upper(), cwds=set())
+    check(not vid.exists() and shot.exists(), "open PR: the attached video goes, an unproven still stays")
+
+
+def node_cache_case():
+    cache = TMP / "ncc" / "v24"
+    cache.mkdir(parents=True)
+    old, files = NOW - 10 * 86400, []
+    for i in range(6):
+        f = cache / f"f{i}"
+        f.write_bytes(b"0" * 100)
+        t = old if i == 0 else NOW - (6 - i) * 60
+        os.utime(f, (t, t))
+        files.append(f)
+    os.environ["AGENT_NODE_CACHE_DIRS"] = str(TMP / "ncc")
+    r = sr.cap_node_cache(cap=10 ** 9)
+    check(not files[0].exists() and all(f.exists() for f in files[1:]), f"under the cap only stale entries go: {r}")
+    r = sr.cap_node_cache(cap=250)
+    check([f.exists() for f in files[1:]] == [False, False, False, True, True], f"over the cap, oldest first: {r}")
+    os.environ["AGENT_NODE_CACHE_DIRS"] = ""
+
+
+def temp_case():
+    base = TMP / "tmproot"
+    base.mkdir()
+    old = NOW - 3 * 86400
+    ours, default, foreign = base / "switch-test-abc", base / "tmpab_cd123", base / "ibtoold-xyz"
+    live, recent = base / "sched-live", base / "quota-test-new"
+    for d in (ours, default, foreign, live, recent):
+        d.mkdir()
+        (d / "f").write_text("x")
+    for d in (ours, default, foreign, live):
+        os.utime(d / "f", (old, old))
+        os.utime(d, (old, old))
+    os.environ["AGENT_TEMP_ROOTS"] = str(base)
+    with patch.object(sr.os, "getuid", return_value=os.getuid() + 1):
+        check(sr.prune_temp(set())["removed"] == 0, "another user's entries are never removed")
+    r = sr.prune_temp({os.path.realpath(live)})
+    check(not ours.exists() and not default.exists(), f"our idle test prefix and Python's default name go: {r}")
+    check(foreign.exists() and live.exists() and recent.exists(),
+          "a foreign name, a live cwd and a recent entry stay")
+    check("switch-test-" in sr.temp_prefixes() and "cfgsuite-" in sr.temp_prefixes(),
+          "prefixes are read from the test sources")
+    os.environ["AGENT_TEMP_ROOTS"] = ""
+
+
+def floor_case():
+    os.environ["AGENT_DISK_FLOOR_PATHS"] = str(TMP)
+    os.environ["AGENT_DISK_FREE_FRACTION"] = "0.14"
+    check(len(sr.below_floor()) == 1, "14% free is under the floor")
+    os.environ["AGENT_DISK_FREE_FRACTION"] = "0.16"
+    check(sr.below_floor() == [], "16% free is above it")
+    os.environ.pop("AGENT_DISK_FREE_FRACTION")
+    mh = load("machine_health", "machine_health.py")
+    check(mh.DISK_USED_MAX == 100 - sr.FLOOR_FREE * 100, "machine health's disk finding uses the same floor")
+    found = {f["kind"] for f in mh.findings({"m": {"disk_percent": 86, "herdr_available": True}})}
+    check("disk-headroom" in found, "86% used is a disk-headroom finding")
+
+
 def main():
     relay_ask_case()
     obligations_case()
@@ -325,6 +421,12 @@ def main():
     root = decisions_case()
     prompt_delta_case(root)
     caches_case()
+    evidence_case()
+    node_cache_case()
+    temp_case()
+    floor_case()
+    import shutil
+    shutil.rmtree(TMP, ignore_errors=True)
     print("FAILED" if FAILURES else "OK", f"{len(FAILURES)} failure(s)")
     return 1 if FAILURES else 0
 

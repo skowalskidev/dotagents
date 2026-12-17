@@ -369,6 +369,18 @@ machine, so no session prunes by hand and nothing runs on a timer.
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
   Claude Code scratch of sessions idle 7 days, expired haiku-judge cache files,
   `state/remote-evidence/<host>` copies older than 30 days. Archives themselves are kept.
+- PR evidence media (videos, screenshots, frames) under a task worktree's `.context`, judged by the PR its
+  branch backs, before the reaper judges the worktree: MERGED or CLOSED, all of it goes; OPEN, a video goes
+  once its SHA-256 is in the PR body, with the AFTER clips composed into it, and BEFORE captures stay for the
+  next refresh; no PR, kept and listed in the sweep report. A PR-proven worktree's remaining `.context` text
+  is archived as one tar.gz when it is removed, so its size no longer pins it.
+- Outside the repo: Node's compile cache (`NODE_COMPILE_CACHE`, set to `~/.cache/node-compile-cache` by
+  `bin/node-runtime.zsh` and the Linux `.bashrc` block) loses entries unused 7 days, then oldest first to 512 MiB;
+  temp entries our own tools create (Python's default `tmp*` name or a prefix our tests use) go after 2 idle
+  days with no process inside. The config suite runs in its own `TMPDIR`, removed at its end.
+- Free-space floor 15% (journald's `SystemKeepFree` default): under it, a reaper run or tick sweeps at once,
+  past the hourly debounce but through every gate, and prints one `disk floor:` line (machine, % free, MiB
+  swept, largest remaining item) at most every 6 h. `bin/machine_health.py` reports `disk-headroom` at the same floor.
 - A prompt hook re-injects only the delta: a standing order prints in full when it is logged, ejected
   or 6 h stale, and as one line naming its PR otherwise; a merged, closed or superseded order prints
   nothing.

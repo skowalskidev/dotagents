@@ -855,14 +855,14 @@ idle ordinary worktrees and their merged refs (never Conductor-managed), merged 
 worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
 `gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,
 is kept), the ended session's own PR-proven worktree at hand-back with no idle wait,
-empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
+PR evidence media whose PR merged or closed, or that the open PR's body already carries, a PR-proven worktree's differing `.env.local`/`Local.xcconfig` (archived mode 600 under `state/local-archive/` first), a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
 § One warmed agent device) and idle rebuildable Docker data. Its `docker_sweep` docstring is the one
 Docker cleanup policy: unused anonymous volumes, build cache unused 7 days, unused images except the
 newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone; never
 `system prune -a --volumes`, so the next stack start downloads nothing. Every path is learn-first: it
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
-each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`. Under 15% free it sweeps at once (`references/session-performance.md` § State retention).
 
 
 **The RULE is owned by `~/.agents/rules/process.md` § "Clean up after yourself"**, which is always-on
