@@ -78,6 +78,9 @@ def findings(rows):
             add('zombies', '%d zombie processes; inspect parent' % row['zombies'])
         for alert in row.get('auth', {}).get('alerts', []):
             add('subscription-auth', alert)
+        if row.get('docker_firewall') not in (None, 'active'):
+            add('docker-firewall', 'agents-docker-firewall.service is %s; published ports may answer on public/LAN'
+                % row['docker_firewall'])
         update = row.get('herdr_update')
         if update is not None:
             if update.get('status') == 'failed':
@@ -207,6 +210,20 @@ def cleanup_machines(rows):
     return results
 
 
+def record_docker_firewall(rows):
+    """One `docker-firewall` row in state/orchestrator-log.jsonl per pass that saw a Docker box: how many run
+    Docker and how many lack an active agents-docker-firewall unit. Telemetry: any failure is swallowed."""
+    try:
+        import orchestrator_log
+        states = [r.get('docker_firewall') for r in rows.values() if r.get('docker_firewall') is not None]
+        if not states:
+            return
+        orchestrator_log._append([{'t': 'docker-firewall', 'at': time.time(), 'docker_machines': len(states),
+                                   'unprotected': sum(s != 'active' for s in states)}], orchestrator_log.log_path())
+    except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
+        pass
+
+
 def run_check(root, owner='', cleanup=False):
     root = str(Path(root).resolve())
     store = status.state_dir()
@@ -220,6 +237,7 @@ def run_check(root, owner='', cleanup=False):
         rows = status.fleet(previous)
         status.save(rows)
         observed = findings(rows)
+        record_docker_firewall(rows)
         issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'
         deltas = {}

@@ -788,6 +788,7 @@ CONTRACTS: dict[str, dict] = {
             "A driving orchestrator heartbeat schedules at most one detached pass every two hours; the existing nightly job forces a read-only pass before learning. No new persistent service.",
             "A pass keeps memory, OOM, logs, stale workers and subscription gaps visible; unknown probes never imply healthy.",
             "Reports disk-headroom at the reaper's free-space floor (bin/state_retention.py FLOOR_FREE), one threshold for both (bin/state_retention.test.py floor).",
+            "Reports docker-firewall for a Docker box whose agents-docker-firewall unit is not active, and appends one swallowed-failure `docker-firewall` row (docker_machines, unprotected) to orchestrator-log.jsonl per pass that saw a Docker box (bin/machine_health.test.py).",
             "Cleanup is explicit and only invokes the existing reaper; no name-based kills or new deletion policy.",
             "One obligation owns unresolved findings; a quiet later window does not erase an incident requiring triage.",
             "Reviewed idle/zombie identities can silence repeats for at most 24 hours with evidence; changed identities, expired reviews, unknowns and other incidents remain visible. Reviews never authorize cleanup.",
@@ -812,6 +813,7 @@ CONTRACTS: dict[str, dict] = {
 
             "Show native Herdr session count as the agent headline and raw executable matches separately as a lower bound; unknown Herdr stays unknown. Use native foreground PID ownership to attribute version-named Claude RSS, never a MainThread wildcard (machine_status.test.py).",
             "Probe the local Mac and every Herdr machine; unknown discovery or reads remain explicit unknowns, never zeros.",
+            "A Linux row carries docker_firewall: None without Docker, else the read-only systemctl is-active word for agents-docker-firewall.service, 'unknown' when unreadable (machine_status.test.py).",
             "Sample raw CPU and total-minus-available memory; preserve native byte units, label GiB and retain sparse history gaps.",
             "Emit only process PID, executable name, age, RSS and owner-terminal metadata; never argv, environment or raw journal messages.",
             "Read existing sysstat history without installing a service; CPU rows expose interval start/end, actual busy excluding idle/iowait/steal, and steal for the allocator local estimator; retain seven days of samples and thirty days of safe event metadata in private state.",

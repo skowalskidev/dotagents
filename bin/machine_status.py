@@ -439,6 +439,15 @@ def mark_agent_foregrounds(details, procs):
     return raw
 
 
+def docker_firewall_state():
+    """The DOCKER-USER host rule's unit state on a Docker box (references/remote-machine-setup.md § 7 row 7d):
+    None without Docker, else systemd's is-active word. Read-only; no root needed."""
+    if not (shutil.which("docker") or Path("/usr/bin/docker").exists()):
+        return None
+    rc, out = run(["systemctl", "is-active", "agents-docker-firewall.service"], 4)
+    return out.strip() or "unknown"
+
+
 def snapshot(since):
     now = time.time()
     counters, counter_at = network_counters(), time.monotonic()
@@ -538,6 +547,7 @@ def snapshot(since):
                logs=linux_logs(since) if linux else mac_logs(since), auth=auth_status(),
                history=native_history(now, total), herdr_available=herdr_available,
                herdr_update=herdr_update_status(now),
+               docker_firewall=docker_firewall_state() if linux else None,
                io_network=network_rate(counters, network_counters(), time.monotonic() - counter_at),
                storage_metadata=storage_metadata())
     return row
