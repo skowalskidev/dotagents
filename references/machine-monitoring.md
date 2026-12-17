@@ -72,8 +72,9 @@ matcher [silences](https://prometheus.io/docs/alerting/latest/alertmanager/#sile
 ## Periodic triage and cleanup
 
 DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants
-cleanup. Open PR resume points, current agents, pinned roles, obligations, live task outputs, dirty work
-and capacity leases remain protected. Keep transcripts and worktrees recoverable. Orphaned processes
+cleanup. Current agents, pinned roles, live prompts, live task outputs and capacity leases remain
+protected; an idle open-PR resume point, obligation owner or dirty-work worker is parked with a resume note
+and a queue row, never discarded. Keep transcripts and worktrees recoverable. Orphaned processes
 without proven owner ancestry are findings only. Use the guarded orphan path in
 `references/dev-server-hygiene.md` § Killing an orphaned worker without minting a new one when its
 launch and ended-task evidence exist; the existing cleanup tick runs it on the process's own machine.

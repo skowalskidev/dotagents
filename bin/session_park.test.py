@@ -112,5 +112,64 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([(k, v) for k, v, _ in self.tune], [('park_idle_min', 60)])
 
 
+class ParkWithItem(unittest.TestCase):
+    def test_park_writes_a_resume_note_and_a_waiting_queue_row_then_kills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / 'wt'
+            cwd.mkdir()
+            queue = Path(tmp) / 'parked.json'
+            queue.write_text('[]')
+            row = {'address': 't7', 'where': 'pr-2432 push', 'cwd': str(cwd), 'idle_s': 7200, 'agent': 'codex',
+                   'tree': [], 'item': 'PR #2432 is open; this terminal is its resume point'}
+            killed = mock.Mock(returncode=0)
+            with mock.patch.object(park.subprocess, 'run', return_value=killed) as run, \
+                    mock.patch.object(park.machine_allocator, 'parked_path', return_value=queue), \
+                    mock.patch.object(park.machine_allocator, 'read_parked',
+                                      side_effect=lambda: json.loads(queue.read_text())):
+                out = park.park([row], path=Path(tmp) / 'ledger.jsonl')
+            self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't7'])
+            note = cwd / '.context' / 'resume-t7.md'
+            self.assertTrue(note.is_file())
+            self.assertIn('PR #2432 is open', note.read_text())
+            self.assertIn('codex resume --last', note.read_text())
+            rows = json.loads(queue.read_text())
+            self.assertEqual([(r['state'], r['on'], r['kind']) for r in rows],
+                             [('waiting-human', row['item'], 'resume')])
+            self.assertEqual(out[0]['note'], str(note))
+
+    def test_a_failed_kill_leaves_no_queue_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / 'parked.json'
+            queue.write_text('[]')
+            row = {'address': 't8', 'where': '', 'cwd': tmp, 'idle_s': 7200, 'agent': 'codex', 'tree': [],
+                   'item': 'has an open obligation'}
+            with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+                    mock.patch.object(park.machine_allocator, 'parked_path', return_value=queue):
+                self.assertEqual(park.park([row], path=Path(tmp) / 'ledger.jsonl'), [])
+            self.assertEqual(json.loads(queue.read_text()), [])
+
+
+class Pressure(unittest.TestCase):
+    def reason(self, load, os_name='linux'):
+        machine = {'name': 'box', 'local': True, 'audit': {'os': os_name}}
+        with mock.patch.object(park.machine_allocator, 'read_registry', return_value={'machines': [machine]}), \
+                mock.patch.object(park.machine_allocator, 'probe_load', return_value=load), \
+                mock.patch.object(park.machine_allocator, 'thrash_reason', return_value=None):
+            return park.pressure_reason()
+
+    def test_load_per_core_over_the_allocator_line_is_pressure(self):
+        limit = park.machine_allocator.BUSY_LOAD_PER_CORE.get('linux', 1.0)
+        self.assertIn('per core', self.reason({'load_per_core': limit + 0.5}))
+        self.assertEqual(self.reason({'load_per_core': limit - 0.5}), '')
+
+    def test_memory_thrash_is_pressure_and_an_unreadable_machine_is_not(self):
+        machine = {'name': 'box', 'local': True, 'audit': {'os': 'macos'}}
+        with mock.patch.object(park.machine_allocator, 'read_registry', return_value={'machines': [machine]}), \
+                mock.patch.object(park.machine_allocator, 'probe_load', return_value={'load_per_core': 0.1}), \
+                mock.patch.object(park.machine_allocator, 'thrash_reason', return_value='macOS memory pressure warn'):
+            self.assertIn('memory pressure', park.pressure_reason())
+        self.assertEqual(self.reason(None), '')
+
+
 if __name__ == '__main__':
     unittest.main()

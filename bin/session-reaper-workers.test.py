@@ -184,16 +184,16 @@ class Workers(unittest.TestCase):
         self.assertEqual(facts["branches"], {"fix"})
         self.assertEqual(facts["cwds"], {self.root + "/wt"})
 
-    def test_dirty_or_unmerged_worktree_stays(self):
+    def test_dirty_or_unmerged_worktree_is_parked_not_ended(self):
         r.git.return_value = (0, " M wip")
-        self.assertIn("uncommitted", self.verdict())
+        self.assertTrue(self.verdict().startswith(r.PARK) and "uncommitted" in self.verdict())
         r.git.side_effect = lambda path, *a, **k: (0, "" if "status" in a else "unique")
         r.tip_merged.return_value = False
-        self.assertIn("unmerged", self.verdict())
+        self.assertTrue(self.verdict().startswith(r.PARK) and "unmerged" in self.verdict())
 
     def test_open_source_is_resume_point_but_completed_helper_can_close(self):
         self.prs["state"][123] = "OPEN"
-        self.assertIn("resume point", self.verdict())
+        self.assertEqual(self.verdict(), r.PARK + "PR #123 is open; this terminal is its resume point")
         self.info["labels"] = {"queue.role": "helper", "queue.state": "done"}
         self.assertEqual(self.verdict(), "")
 
@@ -203,11 +203,18 @@ class Workers(unittest.TestCase):
         r.hc.side_effect = lambda *a, **k: (0, self.info if a[1] == "t2" else {"state": "live"})
         self.assertEqual(self.verdict(), "")
         r.hc.side_effect = lambda *a, **k: (0, self.info if a[1] == "t2" else {"state": "exited"})
-        self.assertIn("resume point", self.verdict())
+        self.assertTrue(self.verdict().startswith(r.PARK))
 
     def test_protected_or_resumed_or_recent_terminal_stays(self):
         self.info["labels"] = {"role": "orchestrator"}
         self.assertIn("protected", self.verdict())
+        self.info["labels"] = {"role": "reviewer"}
+        self.assertIn("protected", self.verdict())
+        self.info["labels"] = {"queue.role": "walk"}
+        self.assertEqual(self.verdict(), "walk owner")
+        self.info["status"]["state"] = "blocked"   # a live permission or question prompt waits on a human
+        self.assertIn("active", self.verdict())
+        self.info["status"]["state"] = "done"
         self.info["labels"] = {}
         self.info["status"]["state"] = "working"
         self.assertIn("active", self.verdict())
@@ -215,9 +222,13 @@ class Workers(unittest.TestCase):
         self.info["status_ms"] = 100000000
         self.assertIn("finished less", self.verdict())
 
-    def test_open_obligation_capacity_hold_and_live_task_each_retain(self):
+    def test_open_obligation_parks_capacity_hold_and_live_task_each_retain(self):
         r.worker_open_obligations.return_value = True
-        self.assertIn("obligation", self.verdict())
+        self.assertEqual(self.verdict(), r.PARK + "has an open obligation")
+        supervisor.task_files.return_value = [{"sid": "a" * 36, "path": "/task"}]
+        with patch.object(supervisor, "holders_of", return_value={"/task": [1234]}):
+            self.assertIn("background", self.verdict(), "a live background job is never parked, item or not")
+        supervisor.task_files.return_value = []
         r.worker_open_obligations.return_value = False
         session_park.capacity_holds.return_value = ({987654}, set())
         self.assertIn("lease", self.verdict())
@@ -275,6 +286,50 @@ class Workers(unittest.TestCase):
             out = r.finished_workers(self.root, False)
         self.assertFalse(any(a[0] == "kill" for a in calls))
         self.assertIn("changed", out["kept"]["t2 pr-123"])
+
+    def finished(self, verdict, pressure_hours=None):
+        calls = []
+        self.term.update(_proof_status_ms=1000, _proof_pid=987654)
+        def hc(*args, **kwargs):
+            calls.append(args)
+            return (0, {"terminals": [self.term]}) if args[0] == "ls" else (0, self.info)
+        with patch.object(r, "hc", side_effect=hc), patch.object(r, "pr_list", return_value=[]), \
+                patch.object(r, "origin_slug", return_value="acme/repo"), patch.object(r, "child_receipts", return_value={}), \
+                patch.object(r, "worktrees", return_value=[]), patch.object(r, "worker_verdict", return_value=verdict), \
+                patch.object(session_park, "park", return_value=[{"address": "t2"}]) as park:
+            out = r.finished_workers(self.root, False, pressure_hours)
+        return out, calls, park
+
+    def test_open_item_worker_is_parked_with_its_item_and_not_killed_directly(self):
+        out, calls, park = self.finished(r.PARK + "PR #123 is open; this terminal is its resume point")
+        self.assertEqual(out["parked"], ["t2 pr-123: PR #123 is open; this terminal is its resume point"])
+        self.assertFalse(any(a[0] == "kill" for a in calls), "parking goes through session_park.park")
+        row = park.call_args.args[0][0]
+        self.assertEqual((row["address"], row["item"]), ("t2", "PR #123 is open; this terminal is its resume point"))
+
+    def test_finished_worker_is_ended_and_kept_worker_is_untouched(self):
+        out, calls, park = self.finished("")
+        self.assertEqual(out["ended"], ["t2 pr-123"])
+        park.assert_not_called()
+        out, calls, park = self.finished("walk owner")
+        self.assertEqual(out["kept"], {"t2 pr-123": "walk owner"})
+        self.assertFalse(any(a[0] == "kill" for a in calls))
+        park.assert_not_called()
+
+    def test_pressure_lowers_the_idle_line_only_for_that_pass(self):
+        seen = []
+        with patch.object(r, "worker_verdict", side_effect=lambda *a: seen.append(r.DONE_IDLE_HOURS) or "kept"), \
+                patch.object(r, "hc", return_value=(0, {"terminals": [self.term]})), \
+                patch.object(r, "pr_list", return_value=[]), patch.object(r, "worktrees", return_value=[]), \
+                patch.object(r, "origin_slug", return_value="acme/repo"):
+            r.finished_workers(self.root, False, 0.5)
+        self.assertEqual(seen, [0.5])
+        self.assertEqual(r.DONE_IDLE_HOURS, 2.0)
+        with patch.object(session_park, "pressure_reason", return_value="load 3.10 per core at or over 1.5"):
+            import machine_allocator
+            self.assertEqual(r.pressure_idle_hours(), float(machine_allocator.thresholds()["park_idle_min"]) / 60)
+        with patch.object(session_park, "pressure_reason", return_value=""):
+            self.assertIsNone(r.pressure_idle_hours())
 
     def test_children_are_signalled_only_with_the_same_birth_receipt(self):
         with patch.object(r, 'process_birth', side_effect=lambda pid: {12001: 'same', 12002: 'new'}.get(pid, '')), \

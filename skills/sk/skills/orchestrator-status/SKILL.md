@@ -180,8 +180,9 @@ remove your worktree, write your report to `~/.local/state/agents/worker-reports
 report `done, preserved: <sha | PR link>, learned: <session id>`"; on that report
 verify the sha or PR and `session_learning.py covered <session id>`, then `hc kill <machine/tN>` (no record:
 have it learn first; one that already ended unlearned goes through the all-sessions pass on your next
-turn, and a merged or landed event runs the same check for its owner). Keep only workers with
-an open item, with the reason in the plan (`references/parallelization.md` § Herdr spaces).
+turn, and a merged or landed event runs the same check for its owner). A worker idle 2 h with an open
+item is parked automatically (resume note, queue row, then closed); keep only the protected ones, with the
+reason in the plan (`references/parallelization.md` § Herdr spaces).
 
 DO run `python3 ~/.agents/bin/outbound_message.py check -` on every message for someone else (Slack, email,
 PR comment) before sending or showing it (`references/tldr-report-formats.md` § Message for someone else).

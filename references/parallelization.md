@@ -1215,13 +1215,24 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
-  - **What stays:** only a worker with an open item. Its plan row names the reason and its owner, e.g.
-    `kept: unpushed commit on <branch>`.
+  - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open
+    (an open PR it is the resume point for, an open obligation, dirty or unmerged work, no PR yet) is parked
+    by the same reaper pass: `bin/session_park.py park` writes `<cwd>/.context/resume-<address>.md` (what it
+    waits on, its session, the resume command), adds a `waiting-human` row of kind `resume` to the machine's
+    `parked.json`, then `hc kill`. Its transcript, worktree and files stay; the next event resumes it from the
+    note. Under memory thrash or a run queue at the allocator's load-per-core line, the idle line drops to
+    `park_idle_min`. Simon, 17 Dec 2026: "the config should be auto managing the agents as well" (40 of 54
+    agents idle on one box, the Mac at load 271 and 14 of 15 GiB swap); 4 of 5 products checked stop idle work
+    and resume from saved state (Claude Code agent view, Codespaces, Knative, KEDA).
+  - **What stays:** the Orchestrator, the Reviewer, a pinned terminal, a walk owner, a terminal at a live
+    permission or question prompt (`blocked`), one with a running background job or a heavy lease, simulator
+    or stack, and one idle under the line. Its plan row names the reason and its owner.
   - Simon, 2026-12-03: "i see a lot of idle remote workers in the interface" (17 finished server sessions,
     3-20 h old).
 
   TEST: a finished worker with merged work and a learning record is ended on its done report; one with
-  no learning record runs its learning first; one with unpushed work is kept with its reason in the plan; `hc ls` shows no finished worker older than its done
+  no learning record runs its learning first; one idle 2 h with unpushed work is parked with a resume note
+  and a queue row (bin/session-reaper-workers.test.py, bin/session_park.test.py); `hc ls` shows no finished worker older than its done
   report.
   Use the visible human login procedure in `references/agent-hosts.md` § Fleet Claude login.
   Keep `space.new {name, folder, machine, argv, focus:false}` only for a space Simon asked for to work

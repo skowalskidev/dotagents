@@ -193,6 +193,29 @@ def memory_reading():
             'cpu_idle_percent': load.get('cpu_idle_percent')}
 
 
+def pressure_reason():
+    """Why this machine is over the allocator's line for parking idle agents, '' when it is not: memory thrash
+    (machine_allocator.thrash_reason: pressure level, PSI, swap paging, available RAM) or a run queue at or over
+    BUSY_LOAD_PER_CORE per core. Unknown readings are ''."""
+    try:
+        data = machine_allocator.read_registry()
+        local = next((m for m in data.get('machines', []) if m.get('local')), None)
+        if not local:
+            return ''
+        load = machine_allocator.probe_load(local)
+        if not load:
+            return ''
+        why = machine_allocator.thrash_reason(load, local)
+        if why and 'refresh native load' not in why:
+            return why
+        limit = machine_allocator.BUSY_LOAD_PER_CORE.get((local.get('audit') or {}).get('os', 'linux'), 1.0)
+        if (load.get('load_per_core') or 0) >= limit:
+            return 'load %.2f per core at or over %.1f' % (load['load_per_core'], limit)
+    except Exception:  # noqa: BLE001 - an unreadable machine is not proof of pressure
+        return ''
+    return ''
+
+
 def under_pressure(reading, t):
     swap = reading.get('swap_io_mib_s')
     psi = reading.get('psi_memory_some10')
@@ -208,19 +231,62 @@ def verdict(before, after, parked):
     return ('keep' if ok else 'revert'), round(gained, 2)
 
 
+def resume_note(row, session, resume):
+    """Write <cwd>/.context/resume-<address>.md: what the parked agent waited on and how to bring it back. A fresh
+    worker can start from it without loading the old conversation; '' when the folder cannot take it."""
+    cwd = Path(row['cwd'] or '.')
+    if not cwd.is_dir():
+        return ''
+    note = cwd / '.context' / ('resume-%s.md' % row['address'].replace('/', '-'))
+    try:
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('# Resume %s (%s)\n\n- Parked: %s, idle %d min\n- Waiting on: %s\n- Session: %s\n'
+                        '- Resume: `%s`\n' % (row['address'], row.get('where') or '', now_iso(), row['idle_s'] // 60,
+                                               row.get('item') or 'idle, no open item recorded', session or 'unknown',
+                                               resume))
+    except OSError:
+        return ''
+    return str(note)
+
+
+def queue_row(row, resume, note):
+    """One waiting row in the machine's work queue (parked.json), so the item stays visible and resumable; a
+    reaper or a human event moves it on. Never fails the park."""
+    if not row.get('item'):
+        return
+    try:
+        import work_queue
+        label = 'resume %s %s' % (row['address'], row.get('where') or '')
+        with work_queue.queue_lock():
+            rows = [r for r in machine_allocator.read_parked() if r.get('label') != label.strip()]
+            rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': 'normal',
+                         'machine': None, 'worker': None, 'kind': 'resume', 'at': time.time(),
+                         'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': '', 'where': row.get('where') or '',
+                         'brief': 'Resume from %s: %s' % (note or 'the transcript', resume)})
+            machine_allocator._write_rows(machine_allocator.parked_path(), rows)
+    except Exception:  # noqa: BLE001 - the note and the ledger still carry the resume command
+        pass
+
+
 def park(rows, path=None):
+    """hc kill each row's terminal after writing its resume note; an open item (row['item']) also gets a waiting
+    queue row. The transcript stays on disk; the ledger keeps the resume command."""
     path = path or ledger_path()
     parked = []
     for row in rows:
         session, cwd = claude_session(row['tree']) if row['agent'] == 'claude-code' else (None, None)
         cwd = cwd or row['cwd']
+        row = dict(row, cwd=cwd)
         resume = ('cd %s && claude --resume %s' % (cwd, session) if session
                   else 'cd %s && %s' % (cwd, 'codex resume --last' if row['agent'] == 'codex' else 'claude --continue'))
+        note = resume_note(row, session, resume)
         if subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True, timeout=20,
                           check=False).returncode:
             continue
+        queue_row(row, resume, note)
         entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
-                 'session': session, 'resume': resume, 'idle_s': row['idle_s']}
+                 'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,
+                 'item': row.get('item') or ''}
         orchestrator_log._append([entry], str(path))
         parked.append(entry)
     return parked

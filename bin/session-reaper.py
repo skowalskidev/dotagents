@@ -51,7 +51,11 @@ A sweep removes ONLY:
      is named "<purpose> for <person>", or local-capacity claims or leases it.
   7. a finished worker terminal of this machine (`hc ls`: claude-code or codex, its turn ended over 2 h ago)
      whose process-bound Claude/Codex transcript is on disk, with no open obligation, background task or lease,
-     and clean merged work. Open PR resume points stay; explicitly finished helpers may end: `hc kill`, which keeps it in `hc ls --all`;
+     and clean merged work: `hc kill`, which keeps it in `hc ls --all`. One idle as long with an OPEN item (an open PR
+     it resumes, an obligation, dirty or unmerged work) is parked instead (bin/session_park.py park: resume note
+     in its .context, a waiting `resume` row in parked.json, then hc kill); protected roles, walk owners, live
+     prompts, background jobs and capacity holds stay. Under memory thrash or load per core at the allocator's
+     line the idle line drops to park_idle_min;
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
   9. a receipt-bound orphan of an ended native terminal, after explicit final task completion and learning,
      with no live adopter, open task, obligation, lease or unmerged work: one birth-checked SIGTERM attempt.
@@ -875,6 +879,19 @@ def pr_still_open(root: str, number: str) -> bool:
     return any(str(r.get("number")) == number and str(r.get("state", "")).upper() == "OPEN" for r in rows)
 
 
+def pressure_idle_hours():
+    """The lower idle line (park_idle_min) while this machine is over the allocator's memory or load-per-core
+    threshold (bin/session_park.py pressure_reason), else None (the normal DONE_IDLE_HOURS line)."""
+    try:
+        import session_park
+        if session_park.pressure_reason():
+            import machine_allocator
+            return float(machine_allocator.thresholds()["park_idle_min"]) / 60
+    except Exception:  # noqa: BLE001 - an unreadable reading keeps the normal line
+        pass
+    return None
+
+
 def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> None:
     """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly, except
     right after a PR merge/close command and at the hand-back of a session that worked in a task worktree."""
@@ -899,9 +916,11 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
             if fh is not None:
                 stamp.touch()
                 report.update(sweep(repo, exclude, False, ended))
-                report["workers"] = finished_workers(real, False)
+                report["workers"] = finished_workers(real, False, pressure_idle_hours())
                 report["spaces"] = stale_spaces(False)
                 fh.close()
+        elif pressure_idle_hours() is not None:  # a pressured machine parks idle agents on every event, swept or not
+            report["workers"] = finished_workers(real, False, pressure_idle_hours())
         if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
             if pr_still_open(real, pr):
                 time.sleep(MERGE_LAG_S)
@@ -1315,23 +1334,31 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     if set([pid, *children]) & lease_pids or any(inside(c, h) for c in cwds for h in held):
         return "holds a heavy lease, simulator or stack"
     sessions = {p.stem[-36:] for p in found}
-    if worker_open_obligations(root, str(term["address"]), sessions):
-        return "has an open obligation"
     import supervisor
     tasks = [f for f in supervisor.task_files(now) if f.get("sid") in sessions]
     if tasks and any(supervisor.holders_of([f["path"] for f in tasks]).values()):
         return "has a live background task"
+    labels = info.get("labels") or {}
+    if "walk" in str(labels.get("queue.role") or labels.get("role") or "").lower():
+        return "walk owner"
+    term["_proof_status_ms"] = status_ms
+    term["_proof_pid"] = pid
+    # From here on every reason is an OPEN ITEM, not a hold: the agent waits on an event (a merge word, CI, a reply).
+    # Idle past the line, it is parked (bin/session_park.py park: resume note, queue row, hc kill) rather than kept;
+    # its conversation stays on disk and resumes from the note (Simon, 17 Dec 2026: "the config should be auto
+    # managing the agents"; 40 of 54 agents on one box sat idle while the Mac reached load 271).
+    if worker_open_obligations(root, str(term["address"]), sessions):
+        return PARK + "has an open obligation"
     nums = {int(n) for n in PR_NAMED.findall(str(term.get("name") or ""))}
     for b in facts.get("branches", ()):
         nums |= prs["by_branch"].get(b, set())
     nums |= {int(n) for o, r, n in facts.get("links", ()) if not slug_ or f"{o}/{r}".lower() == slug_}
-    labels = info.get("labels") or {}
     if str(labels.get("queue.pr") or "").isdigit():
         nums.add(int(labels["queue.pr"]))
     if any(n not in prs["state"] for n in nums):
         return "PR state unavailable"
     if not nums and labels.get("queue.state") != "done" and now - status_ms / 1000 < NO_PR_IDLE_HOURS * 3600:
-        return f"no PR of this repo found; finished less than {NO_PR_IDLE_HOURS:g} h ago"
+        return PARK + f"no PR of this repo found; finished less than {NO_PR_IDLE_HOURS:g} h ago"
     still = sorted(n for n in nums if prs["state"][n] == "OPEN")
     if still:
         # Only explicitly completed helpers or a source with a live replacement
@@ -1344,21 +1371,22 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
             rc, owner = hc("get", str(replacement), "--json")
             replaced = rc == 0 and isinstance(owner, dict) and owner.get("state") == "live"
         if not helper_done and not replaced:
-            return f"PR #{still[0]} is open; this terminal is its resume point"
+            return PARK + f"PR #{still[0]} is open; this terminal is its resume point"
     for path in live:
         rc, status = git(path, "--no-optional-locks", "status", "--porcelain")
         if rc or status:
-            return f"its worktree has uncommitted work: {path}"
+            return PARK + f"its worktree has uncommitted work: {path}"
         tip = git(path, "rev-parse", "HEAD")[1]
         branch = git(path, "branch", "--show-current")[1]
         if not still and not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD", False):
-            return f"its worktree has unmerged work: {path}"
-    term["_proof_status_ms"] = status_ms
-    term["_proof_pid"] = pid
+            return PARK + f"its worktree has unmerged work: {path}"
     return ""
 
 
-def finished_workers(root: str, dry: bool) -> dict:
+PARK = "PARK: "  # a worker_verdict reason with this prefix is an open item: park (note + queue row), never just keep
+
+
+def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
     """End each finished worker terminal of this machine whose work is done (worker_verdict). `hc kill` only ends
     the program: Herdr keeps the terminal in `hc ls --all`, and the transcript stays for the learning."""
     rc, data = hc("ls", "--json")
@@ -1369,7 +1397,17 @@ def finished_workers(root: str, dry: bool) -> dict:
         return {"skipped": "PR list unavailable"}
     prs, slug_, now = pr_index(rows), origin_slug(root), time.time()
     listed = [os.path.realpath(w["worktree"]) for w in worktrees(root) if os.path.realpath(w["worktree"]) != root]
-    out = {"ended": [], "kept": {}}
+    out = {"ended": [], "kept": {}, "parked": []}
+    global DONE_IDLE_HOURS
+    saved, DONE_IDLE_HOURS = DONE_IDLE_HOURS, (idle_hours if idle_hours is not None else DONE_IDLE_HOURS)
+    try:
+        _finished_workers(data, root, dry, prs, slug_, now, listed, out)
+    finally:
+        DONE_IDLE_HOURS = saved
+    return out
+
+
+def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
     for term in data.get("terminals") or []:
         addr = str(term.get("address") or "")
         if not addr or "/" in addr or term.get("agent") not in ("claude-code", "codex") or term.get("state") != "live":
@@ -1378,6 +1416,9 @@ def finished_workers(root: str, dry: bool) -> dict:
             why = worker_verdict(term, root, prs, listed, slug_, now)
         except Exception as e:  # noqa: BLE001 - one bad terminal never stops the sweep
             why = f"check failed: {type(e).__name__}"
+        item = why[len(PARK):] if why.startswith(PARK) else ""
+        if item:
+            why = "" if not dry else f"would park: {item}"
         if not why and not dry:
             # Revalidate after slow Git/obligation reads, so a newly resumed turn
             # is never killed using stale done evidence.
@@ -1394,15 +1435,33 @@ def finished_workers(root: str, dry: bool) -> dict:
                 rc, latest = hc('get', addr, '--json')
                 if rc or not isinstance(latest, dict) or latest.get('status_ms') != term.get('_proof_status_ms'):
                     why = 'terminal changed during child snapshot'
+                elif item:
+                    why = park_worker(term, latest, item, children)
+                    if not why:
+                        out['children'] = out.get('children', {})
+                        out['children'][addr] = stop_owned_children(children)
                 elif hc("kill", addr)[0] != 0:
                     why = 'hc kill failed'
                 else:
                     out.setdefault('children', {})[addr] = stop_owned_children(children)
+        label = f"{addr} {term.get('name') or ''}".strip()
         if why:
-            out["kept"][f"{addr} {term.get('name') or ''}".strip()] = why
+            out["kept"][label] = why
+        elif item:
+            out["parked"].append(f"{label}: {item}")
         else:
-            out["ended"].append(f"{addr} {term.get('name') or ''}".strip())
-    return out
+            out["ended"].append(label)
+
+
+def park_worker(term: dict, info: dict, item: str, children) -> str:
+    """'' once the open-item worker is parked by bin/session_park.py park (resume note, waiting queue row, hc kill)."""
+    import session_park
+    pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
+    row = {"address": term["address"], "where": str(info.get("name") or term.get("name") or ""),
+           "cwd": (info.get("foreground") or {}).get("cwd") or term.get("cwd") or "",
+           "idle_s": int(time.time() - float(info.get("status_ms") or 0) / 1000), "agent": term.get("agent"),
+           "tree": [pid, *children] if pid else [], "item": item}
+    return "" if session_park.park([row]) else "park failed"
 
 
 def stale_spaces(dry: bool) -> dict:
@@ -1483,7 +1542,7 @@ def tick(event: str = "Timer") -> list:
         (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # a merge since the last run must be seen
         (STATE / f"{key}.stamp").touch()
         report = {"event": event, **sweep(root, [], False)}
-        report["workers"] = finished_workers(root, False)
+        report["workers"] = finished_workers(root, False, pressure_idle_hours())
         report['orphan_workers'] = orphan_workers(root, False)
         fh.close()
         reports.append(report)
