@@ -2118,6 +2118,8 @@ CONTRACTS: dict[str, dict] = {
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
             "Orchestrator status renders verified actions first, then merges, ongoing work with owners, and stale or conflicting PRs. Routine base refresh remains informational until merge preparation. Existing landing checks remain required.",
             "Verify every inventory row occurs exactly once. The 48-PR fixture covers all four groups. The 24-PR fixture rejects a session subset and duplicate rows.",
+            "Collect each PR's question history from every repository transcript, the signed decision ledger and PR comments, and lead with its Conclusion line. A fixture transcript question and delivered answer about a PR yields that Q&A row; a worker READY report at the current head with clean live GitHub state reads Ready to merge Yes (bin/pr_status.test.py EverySourceHistory).",
+            "The Stop check refuses a reply with 3 or more PR rows and no pr_status.py run since Simon's last message, and a waiting-on-Simon row or end block without a question of 8+ words, a recommendation and two reply words (bin/pr_status.test.py StatusReplyRefusals).",
         ],
     },
     "bin/obligations.py": {

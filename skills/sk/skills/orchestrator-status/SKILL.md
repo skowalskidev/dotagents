@@ -126,7 +126,14 @@ answering a test or review question holds no test steps and issues the hand-off 
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
    Apply § Links to every mention in the final prose, including decision bullets and grouped IDs.
-   Include each PR’s question history, corrected answers, finding dispositions, changes and Ready to merge verdict.
+   Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
+   each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
+   findings, changes and Ready to merge verdict. Never hand-write a PR status list: the `obligations.py hook` Stop
+   check refuses a reply with 3 or more PR rows and no `pr_status.py` run since Simon's last message.
+   Give every item waiting on Simon's choice, in its row AND in the end block, one question of 8+ words saying
+   what the choice is about, each option with its consequence, the recommendation and the exact reply words
+   (the same Stop check refuses a bare label such as "countdown choice"). Simon, 2026-12-17: "anything that is
+   waiting on my choices ... should have at the bottom an actionable question".
    Record completed feedback on the existing obligation before rendering; refresh current source facts
    outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
    § Status table, § PR inventory and § Orchestrator overview respectively.

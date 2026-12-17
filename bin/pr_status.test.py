@@ -516,5 +516,122 @@ class States(unittest.TestCase):
         self.assertNotIn('Conflicts', answer)
 
 
+class EverySourceHistory(unittest.TestCase):
+    """The fix for 35 of 39 PRs showing no Q&A while the orchestrator's own transcript held it (2026-12-17)."""
+
+    def _transcript(self, home, root, sid, events):
+        d = home / '.claude' / 'projects' / ps._encoded(root)
+        d.mkdir(parents=True)
+        path = d / (sid + '.jsonl')
+        path.write_text(''.join(json.dumps(dict(e, sessionId=sid, cwd=str(root))) + '\n' for e in events))
+        return path
+
+    def test_fixture_transcript_question_and_answer_yield_a_qa_row_with_conclusion_first(self):
+        import tempfile, uuid
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = Path(tmp) / 'home', (Path(tmp) / 'repo').resolve()
+            root.mkdir()
+            sid = str(uuid.uuid4())
+            user = lambda t, at: dict(type='user', timestamp=at, message=dict(role='user', content=t))
+            said = lambda t: dict(type='assistant', message=dict(role='assistant', stop_reason='end_turn',
+                                                                 content=[dict(type='text', text=t)]))
+            self._transcript(home, root, sid, [
+                user('2408 What countdown choice?', '2026-12-17T09:00:00Z'),
+                said('- #2408: the paywall countdown is a 24-hour timer per visitor; recommend keeping it.'),
+                dict(type='user', timestamp='2026-12-17T09:05:00Z', origin=dict(kind='peer'),
+                     message=dict(role='user', content='#2408 peer says ship it?')),
+                user('Simon: "fix 2408"\nMy reading: rerun the countdown tests for #2408?', '2026-12-17T09:30:00Z'),
+                said('#2408 brief acknowledged.'),
+                user('is #2408 ready to merge?', '2026-12-17T10:00:00Z'),
+                dict(type='assistant', message=dict(role='assistant', stop_reason='tool_use', content=[
+                    dict(type='tool_use', name='Bash', input=dict(command='gh pr view 2408'))])),
+                said('Yes: #2408 is green at its current head and ready for `merge #2408`.'),
+            ])
+            with patch('pathlib.Path.home', return_value=home):
+                found, unread = ps.transcript_history([root], {'2408', '2419'}, budget=30)
+            self.assertEqual(unread, 0)
+            rows = found['2408']
+            self.assertEqual([r['q'] for r in rows], ['2408 What countdown choice?', 'is #2408 ready to merge?'])
+            self.assertIn('24-hour timer', rows[0]['a'])
+            self.assertTrue(all(r['verified'] for r in rows))
+            self.assertEqual(found['2419'], [])
+            context = ps.merge_history(dict(questions=[], findings=[]), rows, [], [])
+            lines = ps.context_lines(context, False, 'Current readiness unverified', 'abc')
+            self.assertTrue(lines[0].startswith('Conclusion: Yes: #2408 is green'))
+            self.assertTrue(any(l.startswith('Q: 2408 What countdown choice? · A: #2408: the paywall countdown') for l in lines))
+            self.assertNotIn('peer says', str(lines))
+
+    def test_answer_never_comes_from_a_line_about_another_pr_and_url_questions_dedupe(self):
+        reply = 'Action needed: none\n- The replay for #2382 passes.\n- The fixes are in at 86194b653.\nReply ‘merge #2408’.'
+        self.assertEqual(ps.answer_for(reply, '2408', True), 'The fixes are in at 86194b653.')
+        self.assertEqual(ps.answer_for('- #2382 passes.', '2408', True), '')
+        a = ps.question_for('should https://github.com/org/repo/pull/2425 have a variant?', '2425')
+        b = ps.question_for('should [#2425](https://github.com/org/repo/pull/2425) have a variant?', '2425')
+        self.assertEqual(a, b)
+        self.assertEqual(a, 'should #2425 have a variant?')
+
+    def test_decisions_and_pr_comments_join_the_history(self):
+        comments = dict(nodes=[dict(author=dict(login='teammate'), body='Does this cover the Android widget?', createdAt='2026-12-16T09:00:00Z'),
+                               dict(author=dict(login='owner'), body='Yes, the widget reads the same endpoint.', createdAt='2026-12-16T10:00:00Z')])
+        rows = ps.comment_history(dict(comments=comments))
+        self.assertEqual((rows[0]['q'], rows[0]['a']), ('Does this cover the Android widget?', 'Yes, the widget reads the same endpoint.'))
+        decision = dict(action='merge', status='pending', quote='merge 2408', at=ps.obligations_stamp('2026-12-17T11:00:00Z'))
+        context = ps.merge_history(dict(questions=[], findings=[]), [], [decision], rows)
+        self.assertTrue(ps.context_lines(context, False, 'x')[0].startswith('Conclusion: your merge order (pending)'))
+
+    def test_worker_ready_report_at_current_head_with_live_clean_state_reads_ready(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = Path(tmp)
+            (reports / 't9-pr3.md').write_text('# t9 pr3: READY #3 abc1234ef\n')
+            evidence = ps.readiness_evidence([], reports)
+        data, facts = inventory_48()
+        for p in data['prs']:
+            p['headRefOid'] = 'abc1234ef0000000000000000000000000000000'
+        facts['actions'] = {}
+        facts['owners'] = {'3': 'worker-3'}
+        facts['ready'] = evidence
+        row = next(l for l in ps.render_orchestrator(data, facts).splitlines() if '| [#3 ' in l)
+        self.assertIn('Ready to merge: Yes', row)
+        self.assertIn('merge #3', row)
+        data['prs'][2]['isDraft'] = True
+        row = next(l for l in ps.render_orchestrator(data, facts).splitlines() if '| [#3 ' in l)
+        self.assertIn('Ready to merge: No', row)
+
+
+class StatusReplyRefusals(unittest.TestCase):
+    TABLE = '| PR | State |\n|---|---|\n' + ''.join(f'| [#{n} T](u) | being built |\n' for n in (1, 2, 3))
+
+    def _payload(self, tmp, ran):
+        events = [dict(type='user', sessionId='s', message=dict(role='user', content='status?'))]
+        if ran:
+            events.append(dict(type='assistant', sessionId='s', message=dict(role='assistant', content=[
+                dict(type='tool_use', name='Bash', input=dict(command='python3 ~/.agents/bin/pr_status.py --orchestrator --root .'))])))
+        path = Path(tmp) / 't.jsonl'
+        path.write_text(''.join(json.dumps(e) + '\n' for e in events))
+        return dict(session_id='s', transcript_path=str(path))
+
+    def test_status_reply_without_a_fresh_run_is_refused(self):
+        import obligations, tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': ''}):
+            self.assertIn('without a pr_status.py run', obligations.status_reply_reason(self.TABLE, self._payload(tmp, False)))
+            self.assertEqual(obligations.status_reply_reason(self.TABLE, self._payload(tmp, True)), '')
+
+    def test_waiting_on_simon_row_without_context_or_reply_words_is_refused(self):
+        import obligations, tempfile
+        bare = '| [#2408 Paywall](u) | Needs your decision: What countdown choice? | pass | Simon |\n\nYour call\n1. What countdown choice?'
+        full_q = ('Should the paywall show a 24-hour countdown that resets for each new visitor? Reply ‘countdown #2408’ '
+                  '(timer shown, may lift conversion) or ‘no countdown #2408’ (static page). Recommend countdown.')
+        full = f'| [#2408 Paywall](u) | Needs your decision: {full_q} | pass | Simon |\n\nYour call\n1. {full_q}'
+        no_words = full.replace('‘countdown #2408’', 'countdown').replace('‘no countdown #2408’', 'none')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': ''}):
+            payload = self._payload(tmp, True)
+            self.assertIn('context', obligations.status_reply_reason(bare, payload))
+            self.assertIn('reply words', obligations.status_reply_reason(no_words, payload))
+            self.assertEqual(obligations.status_reply_reason(full, payload), '')
+            self.assertIn('no Questions or Your call block',
+                          obligations.status_reply_reason(full.split('\n\nYour call')[0], payload))
+
+
 if __name__ == "__main__":
     unittest.main()

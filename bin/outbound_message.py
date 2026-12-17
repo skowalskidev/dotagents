@@ -106,6 +106,58 @@ def bare_option_problems(text: str) -> list[str]:
     return found
 
 
+# references/tldr-report-formats.md § PR inventory: an item waiting on Simon's choice carries a self-contained
+# question in its own row AND in the end block (the fix for "2408 What countdown choice?", 17 Dec 2026).
+WAITS_ON_CHOICE = re.compile(r"\b(?:needs? your (?:decision|choice|call|pick|answer)|waiting on (?:your|simon'?s?) "
+                             r"(?:\w+\s+)?(?:choice|decision|call|pick|answer)|your (?:decision|choice|call) is pending|"
+                             r"awaiting your (?:decision|choice|call|pick))\b", re.I)
+REPLY_WORD = re.compile(r"[‘'\"“`]([^‘’'\"“”`\n]{1,60})[’'\"”`]")
+QUESTION_MIN_WORDS = 8
+
+
+def _question_problems(line: str) -> list[str]:
+    """What a waiting-on-Simon line lacks: a question with one line of context, a recommendation, two reply words."""
+    missing = []
+    asks = re.findall(r"([^?·|•]*)\?", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line))
+    def words(ask):
+        hit = WAITS_ON_CHOICE.search(ask)
+        return len(re.findall(r"[A-Za-z0-9’']+", ask[hit.end():] if hit else ask))
+    longest = max(map(words, asks), default=0)
+    if not asks:
+        missing.append("the question")
+    elif longest < QUESTION_MIN_WORDS:
+        missing.append(f"context (the question has under {QUESTION_MIN_WORDS} words; say what the choice is about)")
+    if not re.search(r"\brecommend", line, re.I):
+        missing.append("the recommended option")
+    if len({w.strip().casefold() for w in REPLY_WORD.findall(line)}) < 2:
+        missing.append("each option's exact reply words")
+    return missing
+
+
+def decision_question_problems(text: str) -> list[str]:
+    """Each row or bullet waiting on Simon's choice, and the end block, carry the full question."""
+    lines = human_lines(text or "")
+    found, waiting = [], False
+    end = next((i for i, ln in enumerate(lines) if re.match(r"^[#>*_\s]*(?:questions|your call)\b", ln, re.I)), None)
+    for i, line in enumerate(lines, 1):
+        bare = re.sub(r"^[\s>*_-]+", "", line)
+        if not WAITS_ON_CHOICE.search(line) or bare.lower().startswith("ready to merge"):
+            continue
+        waiting = True
+        if end is not None and i - 1 > end:
+            continue  # the end block's own steps are checked below
+        missing = _question_problems(line)
+        if missing:
+            found.append(f"line {i} waits on Simon's choice without " + ", ".join(missing))
+    if waiting:
+        steps = [ln for ln in lines[end + 1:] if re.match(r"^\s*\d+[.)]\s", ln)] if end is not None else []
+        if not steps:
+            found.append("the reply waits on Simon's choice but has no Questions or Your call block ending it")
+        elif not any(not _question_problems(step) for step in steps):
+            found.append("no end-block step restates the choice with context, options, the recommendation and reply words")
+    return found
+
+
 def action_needed_problems(text: str) -> list[str]:
     """A human action is complete here and asks for input, never a pasted shell command."""
     seen, active, found, fence, action_fence = False, False, [], "", False

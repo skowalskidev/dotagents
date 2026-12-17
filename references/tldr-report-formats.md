@@ -830,7 +830,18 @@ unordered, with no sense of how far along each task was).
 
 ## PR inventory
 
-**DO put the PR’s question history below each row in status and Needs you.** Give one bullet per question with its latest delivered answer. Mark corrections. Show an unverified answer when the native source cannot establish it.
+**DO put the PR’s question history below each row in status and Needs you, its Conclusion line first** (the latest
+delivered answer or Simon's latest decision). `pr_status.py` collects it from every source: each Claude transcript of
+the repository's checkouts and worktrees (an incremental `bin/transcript_index.py` fold, bare PR numbers included),
+the signed decision ledger and the PR's comments. Give one bullet per question with its latest delivered answer
+(an answer is verified when it is in a delivered final reply). Mark corrections. Show an unverified answer when no
+source establishes it. TEST: a fixture transcript question about a PR yields its Q&A row (`bin/pr_status.test.py`).
+**DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
+the native merge handback; a draft, red check, conflict or required review keeps it No.
+**DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
+choice is about in 8+ words, each option with its consequence, the recommendation, the exact reply words.
+`obligations.py handback --kind decision` requires `--question`. TEST: the Stop check refuses a waiting row
+without context or reply words, and a 3+ row PR status with no `pr_status.py` run this turn.
 Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
 
 **DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
