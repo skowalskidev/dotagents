@@ -137,7 +137,9 @@ Format, copied into the PR body as `## Reuse` (`/sk:ship-pr`):
 
 Verdict is `reuse`, `extend` (thin code over it for a gap), `replace` (delete our existing handling for
 the upstream feature in this change) or `custom`. A `custom` row reads `nothing upstream does <X>` with
-the closest owner doc checked; it is the exception, never the default. When a change touches a
+the closest owner doc checked; it is the exception, never the default. A config repair's table (a
+`Reuse:` commit block) adds an Adoption column and the `reject` and `decide` verdicts:
+`skills/sk/skills/agent-config-update` § Search for reuse first. When a change touches a
 component whose own handling duplicates an upstream feature, its row is `replace`: remove ours.
 **DO verify each row against the owner's current docs this run** (`references/research.md` § Claims
 about third parties); a remembered capability is a guess.

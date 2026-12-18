@@ -142,6 +142,7 @@ class Repo:
         path = self.tmp / name
         git(self.config, "fetch", "-q", "origin")
         git(self.config, "worktree", "add", "-q", "-b", f"config-update/{name}", str(path), "origin/main")
+        (path / filename).parent.mkdir(parents=True, exist_ok=True)
         (path / filename).write_text(f"{name}\n")
         git(path, "add", filename)
         git(path, "commit", "-q", "-m", f"fix({name}): add {filename}", "-m", FIXTURE_BODY)
@@ -1220,6 +1221,30 @@ def test_a_landing_without_evidence_or_practice_is_refused():
     check("Evidence:" in mod.evidence_missing(dated_no_sha), "evidence: a block with no prior-fix SHA or none found passed")
 
 
+def test_a_code_landing_without_a_reuse_table_is_refused():
+    """A landing that changes bin/ or hooks/ code needs a Reuse: candidate table; docs-only and test-only landings
+    do not (skills/sk/skills/agent-config-update § Search for reuse first)."""
+    check(mod.reuse_missing("KPI: q", {"rules/x.md", "bin/x.test.py"}) == "", "reuse: a docs/test-only landing was asked for a table")
+    check("Reuse:" in mod.reuse_missing("KPI: q", {"bin/obligations.py"}), "reuse: a bin/ code landing with no table passed")
+    good = ("Reuse: deferred follow-up\n| Component | Upstream | Adoption | Source | Verdict |\n|---|---|---|---|---|\n"
+            "| Trigger | Beads | 29.7k stars | https://github.com/gastownhall/beads | decide replaces the tracker |\n"
+            "| Trigger | nothing upstream does a session-local PR wait | n/a | https://docs.temporal.io/ | custom |\n")
+    check(mod.reuse_missing(good, {"hooks/x.py"}) == "", f"reuse: a valid table was refused: {mod.reuse_missing(good, {'hooks/x.py'})}")
+    check(mod.reuse_decisions(good) and "Beads" in mod.reuse_decisions(good)[0], "reuse: a decide row was not surfaced")
+    problems = mod.receipt_problems("KPI: q", HERE.parent, {"bin/obligations.py"})
+    check(any("Reuse:" in p for p in problems), "reuse: --diff preflight did not name the missing table")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = repo.worktree("rho", "bin/rho.py")
+        body = git(wt, "log", "-1", "--format=%b")
+        git(wt, "commit", "-q", "--amend", "-m", "fix(rho): add bin/rho.py", "-m", body)
+        before = repo.origin_main()
+        result = repo.run(wt, "--reviewed", repo.digest(wt))
+        check(result.returncode != 0 and "Reuse:" in result.stderr,
+              f"reuse: a bin/ code landing without a Reuse table was not refused: {result.stderr[-600:]!r}")
+        check(repo.origin_main() == before, "reuse: a refused landing still pushed")
+
+
 def test_a_non_home_machine_refuses_to_land():
     """Config has one writer: on any machine whose host is not configHomeHost the landing stops before the lock,
     and origin/main does not move; --diff still works there (it only reads)."""
@@ -1622,7 +1647,7 @@ def test_receipt_logging_failure_is_isolated():
 
 
 def main():
-    tests = [test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+    tests = [test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

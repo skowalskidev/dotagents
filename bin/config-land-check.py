@@ -1059,20 +1059,47 @@ def evidence_missing(bodies):
     return " and ".join(wants)
 
 
-def mainstream_errors(bodies, root=None, base=None, head=None):
-    """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
+CONFIG_CODE = re.compile(r"^(?:bin|hooks)/[^/]+\.(?:py|sh|js|mjs|ts)$")
+
+
+def _guard():
     import importlib.util
     from pathlib import Path
-    spec = importlib.util.spec_from_file_location('mainstream_first_guard',Path(__file__).resolve().parents[1]/'hooks'/'mainstream-first-guard.py')
+    spec = importlib.util.spec_from_file_location('mainstream_first_guard', Path(__file__).resolve().parents[1]/'hooks'/'mainstream-first-guard.py')
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
+    return owner
+
+
+def reuse_missing(bodies, files):
+    """'' unless the landing changes bin/ or hooks/ code (tests excluded) and no commit body carries a valid
+    `Reuse:` candidate table (hooks/mainstream-first-guard.py reuse_errors, candidates=True, the one parser)."""
+    code = sorted(f for f in files if CONFIG_CODE.match(f) and ".test." not in f)
+    if not code:
+        return ""
+    errors = _guard().reuse_errors(bodies, candidates=True)
+    if not errors:
+        return ""
+    return (f"a `Reuse:` table for the bin/hooks code it changes ({', '.join(code[:3])}): one row per candidate searched "
+            f"for the failure class, Component | Upstream | Adoption | Source | Verdict (reuse, extend, replace, "
+            f"reject <reason>, decide <trade-off>, or custom with `nothing upstream does <X>`); " + "; ".join(errors[:4]))
+
+
+def reuse_decisions(bodies):
+    """Simon decisions the hand-back must name: an upstream that would replace a whole part."""
+    return _guard().reuse_decisions(bodies)
+
+
+def mainstream_errors(bodies, root=None, base=None, head=None):
+    """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
+    owner = _guard()
     names,records,errors=owner.capability_inventory(bodies)
     if root is not None:
         errors+=owner.dependency_errors(root,base,head,list(records.values()))
     return names,records,errors
 
 
-def receipt_problems(bodies, root):
+def receipt_problems(bodies, root, files=()):
     """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import outcome_verification
@@ -1082,6 +1109,9 @@ def receipt_problems(bodies, root):
     missing = evidence_missing(bodies)
     if missing:
         problems.append("no " + missing)
+    reuse = reuse_missing(bodies, files)
+    if reuse:
+        problems.append("no " + reuse)
     if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
         problems.append("no `Outcome:` and bounded `Observe:` lines")
     capabilities, _, errors = mainstream_errors(bodies)
@@ -1179,6 +1209,11 @@ def validate(root, remote, reviewed, base):
         fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
              f"<phrase>` and the online check, then put its block in a commit body "
              f"(references/session-performance.md § Local evidence for a config change)")
+    reuse = reuse_missing(bodies, changed_files(root, base, head))
+    if reuse:
+        fail(f"no landing commit carries {reuse} (skills/sk/skills/agent-config-update § Search for reuse first)")
+    for decision in reuse_decisions(bodies):
+        note(f"Simon decision for the hand-back: {decision}")
     import outcome_verification
     if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
         fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
@@ -1688,8 +1723,11 @@ def main():
         git(root, "rev-parse", "--verify", base)
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
-        problems = receipt_problems(git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD"), root)
+        bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
+        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"))
         record_receipts(problems)
+        for decision in reuse_decisions(bodies):
+            print(f"Simon decision for the hand-back: {decision}")
         # The land check refuses these after a queue wait; say so now, before the branch is queued.
         print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems))
         return 0

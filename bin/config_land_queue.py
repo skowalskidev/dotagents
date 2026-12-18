@@ -252,7 +252,10 @@ def landing_lines_missing(root):
     bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD") if base else ""
     if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
         return "a `KPI:` line"
-    return lc.evidence_missing(bodies) if hasattr(lc, "evidence_missing") else ""
+    missing = lc.evidence_missing(bodies) if hasattr(lc, "evidence_missing") else ""
+    if not missing and base and hasattr(lc, "reuse_missing"):
+        missing = lc.reuse_missing(bodies, lc.changed_files(str(root), base, "HEAD"))
+    return missing
 
 
 def enqueue(root, reviewed, by=""):

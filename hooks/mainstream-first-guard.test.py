@@ -114,6 +114,37 @@ REUSE_OK = """## Reuse
 """
 
 
+REUSE_CONFIG = """fix(x): y
+
+Reuse: deferred follow-up after a PR event
+| Component | Upstream | Adoption | Source | Verdict |
+|---|---|---|---|---|
+| Conditional trigger | Beads issue tracker | 29.7k stars | https://github.com/gastownhall/beads | decide whole tracker swap; migrates obligations.py |
+| Conditional trigger | GitHub Actions pull_request closed | official | https://docs.github.com/actions | reject fires in CI, not in the session |
+| Conditional trigger | nothing upstream does a session-local wait on a PR merge | n/a | https://docs.temporal.io/ | custom |
+
+Evidence:
+"""
+
+
+def test_reuse_candidates_for_config_repairs():
+    check = lambda cond, label: None if cond else FAILS.append(label)
+    check(guard.reuse_errors(REUSE_CONFIG, candidates=True) == [], f"valid candidate table: {guard.reuse_errors(REUSE_CONFIG, candidates=True)}")
+    check(len(guard.reuse_rows(REUSE_CONFIG)) == 3, "a commit-body Reuse: table stops at the first non-table line")
+    check(guard.reuse_decisions(REUSE_CONFIG) == ["Conditional trigger: Beads issue tracker (https://github.com/gastownhall/beads) whole tracker swap; migrates obligations.py"],
+          f"decide row not surfaced: {guard.reuse_decisions(REUSE_CONFIG)}")
+    check("no ## Reuse" in guard.reuse_errors("fix(x): y\n\nKPI: q", candidates=True)[0], "missing block passed")
+    custom_only = "Reuse:\n| Component | Upstream | Adoption | Source | Verdict |\n|---|---|---|---|---|\n| T | nothing upstream does X | n/a | https://a.b | custom |\n"
+    check(any("no candidate searched" in e for e in guard.reuse_errors(custom_only, candidates=True)), "custom with no searched candidate passed")
+    no_col = REUSE_OK
+    check(any("Adoption column" in e for e in guard.reuse_errors(no_col, candidates=True)), "candidate table without Adoption passed")
+    check(guard.reuse_errors(no_col) == [], "PR tables stay valid without the Adoption column")
+    no_signal = REUSE_CONFIG.replace("29.7k stars", "popular")
+    check(any("adoption signal" in e for e in guard.reuse_errors(no_signal, candidates=True)), "candidate with no adoption signal passed")
+    no_reason = REUSE_CONFIG.replace("reject fires in CI, not in the session", "reject")
+    check(any("reason" in e for e in guard.reuse_errors(no_reason, candidates=True)), "reject without a reason passed")
+
+
 def test_reuse_table_and_hand_rolled_notes():
     check = lambda cond, label: None if cond else FAILS.append(label)
     check(guard.reuse_errors(REUSE_OK) == [], f"valid reuse table: {guard.reuse_errors(REUSE_OK)}")
@@ -153,6 +184,7 @@ def test_reuse_table_and_hand_rolled_notes():
 def main() -> int:
     test_mainstream_capability_decision()
     test_reuse_table_and_hand_rolled_notes()
+    test_reuse_candidates_for_config_repairs()
     with tempfile.TemporaryDirectory() as td:
         cfg = Path(td) / ".agents" / "bin"
         cfg.mkdir(parents=True)

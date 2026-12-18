@@ -464,9 +464,13 @@ def removed_message(names) -> str:
 # model-native feature, official SDK or maintained library that covers it. This is the one parser; the PR
 # landing gate (bin/pr-landing-gate.py) and bin/kpi.py reuse read through it.
 REUSE_GUIDE = "references/code-best-practices.md § Reuse table"
-REUSE_HEAD = re.compile(r"^(#{2,3})[ \t]*Reuse\b[^\n]*$", re.M | re.I)
+# `## Reuse` in a plan or PR body; `Reuse: <failure class>` in a commit body (git can strip `#` lines there).
+REUSE_HEAD = re.compile(r"^(?:(#{2,3})[ \t]*Reuse\b[^\n]*|Reuse:[^\n]*)$", re.M | re.I)
 REUSE_COLUMNS = ("component", "upstream", "source", "verdict")
-REUSE_VERDICTS = ("reuse", "extend", "replace", "custom")
+# reject: a candidate checked and not taken (reason after the verdict); decide: the candidate would replace the
+# whole part, a Simon decision the hand-back names while this change patches.
+REUSE_VERDICTS = ("reuse", "extend", "replace", "custom", "reject", "decide")
+ADOPTION_SIGNAL = re.compile(r"\d[\d.,]*\s*[km]?\s*(?:stars?|downloads?|installs?|users)\b|\bofficial\b|\bbuilt[- ]?in\b", re.I)
 NOTHING_UPSTREAM = re.compile(r"nothing upstream does\s+\S", re.I)
 WEB_LINK = re.compile(r"https://\S+|\]\(https://")
 
@@ -477,14 +481,24 @@ def reuse_rows(text: str) -> list[dict] | None:
     if not match:
         return None
     rest = (text or "")[match.end():]
-    end = re.search(r"^#{1,%d}[ \t]" % len(match.group(1)), rest, re.M)
-    lines = [ln.strip() for ln in (rest[:end.start()] if end else rest).splitlines() if ln.strip().startswith("|")]
+    if match.group(1):
+        end = re.search(r"^#{1,%d}[ \t]" % len(match.group(1)), rest, re.M)
+        lines = [ln.strip() for ln in (rest[:end.start()] if end else rest).splitlines() if ln.strip().startswith("|")]
+    else:  # a commit-body block: the table lines right under `Reuse:`, up to the first other line
+        lines = []
+        for ln in rest.lstrip("\n").splitlines():
+            if not ln.strip().startswith("|"):
+                break
+            lines.append(ln.strip())
     if len(lines) < 2 or not re.fullmatch(r"\|[\s:|-]*-[\s:|-]*\|", lines[1]):
         return []
     header = [c.strip().lower() for c in lines[0].strip("|").split("|")]
     index = {col: next((i for i, h in enumerate(header) if h.startswith(col)), None) for col in REUSE_COLUMNS}
     if None in index.values():
         return [dict(_header=header)]
+    adoption = next((i for i, h in enumerate(header) if h.startswith("adoption")), None)
+    if adoption is not None:
+        index["adoption"] = adoption
     rows = []
     for line in lines[2:]:
         cells = [c.strip() for c in line.strip("|").split("|")]
@@ -492,8 +506,15 @@ def reuse_rows(text: str) -> list[dict] | None:
     return rows
 
 
-def reuse_errors(text: str) -> list[str]:
-    """What a plan or PR body's Reuse table lacks; [] when every component row is usable."""
+def _verdict(row: dict) -> str:
+    return (row["verdict"].lower().split() or [""])[0].strip("*`.:")
+
+
+def reuse_errors(text: str, candidates: bool = False) -> list[str]:
+    """What a plan or PR body's Reuse table lacks; [] when every component row is usable.
+    candidates=True is the config-repair search (a landing touching bin/ or hooks/ code): an Adoption column
+    with a signal on every candidate row, a reason after each reject or decide, and at least one checked
+    candidate (reuse, extend, replace, reject or decide) per component, so `custom` never stands alone."""
     rows = reuse_rows(text)
     if rows is None:
         return ["no ## Reuse section (one row per component: Component | Upstream | Source | Verdict)"]
@@ -501,17 +522,36 @@ def reuse_errors(text: str) -> list[str]:
         return ["## Reuse has no table rows"]
     if "_header" in rows[0]:
         return ["## Reuse table header needs Component, Upstream, Source and Verdict columns"]
-    errors = []
+    if candidates and "adoption" not in rows[0]:
+        return ["Reuse table needs an Adoption column (stars, downloads or official) for the candidates searched"]
+    errors, checked = [], {}
     for row in rows:
         name = row["component"] or "unnamed component"
-        verdict = (row["verdict"].lower().split() or [""])[0].strip("*`.:")
+        verdict = _verdict(row)
         if verdict not in REUSE_VERDICTS:
             errors.append(f"{name}: verdict must be one of {', '.join(REUSE_VERDICTS)}")
         if not WEB_LINK.search(row["source"]):
             errors.append(f"{name}: Source needs the owner's https doc link")
         if verdict == "custom" and not NOTHING_UPSTREAM.search(row["upstream"]):
             errors.append(f"{name}: a custom row reads `nothing upstream does <X>` in Upstream")
+        if not candidates:
+            continue
+        checked.setdefault(name, False)
+        if verdict in REUSE_VERDICTS and verdict != "custom":
+            checked[name] = True
+            if not ADOPTION_SIGNAL.search(row.get("adoption", "")):
+                errors.append(f"{name}: {row['upstream'] or 'candidate'} needs an adoption signal (stars, downloads or official)")
+        if verdict in ("reject", "decide") and len(row["verdict"].split()) < 3:
+            errors.append(f"{name}: a {verdict} row gives its reason after the verdict")
+    errors += [f"{name}: no candidate searched (a reuse, extend, replace, reject or decide row)"
+               for name, found in checked.items() if not found]
     return errors
+
+
+def reuse_decisions(text: str) -> list[str]:
+    """`decide` rows: an upstream that would replace the whole part, for Simon to decide in the hand-back."""
+    return [f"{r['component']}: {r['upstream']} ({r['source']}) {r['verdict'].split(None, 1)[1] if len(r['verdict'].split()) > 1 else ''}".strip()
+            for r in (reuse_rows(text) or []) if "_header" not in r and _verdict(r) == "decide"]
 
 
 # Hand-written client protocol loops and natural-language parsers: the components a vendor SDK or the model

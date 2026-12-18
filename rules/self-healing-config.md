@@ -7,6 +7,7 @@ DO land verified units per `references/git-pr-deploy.md`; hold setup learnings p
 `references/remote-machine-setup.md`.
 DO route around a config defect blocking Simon's ask (another route); queue its repair in
 `.context/config-lessons.md` for session end, unless the ask is config, no route exists or he says fix now.
+DO search for a maintained package, repo or tool feature before any bin/ or hooks/ code: agent-config-update § Search for reuse first.
 TEST: no repair runs while his ask waits.
 
 ## Standing authorization

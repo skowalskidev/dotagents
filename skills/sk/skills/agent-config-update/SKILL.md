@@ -241,6 +241,33 @@ every time,** or record `n/a: <why>` for a local preference.
 Both land as the commit body's `Evidence:` block and `Practice:` line; `bin/config-land-check.py`
 refuses a landing without them. TEST: the hand-back shows one evidence table per learning.
 
+### Search for reuse first (any change to bin/ or hooks/ code)
+
+**DO search for an existing package, repo or official tool feature that solves the failure CLASS before
+drafting any code in `bin/` or `hooks/`,** never just the instance: maintained packages (PyPI, npm,
+Homebrew), GitHub repos (stars, last push via `gh api repos/<owner>/<repo>`) and the host tool's own
+features (Claude Code, Codex, git, the OS). NUMBER: at least one checked candidate per component; a
+`custom` row stands only beside the candidates it beat.
+Record it in a commit body as a `Reuse: <failure class>` block, the `## Reuse` table of
+`references/code-best-practices.md` § Reuse table plus an Adoption column:
+
+```
+Reuse: deferred follow-up after a PR event
+| Component | Upstream | Adoption | Source | Verdict |
+|---|---|---|---|---|
+| Trigger | Beads | 29.7k stars | https://github.com/gastownhall/beads | decide replaces obligations.py; migration cost |
+| Trigger | GitHub Actions pull_request closed | official | https://docs.github.com/actions | reject fires in CI, not the session |
+| Trigger | nothing upstream does a session-local PR wait | n/a | https://docs.temporal.io/ | custom |
+```
+
+Verdicts: `reuse`, `extend`, `replace`, `reject <reason>`, `decide <trade-off>`, `custom`.
+**DO mark `decide` when a candidate would replace the whole part, not just the patch, and name it in the
+hand-back as one Simon decision with its trade-off;** DON'T patch silently past it. `bin/config-land-check.py`
+refuses a landing that changes `bin/` or `hooks/` code (tests excluded) without a valid block and prints
+each `decide` row as `Simon decision for the hand-back`. TEST: every config landing touching that code
+carries the block (the fix for a dropped-ask repair hand-written into `bin/obligations.py` before anyone
+looked for an existing tracker).
+
 ## Step 4 · Generalize — the core craft
 
 A learning from one task must leave the skill usable for **any** task. Generalize every learning:

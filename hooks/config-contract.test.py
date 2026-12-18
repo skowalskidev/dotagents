@@ -475,7 +475,8 @@ CRITERIA: list[tuple[str, str]] = [
      "ledgers, logs, KPI misses; HELD or RECURRED per prior fix) and the online check on every learning, "
      "whoever called it; references/session-performance.md § Local evidence for a config change owns the "
      "method; the nightly run asks for both; and bin/config-land-check.py refuses a landing whose commits "
-     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:)."),
+     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:), "
+     "or that changes bin/ or hooks/ code with no Reuse: candidate table (agent-config-update § Search for reuse first)."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
@@ -4633,6 +4634,11 @@ def check_config_changes_corroborate_local_records_and_practice() -> None:
     check(lc.evidence_missing("KPI: q\n\nEvidence:\n- occurrences: 2 typed, 2026-12-01\n- prior fix 06cc1b2e7faa: HELD"
                               "\n\nPractice: https://sre.google/sre-book/postmortem-culture/") == "",
           "the land check refuses a complete Evidence block and Practice line")
+    check("### Search for reuse first" in skill and "`Reuse: <failure class>`" in skill,
+          "agent-config-update lost its reuse search step")
+    check("Search for reuse first" in read("rules/self-healing-config.md"), "rules/self-healing-config.md lost the reuse line")
+    check(lc.reuse_missing("KPI: q", {"bin/obligations.py"}) != "", "the land check accepts bin/ code with no Reuse: table")
+    check(lc.reuse_missing("KPI: q", {"rules/x.md", "bin/x.test.py"}) == "", "the land check asks docs/test landings for a Reuse: table")
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
     check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
 
