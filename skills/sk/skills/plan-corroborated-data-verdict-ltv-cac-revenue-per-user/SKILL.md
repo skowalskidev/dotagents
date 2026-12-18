@@ -45,7 +45,8 @@ exclusion and its count in the table caption.
 DO test the deciding KPI itself whenever revenue per payer differs between arms: give each arm its
 per-buyer `amounts` (the engine runs a permutation test on per-user first-year LTV), or pass `ltv_p`
 or `rev_p` from a per-user test in the query; the verdict's direction follows the KPI that p tested.
-Conversion alone never decides a price or offer change, and `judge` holds the verdict without it.
+When arms carry their own CAC, pass `ltv_cac_p` from a per-user test of LTV:CAC. Conversion alone
+never decides a price, offer or cost change, and `judge` holds the verdict without the right test.
 DO take each test's horizon and inconclusive default from its registry entry, never from judgement.
 DO write the case to a JSON file and run `python3 ~/.agents/bin/kpi_verdict.py judge <case.json>`:
 it prints Fisher p, the Newcombe 95% CI, the sample each arm still needs, and the rule-table verdict

@@ -24,14 +24,15 @@ that drifted when done by hand:
                       end-of-session learning reads both.
 
 Rule table (first match wins, per platform):
-  0. only one arm deals                               -> investigate (dealing broken or the split moved)
+  0. only one arm deals on a live or paused split      -> investigate (dealing broken or the split moved)
   1. registry stopped/paused and no live readout      -> delete (control for everyone, drop switch + arm)
   2. switch at 0 or 100 and no live readout           -> lock in as running (drop switch + dead arm)
   3. an arm with 0 dealt: 0 eligible opportunities    -> expected (no eligible traffic)
                           eligible > 0 or unknown     -> investigate (count eligibility / dealing is broken)
   4. decision p < alpha / comparisons                 -> the winner on the same KPI the p tested (per unit of
-     (per-user LTV p, from ltv_p or a seeded             CAC when arms carry their own) is locked in; a losing
-      permutation over per-buyer amounts; else           challenger is reverted (live) or kept off (off);
+     (ltv_cac_p when arms carry their own CAC;           CAC when arms carry their own) is locked in; a losing
+      per-user LTV p, from ltv_p or a seeded             challenger is reverted (live) or kept off (off);
+      permutation over per-buyer amounts; else
       per-user revenue p; else Fisher on buyers/dealt    revenue and LTV leaning apart, or paid % significantly
       only when payers pay alike; else hold)             against the winner: keep, conflict
   5. not significant, pay feature                     -> ships on unless LTV per dealt leans worse (a lean)
@@ -42,7 +43,7 @@ Reuse: scipy.stats.fisher_exact (scipy/scipy, 15k stars) is the mainstream call.
 stdlib-only (references/code-best-practices.md § Mainstream first), so its two-sided definition (sum of
 tables no more likely than the observed one) is copied, not imported, and the test pins scipy's values:
 https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.fisher_exact.html
-The CI is Newcombe's hybrid score interval, equal to statsmodels confint_proportions_2indep(method='newcomb'),
+Fisher runs in log space, so it stays exact at production volume. The CI is Newcombe's hybrid score interval, equal to statsmodels confint_proportions_2indep(method='newcomb'),
 which stays honest at 0 buyers.
 Env: AGENT_VERDICT_STATE (ledger path, tests). No daemon.
 """
@@ -61,7 +62,6 @@ ALPHA = 0.05
 TOLERANCE = 0.05  # a second derivation more than 5% (or 1 buyer, or 1 cent) off is a named mismatch
 PAYER_REVENUE_GAP = 0.05  # payer revenue differing more than this needs its own economic test
 Z = NormalDist().inv_cdf
-EXACT_LIMIT = 20000  # exact Fisher beyond this takes seconds per call; the z test is accurate there
 
 
 def ledger_path() -> Path:
@@ -70,20 +70,18 @@ def ledger_path() -> Path:
 
 # ------------------------------------------------------------------ statistics
 def fisher_two_sided(a: int, n1: int, c: int, n2: int) -> float:
-    """Two-sided Fisher exact p for a/n1 vs c/n2 successes; pooled z above EXACT_LIMIT users."""
-    if n1 + n2 > EXACT_LIMIT:
-        pool = (a + c) / (n1 + n2)
-        se = math.sqrt(pool * (1 - pool) * (1 / n1 + 1 / n2))
-        return 1.0 if se == 0 else 2 * (1 - NormalDist().cdf(abs(a / n1 - c / n2) / se))
+    """Two-sided Fisher exact p for a/n1 vs c/n2 successes, in log space so it stays fast at any volume."""
     k, n = a + c, n1 + n2
     lo, hi = max(0, k - n2), min(k, n1)
-    total = math.comb(n, k)
+    lg = math.lgamma
 
-    def prob(x: int) -> float:
-        return math.comb(n1, x) * math.comb(n2, k - x) / total
+    def logp(x: int) -> float:
+        return (lg(n1 + 1) - lg(x + 1) - lg(n1 - x + 1) + lg(n2 + 1) - lg(k - x + 1) - lg(n2 - k + x + 1)
+                - lg(n + 1) + lg(k + 1) + lg(n - k + 1))
 
-    observed = prob(a)
-    return min(1.0, sum(p for p in (prob(x) for x in range(lo, hi + 1)) if p <= observed * (1 + 1e-7)))
+    observed = logp(a)
+    total = sum(math.exp(lp) for lp in (logp(x) for x in range(lo, hi + 1)) if lp <= observed + 1e-7)
+    return min(1.0, total)
 
 
 def wilson(x: int, n: int, z: float) -> tuple[float, float]:
@@ -159,6 +157,9 @@ def permutation_p(ctl: dict, chg: dict, renewal: dict | None, rounds: int = 2000
     """Two-sided permutation p on per-user first-year LTV; non-buyers are 0. Seeded, so repeatable."""
     import bisect
     import random
+    for arm in (ctl, chg):
+        if len(arm['amounts']) != arm['buyers']:
+            raise ValueError(f"amounts has {len(arm['amounts'])} entries for {arm['buyers']} buyers")
     values = [a + renewal_per_buyer(a, renewal) for a in ctl['amounts'] + chg['amounts']]
     n1, n2, b = chg['dealt'], ctl['dealt'], len(values)
     total = math.comb(n1 + n2, b)
@@ -213,11 +214,19 @@ def double_check(case: dict) -> tuple[list[str], list[str]]:
     return gaps, mismatches
 
 
+def own_cac(ctl: dict, chg: dict) -> bool:
+    a, b = cac_per_dealt(ctl), cac_per_dealt(chg)
+    return bool(a and b and abs(a - b) / max(a, b) > TOLERANCE)
+
+
 def economic_p(arms: dict, ctl: dict, chg: dict, renewal: dict | None, payer_gap: bool):
-    """The p and KPI that decide: per-user LTV, else per-user revenue, else conversion when payers pay alike."""
+    """The p and KPI that decide: per-user LTV:CAC when arms carry their own CAC, else per-user LTV,
+    else per-user revenue, else conversion when payers pay alike."""
+    if own_cac(ctl, chg):
+        return (arms['ltv_cac_p'], 'LTV:CAC per dealt') if 'ltv_cac_p' in arms else (None, None)
     if 'ltv_p' in arms:
         return arms['ltv_p'], 'LTV per dealt'
-    if 'amounts' in ctl and 'amounts' in chg:
+    if 'amounts' in ctl and 'amounts' in chg and 'ltv' not in ctl and 'ltv' not in chg:
         return permutation_p(ctl, chg, renewal), 'LTV per dealt'
     if 'rev_p' in arms:
         return arms['rev_p'], 'revenue per dealt'
@@ -246,9 +255,19 @@ def judge(case: dict) -> dict:
             rc, rh = res['control']['rev_per_payer'], res['challenger']['rev_per_payer']
             payer_gap = bool(rc and rh and abs(rc - rh) / max(rc, rh) > PAYER_REVENUE_GAP)
             p_econ, basis = economic_p(arms, ctl, chg, renewal, payer_gap)
-            if basis is None:
+            if basis is None and own_cac(ctl, chg):
+                out['gaps'].append(f'{plat}: arms carry different CAC; add ltv_cac_p from a per-user test of '
+                                   'LTV:CAC (conversion and LTV per dealt do not decide it)')
+            elif basis is None:
                 out['gaps'].append(f'{plat}: revenue per payer {rh} vs {rc}; add ltv_p or rev_p from a per-user '
                                    'test, or per-buyer amounts (conversion alone does not decide it)')
+            if basis not in (None, 'buyers per dealt'):
+                res['n_per_arm_needed'] = None  # a conversion sample size says nothing about an economic test
+                for side, arm in (('control', ctl), ('challenger', chg)):
+                    second = arm.get('second')
+                    if isinstance(second, dict) and 'revenue' not in second and 'ltv' not in arm:
+                        out['gaps'].append(f'{plat} {side}: the verdict rests on revenue but the second '
+                                           'derivation checks buyers only')
             exact['decide'] = exact['paid'] if basis == 'buyers per dealt' else p_econ
             res['p_basis'] = basis
             res['p'] = None if exact['decide'] is None else round(exact['decide'], 4)
@@ -275,7 +294,8 @@ def decide(case: dict, arms: dict, res: dict, exact: dict, alpha: float) -> tupl
     if 'paid' not in exact:
         c_dealt = arms.get('control', {}).get('dealt', 0)
         h_dealt = arms.get('challenger', {}).get('dealt', 0)
-        if c_dealt or h_dealt:
+        live_split = state == 'split' and registry not in ('stopped', 'paused')
+        if (c_dealt or h_dealt) and (live_split or registry == 'paused'):
             return 'investigate', f'only one arm deals ({h_dealt} vs {c_dealt}): dealing is broken or the split moved', None
         if registry in ('stopped', 'paused'):
             return 'delete', f'registry {registry}', None
@@ -289,7 +309,7 @@ def decide(case: dict, arms: dict, res: dict, exact: dict, alpha: float) -> tupl
             return 'expected', f'0 dealt, 0 eligible opportunities ({note})', None
         return 'investigate', f'0 dealt but {eligible} eligible opportunities: dealing is broken', None
     if exact['decide'] is None:
-        return 'hold (needs revenue test)', 'payer revenue differs and no per-user test was supplied', None
+        return 'hold (needs an economic test)', 'payer revenue or CAC differs and no per-user test was supplied', None
     c, h = res['control'], res['challenger']
     kpi = 'rev_per_dealt' if res['p_basis'] == 'revenue per dealt' else 'ltv_per_dealt'
     lean, ltv_lean = _lean(res, kpi), _lean(res, 'ltv_per_dealt')
@@ -302,6 +322,10 @@ def decide(case: dict, arms: dict, res: dict, exact: dict, alpha: float) -> tupl
         return 'keep (conflict)', rate + '; revenue and LTV per dealt point different ways', None
     challenger_on = case.get('challenger_on', state in ('split', '100'))
     winner = 'challenger' if lean > 0 else 'control' if lean < 0 else None
+    # the direction the p actually tested: per CAC for an LTV:CAC test, else per dealt
+    tested = lean if res['p_basis'] == 'LTV:CAC per dealt' else h[kpi] - c[kpi]
+    if exact['decide'] < alpha and winner and tested and (lean > 0) != (tested > 0):
+        return 'keep (conflict)', rate + '; per-arm CAC reverses the tested direction: test LTV:CAC per user', None
     if exact['decide'] < alpha and winner:
         converts_more = h['buyers'] / h['dealt'] > c['buyers'] / c['dealt']
         if exact['paid'] < alpha and converts_more != (winner == 'challenger'):
@@ -367,6 +391,8 @@ def compare(case: dict) -> dict:
             out['platforms'][plat] = 'held: the new reading is not corroborated'
         elif not old:
             out['platforms'][plat] = 'no prior'
+        elif not (before or {}).get('result', {}).get('corroborated', True):
+            out['platforms'][plat] = 'prior was held (not corroborated): no comparison'
         elif not res.get('winner'):
             out['platforms'][plat] = f"too small (prior {old['verdict']})"
         elif not old.get('winner'):
