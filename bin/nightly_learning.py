@@ -687,6 +687,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   heavy checks, captures, merge commands, questions). Open a raw transcript (its `path`) only for evidence.
 - Already-open lessons: every `config-lessons` item in the chunks.
 - Outcome misses: `~/.agents/state/outcome-lessons.md`. Reopen each missed intended outcome and repair it first; landed or tests green does not close it.
+- Dependency pins: `pinBumps` in `~/.agents/state/deps-update/last.json` (bin/deps_update.py). Land each
+  row with an empty `breaking` as its own unit (bump the pin, run the file's tests, land check); a row with
+  a `breaking` reason stays pinned and is Simon's decision, never landed here.
 - Broken parts: `~/.agents/state/config-health.md` (bin/config_health.py). After intended-outcome misses, repair each `config` part before
   other learning. A hook fix goes to `{proposals}` like any hook change; name each
   `outside` part and its fix in the summary line.
@@ -897,6 +900,9 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
     if trigger == "launchd" and not dry_run:
         import herdr_update
         print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
+        if os.environ.get("AGENT_DEPS_UPDATE") != "off":
+            import deps_update  # the tools and repos the config builds on; never raises
+            print("deps update: " + deps_update.nightly())
     if trigger == "launchd" and not dry_run and os.environ.get("AGENT_MACHINE_HEALTH") != "off":
         try:
             import machine_health
@@ -1032,6 +1038,13 @@ def session_line() -> str:
             seen.parent.mkdir(parents=True, exist_ok=True)
             seen.touch()
             return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'} Full: {SUMMARY}"
+        try:
+            import deps_update
+            deps = deps_update.decision_line()
+        except Exception:  # noqa: BLE001 - side work never hides the learning line
+            deps = ""
+        if deps:
+            return deps
         bm = load_bookmark()
         warn = slo_warning(bm)
         if warn:

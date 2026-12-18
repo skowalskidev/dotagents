@@ -84,6 +84,17 @@ CONTRACTS: dict[str, dict] = {
             "Each key requires an exact reported native auth picker, unchanged foreground and birth, both accounts in one declared work profile, and a fresh target-account probe in the worker checkout and home. Uncertain outcomes remain pending.",
         ],
     },
+    "bin/deps_update.py": {
+        "mission": "Every tool and repo the config builds on stays on its newest stable release without breaking a config check.",
+        "purpose": "One nightly pass over the existing manifests (Brewfile, the skill-pack list, `# deps: github` pins): upgrade non-breaking releases, hold breaking ones for Simon.",
+        "criteria": [
+            "Reads only the existing manifests: brew bundle list over dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
+            "A major release (minor on 0.x), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
+            "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed for Simon; a test already red before the upgrade never blames it.",
+            "check never upgrades, pins or writes state; nightly never raises; keep silences a held formula until a newer release; upgrade unpins, upgrades and reruns its tests.",
+            "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
+        ],
+    },
     "bin/herdr_update.py": {
         "mission": "Herdr stays current on every machine without interrupting Simon's active workers.",
         "purpose": "One bounded stable-release update pass on existing nightly and cleanup schedules.",
@@ -2346,6 +2357,7 @@ CONTRACTS: dict[str, dict] = {
             "a launchd start within 20 h of a success while lag is within the SLO, or before the bookmark's "
             "notBefore (set by schedule-catch-up --not-before, cleared on success); a manual run ignores both gates.",
             "A real launchd start calls herdr_update.scheduled before learning gates; manual and dry runs never update Herdr.",
+            "A real launchd start calls deps_update.nightly before learning gates unless AGENT_DEPS_UPDATE=off; the prompt hands non-breaking pinBumps to the agent to land and keeps breaking ones for Simon; session-line prints DEPS DECISION while a held upgrade waits.",
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "

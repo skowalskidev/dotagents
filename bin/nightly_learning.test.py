@@ -15,6 +15,7 @@ import subprocess
 import machine_allocator
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
+os.environ["AGENT_DEPS_UPDATE"] = "off"  # never upgrade the host's tools from offline fixtures
 os.environ["AGENT_HERDR_UPDATE"] = "off"  # never inspect/update the launching host
 
 

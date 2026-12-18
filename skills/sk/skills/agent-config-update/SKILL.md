@@ -261,6 +261,9 @@ Reuse: deferred follow-up after a PR event
 ```
 
 Verdicts: `reuse`, `extend`, `replace`, `reject <reason>`, `decide <trade-off>`, `custom`.
+**DO record every package, repo or tool a change adopts in its existing manifest** (`dotfiles/Brewfile`, the
+PACKS list in `bin/install-third-party-skills.sh`, or a `# deps: github <owner>/<repo>` pin comment) so
+`bin/deps_update.py` keeps it current nightly (`references/session-performance.md` § Nightly learning).
 **DO mark `decide` when a candidate would replace the whole part, not just the patch, and name it in the
 hand-back as one Simon decision with its trade-off;** DON'T patch silently past it. `bin/config-land-check.py`
 refuses a landing that changes `bin/` or `hooks/` code (tests excluded) without a valid block and prints

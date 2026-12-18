@@ -75,7 +75,7 @@ uv run --no-project --with "playwright==$playwright_version" python3 -c 'from pl
 
 # ripgrep is required by native config checks. Respect an existing user-space rg just like an apt one.
 if ! command -v rg >/dev/null 2>&1; then
-  rg_version=16.0.0
+  rg_version=16.0.0  # deps: github BurntSushi/ripgrep
   rg_archive="ripgrep-$rg_version-x86_64-unknown-linux-musl.tar.gz"
   rg_url="https://github.com/BurntSushi/ripgrep/releases/download/$rg_version/$rg_archive"
   curl -fsSLo "$rg_archive" "$rg_url"

@@ -467,6 +467,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Reuse table: the work plan writes it, the PR landing gate refuses a body without a valid one, the guard notes "
      "new protocol loops and language parsers at the edit, ship-review and the judges raise hand-rolled logic over "
      "an upstream as a blocker and record it, and bin/kpi.py reuse measures missing tables and findings per PR."),
+    ("config-deps-stay-current",
+     "The nightly run keeps every tool and repo the config builds on current through bin/deps_update.py: the existing "
+     "manifests only, non-breaking upgrades tested against a green baseline, major or breaking releases held as one "
+     "Simon decision, and offline fixtures that never upgrade the host."),
     ("observable-builds-and-maintained-mainstream-evidence",
      "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks. Maintained mainstream evidence covers the full declared capability inventory. Rejecting a mainstream option requires a dated owner-supported material gap against a requested outcome."),
     ("config-changes-corroborate-local-records-and-practice",
@@ -4691,6 +4695,14 @@ def check_reuse_table_from_plan_through_review_and_kpi():
         ('KPIS.md',('kpi.py reuse','findingsPerPr'))):
         for word in words:
             check(word in read(path),path+' lost '+word)
+
+
+def check_config_deps_stay_current():
+    result = run([sys.executable, str(ROOT / 'bin/deps_update.test.py')])
+    check(result.returncode == 0, 'deps_update regression: ' + result.stdout[-1500:] + result.stderr[-500:])
+    check('AGENT_DEPS_UPDATE"] = "off"' in read('bin/nightly_learning.test.py'), 'the nightly test can upgrade the host')
+    check('deps_update.nightly()' in read('bin/nightly_learning.py'), 'the nightly run no longer updates dependencies')
+    check('# deps: github BurntSushi/ripgrep' in read('dotfiles/remote-box-userspace.sh'), 'the ripgrep pin lost its deps marker')
 
 
 def check_observable_builds_and_maintained_mainstream_evidence():
