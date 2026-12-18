@@ -1921,7 +1921,8 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Replays the four 18-19 Dec 2026 verdicts and every row of the eleven-test review to the same per-platform verdicts, and re-derives the reported p-values and LTV to CAC (bin/kpi_verdict.test.py).",
             "Matches scipy.stats.fisher_exact two-sided p-values on reference tables (bin/kpi_verdict.test.py).",
-            "Refuses corroborated: true while a headline cell lacks a second derivation and names every mismatch beyond 5% or 1 buyer (bin/kpi_verdict.test.py).",
+            "Holds the verdict (corroborated false) while a headline cell lacks a second derivation, a mismatch beyond 5% or 1 buyer is unexplained, or payer revenue differs without a revenue-per-dealt test (bin/kpi_verdict.test.py).",
+            "Decides on the exact p, reverts a losing arm live at 100%, judges a paused test that still deals on its data, and compares a prior by winning arm (bin/kpi_verdict.test.py Rules).",
             "Writes only to AGENT_VERDICT_STATE or state/verdicts.jsonl; installs no daemon; due and score feed the end-of-session learning.",
         ],
     },

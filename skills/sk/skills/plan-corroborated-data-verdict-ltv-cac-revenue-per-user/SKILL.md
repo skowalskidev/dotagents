@@ -37,15 +37,20 @@ DO compute, per arm and per platform, from one query with one bucket definition:
 dealt, buyers, paid %, revenue per user dealt, revenue per paying customer, first-year LTV per buyer
 and per dealt (state the renewal assumption and its source), CAC from the real ad spend of the same
 platform and days (never synthesized; name a missing spend source), and LTV to CAC.
-DO use only days every arm ran, re-price to one list when prices differ, attribute a buyer to the
-platform of first touch, and count net of refunds and disputes.
+DO use only days every arm ran, attribute a buyer to the platform of first touch, and count net of
+refunds and disputes. Re-price to one list only when price is NOT the variable under test (prices that
+moved by day under a copy or layout test); a price test keeps actual receipts.
 DO exclude team and test devices, scripted or synthetic traffic and test accounts; print each
 exclusion and its count in the table caption.
+DO test revenue per dealt itself from per-user rows (Welch t-test or bootstrap in the query) whenever
+revenue per payer differs between arms, and pass it as the platform's `rev_p`; conversion alone never
+decides a price or offer change, and `judge` holds the verdict without it.
+DO take each test's horizon and inconclusive default from its registry entry, never from judgement.
 DO write the case to a JSON file and run `python3 ~/.agents/bin/kpi_verdict.py judge <case.json>`:
-it prints Fisher p, the 95% CI, the sample each arm still needs, and the rule-table verdict per
-platform. Several arms against one control set `comparisons`.
-TEST: every row names its denominator, and a read with p at or above 0.05 says "too small" with the
-sample it needs; never a lean dressed as a result.
+it prints Fisher p, the Newcombe 95% CI, the sample each arm still needs, and the rule-table verdict
+per platform. Several arms against one control set `comparisons` (Bonferroni).
+TEST: every row names its denominator, and a read with p at or above the cutoff says "too small" with
+the sample it needs, or, for a pay feature, says "lean, not significant"; a lean is labelled a lean.
 
 ## 3 · Corroborate every load-bearing number
 DO resolve every relevant route (`connector_registry.py resolve` for the database read, payments,
@@ -54,8 +59,10 @@ DO compare each source with the database for the same window: charges, refunds a
 the ledger, app-store transactions against its rows, ad spend daily against the spend snapshot.
 Report each as MATCH or MISMATCH with both numbers; never the database against itself.
 DO re-derive each headline cell a second, independent way (another table, the provider, simpler
-exclusions) and put it in the arm's `second` block; `judge` names every mismatch and refuses
-`corroborated: true` while a cell lacks one.
+exclusions) and put it in the arm's `second` block, or the provider's whole-test total in
+`second_total`; `judge` names every mismatch and prints `hold` while a cell lacks one or a mismatch is
+unexplained. DO close the gap, or put the traced cause in that block's `explained`, before handing
+back; a held verdict goes out only as provisional, with each open mismatch named.
 
 ## 4 · Compare with the prior
 DO run `kpi_verdict.py compare <case.json>` when the test ran before: same metric definitions, same

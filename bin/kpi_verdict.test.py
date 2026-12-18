@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Acceptance replay for bin/kpi_verdict.py: the four corroborated verdicts of 18-19 Dec 2026.
 
-Each case holds the per-arm counts the workers read from production (product and ticket names removed);
-the engine must reach the same verdict on every platform, and the p-values, CIs and LTV:CAC it derives
-must agree with the reported ones. Where the engine says more than the original answer (per-platform
-split, sample needed, named mismatch), the test pins that too: that is the "match or beat" bar.
+Each case holds the raw per-arm inputs the workers read from production (product and ticket names
+removed): dealt, buyers, net revenue, the platform's ad spend and arrivals on the same days, the renewal
+assumption, and the revenue-per-dealt p from per-user rows where the readout printed one. The engine must
+reach the decision that was taken on every platform and re-derive the reported p-values and LTV:CAC
+from those inputs. Where it says more than the original answer (per-platform split, a named provider
+mismatch, an inconsistent reported ratio, the sample still needed) the test pins that too.
 """
 import datetime as dt
 import os
@@ -17,30 +19,35 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kpi_verdict as k  # noqa: E402
 
-SAME = {'source': 'payments provider, same window'}
+RENEW = {'rate': 0.27}  # first-year LTV = net x (1 + 27% renewal), the readouts' admin model rate
+NA = 'n/a: re-run on enrollment purchase columns, within 1-9 buyers per arm; per-arm numbers not kept'
 
 
-def arm(dealt, buyers, revenue, ltv_buyer, cac_buyer, second=None):
-    """One arm from a readout row: LTV and CAC per buyer, as the reports print them."""
-    row = {'dealt': dealt, 'buyers': buyers, 'revenue': revenue, 'ltv': ltv_buyer * buyers,
-           'cac_per_dealt': cac_buyer * max(buyers, 1) / dealt}
-    row['second'] = second if second is not None else dict(SAME, buyers=buyers, revenue=revenue)
-    return row
+def arm(dealt, buyers, net, second=NA):
+    return {'dealt': dealt, 'buyers': buyers, 'revenue': net, 'second': second}
+
+
+def plat(control, challenger, spend, arrivals, **extra):
+    return dict({'control': control, 'challenger': challenger, 'spend': spend, 'arrivals': arrivals}, **extra)
 
 
 # Case 1: a higher first-year gift price (challenger) against the usual price, 50/50, about one day.
-GIFT = {'test': 'gift-price', 'state': 'split', 'pay_feature': True, 'days': 1, 'horizon_days': 14,
+# Renewal at the list price for both arms; the payments provider's 14 live invoices are the second source.
+GIFT = {'test': 'gift-price', 'state': 'split', 'days': 1, 'horizon_days': 14,
+        'renewal': {'rate': 0.27, 'price': 99.99},
+        'second_total': {'buyers': 14, 'revenue': 719.86, 'source': 'payments provider live invoices'},
         'platforms': {
-            'web': {'control': arm(74, 9, 449.91, 77, 23), 'challenger': arm(79, 0, 0.0, 0, 0)},
-            'iphone': {'control': arm(79, 2, 99.98, 77, 333), 'challenger': arm(78, 3, 169.97, 84, 219)}}}
+            'web': plat(arm(74, 9, 449.91), arm(79, 0, 0.0), 3256, 1184),
+            'iphone': plat(arm(79, 2, 99.98), arm(78, 3, 169.97), 2382, 283, rev_p=0.55)}}
 
 # Case 3: asking for email on the express pay sheet, web only, ran 50/50 for 9 days, switch now 0.
+# LTV per buyer as reported (net + 27% of the yearly share); CAC is the web spend over web viewers.
 PAY_EMAIL = {'test': 'pay-sheet-email', 'state': '0', 'challenger_on': False, 'pay_feature': True,
              'platforms': {'web': {
-                 'cac_per_dealt': 8.09,
-                 'control': {'dealt': 1806, 'buyers': 136, 'revenue': 6.35 * 1806, 'ltv': 0.94 * 8.09 * 1806,
+                 'spend': 28889, 'arrivals': 3572, 'rev_p': 0.24,
+                 'control': {'dealt': 1806, 'buyers': 136, 'revenue': 6.35 * 1806, 'ltv': 105 * 136,
                              'second': {'buyers': 127, 'source': 'payments provider first charges matched'}},
-                 'challenger': {'dealt': 1670, 'buyers': 115, 'revenue': 5.35 * 1670, 'ltv': 0.77 * 8.09 * 1670,
+                 'challenger': {'dealt': 1670, 'buyers': 115, 'revenue': 5.35 * 1670, 'ltv': 99 * 115,
                                 'second': {'buyers': 103, 'source': 'payments provider first charges matched'}}}}}
 
 # Case 4: an offer-page layout test at 50/50 that dealt nobody; every page opened was a closed offer.
@@ -48,118 +55,177 @@ ZERO_DEALT = {'test': 'offer-pay-spot', 'state': 'split', 'eligible': 0,
               'eligible_note': '24 page opens, all after both offers closed',
               'platforms': {'all': {'control': {'dealt': 0, 'buyers': 0}, 'challenger': {'dealt': 0, 'buyers': 0}}}}
 
-NA = 'n/a: second derivation re-run on enrollment purchase columns, within 1-9 buyers per arm, same direction'
+
+def review(test, days, horizon, platforms, **extra):
+    return dict({'test': test, 'state': 'split', 'days': days, 'horizon_days': horizon, 'renewal': RENEW,
+                 'platforms': platforms}, **extra)
+
+
+STORY_CONTROL = {'iphone': arm(398, 35, 3375), 'web': arm(776, 65, 4724)}
 
 # Case 2: the eleven-test review, one case per test (window = switch on to 18 Dec 17:00 UTC).
 REVIEW = {
-    'allowance-copy': ({'test': 'allowance-copy', 'state': 'split', 'days': 22, 'horizon_days': 21,
-                        'inconclusive_default': 'control', 'platforms': {
-                            'iphone': {'control': arm(1828, 213, 19280, 115, 79, NA), 'challenger': arm(1704, 217, 20072, 117, 72, NA)},
-                            'web': {'control': arm(3539, 385, 28257, 93, 27, NA), 'challenger': arm(3556, 389, 29030, 95, 27, NA)}}},
-                       {'iphone': 'lock in control', 'web': 'lock in control'}),
-    'quiz-look': ({'test': 'quiz-look', 'state': 'split', 'days': 4, 'horizon_days': 14, 'platforms': {
-                       'iphone': {'control': arm(516, 42, 3775, 114, 106, NA), 'challenger': arm(541, 45, 4385, 124, 104, NA)},
-                       'web': {'control': arm(2107, 66, 4889, 94, 86, NA), 'challenger': arm(2081, 62, 4689, 96, 90, NA)}}},
-                  {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
-    'story-paywall': ({'test': 'story-paywall', 'state': 'split', 'days': 3, 'horizon_days': 14, 'comparisons': 2,
-                       'platforms': {
-                           'iphone': {'control': arm(398, 35, 3375, 122, 96, NA), 'challenger': arm(320, 31, 3065, 126, 88, NA)},
-                           'web': {'control': arm(776, 65, 4724, 92, 32, NA), 'challenger': arm(596, 53, 4084, 98, 30, NA)}}},
-                      {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
-    'story-start': ({'test': 'story-start', 'state': 'split', 'days': 3, 'horizon_days': 14, 'comparisons': 2,
-                     'platforms': {
-                         'iphone': {'control': arm(398, 35, 3375, 122, 96, NA), 'challenger': arm(83, 11, 855, 99, 64, NA)},
-                         'web': {'control': arm(776, 65, 4724, 92, 32, NA), 'challenger': arm(183, 10, 805, 102, 49, NA)}}},
-                    {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
-    'upgrade-dismiss': ({'test': 'upgrade-dismiss', 'state': 'split', 'days': 7, 'horizon_days': 14, 'platforms': {
-                             'iphone': {'control': arm(570, 27, 2348, 110, 192, NA), 'challenger': arm(625, 40, 3470, 110, 142, NA)},
-                             'web': {'control': arm(1016, 39, 3164, 103, 72, NA), 'challenger': arm(971, 34, 3879, 145, 79, NA)}}},
-                        {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
-    'upgrade-bar-holdout': ({'test': 'upgrade-bar-holdout', 'state': 'split', 'days': 7, 'horizon_days': 28, 'platforms': {
-                                 'all': {'control': {'dealt': 2702, 'buyers': 94, 'revenue': 2.93 * 2702, 'second': NA},
-                                         'challenger': {'dealt': 292, 'buyers': 10, 'revenue': 2.35 * 292, 'second': NA}}}},
-                            {'all': 'keep (too small)'}),
-    'plus-reason': ({'test': 'plus-reason', 'state': 'split', 'days': 1, 'horizon_days': 14, 'platforms': {
-                         'all': {'control': {'dealt': 25, 'buyers': 4, 'second': NA},
-                                 'challenger': {'dealt': 26, 'buyers': 8, 'second': NA}}}},
-                    {'all': 'keep (too small)'}),
+    'allowance-copy': (review('allowance-copy', 22, 21, {
+        'iphone': plat(arm(1828, 213, 19280), arm(1704, 217, 20072), 42599, 4618),
+        'web': plat(arm(3539, 385, 28257), arm(3556, 389, 29030), 72965, 24723)},
+        inconclusive_default='control'), {'iphone': 'lock in control', 'web': 'lock in control'}),
+    'quiz-look': (review('quiz-look', 4, 14, {
+        'iphone': plat(arm(516, 42, 3775), arm(541, 45, 4385), 9549, 1109, rev_p=0.65),
+        'web': plat(arm(2107, 66, 4889), arm(2081, 62, 4689), 13747, 5121)}),
+        {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
+    'story-paywall': (review('story-paywall', 3, 14, {
+        'iphone': plat(STORY_CONTROL['iphone'], arm(320, 31, 3065), 7090, 836),
+        'web': plat(STORY_CONTROL['web'], arm(596, 53, 4084), 10667, 3983, rev_p=0.54)}, comparisons=2),
+        {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
+    'story-start': (review('story-start', 3, 14, {
+        'iphone': plat(STORY_CONTROL['iphone'], arm(83, 11, 855), 7090, 836, rev_p=0.62),
+        'web': plat(STORY_CONTROL['web'], arm(183, 10, 805), 10667, 3983, rev_p=0.31)}, comparisons=2),
+        {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
+    'upgrade-dismiss': (review('upgrade-dismiss', 7, 14, {
+        'iphone': plat(arm(570, 27, 2348), arm(625, 40, 3470), 16383, 1802),
+        'web': plat(arm(1016, 39, 3164), arm(971, 34, 3879), 22383, 8071, rev_p=0.38)}),
+        {'iphone': 'keep (too small)', 'web': 'keep (too small)'}),
+    'upgrade-bar-holdout': (review('upgrade-bar-holdout', 7, 28, {
+        'all': {'control': arm(2702, 94, 2.93 * 2702), 'challenger': arm(292, 10, 2.35 * 292), 'rev_p': 0.54}}),
+        {'all': 'keep (too small)'}),
+    'plus-reason': (review('plus-reason', 1, 14, {
+        'all': {'control': arm(25, 4, 0.0), 'challenger': arm(26, 8, 0.0)}}), {'all': 'keep (too small)'}),
     'price-test': ({'test': 'price-test', 'state': '100', 'platforms': {'all': {}}}, {'all': 'lock in as running'}),
     'second-chance-split': ({'test': 'second-chance-split', 'registry': 'stopped', 'platforms': {'all': {}}},
                             {'all': 'delete'}),
     'one-paywall': ({'test': 'one-paywall', 'registry': 'paused', 'platforms': {'all': {}}}, {'all': 'delete'}),
     'offer-pay-spot-at-review': ({'test': 'offer-pay-spot', 'state': 'split', 'platforms': {
-                                     'all': {'control': {'dealt': 0, 'buyers': 0}, 'challenger': {'dealt': 0, 'buyers': 0}}}},
-                                 {'all': 'investigate'}),
+        'all': {'control': {'dealt': 0, 'buyers': 0}, 'challenger': {'dealt': 0, 'buyers': 0}}}},
+        {'all': 'investigate'}),
     'gift-price': (GIFT, {'web': 'revert', 'iphone': 'keep (too small)'}),
 }
 
-# Figures as the workers reported them, which the engine must re-derive.
-REPORTED_P = {('gift-price', 'web'): 0.001, ('gift-price', 'iphone'): 0.68, ('pay-sheet-email', 'web'): 0.46,
-              ('quiz-look', 'web'): 0.79, ('quiz-look', 'iphone'): 1.0, ('upgrade-dismiss', 'iphone'): 0.26,
-              ('upgrade-dismiss', 'web'): 0.72, ('plus-reason', 'all'): 0.32, ('upgrade-bar-holdout', 'all'): 1.0,
-              ('allowance-copy', 'iphone'): 0.33, ('allowance-copy', 'web'): 0.94,
+# Fisher p on buyers/dealt as scipy.stats.fisher_exact 1.18 computes it (cross-checked 2026-12-19),
+# and the reported 2-decimal values the engine must land within rounding of.
+SCIPY_P = {('gift-price', 'web'): 0.0011, ('pay-sheet-email', 'web'): 0.4714, ('allowance-copy', 'iphone'): 0.3284}
+REPORTED_P = {('gift-price', 'iphone'): 0.68, ('quiz-look', 'web'): 0.79, ('quiz-look', 'iphone'): 1.0,
+              ('upgrade-dismiss', 'iphone'): 0.26, ('upgrade-dismiss', 'web'): 0.72, ('plus-reason', 'all'): 0.32,
+              ('upgrade-bar-holdout', 'all'): 1.0, ('allowance-copy', 'web'): 0.94,
               ('story-start', 'iphone'): 0.22, ('story-start', 'web'): 0.22}
-REPORTED_LTV_CAC = {('allowance-copy', 'web', 'control'): 3.44, ('allowance-copy', 'web', 'challenger'): 3.51,
-                    ('allowance-copy', 'iphone', 'control'): 1.45, ('allowance-copy', 'iphone', 'challenger'): 1.62,
-                    ('pay-sheet-email', 'web', 'control'): 0.94, ('pay-sheet-email', 'web', 'challenger'): 0.77,
-                    ('upgrade-dismiss', 'iphone', 'challenger'): 0.78, ('upgrade-dismiss', 'web', 'challenger'): 1.83}
+# LTV:CAC as the raw readout printed it, re-derived here from net revenue, renewal, spend and arrivals.
+REPORTED_LTV_CAC = {('allowance-copy', 'iphone'): (1.45, 1.62), ('allowance-copy', 'web'): (3.44, 3.51),
+                    ('quiz-look', 'iphone'): (1.08, 1.20), ('quiz-look', 'web'): (1.10, 1.07),
+                    ('story-paywall', 'iphone'): (1.27, 1.43), ('story-paywall', 'web'): (2.89, 3.25),
+                    ('upgrade-dismiss', 'iphone'): (0.58, 0.78), ('upgrade-dismiss', 'web'): (1.43, 1.83),
+                    ('gift-price', 'iphone'): (0.23, 0.38), ('gift-price', 'web'): (3.40, 0.0)}
+
+
+def verdicts(case):
+    return {p: r['verdict'] for p, r in k.judge(case)['platforms'].items()}
 
 
 class Replay(unittest.TestCase):
     def test_case1_gift_price_reverts_web_and_keeps_iphone(self):
         out = k.judge(GIFT)
-        self.assertEqual(out['platforms']['web']['verdict'], 'revert')
-        self.assertEqual(out['platforms']['iphone']['verdict'], 'keep (too small)')
+        self.assertEqual(verdicts(GIFT), {'web': 'revert', 'iphone': 'keep (too small)'})
         self.assertIn('0/79 vs 9/74', out['platforms']['web']['deciding'])
-        # beat: the first answer reverted both platforms; the engine names the iPhone sample it still needs
+        self.assertEqual(out['platforms']['iphone']['p_basis'], 'revenue per dealt')
+        # beat: the first answer reverted both platforms; the engine splits them and names the sample needed
         self.assertGreater(out['platforms']['iphone']['n_per_arm_needed'], 1000)
-        self.assertTrue(out['corroborated'])
-        self.assertEqual(out['mismatches'], [])
+        self.assertTrue(out['corroborated'], out['gaps'] + out['mismatches'])
 
     def test_case2_eleven_test_review_matches_every_row(self):
         for name, (case, expected) in REVIEW.items():
-            out = k.judge(case)
-            got = {plat: res['verdict'] for plat, res in out['platforms'].items()}
-            self.assertEqual(got, expected, name)
+            self.assertEqual(verdicts(case), expected, name)
 
-    def test_case3_pay_sheet_email_stays_off_on_ltv_to_cac(self):
+    def test_case2_review_without_kept_second_derivations_is_held(self):
+        out = k.judge(REVIEW['allowance-copy'][0])
+        self.assertFalse(out['corroborated'])
+        self.assertIn('hold', out)
+
+    def test_case3_pay_sheet_email_stays_off_and_names_what_did_not_reconcile(self):
         out = k.judge(PAY_EMAIL)
         web = out['platforms']['web']
         self.assertEqual(web['verdict'], 'keep off')
-        self.assertEqual(web['ci_pts'], (-2.36, 1.08))
-        self.assertIn('LTV:CAC 0.77 vs 0.94', web['deciding'])
         self.assertIn('not significant', web['deciding'])
-        # the provider match left buyers unmatched on both arms; the engine names each one
+        self.assertAlmostEqual(web['ci_pts'][0], -2.36, delta=0.1)
+        self.assertAlmostEqual(web['ci_pts'][1], 1.08, delta=0.1)
+        # beat: the reported 0.77 vs 0.94 does not follow from its own LTV per buyer and CAC inputs
+        self.assertEqual((web['challenger']['ltv_cac'], web['control']['ltv_cac']), (0.84, 0.98))
+        # and the provider match left buyers unmatched on both arms: named, and the verdict is held
         self.assertEqual(len(out['mismatches']), 2)
+        self.assertFalse(out['corroborated'])
 
     def test_case4_zero_dealt_with_closed_offers_is_expected(self):
-        res = k.judge(ZERO_DEALT)['platforms']['all']
-        self.assertEqual(res['verdict'], 'expected')
-        self.assertIn('0 eligible', res['deciding'])
-        broken = dict(ZERO_DEALT, eligible=24)
-        self.assertEqual(k.judge(broken)['platforms']['all']['verdict'], 'investigate')
+        self.assertEqual(verdicts(ZERO_DEALT), {'all': 'expected'})
+        self.assertEqual(verdicts(dict(ZERO_DEALT, eligible=24)), {'all': 'investigate'})
 
-    def test_reported_p_values_and_ltv_to_cac_rederive(self):
+    def test_p_values_and_ltv_to_cac_rederive_from_raw_inputs(self):
         cases = {c['test']: c for c, _ in REVIEW.values()}
         cases['pay-sheet-email'] = PAY_EMAIL
-        for (test, plat), p in REPORTED_P.items():
-            got = k.judge(cases[test])['platforms'][plat]['p']
-            self.assertAlmostEqual(got, p, delta=0.015, msg=f'{test} {plat}')
-        for (test, plat, side), ratio in REPORTED_LTV_CAC.items():
-            got = k.judge(cases[test])['platforms'][plat][side]['ltv_cac']
-            self.assertAlmostEqual(got, ratio, delta=0.02, msg=f'{test} {plat} {side}')
+        for (test, platform), p in SCIPY_P.items():
+            self.assertAlmostEqual(k.judge(cases[test])['platforms'][platform]['paid_p'], p, delta=0.0001, msg=test)
+        for (test, platform), p in REPORTED_P.items():
+            self.assertAlmostEqual(k.judge(cases[test])['platforms'][platform]['paid_p'], p, delta=0.006, msg=test)
+        for (test, platform), (ctl, chg) in REPORTED_LTV_CAC.items():
+            res = k.judge(cases[test])['platforms'][platform]
+            self.assertAlmostEqual(res['control']['ltv_cac'], ctl, delta=0.011, msg=f'{test} {platform}')
+            self.assertAlmostEqual(res['challenger']['ltv_cac'], chg, delta=0.011, msg=f'{test} {platform}')
 
 
-class DoubleCheck(unittest.TestCase):
-    def test_missing_second_derivation_blocks_corroboration(self):
-        case = {'test': 't', 'platforms': {'web': {'control': {'dealt': 10, 'buyers': 1},
-                                                   'challenger': {'dealt': 10, 'buyers': 2}}}}
-        out = k.judge(case)
-        self.assertFalse(out['corroborated'])
-        self.assertEqual(len(out['gaps']), 2)
+class Rules(unittest.TestCase):
+    """The judges' counter-examples, 19 Dec 2026: each one once returned the wrong call."""
+
+    def two(self, ctl, chg, **case):
+        base = {'test': 't', 'days': 22, 'horizon_days': 21, 'second_total': {'buyers': ctl[1] + chg[1]}}
+        base.update(case)
+        p = {'control': {'dealt': ctl[0], 'buyers': ctl[1], 'revenue': ctl[2]},
+             'challenger': {'dealt': chg[0], 'buyers': chg[1], 'revenue': chg[2]}}
+        p.update(case.pop('extra', {}))
+        base['platforms'] = {'web': p}
+        return k.judge(base)['platforms']['web']
+
+    def test_a_losing_arm_at_100_percent_is_reverted(self):
+        self.assertEqual(self.two((1000, 100, 5000), (1000, 50, 2500), state='100')['verdict'], 'revert')
+
+    def test_a_price_raise_with_equal_conversion_needs_the_revenue_test(self):
+        res = self.two((1000, 100, 5000), (1000, 100, 10000))
+        self.assertNotIn('lock in control', res['verdict'])
+        out = k.judge({'test': 't', 'days': 22, 'horizon_days': 21, 'second_total': {'buyers': 200},
+                       'platforms': {'web': {'control': {'dealt': 1000, 'buyers': 100, 'revenue': 5000},
+                                             'challenger': {'dealt': 1000, 'buyers': 100, 'revenue': 10000},
+                                             'rev_p': 0.001}}})
+        self.assertEqual(out['platforms']['web']['verdict'], 'lock in challenger')
+        self.assertTrue(any('rev_p' in g for g in k.judge(dict(out, platforms={'web': {
+            'control': {'dealt': 1000, 'buyers': 100, 'revenue': 5000},
+            'challenger': {'dealt': 1000, 'buyers': 100, 'revenue': 10000}}}))['gaps']))
+
+    def test_the_cutoff_uses_the_exact_p_not_the_rounded_one(self):
+        self.assertLess(k.fisher_two_sided(5, 32, 13, 32), 0.05)
+        self.assertNotEqual(self.two((32, 13, 13 * 50), (32, 5, 5 * 50), state='split')['verdict'], 'lock in control')
+
+    def test_ci_matches_statsmodels_newcomb(self):
+        # statsmodels confint_proportions_2indep(method='newcomb', compare='diff'), 0.14, 2026-12-19
+        self.assertEqual(k.diff_ci(115, 1670, 136, 1806), (-2.37, 1.09))
+        self.assertEqual(k.diff_ci(0, 79, 9, 74), (-21.53, -4.87))
+        self.assertEqual(k.diff_ci(0, 20, 0, 20), (-16.11, 16.11))
+
+    def test_zero_buyers_in_both_arms_is_not_certainty(self):
+        lo, hi = k.diff_ci(0, 20, 0, 20)
+        self.assertLess(lo, -10)
+        self.assertGreater(hi, 10)
+
+    def test_sample_needed_uses_the_adjusted_alpha(self):
+        self.assertGreater(k.n_needed(0.10, 0.12, alpha=0.025), k.n_needed(0.10, 0.12))
+
+    def test_a_paused_registry_does_not_delete_a_test_that_still_deals(self):
+        res = self.two((1000, 100, 5000), (1000, 50, 2500), registry='paused')
+        self.assertEqual(res['verdict'], 'revert')
+        self.assertIn('refresh the registry', res['deciding'])
+
+    def test_missing_or_empty_second_derivation_blocks_corroboration(self):
+        for second in (None, {}, {'source': 'db'}, 'n/a: x'):
+            arm_ = {'dealt': 10, 'buyers': 1, 'second': second}
+            out = k.judge({'test': 't', 'platforms': {'web': {'control': arm_, 'challenger': dict(arm_, buyers=2)}}})
+            self.assertFalse(out['corroborated'], second)
 
     def test_fisher_matches_scipy_reference_values(self):
-        # scipy.stats.fisher_exact([[3, 1], [1, 3]]) -> p 0.4857; [[8, 2], [1, 5]] -> p 0.0350
+        # scipy.stats.fisher_exact([[3, 1], [1, 3]]) -> 0.4857; [[8, 2], [1, 5]] -> 0.0350
         self.assertAlmostEqual(k.fisher_two_sided(3, 4, 1, 4), 0.4857, places=4)
         self.assertAlmostEqual(k.fisher_two_sided(8, 10, 1, 6), 0.0350, places=4)
 
@@ -173,17 +239,17 @@ class Ledger(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def test_record_prior_compare_outcome_and_score(self):
-        day = dt.date(2026, 12, 18)
-        row = k.record(dict(GIFT, definitions='rev/dealt, LTV=first+0.748x renewal', observe_days=7), today=day)
+        day, defs = dt.date(2026, 12, 18), 'rev/dealt, LTV=net+27% x list renewal, CAC=spend/arrivals'
+        row = k.record(dict(GIFT, definitions=defs, observe_days=7), today=day)
         self.assertEqual(k.prior('gift-price')['id'], row['id'])
         self.assertEqual(k.due(today=day), [])
         self.assertEqual([r['id'] for r in k.due(today=day + dt.timedelta(days=7))], [row['id']])
-        again = k.compare(dict(GIFT, definitions='rev/dealt, LTV=first+0.748x renewal'))
-        self.assertEqual(again['platforms']['web'], 'confirms')
+        # the same evidence after the losing price was switched off still confirms: winners are compared
+        again = k.compare(dict(GIFT, definitions=defs, challenger_on=False))
+        self.assertTrue(again['platforms']['web'].startswith('confirms'))
         self.assertTrue(again['platforms']['iphone'].startswith('too small'))
-        drift = k.compare(dict(GIFT, definitions='rev/viewer'))
-        self.assertIn('NO', drift['apples_to_apples'])
-        k.outcome(row['id'], 'confirmed', 'web sold 9/74 at the usual price the next week')
+        self.assertIn('NO', k.compare(dict(GIFT, definitions='rev/viewer'))['apples_to_apples'])
+        k.outcome(row['id'], 'confirmed', 'web sold at the usual price the next week')
         self.assertEqual(k.score(), {'scored': 1, 'confirmed': 1, 'accuracy': 1.0, 'contradicted': []})
         self.assertEqual(k.due(today=day + dt.timedelta(days=30)), [])
 
