@@ -42,9 +42,10 @@ refunds and disputes. Re-price to one list only when price is NOT the variable u
 moved by day under a copy or layout test); a price test keeps actual receipts.
 DO exclude team and test devices, scripted or synthetic traffic and test accounts; print each
 exclusion and its count in the table caption.
-DO test revenue per dealt itself from per-user rows (Welch t-test or bootstrap in the query) whenever
-revenue per payer differs between arms, and pass it as the platform's `rev_p`; conversion alone never
-decides a price or offer change, and `judge` holds the verdict without it.
+DO test the deciding KPI itself whenever revenue per payer differs between arms: give each arm its
+per-buyer `amounts` (the engine runs a permutation test on per-user first-year LTV), or pass `ltv_p`
+or `rev_p` from a per-user test in the query; the verdict's direction follows the KPI that p tested.
+Conversion alone never decides a price or offer change, and `judge` holds the verdict without it.
 DO take each test's horizon and inconclusive default from its registry entry, never from judgement.
 DO write the case to a JSON file and run `python3 ~/.agents/bin/kpi_verdict.py judge <case.json>`:
 it prints Fisher p, the Newcombe 95% CI, the sample each arm still needs, and the rule-table verdict

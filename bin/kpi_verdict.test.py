@@ -32,13 +32,18 @@ def plat(control, challenger, spend, arrivals, **extra):
 
 
 # Case 1: a higher first-year gift price (challenger) against the usual price, 50/50, about one day.
-# Renewal at the list price for both arms; the payments provider's 14 live invoices are the second source.
+# Renewal at the list price for both arms. The payments provider's 14 live invoices matched the ledger
+# one to one, so each arm's buyers and revenue have a second source; iPhone carries each buyer's payment.
+INV = 'payments provider invoices, matched one to one'
 GIFT = {'test': 'gift-price', 'state': 'split', 'days': 1, 'horizon_days': 14,
         'renewal': {'rate': 0.27, 'price': 99.99},
         'second_total': {'buyers': 14, 'revenue': 719.86, 'source': 'payments provider live invoices'},
         'platforms': {
-            'web': plat(arm(74, 9, 449.91), arm(79, 0, 0.0), 3256, 1184),
-            'iphone': plat(arm(79, 2, 99.98), arm(78, 3, 169.97), 2382, 283, rev_p=0.55)}}
+            'web': plat(arm(74, 9, 449.91, {'buyers': 9, 'revenue': 449.91, 'source': INV}),
+                        arm(79, 0, 0.0, {'buyers': 0, 'revenue': 0.0, 'source': INV}), 3256, 1184),
+            'iphone': plat(dict(arm(79, 2, 99.98, {'buyers': 2, 'revenue': 99.98, 'source': INV}), amounts=[49.99, 49.99]),
+                           dict(arm(78, 3, 169.97, {'buyers': 3, 'revenue': 169.97, 'source': INV}),
+                                amounts=[69.99, 49.99, 49.99]), 2382, 283)}}
 
 # Case 3: asking for email on the express pay sheet, web only, ran 50/50 for 9 days, switch now 0.
 # LTV per buyer as reported (net + 27% of the yearly share); CAC is the web spend over web viewers.
@@ -124,7 +129,8 @@ class Replay(unittest.TestCase):
         out = k.judge(GIFT)
         self.assertEqual(verdicts(GIFT), {'web': 'revert', 'iphone': 'keep (too small)'})
         self.assertIn('0/79 vs 9/74', out['platforms']['web']['deciding'])
-        self.assertEqual(out['platforms']['iphone']['p_basis'], 'revenue per dealt')
+        self.assertEqual(out['platforms']['iphone']['p_basis'], 'LTV per dealt')
+        self.assertGreater(out['platforms']['iphone']['p'], 0.3)
         # beat: the first answer reverted both platforms; the engine splits them and names the sample needed
         self.assertGreater(out['platforms']['iphone']['n_per_arm_needed'], 1000)
         self.assertTrue(out['corroborated'], out['gaps'] + out['mismatches'])
@@ -171,12 +177,12 @@ class Replay(unittest.TestCase):
 class Rules(unittest.TestCase):
     """The judges' counter-examples, 19 Dec 2026: each one once returned the wrong call."""
 
-    def two(self, ctl, chg, **case):
-        base = {'test': 't', 'days': 22, 'horizon_days': 21, 'second_total': {'buyers': ctl[1] + chg[1]}}
+    def two(self, ctl, chg, extra=None, **case):
+        base = {'test': 't', 'days': 22, 'horizon_days': 21}
         base.update(case)
-        p = {'control': {'dealt': ctl[0], 'buyers': ctl[1], 'revenue': ctl[2]},
-             'challenger': {'dealt': chg[0], 'buyers': chg[1], 'revenue': chg[2]}}
-        p.update(case.pop('extra', {}))
+        p = {side: {'dealt': a[0], 'buyers': a[1], 'revenue': a[2], 'second': {'buyers': a[1], 'source': 'x'}}
+             for side, a in (('control', ctl), ('challenger', chg))}
+        p.update(extra or {})
         base['platforms'] = {'web': p}
         return k.judge(base)['platforms']['web']
 
@@ -194,6 +200,31 @@ class Rules(unittest.TestCase):
         self.assertTrue(any('rev_p' in g for g in k.judge(dict(out, platforms={'web': {
             'control': {'dealt': 1000, 'buyers': 100, 'revenue': 5000},
             'challenger': {'dealt': 1000, 'buyers': 100, 'revenue': 10000}}}))['gaps']))
+
+    def test_a_revenue_p_never_decides_an_ltv_direction(self):
+        res = self.two((1000, 100, 1000), (1000, 90, 1800), extra={'rev_p': 0.00009},
+                       renewal={'rate': 1, 'price': 100})
+        self.assertEqual(res['verdict'], 'keep (conflict)')
+
+    def test_arm_cac_counts_in_a_pay_feature_rollout(self):
+        res = self.two((1000, 100, 10000), (1000, 101, 10100), pay_feature=True, challenger_on=False,
+                       extra={'control': {'dealt': 1000, 'buyers': 100, 'revenue': 10000, 'cac_per_dealt': 2,
+                                          'second': {'buyers': 100}},
+                              'challenger': {'dealt': 1000, 'buyers': 101, 'revenue': 10100, 'cac_per_dealt': 4,
+                                             'second': {'buyers': 101}}})
+        self.assertEqual(res['verdict'], 'keep off')
+
+    def test_a_paused_split_with_one_arm_dealing_is_investigated(self):
+        res = self.two((1000, 100, 5000), (0, 0, 0), registry='paused', eligible=1000)
+        self.assertEqual(res['verdict'], 'investigate')
+
+    def test_the_conflict_check_uses_the_exact_paid_p(self):
+        res = self.two((32, 13, 130), (32, 5, 10000), extra={'rev_p': 0.03})
+        self.assertEqual(res['verdict'], 'keep (conflict)')
+
+    def test_a_supplied_revenue_test_is_used_even_when_payers_pay_alike(self):
+        res = self.two((1000, 50, 5000), (1000, 75, 7500), extra={'rev_p': 0.445})
+        self.assertNotEqual(res['verdict'], 'lock in challenger')
 
     def test_the_cutoff_uses_the_exact_p_not_the_rounded_one(self):
         self.assertLess(k.fisher_two_sided(5, 32, 13, 32), 0.05)
@@ -221,8 +252,27 @@ class Rules(unittest.TestCase):
     def test_missing_or_empty_second_derivation_blocks_corroboration(self):
         for second in (None, {}, {'source': 'db'}, 'n/a: x'):
             arm_ = {'dealt': 10, 'buyers': 1, 'second': second}
-            out = k.judge({'test': 't', 'platforms': {'web': {'control': arm_, 'challenger': dict(arm_, buyers=2)}}})
+            out = k.judge({'test': 't', 'days': 1, 'horizon_days': 14,
+                           'platforms': {'web': {'control': arm_, 'challenger': dict(arm_, buyers=2)}}})
             self.assertFalse(out['corroborated'], second)
+            self.assertEqual(sum('no second derivation' in g for g in out['gaps']), 2, second)
+
+    def test_a_whole_test_total_never_replaces_per_arm_checks(self):
+        case = dict(PAY_EMAIL, second_total={'buyers': 251})
+        self.assertEqual(len(k.judge(case)['mismatches']), 2)
+
+    def test_large_samples_answer_fast_and_agree_with_the_exact_test(self):
+        import time
+        start = time.monotonic()
+        p = k.fisher_two_sided(10500, 100000, 10000, 100000)
+        self.assertLess(time.monotonic() - start, 0.1)
+        self.assertLess(p, 0.001)
+        with patch.object(k, 'EXACT_LIMIT', 0):  # the z path on the pay-sheet counts: the worker's z-test 0.46
+            self.assertAlmostEqual(k.fisher_two_sided(115, 1670, 136, 1806), 0.46, delta=0.006)
+
+    def test_a_conversion_win_with_an_opposite_ltv_lean_is_a_conflict(self):
+        res = Rules.two(self, (100000, 10000, 1000000), (100000, 10500, 1000000 * 1.0499 * 0.951))
+        self.assertEqual(res['verdict'], 'keep (conflict)')
 
     def test_fisher_matches_scipy_reference_values(self):
         # scipy.stats.fisher_exact([[3, 1], [1, 3]]) -> 0.4857; [[8, 2], [1, 5]] -> 0.0350
@@ -249,6 +299,8 @@ class Ledger(unittest.TestCase):
         self.assertTrue(again['platforms']['web'].startswith('confirms'))
         self.assertTrue(again['platforms']['iphone'].startswith('too small'))
         self.assertIn('NO', k.compare(dict(GIFT, definitions='rev/viewer'))['apples_to_apples'])
+        held = k.compare(dict(GIFT, definitions=defs, second_total={'buyers': 100}))
+        self.assertTrue(held['platforms']['web'].startswith('held'))
         k.outcome(row['id'], 'confirmed', 'web sold at the usual price the next week')
         self.assertEqual(k.score(), {'scored': 1, 'confirmed': 1, 'accuracy': 1.0, 'contradicted': []})
         self.assertEqual(k.due(today=day + dt.timedelta(days=30)), [])
