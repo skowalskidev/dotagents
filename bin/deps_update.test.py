@@ -20,10 +20,10 @@ def check(cond, label):
         FAILS.append(label)
 
 
-def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None):
+def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None, upgrade_err=""):
     notes, latest, calls = notes or {}, latest or {}, calls if calls is not None else []
 
-    def sh(*cmd, timeout=600, cwd=None):
+    def sh(*cmd, timeout=600, cwd=None, err=False):
         calls.append(cmd)
         if cmd[:3] == ("brew", "bundle", "list"):
             return 0, "\n".join(r["name"] for r in outdated) + "\n"
@@ -41,7 +41,7 @@ def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=N
         if cmd[:2] == ("git", "-C"):
             return 0, pins_files
         if cmd[:2] == ("brew", "upgrade"):
-            return upgrade_rc, ""
+            return upgrade_rc, upgrade_err if err else ""
         return 0, ""
     return sh
 
@@ -89,6 +89,18 @@ def test_a_test_red_before_the_upgrade_does_not_blame_it():
         check(result["brew"][0]["status"] == "upgraded", f"a pre-existing red test blamed the upgrade: {result['brew'][0]}")
 
 
+def test_a_failed_brew_upgrade_names_brews_own_error():
+    rows = [{"name": "ripgrep", "old": "15.1.0", "new": "15.2.0"}]
+    msg = "==> Upgrading ripgrep\nError: ripgrep is pinned. You must unpin it to upgrade it.\n"
+    with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
+            mock.patch.object(mod, "sh", fake(rows, notes={"ripgrep": "fixes"}, upgrade_rc=1, upgrade_err=msg)), \
+            mock.patch.object(mod, "run_test", return_value=True), \
+            mock.patch.object(mod, "tests_for", return_value=[]):
+        row = mod.run(apply=True)["brew"][0]
+        check(row["status"] == "failed" and "is pinned" in row["reason"], f"cause dropped: {row}")
+        check("is pinned" in mod.upgrade("ripgrep"), "upgrade() dropped brew's error")
+
+
 def test_pins_report_newer_releases_and_check_changes_nothing():
     calls = []
     with tempfile.TemporaryDirectory() as td:
@@ -115,7 +127,7 @@ def test_nightly_failure_is_isolated():
 
 def main():
     for test in (test_minor_upgrades_and_tests_major_is_held, test_breaking_notes_and_failing_tests_become_decisions,
-                 test_a_test_red_before_the_upgrade_does_not_blame_it,
+                 test_a_test_red_before_the_upgrade_does_not_blame_it, test_a_failed_brew_upgrade_names_brews_own_error,
                  test_pins_report_newer_releases_and_check_changes_nothing, test_nightly_failure_is_isolated):
         try:
             test()

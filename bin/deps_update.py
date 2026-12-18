@@ -39,13 +39,24 @@ def state_dir() -> Path:
     return Path(os.environ.get("AGENT_DEPS_UPDATE_STATE") or Path.home() / ".agents/state/deps-update")
 
 
-def sh(*cmd, timeout=600, cwd=None):
-    """(exit code, stdout). A missing binary or timeout is a failed call, never an exception."""
+def sh(*cmd, timeout=600, cwd=None, err=False):
+    """(exit code, stdout; plus stderr when err). A missing binary or timeout is a failed call, never an exception."""
     try:
         p = subprocess.run(list(cmd), capture_output=True, text=True, timeout=timeout, cwd=cwd)
-        return p.returncode, p.stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return 127, ""
+        return p.returncode, p.stdout + (p.stderr if err else "")
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout}s"
+    except OSError as e:
+        return 127, str(e)
+
+
+def brew_upgrade(name: str) -> str:
+    """'' on success, else the failed line with the tail of brew's own output, so the cause shows without a rerun."""
+    code, out = sh("brew", "upgrade", "--formula", name, timeout=1800, err=True)
+    if not code:
+        return ""
+    tail = " | ".join(line.strip() for line in out.strip().splitlines()[-3:] if line.strip())[:300]
+    return f"brew upgrade failed (exit {code}): {tail or 'no output'}"
 
 
 def numbers(version: str) -> list:
@@ -172,8 +183,9 @@ def decide_and_apply(item: dict, apply: bool) -> dict:
     # Baseline first: only a test green before the upgrade and red after it blames the upgrade (a test
     # already red on this host, e.g. a missing module, is not the new release's fault).
     green = [p for p in tests_for(item["name"]) if run_test(p)]
-    if sh("brew", "upgrade", "--formula", item["name"], timeout=1800)[0]:
-        return {**out, "status": "failed", "reason": "brew upgrade failed"}
+    failure = brew_upgrade(item["name"])
+    if failure:
+        return {**out, "status": "failed", "reason": failure}
     failed = [str(p.relative_to(CODE)) for p in green if not run_test(p)]
     if failed:
         return {**out, "status": "failed", "reason": "tests fail after upgrade: " + ", ".join(failed)}
@@ -217,8 +229,9 @@ def upgrade(name: str) -> str:
     """Simon chose to upgrade a held formula: unpin, upgrade, run its tests."""
     sh("brew", "unpin", name, timeout=120)
     green = [p for p in tests_for(name) if run_test(p)]
-    if sh("brew", "upgrade", "--formula", name, timeout=1800)[0]:
-        return f"{name}: brew upgrade failed"
+    failure = brew_upgrade(name)
+    if failure:
+        return f"{name}: {failure}"
     failed = [str(p.relative_to(CODE)) for p in green if not run_test(p)]
     kept = _kept()
     kept.pop(name, None)
