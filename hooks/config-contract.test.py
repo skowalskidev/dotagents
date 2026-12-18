@@ -3599,7 +3599,7 @@ def check_automatic_config_repair_lifecycle() -> None:
         home = Path(tmp)
         repo = home / '.agents'
         repo.mkdir()
-        env = {**os.environ, 'HOME': str(home)}
+        env = fixture_env(HOME=str(home))
         def git(*args):
             result = subprocess.run(['git', '-C', str(repo), *args], env=env,
                                     text=True, capture_output=True, timeout=10)
@@ -3626,6 +3626,10 @@ def check_automatic_config_repair_lifecycle() -> None:
         check('rules/self-healing-config.md' in clean and 'manual skill invocation' in clean,
               'Clean sessions do not receive the automatic repair lifecycle')
         check('OUT OF SYNC' not in clean, 'Clean config incorrectly reported dirty')
+        worker = subprocess.run(['bash', str(hook)], env={**env, 'AGENT_DELEGATED_WORKER': '1'},
+                                capture_output=True, text=True, timeout=10)
+        check(worker.returncode == 0 and worker.stdout.strip() == '',
+              'A delegated worker received the supervisor\'s config status and repair lines')
         git('checkout', '-q', '-b', 'config-update/fixture')
         (repo / 'note.txt').write_text('repair\n')
         git('add', 'note.txt')
@@ -4539,7 +4543,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
                         'sleep() { :; }\n')
         state = fixture / "terminated"
         signals = fixture / "signals"
-        env = {**os.environ, "PATH": str(mockbin) + os.pathsep + os.environ.get("PATH", ""),
+        env = {**fixture_env(), "PATH": str(mockbin) + os.pathsep + os.environ.get("PATH", ""),
                "BASH_ENV": str(init), "TEST_PS_ROWS": str(rows), "TEST_CWD": str(cwd),
                "TEST_TERMINATED": str(state), "TEST_SIGNAL_LOG": str(signals), "HOME": str(fixture)}
         killer = ROOT / "bin/kill-orphan-workers.sh"
@@ -4571,6 +4575,9 @@ def check_process_inspection_keeps_arguments_private() -> None:
               and "retained; owner not proven ended" in result.stdout
               and "CLEAR THESE NOW" not in result.stdout and signals.read_text() == previous_signals,
               "Session-start report must distinguish retained agents, hide arguments and remain read-only")
+        worker = run(["bash", str(sweep)], env={**env, "AGENT_DELEGATED_WORKER": "1"})
+        check(worker.returncode == 0 and worker.stdout.strip() == "",
+              "A delegated worker received the orphan report its supervisor owns")
         rows.write_text("\n".join(line for line in fixture_rows.splitlines()
                                   if line.split()[0] in {"71004", "71007", "71008", "71009", "71010", "71011"}) + "\n")
         result = run(["bash", str(killer)], env=env)

@@ -7,6 +7,10 @@
 REPO="$HOME/.agents"
 
 [ -d "$REPO/.git" ] || exit 0
+# A delegated worker (AGENT_DELEGATED_WORKER=1) returns results to its supervisor, which owns config repair,
+# landing and every line meant for Simon. Measured 2026-12-18: a worker given this block wrote Simon's DEPS
+# question into a "Reply OK" answer (about 350 output tokens instead of 4, 6.0 s instead of 2.6 s per turn).
+[ "${AGENT_DELEGATED_WORKER:-}" = "1" ] && exit 0
 
 # Link drift: the files Claude Code reads in ~/.claude are links into this repo (bin/agents-link.sh).
 # Repair quietly (one lstat per link); report only what it had to fix.

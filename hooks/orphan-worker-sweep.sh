@@ -22,6 +22,9 @@
 # (exit 0, no output) when there's nothing to report; a hookSpecificOutput/additionalContext JSON
 # blob (or plain text if jq is unavailable) when there is. Wrapped so a slow or erroring detector
 # can never block session start.
+# A delegated worker never signals another task's process, so the report is the supervisor's alone;
+# the worker gets no report and refreshes no cache.
+[ "${AGENT_DELEGATED_WORKER:-}" = "1" ] && exit 0
 KILLER="$HOME/.agents/bin/kill-orphan-workers.sh"
 
 run_sweep() {

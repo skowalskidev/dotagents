@@ -3721,7 +3721,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "hooks/config-status.sh": {
-        "mission": "Every session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it.",
+        "mission": "Every supervisor session receives the automatic repair policy and can resume owned unfinished config work without Simon invoking it; a delegated worker receives none of it.",
         "purpose": "SessionStart: injects the repair policy and reports config state without mutating user work.",
         "criteria": ["Always injects the repair policy for a config repository, including a clean checkout, scheduled for the end-of-session learning and never during a task; the hook performs no repairs, commits or merges.",
             "Runs bin/settings_split.py session-start before reading git status, so a tool-written settings key moves out and live main fast-forwards; each move and any BLOCKER line is shown at session start.",
@@ -3732,13 +3732,15 @@ CONTRACTS: dict[str, dict] = {
             "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
                      "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
-                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise."],
+                     "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise.",
+                     "Prints nothing and runs no repair, fetch or activation step in a delegated worker (AGENT_DELEGATED_WORKER=1): its supervisor owns config repair and every line for Simon."],
     },
     "hooks/orphan-worker-sweep.sh": {
         "mission": "No dead framework worker keeps burning a core in a workspace nobody is watching.",
         "purpose": "SessionStart: reports orphaned framework workers burning CPU.",
         "criteria": ["Detects and reports. Never kills anything.", "Silent when nothing is found.",
-                     "Distinguish eligible framework families from retained agents; never recommend signalling an agent whose task owner is not proven ended."],
+                     "Distinguish eligible framework families from retained agents; never recommend signalling an agent whose task owner is not proven ended.",
+                     "Prints nothing and refreshes no cache in a delegated worker (AGENT_DELEGATED_WORKER=1)."],
     },
     "hooks/port-registry-sweep.sh": {
         "mission": "A session sees claimed ports and heavy capacity before binding or building, without a noisy idle web startup.",
