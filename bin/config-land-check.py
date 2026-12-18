@@ -1077,7 +1077,11 @@ def reuse_missing(bodies, files):
     code = sorted(f for f in files if CONFIG_CODE.match(f) and ".test." not in f)
     if not code:
         return ""
-    errors = _guard().reuse_errors(bodies, candidates=True)
+    guard = _guard()
+    starts = [m.start() for m in guard.REUSE_HEAD.finditer(bodies)]
+    # Every block in the range is checked (one per commit that carries one), not only the first.
+    errors = [e for a, b in zip(starts, starts[1:] + [len(bodies)])
+              for e in guard.reuse_errors(bodies[a:b], candidates=True)] if starts else guard.reuse_errors(bodies, candidates=True)
     if not errors:
         return ""
     return (f"a `Reuse:` table for the bin/hooks code it changes ({', '.join(code[:3])}): one row per candidate searched "

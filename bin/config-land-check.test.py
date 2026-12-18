@@ -1231,6 +1231,8 @@ def test_a_code_landing_without_a_reuse_table_is_refused():
             "| Trigger | nothing upstream does a session-local PR wait | n/a | https://docs.temporal.io/ | custom |\n")
     check(mod.reuse_missing(good, {"hooks/x.py"}) == "", f"reuse: a valid table was refused: {mod.reuse_missing(good, {'hooks/x.py'})}")
     check(mod.reuse_decisions(good) and "Beads" in mod.reuse_decisions(good)[0], "reuse: a decide row was not surfaced")
+    bad_second = good + "\nfix(b): c\n\nReuse: other\n| Component | Upstream | Adoption | Source | Verdict |\n|---|---|---|---|---|\n| X | nothing upstream does X | n/a | https://a.b | custom |\n"
+    check("no candidate searched" in mod.reuse_missing(bad_second, {"hooks/x.py"}), "reuse: only the first block in the range was checked")
     problems = mod.receipt_problems("KPI: q", HERE.parent, {"bin/obligations.py"})
     check(any("Reuse:" in p for p in problems), "reuse: --diff preflight did not name the missing table")
     with tempfile.TemporaryDirectory() as tmp:
