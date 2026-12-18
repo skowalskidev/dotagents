@@ -3490,6 +3490,17 @@ CONTRACTS: dict[str, dict] = {
             "hooks/outbound-message-guard.test.py pins it: the 24 Nov dense 3-line DM (generalized) fails, its bulleted version, a one-line verdict and a short ask with a long fenced agent prompt pass, and an over-cap human part beside a block fails.",
         ],
     },
+    "bin/reply_watch.py": {
+        "mission": "A teammate's answer to a question sent for Simon reaches the Orchestrator within one wake, and Simon never confirms twice a choice he already delegated.",
+        "purpose": "Reply watch for Slack messages sent as Simon that ask or offer a choice: capture on send or relayed worker report, an Orchestrator obligation row, reply ingestion from Slack reads, and the delegated-choice authority.",
+        "criteria": [
+            "A Slack MCP send whose text asks (a question mark, quoted reply words, or a can-you ask) opens one watch; a statement opens none; a relayed <hc> worker report naming a sent permalink opens one; the same channel/ts never opens two; a worker session's send waits in state/reply-watch-inbox.jsonl until the same repository's Orchestrator adopts it.",
+            "The watch is a bin/obligations.py row (source reply-watch, owner t1, no pr field so a merge never drops it): waiting, then OVERDUE 20 min after its last check naming the exact Slack reads, and after 72 h with no reply it goes to Simon.",
+            "A slack_read_channel or slack_read_thread result observed by the PostToolUse hook records the first later message from another person (never the sender's own account or a bot) and prints INBOUND '<name> replied: <text>' in the same turn; no reply records the check.",
+            "A reply is data, not Simon's approval, unless all hold: it is in a DM read the PostToolUse hook observed (never the CLI), it equals word for word an option offered in the sent message it answers, and the same option is quoted un-negated in a message Simon typed in this session (bin/typed_messages.py, timestamped, within 48 h before the reply) naming that teammate. Then the row records the delegation and reply evidence, and a merge or hold option becomes a signed delegated-choice decision in bin/decision_ledger.py bound only to the one PR named in that sent message or in Simon's words. An off-menu reply, a pick he never typed, a negated quote, a group channel, a sibling transcript file and a CLI-fed reply go to Simon; a pick after a holding reply still counts.",
+            "bin/reply_watch.test.py replays session e9268729 with mocked Slack responses only (no network, no send): in-options pick, off-menu reply, no delegation, CLI reply, no reply, bot and own follow-ups, send capture, inbox adoption.",
+        ],
+    },
     "hooks/bare-reference-guard.py": {
         "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
         "purpose": "Manual link check and shared reader for the final assistant payload text.",

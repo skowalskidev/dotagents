@@ -623,6 +623,10 @@ HOOK_ROUTING: list[dict] = [
     # A Skill call can be a ship stage; the stage-receipt recorder watches it. A tool whose name only
     # contains "Skill" must not fire it.
     {"event": "PostToolUse", "tool": "Skill", "expect": ["intent-ledger.sh"]},
+    # A Slack send that asks opens a reply watch; a Slack read records the reply (bin/reply_watch.py).
+    {"event": "PostToolUse", "tool": "mcp__claude_ai_Slack__slack_send_message", "expect": ["reply_watch.py"]},
+    {"event": "PostToolUse", "tool": "mcp__claude_ai_Slack__slack_read_channel", "expect": ["reply_watch.py"]},
+    {"event": "PostToolUse", "tool": "mcp__claude_ai_Slack__slack_read_thread", "expect": ["reply_watch.py"]},
     # A scheduled task is copied to durable workspace state the moment it is created or deleted, so a
     # session restart cannot silently drop a promised resume (bin/scheduled_tasks.py).
     {"event": "PostToolUse", "tool": "CronCreate", "expect": ["scheduled_tasks.py"]},

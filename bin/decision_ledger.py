@@ -30,7 +30,9 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     reports MERGED is executed (2026-12-07: orders for #1877 and #1778, given three times each,
                     were spent by queue runs the queue then ejected).
 
-TRUST: only this engine, from a typed prompt, writes decisions. Every line carries an HMAC (a key under
+TRUST: only this engine, from a typed prompt, writes decisions; bin/reply_watch.py adds one kind, a
+delegated-choice decision, only when a harness-observed teammate reply equals an option Simon typed for that
+teammate (references/planning-and-tracking.md § Reply watches). Every line carries an HMAC (a key under
 state/, mode 600) and a line that fails it is ignored. A determined agent can read the key, so this blocks a mistake or a copied line, not an attacker.
 
 RELAY (a decision Simon typed in the Orchestrator reaching the worker it dispatched, on any machine): the

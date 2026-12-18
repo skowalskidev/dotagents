@@ -170,6 +170,7 @@ CRITERIA: list[tuple[str, str]] = [
      "Every hook judgement on intent or language goes through bin/haiku_judge.py: the keyword scan only decides whether to ask "
      "and is the fallback; security guards stay closed and workflow gates keep their keyword result with no verdict; each "
      "calling hook's settings timeout covers the helper's."),
+    ("reply-watch-owns-sent-asks", "A Slack ask sent as Simon opens a t1 reply watch, a Slack read surfaces the reply in the same turn, and only a harness-observed word-for-word pick of an option Simon typed counts as his word."),
     ("outbound-message-guard-caps-messages-to-others",
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
     ("bare-reference-guard-links-every-id",
@@ -3139,6 +3140,20 @@ def check_outbound_message_guard_caps_messages_to_others() -> None:
     result = run(["python3", str(ROOT / "hooks/outbound-message-guard.test.py")])
     check(result.returncode == 0,
           f"Outbound-message guard regressions failed:\n{result.stdout}\n{result.stderr}")
+
+
+def check_reply_watch_owns_sent_asks() -> None:
+    groups = settings().get("hooks", {}).get("PostToolUse", [])
+    wired = [g.get("matcher") for g in groups
+             if any(h.get("command", "").endswith("bin/reply_watch.py hook") for h in g.get("hooks", []))]
+    for tool in ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_read_channel",
+                 "mcp__claude_ai_Slack__slack_read_thread"):
+        check(any(m and re.fullmatch(m, tool) for m in wired), f"settings.json must wire bin/reply_watch.py hook for {tool}.")
+    plan = (ROOT / "references" / "planning-and-tracking.md").read_text()
+    check("### Reply watches" in plan and "Reply watches" in (ROOT / "rules" / "communication.md").read_text(),
+          "rules/communication.md points at references/planning-and-tracking.md § Reply watches.")
+    result = run(["python3", str(ROOT / "bin/reply_watch.test.py")])
+    check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_bare_reference_guard_links_every_id() -> None:

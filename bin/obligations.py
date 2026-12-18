@@ -1843,6 +1843,11 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
             continue
+        if o.get("source") == "reply-watch" and o["state"] == "open":
+            import reply_watch  # a sent ask's reply watch: its own cadence, reply and delegation (bin/reply_watch.py)
+            status, d["item"], d["next"] = reply_watch.view(o, now)
+            push(d, status)
+            continue
         if kind == "simon":
             push(d, "simon")
         elif o["state"] == "open":
@@ -3219,6 +3224,11 @@ def capture_prompt(payload):
         return
     prompt = payload.get("prompt") or ""
     sid = str(payload.get("session_id") or "")
+    try:
+        import reply_watch  # a worker's report of a sent Slack ask opens the Orchestrator's reply watch
+        reply_watch.capture_prompt(payload)
+    except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
+        pass
     reports = handoffs(prompt)
     cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel else ""
