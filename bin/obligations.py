@@ -3353,6 +3353,10 @@ def hook(payload):
         status = status_reply_reason(said, payload)
         if status:
             return json.dumps({'decision': 'block', 'reason': status})
+        import answer_verification  # references/research.md § Verify before answering
+        unverified = answer_verification.stop_reason(said, payload)
+        if unverified:
+            return json.dumps({'decision': 'block', 'reason': unverified})
         final = payload.get("last_assistant_message")
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):

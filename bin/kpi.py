@@ -119,6 +119,14 @@ REASK = re.compile(r"still (missing|not there|hasn'?t)|you (missed|forgot|skippe
 CORRECTION = re.compile(r"^\s*(no\b|nope\b|wrong\b|that'?s (not|wrong)|you (didn'?t|did not|forgot|missed)"
                         r"|still (not|broken|doesn'?t|wrong)|why (did|didn'?t|is it|isn'?t)|fix (that|it|this)\b"
                         r"|it'?s (still|not) |doesn'?t work|not what i)", re.I)
+# Answer accuracy (KPIS.md Quality): an answer corrected after delivery, by Simon's challenge or the agent's own
+# correction, and a step asked of Simon later found unnecessary (references/research.md § Verify before answering).
+CHALLENGE = re.compile(r"wrong answer|that('?s| was| is) (wrong|incorrect|not true)|useless steps?|don'?t even need"
+                       r"|double[ -]?check|corroborate|are you sure|is that (true|right|correct)|verify (that|this|it)\b", re.I)
+SELF_CORRECTION = re.compile(r"^\W*correction:|\bI should have (checked|verified|read)|\bmy (earlier|first|last) "
+                             r"(answer|reply|message) was wrong|\b(the|its|that) premise was wrong", re.I | re.M)
+UNNEEDED_STEP = re.compile(r"\b(?:may|might)? ?(?:not|don'?t) (?:even )?need to (?:sign|log|open|check|reconnect)"
+                           r"|\bno (?:sign-in|login|log-in) (?:is )?needed|\btaken the .{0,40}\bstep off your list", re.I)
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
@@ -192,7 +200,8 @@ def session_metrics(path, own_text=None):
             later = bool(requests)
             cur = {"start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
                    "polls": 0, "agents": 0, "edits": 0, "tokensOut": 0,
-                   "correction": bool(later and CORRECTION.search(typed)), "reask": bool(later and REASK.search(typed))}
+                   "correction": bool(later and CORRECTION.search(typed)), "reask": bool(later and REASK.search(typed)),
+                   "answerCorrected": bool(later and CHALLENGE.search(typed)), "stepUnneeded": False}
             requests.append(cur)
             continue
         if cur is None:
@@ -208,6 +217,10 @@ def session_metrics(path, own_text=None):
                     seen_ids.add(mid)
                     cur["tokensOut"] += int((message.get("usage") or {}).get("output_tokens") or 0)
             for item in message.get("content") or []:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    said = item.get("text") or ""
+                    cur["answerCorrected"] = cur["answerCorrected"] or bool(SELF_CORRECTION.search(said))
+                    cur["stepUnneeded"] = cur["stepUnneeded"] or bool(UNNEEDED_STEP.search(said))
                 if not isinstance(item, dict) or item.get("type") != "tool_use":
                     continue
                 step += 1
@@ -237,7 +250,8 @@ def session_metrics(path, own_text=None):
     for r in requests:
         out.append({"turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
                     "polls": r["polls"], "agents": r["agents"], "edits": r["edits"], "correction": r["correction"],
-                    "reask": r["reask"], "tokensOut": r["tokensOut"],
+                    "reask": r["reask"], "answerCorrected": r["answerCorrected"], "stepUnneeded": r["stepUnneeded"],
+                    "tokensOut": r["tokensOut"],
                     "wallMin": round(((r["end"] or 0) - (r["start"] or 0)) / 60, 2) if r["start"] else None})
     return out
 
@@ -247,6 +261,8 @@ SLOS = {
     "coverage.reAskRate": 0.02,
     "coverage.skillRoutingMissRate": 0.05,
     "quality.reworkRate": 0.05,
+    "quality.correctedAnswerRate": 0.02,
+    "quality.unneededHumanSteps": 0,
     "speed.turnsMedian": 5,
     "speed.turnsP90": 30,
     "speed.stopBlocksPerRequest": 0.3,
@@ -299,7 +315,9 @@ def summarize(requests):
     return {
         "requests": len(requests),
         "coverage": {"reAskRate": round(sum(r["reask"] for r in requests) / len(requests), 3)},
-        "quality": {"reworkRate": round(sum(r["correction"] for r in requests) / len(requests), 3)},
+        "quality": {"reworkRate": round(sum(r["correction"] for r in requests) / len(requests), 3),
+                    "correctedAnswerRate": round(sum(r.get("answerCorrected", False) for r in requests) / len(requests), 3),
+                    "unneededHumanSteps": sum(r.get("stepUnneeded", False) for r in requests)},
         "speed": {
             "turnsMedian": med("turns"), "turnsP90": p90("turns"),
             "toolsMedian": med("tools"), "toolsP90": p90("tools"),

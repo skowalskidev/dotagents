@@ -468,6 +468,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Reuse table: the work plan writes it, the PR landing gate refuses a body without a valid one, the guard notes "
      "new protocol loops and language parsers at the edit, ship-review and the judges raise hand-rolled logic over "
      "an upstream as a blocker and record it, and bin/kpi.py reuse measures missing tables and findings per PR."),
+    ("answers-are-verified-before-they-reach-simon",
+     "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
+     "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
+     "blocks the rest at Stop through bin/obligations.py, and bin/kpi.py measures corrected answers and unneeded steps."),
     ("config-deps-stay-current",
      "The nightly run keeps every tool and repo the config builds on current through bin/deps_update.py: the existing "
      "manifests only, non-breaking upgrades tested against a green baseline, major or breaking releases held as one "
@@ -4743,6 +4747,17 @@ def check_reuse_table_from_plan_through_review_and_kpi():
         ('KPIS.md',('kpi.py reuse','findingsPerPr'))):
         for word in words:
             check(word in read(path),path+' lost '+word)
+
+
+def check_answers_are_verified_before_they_reach_simon():
+    result = run([sys.executable, str(ROOT / 'bin/answer_verification.test.py')])
+    check(result.returncode == 0, 'answer verification regression: ' + result.stdout[-1500:] + result.stderr[-500:])
+    check('answer_verification.stop_reason(said, payload)' in read('bin/obligations.py'),
+          'the Stop handler no longer runs the verify-before-answer check')
+    check('## Verify before answering' in read('references/research.md')
+          and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
+    check('quality.correctedAnswerRate' in read('KPIS.md') and '"quality.correctedAnswerRate"' in read('bin/kpi.py'),
+          'the accuracy SLI is no longer measured against its KPIS.md target')
 
 
 def check_config_deps_stay_current():

@@ -55,8 +55,9 @@ with the PR status block, or the changed Needs you footer.**
 
 **DO repeat every step, fact and option of an ask in full each time it appears, repeats too:** tldr § Human-facing messages.
 
-**DO rest each count, estimate, repo fact and sent "never" or "ready to merge" on a read this turn, else
-prefix `guess:`:** `references/code-best-practices.md` § Claims from complete reads.
+**DO rest each count, estimate, repo fact, sent "never" or "ready to merge", recommendation and step asked
+of Simon on a read this turn, double-checked when it drives his call, else prefix `guess:`:**
+`references/research.md` § Verify before answering.
 
 **DO get mechanically what you can** (a log, a version, a file) and **report a success in one line.**
 **DON'T** ask him to paste what you can read, celebrate or recap.

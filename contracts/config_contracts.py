@@ -3705,7 +3705,18 @@ CONTRACTS: dict[str, dict] = {
             "Prints and stores counts only, never command, prompt or tool-input text.",
             "reuse counts the viewer's non-draft Standard and Deep PRs of the window with no valid Reuse table and the custom-over-upstream findings recorded by reuse-finding, per PR, against KPIS.md targets; an unread repo leaves the SLO unknown; --record appends counts only as t=reuse-kpi (bin/kpi.test.py).",
             "Reports wall minutes; SLO verdicts use counts only.",
+            "Measures answer accuracy: quality.correctedAnswerRate counts requests whose answer Simon challenged or the agent corrected, quality.unneededHumanSteps counts steps later found unnecessary, each against its KPIS.md target (bin/kpi.test.py test_answer_accuracy_slis).",
             "bin/kpi.test.py drives it on a synthetic transcript.",
+        ],
+    },
+    "bin/answer_verification.py": {
+        "mission": "The first answer Simon gets is verified, so he never acts on a wrong call or does a step an agent route or the vendor's docs made unnecessary.",
+        "purpose": "The Stop backstop for references/research.md § Verify before answering, called from bin/obligations.py's Stop handler; replay judges a past reply for acceptance.",
+        "criteria": [
+            "Blocks a reply whose new recommendation, Yay/Nay or Action needed line comes from a turn with no read; a pasted worker report is no read (answer_verification.test.py item 1+2).",
+            "Blocks a new step asking Simon to act in a named vendor with no read of that vendor's docs and no connector resolve in the last 6 h (item 3).",
+            "Blocks a new recommendation to adopt a GitHub repo without a refutation read of it and a verify-skill run in the last 6 h; a descriptive 'issue tracker' search is no refutation (item 4).",
+            "A repeated pending ask, a fenced brief, a guess: line, a report that a step was dropped, Stop retries, delegated workers and an unreadable transcript all pass (answer_verification.test.py controls).",
         ],
     },
     "hooks/check-cache-guard.py": {

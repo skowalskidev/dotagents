@@ -37,8 +37,8 @@ full runs of a suite per batch.
 ### Claims about third parties must come from primary sources
 DO apply `references/research.md` §§ Claims about third parties, Attributing behaviour to an outsider
 and Attributing a defect to a change to each claim on another product, applied practice, outside cause
-or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product
-or UX pick and "by design" or "not possible" claim put to Simon, pick first.
+or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
+library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
 DO send each money, access or data call, and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.

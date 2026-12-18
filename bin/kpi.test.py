@@ -193,6 +193,31 @@ with tempfile.TemporaryDirectory() as tmp:
         result=kpi.units(state=st,now=110)['outcomes']
         check(result['observedBeforeCloseRatio']==1,'read-only remote proof reaches the same per-ask KPI join')
 
+def test_answer_accuracy_slis():
+    """KPIS.md Quality accuracy rows: an answer corrected after delivery, and a human step found unnecessary."""
+    def said(mid, text, t):
+        return {"type": "assistant", "timestamp": t, "message": {"id": mid, "content": [{"type": "text", "text": text}]}}
+    rows = [user("is the test running?", "2026-12-18T18:00:00Z"),
+            said("a1", "Action needed: log in to the vendor and check the toggle yourself.", "2026-12-18T18:00:10Z"),
+            user("are you sure? double check with the data", "2026-12-18T18:01:00Z"),
+            said("a2", "Correction: it is running at 50/50. You may not need to sign in at all.", "2026-12-18T18:01:30Z"),
+            user("ok thanks", "2026-12-18T18:02:00Z"),
+            said("a3", "Done.", "2026-12-18T18:02:10Z")]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "acc.jsonl"
+        path.write_text("\n".join(json.dumps(x) for x in rows) + "\n")
+        reqs = kpi.session_metrics(path)
+    check([r["answerCorrected"] for r in reqs] == [False, True, False],
+          f"a challenge or an own 'Correction:' marks the corrected answer once: {[r['answerCorrected'] for r in reqs]}")
+    check([r["stepUnneeded"] for r in reqs] == [False, True, False], "a step later found unnecessary is counted")
+    summary = kpi.summarize(reqs)
+    check(summary["quality"]["correctedAnswerRate"] == 0.333 and summary["quality"]["unneededHumanSteps"] == 1,
+          f"the summary carries both accuracy SLIs: {summary['quality']}")
+    slo = kpi.slo_report(summary)
+    check(slo["quality.correctedAnswerRate"]["met"] is False and slo["quality.unneededHumanSteps"]["met"] is False,
+          "both accuracy SLIs are judged against their KPIS.md targets")
+
+
 def test_observation_denominator_and_failed_native_reads():
     real = dict(result='fail',at=160,evidence='live@140')
     rows = [dict(key='one',landed_at=100,registered_at=101,due_at=180,checks=[real]),
@@ -328,6 +353,7 @@ def test_reuse_table_coverage_and_findings_per_pr():
               "the recorded observation counts missing, invalid and unread repos as the gap")
 
 
+test_answer_accuracy_slis()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
 test_reuse_table_coverage_and_findings_per_pr()

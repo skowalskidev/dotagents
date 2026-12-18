@@ -67,6 +67,50 @@ vendor's docs and support refuted it, and the commit was reverted.)
   convert better, and an unbeatable-looking table is the one readers go and disprove.
 
 
+## Verify before answering
+
+`rules/communication.md` points here. The first answer Simon gets is the one he acts on, so it is
+verified before it is sent, the Chain-of-Verification pattern: draft, check each claim independently,
+then answer ([Dhuliawala et al., ACL Findings 2024](https://arxiv.org/abs/2309.11495)).
+
+**DO rest every count, estimate, repo fact, sent "never" or "ready to merge", recommendation and step
+asked of Simon on a read made THIS turn at the claim's primary source,** or prefix the line `guess:`:
+
+| Claim | Primary source |
+|---|---|
+| state of code, a PR, a switch or a setting | the file, `gh`, the live config or data row, read now |
+| what users or payments did | production data through a resolved connector route (`rules/connectors.md`) |
+| how a vendor behaves, what it needs from a human | the vendor's own docs (§ Claims about third parties) |
+| which package or approach is best | the reuse-first gate and `/sk:meta-verify-best-most-popular-approaches-online` |
+
+**DO check a claim that drives Simon's call a second, independent way** (a second query, the code path
+that writes the number, the owner's docs) before it reaches him, and name both reads in one line.
+Absence, timing and count claims also follow `references/code-best-practices.md` § Claims from complete reads.
+**DO treat a worker's or teammate's report as a candidate, never a read:** before relaying its inference
+as fact or recommending an irreversible step on it ("lock in", "delete", "merge"), re-read the claim at
+its source and check what else depends on it (the thing being locked in may be another test's mechanism).
+**DO prove no agent route exists before asking Simon for a step:** read the vendor's docs for whether
+the step is needed at all and for an API that does it, run `connector_registry.py resolve <capability>`,
+then ask only what no route can do, naming both reads.
+**DO run, for every build-vs-library or library pick, the reuse-first gate
+(`references/code-best-practices.md` § Mainstream first), the verify skill and a refutation pass**
+(the candidate's known issues, limits and alternatives, its GitHub issues) BEFORE recommending; a
+recommendation that depends on a trial waits for the trial's result.
+**DON'T** flip a recommendation across replies without a new read: each flip is a correction.
+
+The Stop backstop `bin/answer_verification.py` (called from `bin/obligations.py`'s Stop handler) blocks a
+reply whose NEW recommendation, Yay/Nay or `Action needed:` line comes from a turn with no read, whose
+step asks Simon to act in a vendor with no read of that vendor's docs or a connector resolve in 6 h, or
+which recommends adopting a GitHub repo with no refutation read and verify-skill run. A repeated pending
+ask, a fenced brief and a `guess:` line pass; Stop retries and delegated workers pass.
+`bin/kpi.py` measures the outcome: `quality.correctedAnswerRate` and `quality.unneededHumanSteps` (`KPIS.md`).
+TEST: a replay of a session through `answer_verification.py replay <transcript> <line>` catches each
+answer later corrected (the fix for four first answers in one session: a worker's "nobody is dealt in"
+relayed with a "lock in" pick while the test ran at 50/50, a lock-in that would have broken a live test,
+a "check the vendor setting yourself" step the vendor's docs made unnecessary, and a package recommended,
+then reversed three times, before its trial ran).
+
+
 ## Independent judges for every evidence-based call
 
 `rules/process.md` points here. Simon's standing instruction (2026-11-12): every decision and every
