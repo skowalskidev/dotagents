@@ -160,6 +160,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is the best or most popular way to do this", "expect": "plan-research"},
     {"phrase": "is this claim true", "expect": "plan-research"},
     {"phrase": "corroborate this", "expect": "plan-research"},
+    # A keep/delete/revert/turn-on decision from production data, in the KPI frame, corroborated.
+    {"phrase": "data driven decision", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
+    {"phrase": "ltv to cac and rev per user", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
+    {"phrase": "look at all ab tests keep or delete", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
+    {"phrase": "should we revert the price", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
+    {"phrase": "check thoroughly and double check", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     # One UX or engineering choice checked mid-task against the leaders: narrower than plan-research,
     # which answers an open question; this one counts a sourced table and returns to the task.
     {"phrase": "verify online the best most popular approach", "expect": "meta-verify-best-most-popular-approaches-online"},

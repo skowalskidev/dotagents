@@ -1903,6 +1903,28 @@ CONTRACTS: dict[str, dict] = {
             "Self-improves at the end via /sk:agent-config-update and proposes nothing when the run was clean.",
         ],
     },
+    "skills/sk/skills/plan-corroborated-data-verdict-ltv-cac-revenue-per-user/SKILL.md": {
+        "mission": "A keep, delete, revert or turn-on question comes back as one corroborated verdict in the KPI frame on the first ask, so Simon never repeats corroborate, double check or LTV to CAC.",
+        "purpose": "Frames the decision, reads production, builds the per-arm per-platform KPI table, corroborates every number through every connector route, re-derives each headline cell, compares with the prior, decides within the standing rules and records the verdict for scoring.",
+        "criteria": [
+            "Reads the switch row, its change history and recent deals before stating any test status, and checks every arm still renders its concept after a restart or redesign.",
+            "Computes dealt, buyers, paid %, revenue per user dealt, revenue per paying customer, first-year LTV with its renewal source, CAC from real spend and LTV to CAC per arm and platform on the same days, with exclusions printed.",
+            "Corroborates each load-bearing number through every resolved connector route, Vault pointers included, recording each route outcome and each MATCH or MISMATCH.",
+            "Runs bin/kpi_verdict.py judge with a second derivation per headline cell, compare against the prior, and record for every verdict handed back.",
+            "Gives one verdict per platform with its deciding number and applies the standing lock-in, ship-on, production-write and reply-as-Simon rules.",
+            "Composes connectors.md, ship-verify-with-prod-data, work-does-this-make-sense-to-build, research.md and the project's memory by name; restates none of their methods.",
+        ],
+    },
+    "bin/kpi_verdict.py": {
+        "mission": "Every data verdict uses the same statistics, rule table and double check, and its accuracy is scored against the real outcome.",
+        "purpose": "Stdlib engine: KPI table, Fisher exact p, CI, sample needed, per-platform verdict, second-derivation check, and a private verdict ledger with prior, compare, outcome, due and score.",
+        "criteria": [
+            "Replays the four 18-19 Dec 2026 verdicts and every row of the eleven-test review to the same per-platform verdicts, and re-derives the reported p-values and LTV to CAC (bin/kpi_verdict.test.py).",
+            "Matches scipy.stats.fisher_exact two-sided p-values on reference tables (bin/kpi_verdict.test.py).",
+            "Refuses corroborated: true while a headline cell lacks a second derivation and names every mismatch beyond 5% or 1 buyer (bin/kpi_verdict.test.py).",
+            "Writes only to AGENT_VERDICT_STATE or state/verdicts.jsonl; installs no daemon; due and score feed the end-of-session learning.",
+        ],
+    },
     "skills/sk/skills/meta-verify-best-most-popular-approaches-online/SKILL.md": {
         "mission": "A mid-task UX or engineering choice comes back as a counted, primary-sourced answer, so Simon never has to ask twice to verify the most popular approach online.",
         "purpose": "Frames one choice, tables how the platform owners and widest-adopted products handle it, counts the majority, tries to refute it and hands back a recommended option.",

@@ -1,0 +1,86 @@
+---
+name: plan-corroborated-data-verdict-ltv-cac-revenue-per-user
+description: Turn a business question ("should we revert X", "which A/B tests to keep or delete", "should we turn on Y", "reply with a data driven decision") into one corroborated, double-checked verdict in the KPI frame. Per arm and platform, same days, team and test devices out, it reports revenue per user dealt, revenue per paying customer, first-year LTV, CAC from real spend, LTV to CAC, with significance, denominators and "too small" when it is. Corroborates every load-bearing number through every connector route, Supabase Vault ones included, re-derives each headline cell a second way, compares a restarted test with its stored prior apples to apples, checks every arm still renders its concept, and records each verdict to score it against the later real outcome. Use for "corroborate the data", "check thoroughly and double check", "data driven decision", "ltv to cac and rev per user", "look at all ab tests, keep or delete", "should we keep this test", or "should we revert the price".
+argument-hint: "[the question, the test or switch, and who asked; default: every live A/B test]"
+---
+
+# Corroborated data verdict: one deciding number in the KPI frame
+
+The failure this prevents: a verdict read off one table (paid % alone, all-time pooled, one platform,
+the database checked against itself), so Simon has to ask again to "corroborate", "double check" and
+"look at LTV to CAC and revenue per user". Run all of it on the first ask.
+
+Compose, never restate:
+- `rules/connectors.md` and `references/connectors-setup.md` § Hybrid secrets own the routes (local
+  keys and Supabase Vault pointers through `connector_registry.py run`) and the record step.
+- `/sk:ship-verify-with-prod-data` owns the read-only production read, cohort coverage and date stamps.
+- `/sk:work-does-this-make-sense-to-build` owns the premise check; `/sk:meta-verify-best-most-popular-approaches-online`
+  owns the method when the question is a practice rather than a number.
+- `references/research.md` §§ Verify before answering, Independent judges, Read a metric's writer
+  before calling its movement a fault.
+- `bin/kpi_verdict.py` owns the statistics, the rule table, the double check and the verdict ledger.
+- The project's own memory owns its recipes: before reading, grep its memory directory for
+  corroborate, same days, team devices, day stamps, one bucket and attribution, and apply each hit.
+
+## 1 · Frame the question and check its premise
+DO state in one line: the decision (keep / lock in / delete / revert / turn on), the test or switch,
+the platforms, the window and who asked. Read the asker's whole thread first.
+DO read production before believing any status: the switch row, its change history and recent deals.
+A code comment, a registry status or a teammate's report is a claim (e.g. a test "off" that dealt
+in the last hour; a test "running" that dealt nobody because its host arm went to 100%).
+DO check that every arm still renders its concept when the test was restarted or a redesign touched
+its screen: screenshot each arm at phone width and name the distinguishing element (e.g. the dismiss
+link in the link arm). An arm missing its element tests nothing; report it before any number.
+
+## 2 · Build the KPI table
+DO compute, per arm and per platform, from one query with one bucket definition:
+dealt, buyers, paid %, revenue per user dealt, revenue per paying customer, first-year LTV per buyer
+and per dealt (state the renewal assumption and its source), CAC from the real ad spend of the same
+platform and days (never synthesized; name a missing spend source), and LTV to CAC.
+DO use only days every arm ran, re-price to one list when prices differ, attribute a buyer to the
+platform of first touch, and count net of refunds and disputes.
+DO exclude team and test devices, scripted or synthetic traffic and test accounts; print each
+exclusion and its count in the table caption.
+DO write the case to a JSON file and run `python3 ~/.agents/bin/kpi_verdict.py judge <case.json>`:
+it prints Fisher p, the 95% CI, the sample each arm still needs, and the rule-table verdict per
+platform. Several arms against one control set `comparisons`.
+TEST: every row names its denominator, and a read with p at or above 0.05 says "too small" with the
+sample it needs; never a lean dressed as a result.
+
+## 3 · Corroborate every load-bearing number
+DO resolve every relevant route (`connector_registry.py resolve` for the database read, payments,
+app-store revenue and ad spend) and read each one; record every outcome with `record`.
+DO compare each source with the database for the same window: charges, refunds and disputes against
+the ledger, app-store transactions against its rows, ad spend daily against the spend snapshot.
+Report each as MATCH or MISMATCH with both numbers; never the database against itself.
+DO re-derive each headline cell a second, independent way (another table, the provider, simpler
+exclusions) and put it in the arm's `second` block; `judge` names every mismatch and refuses
+`corroborated: true` while a cell lacks one.
+
+## 4 · Compare with the prior
+DO run `kpi_verdict.py compare <case.json>` when the test ran before: same metric definitions, same
+exclusions, side by side, reported as confirms / contradicts / too small. Align the definitions first
+when it prints `apples_to_apples: NO`.
+
+## 5 · Decide and act within the standing rules
+DO give one verdict per platform with the one deciding number and what would change it. A platform
+split is the default whenever the platforms disagree (e.g. revert the losing price on web while the
+iPhone read is still too small).
+DO apply Simon's standing rules: pay and upgrade features ship on for everyone unless the data says
+they hurt; a lock-in deletes the switch, the losing arm and its dead code in the same change; a
+production write (a switch value) needs his word or the asker's recorded answer; a reply as Simon goes
+only where he said, in the thread he named, shaped by `rules/communication.md` (line 1 the verdict,
+then one fact per bullet) and checked by `bin/outbound_message.py`.
+DO answer the goal behind the question as well as the question (e.g. "turn on the email field so
+buyers get receipts": keep the field off on the data, and fix receipts another way).
+DO own the reply once sent: `references/planning-and-tracking.md` § Reply watches.
+
+## 6 · Record, then learn from the outcome
+DO run `kpi_verdict.py record <case.json>` for every verdict handed back; it stores the window,
+definitions and the date its real outcome can be read.
+DO score each verdict once its outcome is readable: `kpi_verdict.py due` lists them, `outcome <id>
+confirmed|contradicted|too-small --quote '<later reading>'` records it. The end-of-session learning
+reads `score`; a contradicted verdict is a lesson for this skill through `/sk:agent-config-update`.
+TEST: the hand-back carries the KPI table, one MATCH/MISMATCH line per source, the second derivation,
+the prior comparison when one exists, the verdict per platform with its deciding number, and the
+ledger id.

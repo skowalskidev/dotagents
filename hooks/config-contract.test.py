@@ -472,6 +472,11 @@ CRITERIA: list[tuple[str, str]] = [
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
      "blocks the rest at Stop through bin/obligations.py, and bin/kpi.py measures corrected answers and unneeded steps."),
+    ("data-verdicts-are-corroborated-and-scored",
+     "A keep, delete, revert or turn-on verdict from data runs through bin/kpi_verdict.py: the replay of the four "
+     "18-19 Dec 2026 verdicts and the eleven-test review still reaches the same per-platform verdicts, a headline "
+     "cell without a second derivation is never corroborated, the skill routes from Simon's words, and the "
+     "end-of-session learning reads due and score."),
     ("config-deps-stay-current",
      "The nightly run keeps every tool and repo the config builds on current through bin/deps_update.py: the existing "
      "manifests only, non-breaking upgrades tested against a green baseline, major or breaking releases held as one "
@@ -4758,6 +4763,18 @@ def check_answers_are_verified_before_they_reach_simon():
           and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
     check('quality.correctedAnswerRate' in read('KPIS.md') and '"quality.correctedAnswerRate"' in read('bin/kpi.py'),
           'the accuracy SLI is no longer measured against its KPIS.md target')
+
+
+def check_data_verdicts_are_corroborated_and_scored():
+    result = run([sys.executable, str(ROOT / 'bin/kpi_verdict.test.py')])
+    check(result.returncode == 0, 'kpi_verdict regression: ' + result.stdout[-1500:] + result.stderr[-500:])
+    skill = read('skills/sk/skills/plan-corroborated-data-verdict-ltv-cac-revenue-per-user/SKILL.md')
+    for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'connector_registry.py resolve'):
+        check(word in skill, 'the corroborated-verdict skill no longer runs ' + word)
+    check('`bin/kpi_verdict.py due`' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
+          'the end-of-session learning no longer scores data verdicts')
+    check('plan-corroborated-data-verdict-ltv-cac-revenue-per-user' in read('references/skill-stack.md'),
+          'the skill lost its skill-stack trigger row')
 
 
 def check_config_deps_stay_current():
