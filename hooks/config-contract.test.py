@@ -1675,6 +1675,15 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
                              text=True, capture_output=True, cwd=web, env=e)
         check("watchdog: HOT pid=501" in hot.stdout,
               "A runaway process flagged by the capacity watchdog was hidden from a web session at start.")
+        # A hung capacity read never holds the start: past the wait the last finished read shows, marked.
+        fake.write_text("#!/bin/sh\nsleep 5\nprintf 'heavy slot 1 of 3: free\\n'\n")
+        e.update(CLAUDE_PROJECT_DIR=str(project), AGENT_CAPACITY_WAIT_TENTHS="10")
+        started = time.monotonic()
+        slow = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
+                              text=True, capture_output=True, cwd=project, env=e)
+        check(time.monotonic() - started < 4 and "watchdog: HOT pid=501" in slow.stdout
+              and "the live read was still running" in slow.stdout,
+              "A slow capacity read held the session start instead of showing the last finished read.")
 
 
 def check_intake_has_an_off_switch() -> None:
@@ -3643,6 +3652,23 @@ def check_automatic_config_repair_lifecycle() -> None:
         check('OUT OF SYNC' in pending, 'Dirty config not reported')
         check(before == (git('status', '--porcelain'), git('show-ref'), (repo / 'note.txt').read_text()),
               'SessionStart mutated work or refs instead of reporting')
+        # Hung network and CLI reads (fetch, subscription status) run in the background: the start stays
+        # well under the 10 s hook cap and shows the last finished subscription check.
+        stub_bin = repo / 'bin'
+        stub_bin.mkdir(exist_ok=True)
+        for name, body in (('settings_split.py', "import sys, time\nif 'fetch' in sys.argv: time.sleep(8)\n"),
+                           ('agent_runtime.py', "import time\ntime.sleep(8)\nprint('fresh alert')\n")):
+            (stub_bin / name).write_text('#!/usr/bin/env python3\n' + body)
+            (stub_bin / name).chmod(0o755)
+        cache = repo / 'state/session-start/subscriptions.txt'
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text('Codex on fixture: logged out of the ChatGPT subscription.\n')
+        started = time.monotonic()
+        slow = context()
+        check(time.monotonic() - started < 5,
+              'SessionStart waited on a network or CLI status read instead of running it in the background')
+        check('Codex on fixture: logged out' in slow and 'fresh alert' not in slow,
+              'SessionStart did not show the last finished subscription check')
     policy = (ROOT / 'rules/self-healing-config.md').read_text()
     check('Standing authorization' in policy and 'Do not ask again' in policy,
           'Repair policy lost scoped standing authorization')

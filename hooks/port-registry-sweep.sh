@@ -54,6 +54,31 @@ has_native_project() {
        -o -name 'build.gradle' -o -name 'build.gradle.kts' \) -print 2>/dev/null | grep -q .
 }
 
+# Capacity reads (docker stats samples about 2 s; each docker call is capped at 10 s, simctl and ps at 5 s)
+# ran in line and held the 10 s hook cap in 211 session starts this month (config-events, 2026-12-18). The
+# read runs in the background: the start waits up to CAP_WAIT_TENTHS for it, else shows the last finished
+# read marked with its time, and the read still lands in the cache for the next start.
+CAP_CACHE="${AGENT_HOME:-$HOME/.agents}/state/session-start/capacity.txt"
+CAP_WAIT_TENTHS="${AGENT_CAPACITY_WAIT_TENTHS:-60}"
+refresh_capacity() {
+  local swept out
+  # Session start is the event that stops idle stacks (no live session in the workspace, quiet 60 min,
+  # no keep marker): the Docker VM's Resource Saver pauses only once no container runs.
+  swept="$(python3 "$(dirname "$NATIVE_SH")/local-capacity.py" stack-sweep --apply 2>/dev/null \
+    | grep -E '^(stopped idle stack|idle stack)' || true)"
+  out="$("$NATIVE_SH" list 2>/dev/null)"
+  [ -n "$swept" ] && out="${out}
+${swept}"
+  printf '%s\n' "$out" > "$CAP_CACHE.$$" && mv -f "$CAP_CACHE.$$" "$CAP_CACHE"
+}
+capacity_body() {
+  mkdir -p "$(dirname "$CAP_CACHE")" 2>/dev/null
+  refresh_capacity </dev/null >/dev/null 2>&1 &
+  local pid=$! n=0
+  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$CAP_WAIT_TENTHS" ]; do sleep 0.1; n=$((n + 1)); done
+  kill -0 "$pid" 2>/dev/null && [ -f "$CAP_CACHE" ] && echo "#stale $(date -r "$CAP_CACHE" +%H:%M)"
+  cat "$CAP_CACHE" 2>/dev/null
+}
 native_report() {
   [ -x "$NATIVE_SH" ] || return 0
   # No iOS simulator on this host (Linux): one line saying so and where iOS work goes, never the
@@ -66,15 +91,14 @@ Run web and server checks here; name each iOS check as a remaining step for a Ma
 Protocol: ~/.agents/references/remote-machine-setup.md § Host platform"
     return 0
   fi
-  local out swept
-  # Session start is the event that stops idle stacks (no live session in the workspace, quiet 60 min,
-  # no keep marker): the Docker VM's Resource Saver pauses only once no container runs.
-  # Each docker call inside is bounded at 10 s (docker_json_lines), so no outer timeout is needed.
-  swept="$(python3"$(dirname "$NATIVE_SH")/local-capacity.py" stack-sweep --apply 2>/dev/null \
-    | grep -E '^(stopped idle stack|idle stack)' || true)"
-  out="$("$NATIVE_SH" list 2>/dev/null)"
-  [ -n "$swept" ] && out="${out}
-${swept}"
+  local out stale=""
+  out="$(capacity_body)"
+  case "$out" in
+    "#stale "*) stale="$(printf '%s
+' "$out" | head -1)"; stale=" (capacity read at ${stale#\#stale }; the live read was still running)"
+                out="$(printf '%s
+' "$out" | tail -n +2)" ;;
+  esac
   if [ -z "$out" ]; then
     has_native_project || return 0
     out="Capacity status unavailable; inspect before native work."
@@ -82,7 +106,7 @@ ${swept}"
     has_native_project || return 0
   fi
 
-  printf '%s\n' "NOTE: heavy builds and simulators are shared by every local session on this machine.
+  printf '%s\n' "NOTE: heavy builds and simulators are shared by every local session on this machine${stale}.
 ${out}
 
 Before ANY native build, native test run or simulator boot:

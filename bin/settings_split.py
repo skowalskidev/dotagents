@@ -176,8 +176,9 @@ def remotes(run=subprocess.run):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "activate", "version", "remotes"))
+    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes"))
     ap.add_argument("--repo", default=str(REPO))
+    ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
     a = ap.parse_args(argv)
     if a.action == "version":
         print(version(a.repo))
@@ -193,8 +194,12 @@ def main(argv):
             print("config not activated: " + problem, file=sys.stderr)
             return 1
         return 0
+    if a.action == "fetch":
+        fetch_if_due(a.repo)
+        return 0
     before = version(a.repo)
-    fetch_if_due(a.repo)
+    if not a.no_fetch:
+        fetch_if_due(a.repo)
     moved, blockers = split(a.repo)
     if moved:
         print(f"settings: moved tool-written key(s) {', '.join(moved)} from the tracked settings.json to "

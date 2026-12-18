@@ -23,12 +23,15 @@ look_status="$(bash "$REPO/bin/agents-link.sh" herdr-theme-status 2>&1)"
 [ -d "$HOME/.config/herdr-app" ] && mkdir -p "$synclog" \
   && ( bash "$REPO/bin/agents-link.sh" herdr-theme-sync >>"$synclog/herdr-theme-sync.log" 2>&1 & )
 
-# The fetch (at most once per 10 min per machine, 6 s cap) runs inside bin/settings_split.py session-start
-# below, which then fast-forwards a clean main and prints the version line.
+# Network and CLI reads run in the background so they never hold the 10 s hook cap: the fetch (at most once
+# per 10 min, 6 s cap) and the two subscription status reads (8 s cap each) used to run in line, one after
+# another, and the hook timed out in 270 of this month's session starts (config-events, 2026-12-18). The fetch
+# refreshes origin/main for the next start; this one fast-forwards to the last fetched ref.
 
 # Blockers first: move tool-written settings keys to the untracked machine file, then fast-forward live
 # main and repair links (bin/settings_split.py). Its lines name each move and any blocker left.
-blockers="$(python3 "$REPO/bin/settings_split.py" session-start --repo "$REPO" 2>&1)"
+blockers="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --repo "$REPO" 2>&1)"
+( python3 "$REPO/bin/settings_split.py" fetch --repo "$REPO" & ) </dev/null >/dev/null 2>&1
 
 status="$(git -C "$REPO" status --porcelain 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
@@ -92,8 +95,13 @@ fi
 LOCAL LOOK (publication is held):
 ${look_status}"
 # Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
-# billing). Offline status reads, bin/agent_runtime.py subscriptions; silent when both are signed in.
-subs="$("$REPO/bin/agent_runtime.py" subscriptions 2>/dev/null)"
+# billing), from bin/agent_runtime.py subscriptions; silent when both are signed in. The check refreshes
+# in the background and this start shows the last finished one, so a lost login shows one start late at most.
+subs_cache="$REPO/state/session-start/subscriptions.txt"
+subs="$(cat "$subs_cache" 2>/dev/null)"
+mkdir -p "$(dirname "$subs_cache")" 2>/dev/null \
+  && ( { "$REPO/bin/agent_runtime.py" subscriptions >"$subs_cache.$$" 2>/dev/null \
+         && mv -f "$subs_cache.$$" "$subs_cache"; rm -f "$subs_cache.$$"; } & ) </dev/null >/dev/null 2>&1
 [ -n "$subs" ] && msg="${msg}
 
 SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):

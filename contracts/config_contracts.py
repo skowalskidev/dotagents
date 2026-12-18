@@ -232,7 +232,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Moves keys a tool added to the tracked settings.json into the untracked per-machine settings file, restores the tracked file, fast-forwards live main and repairs host links; reports anything ambiguous as one blocker line with its fix.",
         "criteria": [
             "After remote fast-forward, import the work connector metadata projection over existing SSH stdin; failed pull or import reports an update failure and exports no personal or credential data.",
-            "session-start fetches at most once per FETCH_EVERY_S (600 s) per machine, capped at FETCH_TIMEOUT_S (6 s), then fast-forwards a clean main and prints one version line (config <sha>, N behind origin/main); remotes fast-forwards ~/.agents on every registered remote machine over ssh, repairs its links and names any machine not updated; bin/config-land-check.py runs it after each landing.",
+            "fetch (and session-start without --no-fetch) fetches at most once per FETCH_EVERY_S (600 s) per machine, capped at FETCH_TIMEOUT_S (6 s); session-start then fast-forwards a clean main and prints one version line (config <sha>, N behind origin/main); remotes fast-forwards ~/.agents on every registered remote machine over ssh, repairs its links and names any machine not updated; bin/config-land-check.py runs it after each landing.",
             "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",
@@ -3731,7 +3731,8 @@ CONTRACTS: dict[str, dict] = {
             "Prints bin/config_health.py session-line (a CONFIG BROKEN block naming each broken hook, MCP server or launchd job), empty when healthy; a checker crash shows as its own CONFIG BROKEN line.",
             "Warns under LANDING LAG with each finished branch waiting over 1 h (bin/config_land_queue.py waiting --minutes 60) and its queued, blocked or not-queued state, with the status, enqueue and kick steps.",
                      "Lists each branch bin/config_branches.py reports adoptable (no live owner, idle past ADOPT_AFTER_HOURS) under an ADOPTABLE heading with the adopt, merge-main, land or supersede-with-evidence steps, so an ownerless draft is never left as a note a later session skips.",
-                     "Runs bin/agent_runtime.py subscriptions on every session and machine and adds a SUBSCRIPTION LOGIN LOST block with its lines when Claude Code or Codex lost its subscription login; silent when both are signed in.",
+                     "Refreshes bin/agent_runtime.py subscriptions in the background on every session and machine and adds a SUBSCRIPTION LOGIN LOST block from the last finished check when Claude Code or Codex lost its subscription login; silent when both are signed in.",
+                     "Runs no network or CLI status read in line: the fetch and the subscription check run in the background, so a hung read never holds the start to the 10 s hook cap.",
                      "Runs bin/nightly_learning.py session-line and adds its line (the newest morning summary once, a LEARNING LAG alarm past the lag SLO, or a NIGHTLY LEARNING STALE warning) for the first reply; silent otherwise.",
                      "Prints nothing and runs no repair, fetch or activation step in a delegated worker (AGENT_DELEGATED_WORKER=1): its supervisor owns config repair and every line for Simon."],
     },
@@ -3747,13 +3748,14 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart: reconciles the shared port registry and names who holds which port, "
                    "the heavy lease and each simulator claim.",
         "criteria": [
-            "At SessionStart runs local-capacity.py stack-sweep --apply before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
+            "At SessionStart runs local-capacity.py stack-sweep --apply in the background capacity read before its report and prints each stack it stopped, so an idle stack (no live session, 60 min quiet, no keep marker) stops without waiting for another stack-acquire.",
             "Reports only. Never kills a process and never releases another session's claim; its note allows a shutdown only through a printed reclaim-sim command for an ended owner.",
             "Silent when no port, heavy lease or simulator claim is active and the workspace holds no native project.",
             "Prints fail-fast exit-75 capacity instructions in a native project and names an active lease in any project; the helper bounds its simulator probe.",
             "Surfaces every watchdog and idle-stack line from capacity status in any project; clear watchdog, zero-simulator and dev-stack count lines stay silent.",
             "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
+            "Waits at most 6 s (AGENT_CAPACITY_WAIT_TENTHS) for its background capacity read, else shows the last finished read marked with its time, so a slow docker or simctl read never holds the start to the 10 s hook cap.",
         ],
     },
     "hooks/retro-trigger-log.sh": {
