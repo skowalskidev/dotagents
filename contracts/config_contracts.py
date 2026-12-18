@@ -739,7 +739,8 @@ CONTRACTS: dict[str, dict] = {
     "bin/typed_messages.py": {
         "mission": "Every consumer reads the same native human messages without intercepting Git commands.",
         "purpose": "Shared transcript fold and pure typed instruction parser for journals, learning, metrics and memory.",
-        "criteria": ["Preserves native provenance, queued prompts, echo removal, incremental reads and explicit-order parsing; bin/transcript_index.test.py and bin/decision_ledger.test.py cover its consumers."],
+        "criteria": ["Preserves native provenance, queued prompts, echo removal, incremental reads and explicit-order parsing; bin/transcript_index.test.py and bin/decision_ledger.test.py cover its consumers.",
+                     "subagent_typed returns the human-origin queued prompts Claude Code delivered into the session's subagent transcripts, excluding coordinator, peer and task-notification deliveries (bin/obligations.test.py conditional_promise_contract)."],
     },
     "bin/ci_checks.py": {
         "mission": "A superseded CI check never determines the head's current status.",
@@ -2173,6 +2174,7 @@ CONTRACTS: dict[str, dict] = {
             "Reconcile agent status never mints work: project only unreconciled typed asks by stable ask ids; a recorded verdict adds no second obligation. Keep explicit timed clauses and unlinked human blockers. Project referenced ids onto existing items. Fold reports into one PR next step; later blocks cannot revive superseded reports. Retain post-deploy work (bin/observed_progress.test.py).",
             "Infrastructure session wakes create no ask debt, including old recorded wake entries. Genuine unreconciled asks keep identical IDs in open and prompt context (bin/observed_progress.test.py).",
             "Cron wakes require matching task id, armed_session and CronList inventory; event listeners require a live process birth fingerprint and expiry; quota wakes require this session's pending checkpoint and native armed timer.",
+            "A conditional promise (add --after merged:#N or deployed:#N, or conditional wording naming a PR) waits until every named PR merged or a matching merged/deployed event, then is OVERDUE until closed with evidence; its PRs merging never drop it. event accepts --pr, --sha and --root. Every message Simon typed that Claude Code routed into a running subagent becomes a t1 obligation of the parent session once, with its trigger; relayed records a relayed ask as confirmed from his typed words in the session, its subagents or sibling sessions of the last 48 h, else marked to confirm (bin/obligations.test.py conditional_promise_contract, the 17 Dec replay).",
         ],
     },
     "bin/work_queue.py": {

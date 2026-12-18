@@ -10,6 +10,7 @@ Events are written by what causes them, into one untracked log (state/obligation
   obligations.py event landed  --text "<branch> <sha> <changed paths>"   (bin/config-land-check.py, after a landing)
   obligations.py event ready   --text "<item>"                           (the Orchestrator, on a worker's READY)
   obligations.py event merged  --text "#<N> <title>"                     (whoever merged the PR)
+  obligations.py event merged|deployed --pr <N> [--sha <sha>]           (the same, by number; --root is accepted)
 
   obligations.py due <ledger>   every open line of the newest reconcile whose trigger fired, or that names no
                                 owner; exit 1 when any. hooks/intent-ledger.sh shows them on every prompt and
@@ -39,6 +40,15 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 step | Owner | Needs Simon?; rows past --max (12) become "+N more".
   obligations.py add "<item>" --next "<action>" [--owner t1] [--root DIR]
                                 register an event-based follow-up ("smoke after deploy") the moment it is promised
+  obligations.py add "<item>" --next "<action>" --after merged:#N[,#M]|deployed:#N
+                                a CONDITIONAL promise ("tell X once #N is live"): waiting until every named PR merged
+                                (a `deployed` trigger: merged, or a `deployed` event), then OVERDUE until closed with
+                                evidence. Its PR merging never drops it. Conditional wording in the item sets this
+                                itself.
+  obligations.py relayed "<Simon's ask as relayed>" [--session SID]
+                                a relayed "Simon asked X": matched against his typed messages (this session, its
+                                subagents, sibling sessions of the last 48 h); found -> an obligation owned by t1,
+                                not found -> the same obligation marked to confirm. Never only a chat question.
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
@@ -51,6 +61,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -63,7 +74,7 @@ from pathlib import Path
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
-KINDS = ("landed", "ready", "merged")
+KINDS = ("landed", "ready", "merged", "deployed")
 MAX_AGE_S = 14 * 86400
 DEFAULT_WITHIN_H = 4
 REGISTRY = LOG.parent / "obligation-ledgers.txt"
@@ -74,7 +85,7 @@ WITHIN = re.compile(r"\bwithin:\s*(\d+(?:\.\d+)?)\s*h", re.I)
 FENCE = re.compile(r"^\s*(```|~~~)")
 OPEN = re.compile(r"->\s*open\s*:", re.I)
 OWNER = re.compile(r"\bowner:\s*([^|]+?)\s*(?:\||$)", re.I)
-WHEN = re.compile(r"\bwhen:\s*(landed|ready|merged):\s*([^|]+?)\s*(?:\||$)", re.I)
+WHEN = re.compile(r"\bwhen:\s*(landed|ready|merged|deployed):\s*([^|]+?)\s*(?:\||$)", re.I)
 
 
 def event(kind, text, path=LOG, now=None, **details):
@@ -250,6 +261,47 @@ WHEN_ANY = re.compile(r"\bwhen:\s*([a-z]+):\s*([^|]+?)\s*(?:\||$)", re.I)
 PR_RE = re.compile(r"#(\d{2,6})\b")
 SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 LONG_RUNNING = re.compile(r"\b(watch|smoke|re-?read|re-?check|deploy|monitor)\b", re.I)
+PR_REF_RE = re.compile(r"(?:#|/pull/)(\d{2,6})\b")
+CONDITIONAL_RE = re.compile(r"\b(?:once|when|after|as soon as|the moment)\b[^.?!\n]{0,160}?"
+                            r"\b(live|deployed|shipped|released|out|merged|merges|lands?|landed|in main)\b", re.I)
+
+
+def parse_after(spec="", text=""):
+    """{"kind": "merged"|"deployed", "prs": [...]} from `--after merged:#1,#2`, else from conditional wording in the
+    item ("tell Ana once #2425 and #2408 are live" -> deployed on both); None when neither names a PR."""
+    if spec:
+        kind, _, refs = spec.partition(":")
+        kind = kind.strip().lower()
+        if kind not in ("merged", "deployed"):
+            raise SystemExit("--after is merged:#N[,#M] or deployed:#N[,#M]")
+        prs = list(dict.fromkeys(re.findall(r"\d{2,6}", refs)))
+        if not prs:
+            raise SystemExit("--after names at least one PR: merged:#2425")
+        return {"kind": kind, "prs": prs}
+    m = CONDITIONAL_RE.search(text or "")
+    prs = list(dict.fromkeys(PR_REF_RE.findall(text or "")))
+    if not m or not prs:
+        return None
+    word = m.group(1).lower()
+    return {"kind": "merged" if word in ("merged", "merges", "land", "lands", "landed", "in main") else "deployed", "prs": prs}
+
+
+def after_fired(after, prs, evts):
+    """(fired, why) for a conditional obligation: every named PR MERGED on GitHub or in a `merged` event; a
+    `deployed` trigger also fires on a `deployed` event, and on merge it asks to confirm the deploy first."""
+    done, live = [], []
+    for n in after.get("prs") or []:
+        said = [e for e in evts if re.search(r"#%s\b" % re.escape(str(n)), str(e.get("text", "")))]
+        if any(e.get("kind") == "deployed" for e in said):
+            live.append(n)
+        elif prs.get(str(n)) == "MERGED" or any(e.get("kind") == "merged" for e in said):
+            done.append(n)
+        else:
+            return False, "waits for " + ", ".join("#" + str(x) for x in after["prs"]) + " " + after["kind"]
+    names = " ".join("#" + str(x) for x in after["prs"])
+    if after.get("kind") == "deployed" and done:
+        return True, f"FIRED: {names} merged; confirm each is live (deploy run or smoke), then"
+    return True, f"FIRED: {names} {after.get('kind')}; now"
 STORE = Path(".context") / "obligations.jsonl"
 BLOCK_RE = re.compile(r"<(hc|agent-message|cross-session-message|task-notification)\b([^>]*)>([\s\S]*?)</\1>", re.I)
 READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship)|queue-ready|\bPASS\b|"
@@ -1670,8 +1722,10 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     items = {k: o for k, o in items.items() if o.get('source')=='product' or not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
-        "open", "blocked")] + [d["pr"] for d in orders])
+        "open", "blocked")] + [d["pr"] for d in orders] + [n for o in items.values() if o["state"] in ("open", "blocked")
+                                                          for n in (o.get("after") or {}).get("prs", [])])
            )
+    evts = events(now=now)
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
     terms = live_terminals() if facts is None and any(owner_kind(d["owner"]) == "worker" for d in rows) else None
     out = []
@@ -1755,6 +1809,14 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"],
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
         kind = owner_kind(d["owner"])
+        if o.get("after") and o["state"] == "open":
+            # A conditional promise waits on its PRs, then is due at once: a merge FIRES it, never drops it.
+            fired, why = after_fired(o["after"], prs, evts)
+            d["when"] = why
+            if fired:
+                d["next"] = f"{why}: {o.get('next', '')}; close it with the evidence (message link, sha)"
+            push(d, "overdue" if fired else "waiting")
+            continue
         if o.get('source')=='product':
             d['when']='verified production deployment'
             pending = []
@@ -1953,7 +2015,8 @@ class ObligationSnapshot(GithubReader):
             self.terms = None
         if inbox:
             scan_worker_requests(self)
-        numbers = sorted({str(r["pr"]) for r in self.rows if session_item(r, self.sid) and r.get("pr") and str(r["pr"]).isdigit()})
+        numbers = sorted({str(r["pr"]) for r in self.rows if session_item(r, self.sid) and r.get("pr") and str(r["pr"]).isdigit()}
+                         | {str(n) for r in self.rows if session_item(r, self.sid) for n in (r.get("after") or {}).get("prs", [])})
         stub = os.environ.get("OBLIGATIONS_PR_STATES")
         if stub is not None:
             self.prs = {n: v if isinstance(v, dict) else {"state": v} for n, v in json.loads(stub or "{}").items()}
@@ -3305,6 +3368,116 @@ def hook(payload):
     return deferred_context("obligations", payload, [sys.executable, str(Path(__file__).resolve()), "prompt-context"])
 
 
+RELAY_MATCH = 0.6  # share of the relayed ask's content words his own message must contain
+RELAY_WINDOW_S = 48 * 3600
+RELAY_STOP = frozenset("the a an to and or of for in on at is are be it its this that these those once when after as "
+                       "soon let know tell me my you your he him his she her they them we us our i asked simon "
+                       "said wants want please just".split())
+
+
+def _content_words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", PR_REF_RE.sub(lambda m: " pr" + m.group(1) + " ", text.lower()))
+            if w not in RELAY_STOP and len(w) > 1}
+
+
+def session_transcript(sid, root):
+    """The native Claude transcript of session `sid` for this checkout, or ""."""
+    if not sid:
+        return ""
+    folder = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path(root).resolve()))
+    path = folder / f"{sid}.jsonl"
+    return str(path) if path.exists() else ""
+
+
+def typed_sources(transcript, now=None):
+    """[(iso, where, text)]: Simon's typed messages in this session, in its subagents, and in every sibling
+    session of the same project touched in the last RELAY_WINDOW_S (bin/typed_messages.py owns what counts)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import typed_messages as tm
+    now = _now(now)
+    out = []
+    if not transcript:
+        return out
+    here = Path(transcript)
+    for path in sorted(here.parent.glob("*.jsonl")):
+        try:
+            if path != here and now - path.stat().st_mtime > RELAY_WINDOW_S:
+                continue
+            msgs = tm.typed_messages(str(path))[0]
+        except Exception:  # noqa: BLE001 - one unreadable sibling never hides the rest
+            continue
+        out.extend((msgs.times[i], path.stem, str(m[0])) for i, m in enumerate(msgs))
+        out.extend((at, f"{path.stem}/subagent {agent}", text)
+                   for at, agent, text in tm.subagent_typed(str(path), now - RELAY_WINDOW_S))
+    return out
+
+
+def verify_relayed(ask, transcript, now=None):
+    """(iso, where, his words) of the typed message a relayed ask came from, or None."""
+    want = _content_words(ask)
+    if not want:
+        return None
+    best = None
+    for at, where, text in typed_sources(transcript, now):
+        score = len(want & _content_words(text)) / len(want)
+        if score >= RELAY_MATCH and (best is None or score > best[0]):
+            best = (score, at, where, text)
+    return best[1:] if best else None
+
+
+def register_relayed(root, sid, ask, transcript, after_spec="", next_action=""):
+    """A relayed "Simon asked X" becomes an obligation owned by t1: confirmed from his own typed words, or marked
+    to confirm. Never only a chat question that scrolls away (2026-12-17, the "tell a teammate" promise)."""
+    found = verify_relayed(ask, transcript)
+    words = found[2] if found else ask
+    after = parse_after(after_spec, words) or parse_after("", ask)
+    row = {"t": "open", "id": "r" + hashlib.sha1(ask.encode()).hexdigest()[:6], "source": "relayed",
+           "session": sid, "owner": "t1", "pr": "", "item": words[:300],
+           "confirmed": f"Simon typed it {found[0]} in {found[1]}" if found else "",
+           "next": next_action or ("carry it out" if found else
+                                   "confirm with Simon in the end block (quote it), and carry it out unless he drops it")}
+    if after:
+        row["after"] = after
+    existing = store_state(root)[0].get(row["id"])
+    if existing and existing.get("state") in ("open", "blocked"):
+        return existing
+    return store_add(root, row)
+
+
+def capture_subagent_asks(root, sid, transcript, now=None):
+    """Every message Simon typed that Claude Code routed into one of this session's running subagents becomes an
+    obligation of this session (t1) once, with its condition as a trigger. The orchestrator never sees those words
+    in its own transcript, only a subagent's paraphrase."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import typed_messages as tm
+    now = _now(now)
+    cursor = LOG.parent / "subagent-typed-scan" / (re.sub(r"[^\w.-]", "_", sid) or "none")
+    try:
+        since = max(now - RELAY_WINDOW_S, float(cursor.read_text()) - 120)  # files touched since the last scan
+    except (OSError, ValueError):
+        since = now - RELAY_WINDOW_S
+    found = tm.subagent_typed(transcript, since) if transcript else []
+    have = {r.get("id") for r in store_rows(root)}
+    out = []
+    for at, agent, text in found:
+        ident = "sa" + hashlib.sha1(f"{sid}|{at}|{text}".encode()).hexdigest()[:6]
+        if ident in have:
+            continue
+        row = {"t": "open", "id": ident, "source": "subagent-typed", "session": sid, "owner": "t1", "pr": "",
+               "item": text[:300], "confirmed": f"Simon typed it {at}, delivered to subagent {agent}",
+               "next": "his own words, sent while subagent " + agent + " ran: carry it out"}
+        after = parse_after("", text)
+        if after:
+            row["after"] = after
+        out.append(store_add(root, row, blocking=False))
+    try:  # advanced only after every capture landed; a contended store rescans next prompt (ids dedupe)
+        cursor.parent.mkdir(parents=True, exist_ok=True)
+        cursor.write_text(str(now))
+    except OSError:
+        pass
+    return out
+
+
 def prompt_context(payload):
     """Refresh durable work projections outside the foreground host hook."""
     ev = payload.get("hook_event_name")
@@ -3316,6 +3489,10 @@ def prompt_context(payload):
     if ledger.exists():
         register(ledger.resolve())
     reconcile_replies(root, _ledger_text(root), payload)
+    try:
+        capture_subagent_asks(root, sid, str(payload.get("transcript_path") or ""))
+    except (OSError, ValueError, StoreContention):
+        pass  # the next prompt retries; the capture is idempotent
     waking = str(payload.get("prompt") or "").startswith("SESSION WAKE [")
     # Native history stitching measured >3 seconds on a real remote. This runs only in the
     # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
@@ -4585,7 +4762,10 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("event")
     e.add_argument("kind", choices=KINDS)
-    e.add_argument("--text", required=True)
+    e.add_argument("--text", default="")
+    e.add_argument("--pr", default="", help="the PR number; the text becomes '#<N> <kind> <sha>'")
+    e.add_argument("--sha", default="")
+    e.add_argument("--root", help="accepted for symmetry; events are machine-wide")
     d = sub.add_parser("due")
     d.add_argument("ledger")
     o = sub.add_parser("open")
@@ -4601,7 +4781,15 @@ def main(argv):
     ad.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     ad.add_argument("--task", default="", help="the scheduled task id that resumes this item")
     ad.add_argument("--eta-seconds", type=float, help="expected worker progress interval; silence past twice this is WEDGED")
+    ad.add_argument("--after", default="", help="merged:#N[,#M] or deployed:#N: wait for it, then due at once")
     ad.add_argument("--root")
+    rl = sub.add_parser("relayed", help="register a relayed 'Simon asked X', verified against his typed messages")
+    rl.add_argument("ask")
+    rl.add_argument("--after", default="")
+    rl.add_argument("--next", default="")
+    rl.add_argument("--transcript", default="", help="default: this session's transcript")
+    rl.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
+    rl.add_argument("--root")
     product = sub.add_parser("product-plan", help="register upfront criterion, telemetry and postdeploy contracts from JSON")
     product.add_argument("--file", required=True)
     product.add_argument("--root")
@@ -4714,6 +4902,10 @@ def main(argv):
         print(quiet_context(a.root, a.session, a.producer, [v for v in sys.stdin.read().splitlines() if v.strip()]))
         return 0
     if a.cmd == "event":
+        if a.pr:
+            a.text = (f"#{a.pr.lstrip('#')} {a.kind} {a.sha} " + a.text).strip()
+        if not a.text:
+            ap.error("event needs --text or --pr")
         print(json.dumps(event(a.kind, a.text)))
         if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
             m = re.search(r"#([0-9]+)", a.text)
@@ -4845,6 +5037,11 @@ def main(argv):
         rows = index([m for m in a.remote.split(",") if m])
         print(json.dumps(rows, default=str) if a.json else render(rows, 0))
         return 0
+    if a.cmd == "relayed":
+        root = _root(a.root)
+        transcript = a.transcript or session_transcript(a.session, root)
+        print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
+        return 0
     if a.cmd in ("open", "add", "close", "block"):
         root = _root(a.root)
         if a.cmd == "open":
@@ -4854,10 +5051,14 @@ def main(argv):
         if a.cmd == "add":
             if a.source == "symptom":
                 raise SystemExit("use symptom to bind the live surface and owner")
-            print(json.dumps(store_add(root, {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
-                                              "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
-                                              "owner": a.owner, "item": a.item, "next": a.next, "pr": (
-                                                  PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")})))
+            after = parse_after(a.after, a.item)
+            row = {"t": "open", "id": "p" + uuid.uuid4().hex[:6], "source": a.source,
+                   "session": a.session, "task_id": a.task, "eta_seconds": a.eta_seconds,
+                   "owner": a.owner, "item": a.item, "next": a.next, "pr": (
+                       "" if after else PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")}
+            if after:
+                row["after"] = after  # its PR merging fires it; a pr field would drop it on that merge
+            print(json.dumps(store_add(root, row)))
             return 0
         ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
         if not why:

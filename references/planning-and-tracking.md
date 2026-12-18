@@ -275,6 +275,17 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   thread counts as progress. The next-input digest uses the per-item evidence below.
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). The next input reports an unregistered promise.
+- DO register a conditional ask ("tell X once #N is live", "after #N merges, do Y") the moment it is seen, Simon's
+  or relayed: `obligations.py add "<item>" --next "<action>" --after merged:#N[,#M]|deployed:#N`. It waits, then
+  each check reads the PR states and turns it OVERDUE once every named PR merged (a `deployed` trigger asks you to
+  confirm the deploy first); only `close --evidence` ends it. Record a deploy with `obligations.py event deployed
+  --pr N`. A merge needs no event: GitHub state is read at every check.
+- DO answer a subagent's or worker's "Simon asked X" with `obligations.py relayed "<X>"`: it checks his typed
+  messages in this session, its subagents and sibling sessions (48 h). Found: the obligation is yours; not found:
+  the same obligation marked to confirm, and the confirm question goes in the end block. DON'T leave it as a chat
+  question only. A message Simon types while a subagent runs reaches only that subagent; the prompt hook records
+  it as your obligation by itself. TEST: the 17 Dec replay in `bin/obligations.test.py` ends with an OVERDUE
+  "tell Ana" line after #2425 merged.
 
 - **Ledger of ledgers.** Every typed ask is one row from the moment Simon types it until a reconcile verdict
   closes it: `done` with evidence, `dropped` by Simon, or `superseded` with a link; a bundled prompt gives one

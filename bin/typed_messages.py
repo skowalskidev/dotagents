@@ -210,6 +210,49 @@ def _typed_init() -> dict:
     return {"merge": [], "fresh": True, "handbacks": 0, "replied": True}
 
 
+def typed_queued(att: dict) -> bool:
+    """A queued_command attachment Simon typed mid-turn. Claude Code marks the one it routes into a RUNNING
+    SUBAGENT isMeta but keeps origin kind "human"; a coordinator, peer or task notification is never his."""
+    origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
+    return (att.get("type") == "queued_command" and att.get("commandMode") != "task-notification"
+            and origin.get("kind") not in ("task-notification", "peer", "coordinator")
+            and (not att.get("isMeta") or origin.get("kind") == "human"))
+
+
+def subagent_typed(transcript: str, since: float = 0.0) -> list:
+    """[(iso time, agent id, text)] Simon typed while one of this session's subagents ran. Claude Code delivers
+    such a message to the subagent only (<session>/subagents/agent-*.jsonl), so the session's own transcript never
+    shows it (2026-12-17: "let ana know once these upgrade prs are live" reached a reviewer subagent, the
+    orchestrator called its relay an unverified ask, and the promise died). Reads only files modified since
+    `since` and only lines naming a human-origin queued_command."""
+    folder = Path(transcript).with_suffix("") / "subagents" if transcript else None
+    out = []
+    try:
+        files = sorted(folder.glob("agent-*.jsonl")) if folder and folder.is_dir() else []
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            with open(path, "rb") as stream:
+                for raw in stream:
+                    if b"queued_command" not in raw or b'"human"' not in raw:
+                        continue
+                    try:
+                        e = json.loads(raw)
+                    except ValueError:
+                        continue
+                    att = e.get("attachment") or {}
+                    if e.get("type") == "attachment" and typed_queued(att):
+                        text = own_text(_content_text(att.get("prompt") or ""))
+                        if text:
+                            out.append((str(e.get("timestamp") or ""), str(e.get("agentId") or path.stem[6:]), text))
+        except OSError:
+            continue
+    return sorted(out)
+
+
 def _typed_step(state: dict, e: dict, streams) -> dict:
     """One transcript entry folded into the typed-message state (typed_messages). Streams: "said" holds every
     main-chain assistant text, flattened (_flat), one per line; "typed" one JSON row per message Simon typed."""
@@ -234,9 +277,7 @@ def _typed_step(state: dict, e: dict, streams) -> dict:
     text = None
     if kind == "attachment":
         att = e.get("attachment") or {}
-        origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
-        if (att.get("type") == "queued_command" and not att.get("isMeta") and att.get("commandMode") != "task-notification"
-                and origin.get("kind") not in ("task-notification", "peer")):
+        if typed_queued(att):
             text = _content_text(att.get("prompt") or "")
     elif (kind == "user" and not e.get("isMeta") and not e.get("isSidechain") and not e.get("isCompactSummary")
           and typed_origin(e)):

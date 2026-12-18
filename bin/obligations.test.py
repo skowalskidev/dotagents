@@ -1938,6 +1938,121 @@ def needs_you_contract():
         path_patch.stop()
 
 
+
+def conditional_promise_contract():
+    """Replays 17 Dec: Simon typed "let ana know once these upgrade prs are live #2425" while a reviewer subagent
+    ran; Claude Code delivered it to that subagent only; the orchestrator called the relay unverified; #2408 merged
+    21:02Z and #2425 21:41Z and nothing fired. Ends with an OVERDUE "tell Ana" line after the 21:41Z merge."""
+    import typed_messages as tm
+    base = Path(tempfile.mkdtemp())
+    project, root = base / "projects" / "-x-app", base / "repo"
+    (root / ".context").mkdir(parents=True)
+    sid = "e9268729-6e0d-4194-8a70-9601f81114f2"
+    main = project / f"{sid}.jsonl"
+    sub = project / sid / "subagents"
+    sub.mkdir(parents=True)
+    main.write_text(json.dumps({"type": "user", "sessionId": sid, "timestamp": "2026-12-17T20:20:00Z",
+                                "origin": {"kind": "human"}, "message": {"role": "user", "content": "merge #2509"}}) + "\n")
+    words = ("let ana know once these upgrade prs are live https://github.com/example-org/app/pull/2425 "
+             "https://github.com/example-org/app/pull/2408")
+    lines = [  # the native record shape: isSidechain, isMeta, origin human (copied from the real transcript)
+        {"isSidechain": True, "agentId": "a9b5ffd28adf3234f", "type": "attachment", "timestamp": "2026-12-17T20:33:30.779Z",
+         "attachment": {"type": "queued_command", "prompt": words, "origin": {"kind": "human"}, "isMeta": True}},
+        {"isSidechain": True, "agentId": "a9b5ffd28adf3234f", "type": "attachment", "timestamp": "2026-12-17T20:30:00Z",
+         "attachment": {"type": "queued_command", "prompt": "review #2425 for money paths", "origin": {"kind": "coordinator"}, "isMeta": True}},
+        {"isSidechain": True, "agentId": "a9b5ffd28adf3234f", "type": "attachment", "timestamp": "2026-12-17T20:31:00Z",
+         "attachment": {"type": "queued_command", "prompt": "peer note", "origin": {"kind": "peer"}, "isMeta": True}}]
+    (sub / "agent-a9b5ffd28adf3234f.jsonl").write_text("\n".join(map(json.dumps, lines)) + "\n")
+    t = ob._stamp
+
+    got = tm.subagent_typed(str(main))
+    check([g[2] for g in got] == [words], f"only Simon's own subagent-routed message counts as typed: {got}")
+    check(tm.typed_queued({"type": "queued_command", "origin": {"kind": "human"}, "isMeta": False}) and
+          not tm.typed_queued({"type": "queued_command", "origin": {"kind": "coordinator"}, "isMeta": True}),
+          "typed_queued keeps main-chain prompts and refuses a coordinator delivery")
+
+    check(ob.parse_after("", "tell Ana once #2425 and #2408 are live") == {"kind": "deployed", "prs": ["2425", "2408"]},
+          "conditional wording names a deployed trigger on both PRs")
+    check(ob.parse_after("", "merge #2425 now") is None, "an unconditional PR mention is no trigger")
+    check(ob.parse_after("merged:#2509", "") == {"kind": "merged", "prs": ["2509"]}, "--after merged:#N parses")
+
+    if True:  # events go to the suite's temp AGENT_OBLIGATION_EVENTS log
+        # 20:34Z: the next prompt's deferred hook captures it as this session's obligation, with its trigger.
+        made = ob.capture_subagent_asks(root, sid, str(main), now=t("2026-12-17T20:34:19Z"))
+        check(len(made) == 1 and made[0]["after"]["prs"] == ["2425", "2408"] and made[0]["owner"] == "t1",
+              f"the subagent-routed ask becomes a t1 obligation with its trigger: {made}")
+        check(ob.capture_subagent_asks(root, sid, str(main), now=t("2026-12-17T20:35:47Z")) == [],
+              "a repeated scan records nothing new")
+        rows = lambda prs, at: ob.collect(root, "", sid, now=t(at), facts={k: {"state": v} for k, v in prs.items()})[0]
+        tell = lambda rs: [r for r in rs if "ana" in r["item"].lower()]
+        before = tell(rows({"2425": "OPEN", "2408": "OPEN"}, "2026-12-17T20:40:00Z"))
+        check(len(before) == 1 and before[0]["status"] == "waiting", f"waits while both PRs are open: {before}")
+        half = tell(rows({"2425": "OPEN", "2408": "MERGED"}, "2026-12-17T21:05:00Z"))
+        check(len(half) == 1 and half[0]["status"] == "waiting", f"one merge of two keeps it waiting: {half}")
+        fired = tell(rows({"2425": "MERGED", "2408": "MERGED"}, "2026-12-17T21:42:00Z"))
+        check(len(fired) == 1 and fired[0]["status"] == "overdue" and "FIRED" in fired[0]["next"]
+              and "confirm each is live" in fired[0]["next"], f"the 21:41Z merge makes it OVERDUE: {fired}")
+        check("OVERDUE" in ob.render(fired, 0) and "ana" in ob.render(fired, 0).lower(),
+              "the hook view prints an OVERDUE tell-Ana line")
+        # Closed with evidence, it is gone; the PRs merging alone never removed it.
+        ob.store_add(root, {"t": "close", "id": fired[0]["id"], "evidence": "https://slack.example/p1", "session": sid})
+        check(not tell(rows({"2425": "MERGED", "2408": "MERGED"}, "2026-12-17T22:00:00Z")), "closing with evidence clears it")
+
+        # A plain `add` of the same promise no longer vanishes on merge (its #PR used to drop it).
+        with patch.object(ob, "_root", lambda _=None: root), contextlib.redirect_stdout(io.StringIO()):
+            ob.main(["add", "tell Ana once #2511 is live", "--next", "DM Ana", "--session", sid])
+            check(ob.main(["event", "merged", "--root", ".", "--pr", "2511", "--sha", "abc1234"]) == 0,
+                  "event accepts --pr/--sha/--root (the shape that exited 2)")
+        due = tell(rows({}, "2026-12-17T23:00:00Z"))
+        check(any("2511" in r["item"] and r["status"] == "overdue" for r in due),
+              f"a merged event fires an add-ed conditional promise: {due}")
+
+        # A relayed ask: found in his typed words -> confirmed; not found -> marked to confirm, still an obligation.
+        ok = ob.register_relayed(root, sid, "Simon asked to let Ana know once #2425 and #2408 are live", str(main))
+        check(ok["confirmed"].startswith("Simon typed it") and ok["after"]["kind"] == "deployed",
+              f"a relay matching his subagent-routed words is confirmed: {ok}")
+        miss = ob.register_relayed(root, sid, "Simon asked to email the auditor once #2600 merges", str(main))
+        check(not miss["confirmed"] and "confirm with Simon" in miss["next"] and miss["after"]["prs"] == ["2600"],
+              f"an unmatched relay is still an obligation, marked to confirm: {miss}")
+
+
+import contextlib  # noqa: E402
+import io  # noqa: E402
+conditional_promise_contract()
+
+
+def conditional_promise_isolation():
+    """The subagent scan is side work on the prompt path: a broken folder reads as nothing, and a contended store
+    neither records a partial capture nor advances the scan cursor, so the next prompt captures it."""
+    import typed_messages as tm
+    base = Path(tempfile.mkdtemp())
+    main = base / "s1.jsonl"
+    main.write_text("")
+    (base / "s1").mkdir()
+    (base / "s1" / "subagents").write_text("not a folder")
+    check(tm.subagent_typed(str(main)) == [], "an unreadable subagent folder reads as no messages")
+    (base / "s1" / "subagents").unlink()
+    (base / "s1" / "subagents").mkdir()
+    (base / "s1" / "subagents" / "agent-x.jsonl").write_text(json.dumps(
+        {"type": "attachment", "agentId": "x", "timestamp": "2026-12-17T20:33:30Z", "isSidechain": True,
+         "attachment": {"type": "queued_command", "prompt": "tell Ana once #77 is live", "origin": {"kind": "human"},
+                        "isMeta": True}}) + "\n")
+    root = base / "repo"
+    (root / ".context").mkdir(parents=True)
+    with patch.object(ob, "store_add", side_effect=ob.StoreContention("busy")):
+        try:
+            ob.capture_subagent_asks(root, "s1", str(main))
+            check(False, "contention surfaces to the caller, which defers")
+        except ob.StoreContention:
+            pass
+    check(not ob.store_rows(root), "a contended capture writes nothing partial")
+    made = ob.capture_subagent_asks(root, "s1", str(main))
+    check(len(made) == 1 and made[0]["after"] == {"kind": "deployed", "prs": ["77"]},
+          f"the next prompt captures what contention deferred: {made}")
+
+
+conditional_promise_isolation()
+
 needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
