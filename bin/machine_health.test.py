@@ -208,6 +208,7 @@ class Health(unittest.TestCase):
             h.record_docker_firewall({'mac': dict(base, docker_firewall=None)})
         written = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([(r['t'], r['docker_machines'], r['unprotected']) for r in written], [('docker-firewall', 3, 1)])
+        self.assertRegex(written[0]['at'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')  # the log's ISO-Z text, never epoch
         with patch.object(orchestrator_log, '_append', side_effect=OSError('disk full')):
             h.record_docker_firewall(rows)
 

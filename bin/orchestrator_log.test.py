@@ -119,6 +119,31 @@ empty = olog.lb_metrics([])
 check(all(empty["slo"][k]["met"] is None for k in ("idleWhileParkedMin", "overloadMin")),
       f"an absent log is no data (2026-12-10: 80 launches, no log, every SLO read met) {empty['slo']}")
 
+# A row whose `at` is an epoch float (a writer that logged time.time(), 2026-12-17 docker-firewall) never crashes a
+# cutoff read: work_queue.py check --apply died with "'>=' not supported between 'float' and 'str'".
+def test_float_at_rows_never_crash_readers():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "log.jsonl")
+        with open(path, "w") as fh:
+            fh.write(json.dumps({"t": "docker-firewall", "at": 1797539747.240331}) + "\n")
+            fh.write(json.dumps({"t": "status-links-observed", "epoch": 1.0}) + "\n")
+            fh.write(json.dumps({"t": "odd", "at": None}) + "\n")
+            fh.write(json.dumps(["not", "a", "row"]) + "\n")
+            fh.write(json.dumps({"t": "snap", "at": "2026-12-20T10:00:00Z", "machine": "m", "status": "idle"}) + "\n")
+        try:
+            got = olog._rows(path, "2026-01-01T00:00:00Z")
+            check([r["t"] for r in got] == ["docker-firewall", "snap"], f"float-at row kept, others dropped {got}")
+            check(got[0]["at"] == "2026-12-17T20:35:47Z", f"float at normalised to ISO-Z {got[0]['at']}")
+            olog.summary(24 * 365 * 10, path)
+            cap = {"t": "cap", "machine": "m", "free": True, "over": False, "parked": 1}
+            lb = olog.lb_metrics([dict(cap, at=1797539747.0), dict(cap, at="2026-12-17T21:35:47Z")], "2026-01-01T00:00:00Z")
+            check(lb["capReads"] == 2 and lb["idleWhileParkedMin"] == 60.0, f"float and text cap rows read together {lb}")
+        except TypeError as e:
+            check(False, f"a float-at row crashed a reader: {e}")
+
+
+test_float_at_rows_never_crash_readers()
+
 for f in failures:
     print("FAIL", f)
 print(f"orchestrator_log: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

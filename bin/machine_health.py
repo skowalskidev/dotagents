@@ -223,7 +223,7 @@ def record_docker_firewall(rows):
         boxes = [r for r in rows.values() if r.get('docker_firewall') is not None]
         if not boxes:
             return
-        orchestrator_log._append([{'t': 'docker-firewall', 'at': time.time(), 'docker_machines': len(boxes),
+        orchestrator_log._append([{'t': 'docker-firewall', 'at': orchestrator_log._now(), 'docker_machines': len(boxes),
                                    'unprotected': sum(map(unprotected, boxes))}], orchestrator_log.log_path())
     except Exception:  # noqa: BLE001 - side telemetry never fails the health pass
         pass

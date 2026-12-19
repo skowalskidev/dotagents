@@ -2253,6 +2253,7 @@ CONTRACTS: dict[str, dict] = {
             "move and moved record each rebalance and its outcome; handoff_median is the median handoff cost once 3 "
             "moves exist, else None; summary counts finished moves and those that saved time.",
             "lb_metrics owns the load-balancing SLIs and SLOs over a time window: live queued seconds (max, median, count over 120 s) from live rows, idle-capacity minutes while work was parked and overload minutes from consecutive cap rows of one machine (a pair counts at most 4 h), each judged against LB_SLOS (liveQueuedSMax 120, idleWhileParkedMin 10, overloadMin 15), with met null (no data) for the two capacity SLIs when the window holds fewer than 2 cap rows; summary prints it; AGENT_ORCHESTRATOR_LOG overrides the log path (bin/orchestrator_log.test.py).",
+            "Every reader (_rows, summary, lb_metrics) normalises a row's at to ISO-Z text first: an epoch number converts and any other non-text value reads as empty, so one bad writer row never crashes a cutoff read (bin/orchestrator_log.test.py test_float_at_rows_never_crash_readers).",
             "Python 3.9+, standard library only; keep bin/orchestrator_log.test.py passing under /usr/bin/python3.",
         ],
     },

@@ -49,6 +49,16 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _iso_at(value) -> str:
+    """A row's `at` as the log's ISO-Z text: an epoch number (a writer that logged time.time()) converts, any other
+    non-text value is "" so a cutoff comparison never raises."""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return value if isinstance(value, str) else ""
+
+
 def _append(rows: list, path: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as fh:
@@ -176,7 +186,8 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
       summed over consecutive `cap` reads of the same machine that both say free and parked;
     - overloadMin: minutes a machine was thrashing or overloaded, over consecutive reads that both say so.
     Each SLI is checked against LB_SLOS in `slo`."""
-    rows = [r for r in rows if start <= r.get("at", "") <= end]
+    rows = [dict(r, at=_iso_at(r.get("at", ""))) for r in rows]
+    rows = [r for r in rows if start <= r["at"] <= end]
     live = [float(r.get("queued_s", 0)) for r in rows if r.get("t") == "live"]
     idle = over = 0.0
     last = {}
@@ -238,7 +249,10 @@ def _rows(path: str, cutoff: str = "") -> list:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if r.get("at", "") >= cutoff:
+                if not isinstance(r, dict):
+                    continue
+                r["at"] = _iso_at(r.get("at", ""))
+                if r["at"] >= cutoff:
                     rows.append(r)
     return rows
 
@@ -266,7 +280,7 @@ def summary(hours: float, path: str = LOG) -> dict:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if r.get("at", "") < cutoff:
+                if not isinstance(r, dict) or _iso_at(r.get("at", "")) < cutoff:
                     continue
                 m = per.setdefault(r.get("machine", "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
                 if r.get("t") == "snap":
