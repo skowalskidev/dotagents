@@ -609,10 +609,13 @@ class Progress(unittest.TestCase):
         row = dict(id='a', owner='orchestrator', session='s1', status='waiting', source='manual', item='finish it')
         self.assertIn('CronCreate', st.session_wake(self.root, 's1', [row]))
         self.task()
-        self.assertEqual(st.session_wake(self.root, 's1', [row]), '')
-        self.assertIn('CronDelete', st.session_wake(self.root, 's1', []))
-        self.assertEqual(st.session_wake(self.root, 's2', []), '')
-        self.assertIn('CronDelete', st.session_wake(self.root, 's1', [dict(row, owner='simon', status='simon')]))
+        # The fixture arms the wake on 12 Dec; read it the same day, never at the real clock (a recurring
+        # job expires after 7 days, which made this test fail from 19 Dec on).
+        with patch.object(st, 'now', return_value=dt.datetime(2026, 12, 12, 12, 1)):
+            self.assertEqual(st.session_wake(self.root, 's1', [row]), '')
+            self.assertIn('CronDelete', st.session_wake(self.root, 's1', []))
+            self.assertEqual(st.session_wake(self.root, 's2', []), '')
+            self.assertIn('CronDelete', st.session_wake(self.root, 's1', [dict(row, owner='simon', status='simon')]))
 
     def test_heartbeat_reports_wedged_and_wake_checks(self):
         row = dict(id='a', owner='box/t7', session='s1', status='worker', source='manual', item='finish #1', pr='1', next='finish', since=0)
