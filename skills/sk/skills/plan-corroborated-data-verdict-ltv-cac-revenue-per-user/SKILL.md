@@ -31,6 +31,15 @@ in the last hour; a test "running" that dealt nobody because its host arm went t
 DO check that every arm still renders its concept when the test was restarted or a redesign touched
 its screen: screenshot each arm at phone width and name the distinguishing element (e.g. the dismiss
 link in the link arm). An arm missing its element tests nothing; report it before any number.
+DO cap any spend projection at the sum of active daily budgets (every live ad set and campaign
+budget), never a straight line from morning spend: `kpi_verdict.py budget` with `pace` prints the
+budget sum, the straight line and the capped projection (1.75x is the one-day overdelivery ceiling,
+not a forecast) (the fix for "on pace for ~$3k" against a $2,659 budget sum).
+DO split a claim that names a step ("the pay step, not the ads", "the gift halved") by every funnel
+step for the SAME hours of day before agreeing or disagreeing, with `kpi_verdict.py steps`: it names
+the first step that moved and whether the claimed one is it, and holds a partial day read without a
+same-hours window (the fix for nearly echoing a teammate's pay-step claim as a gift-step finding when
+the first-price start was the step that moved).
 DO test a premise stated as a fact about the money ("first day we were down", "revenue dropped since
 the deploy") against the daily table before building on it, and open the reply with the correction
 when it is false (e.g. three earlier losing days in the same fortnight).
@@ -42,6 +51,10 @@ platform first-flow viewers, buyers and revenue. It splits the swing into spend,
 disputes, new sales per platform (traffic, conversion, price) and sales outside the first flow, checks
 the parts sum to the swing, and lists every losing day. Carve a traced cause out of its component as a
 `named` part (e.g. one offer step's lost sales inside a platform's conversion).
+DO pass `ratio_days` (per platform, per day cash and spend from the payment ledger, upgrades in) so
+`decompose` prints cash per $ of spend over the last 7 days beside the target days and each day; state
+both in the reply (e.g. iPhone 1.23x over 7 days, 1.08x for the last 3, 0.78x yesterday): an average
+alone hides the trend and a payer trend alone hides the cash.
 DO judge a suspected merge or switch regression as a `judge` case: control = the window before the
 change, challenger = the window after, dealt = the people who reached the step that changed.
 DO split each platform's buyers by price tier (full year, month, offer or gift) and by funnel step
@@ -81,10 +94,21 @@ Report each as MATCH or MISMATCH with both numbers; never the database against i
 DO read the payment provider's open disputes with their response due dates in the same pass, and list
 the count, the amount and those due within 3 days: an unanswered dispute is lost money the revenue
 table never shows.
-DO compute per-ad LTV:CAC from our own tagged buyers, state the tag coverage (tagged payers over all
-payers on that platform) and print the ad platform's reported value beside it; a platform with no
-tags reads on the ad platform's value and says so. Name every source with no route (e.g. an ad network
-with no connector) instead of leaving it out silently.
+DO compute per-ad money from the payment ledger with `kpi_verdict.py per_ad`: buyers = ledger new
+sales, upgrades counted as dollars, net of refunds and disputes; last touch (the ledger's ad tag at
+payment) with first touch (the attribution audit's acquired ad) beside it, the rule named; spend from
+the ad platform for the ad's whole life since launch AND the recent window, side by side; the ad
+platform's reported value beside ours. Funnel enrollment rows give denominators only: they drop a
+payer who paid inside the app and every upgrade, and the engine refuses them as a buyer source (the fix
+for a STOP on an ad at 3 of 24 enrollment buyers and 0.63 that the ledger read as 7 buyers plus 2
+upgrades, 1.16x since launch). State the tag coverage where tags are partial (e.g. app installs) and
+print the scaled ratio beside the tagged one; a platform with no tags reads on the ad platform's value
+and says so.
+DO read a budget jump from the ad platform's budget-edit activity log (old and new value, time) with
+`kpi_verdict.py budget`, never from delivered spend: learning resets follow budget edits, and delivery
+may run up to 75% over a daily budget on one day (the fix for "+57% in one day" on four +20% edits).
+Name every source with no route (e.g. an ad network with no connector) instead of leaving it out
+silently.
 DO re-derive each headline cell a second, independent way (another table, the provider, simpler
 exclusions) and put it in the arm's `second` block, or the provider's whole-test total in
 `second_total`; `judge` names every mismatch and prints `hold` while a cell lacks one or a mismatch is

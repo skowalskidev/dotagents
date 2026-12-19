@@ -441,5 +441,84 @@ class Ledger(unittest.TestCase):
         self.assertTrue(row['ledger'].startswith('unwritten'))
 
 
+# Replays of the 19 Dec per-ad method errors (ledger-rerun). NYC-London: the first read counted 3 of 24
+# tagged enrollment rows and cut the window at 16 Dec; the payment ledger holds 7 buyers and 2 upgrades,
+# $897.95, on $776.03 since its 14 Dec launch (provider invoices matched to the cent).
+NYC = {'renewal': {'rate': 0.27}, 'ads': {'anim_nyc_london': {
+    'platform': 'web', 'launched': '2026-12-14', 'recent_from': '2026-12-16', 'buyer_source': 'payment_ledger',
+    'spend': {'life': 776.03, 'recent': 621.0}, 'platform_value': {'life': 690.0, 'recent': 391.0},
+    'last_touch': {'life': {'buyers': 7, 'upgrades': 2, 'net': 897.95},
+                   'recent': {'buyers': 4, 'upgrades': 1, 'net': 499.0}},
+    'first_touch': {'life': {'buyers': 5, 'upgrades': 2, 'net': 697.97},
+                    'recent': {'buyers': 3, 'upgrades': 0, 'net': 398.98}}}}}
+
+# Paris: "+57% in one day" read delivered spend; the budget-edit log shows +20% steps.
+PARIS = {'edits': [{'at': '2026-12-16T17:12Z', 'old': 250, 'new': 300}, {'at': '2026-12-17T21:28Z', 'old': 300, 'new': 360},
+                   {'at': '2026-12-18T18:12Z', 'old': 360, 'new': 432}, {'at': '2026-12-19T17:17Z', 'old': 432, 'new': 518.4}],
+         'spend_by_day': {'2026-12-17': 299.0, '2026-12-18': 470.30},
+         # iPhone pace on 19 Dec: $1,100 by 08:43 PT extrapolated to ~$3k; active budgets summed to $2,659
+         'pace': {'spent': 1100.0, 'hours': 8.72, 'budgets': [2299.0, 360.0]}}
+
+
+class MethodReplays(unittest.TestCase):
+    def test_nyc_london_reads_the_ledger_since_launch(self):
+        out = k.per_ad(NYC)['ads']['anim_nyc_london']
+        life, recent = out['life'], out['recent']
+        self.assertEqual((life['last_touch']['buyers'], life['last_touch']['upgrades']), (7, 2))
+        self.assertAlmostEqual(life['last_touch']['net'], 897.95)
+        self.assertAlmostEqual(life['last_touch']['cash_per_spend'], 1.16)
+        self.assertAlmostEqual(recent['last_touch']['cash_per_spend'], 0.80)
+        self.assertAlmostEqual(life['first_touch']['cash_per_spend'], 0.90)
+        self.assertIn('read both', out['window_note'])
+
+    def test_enrollment_only_buyer_count_is_refused(self):
+        bad = {'ads': {'anim_nyc_london': dict(NYC['ads']['anim_nyc_london'], buyer_source='first_flow_enrollment')}}
+        with self.assertRaisesRegex(ValueError, 'payment ledger'):
+            k.per_ad(bad)
+
+    def test_missing_launch_window_is_refused(self):
+        bad = {'ads': {'x': dict(NYC['ads']['anim_nyc_london'], launched=None)}}
+        with self.assertRaises(ValueError):
+            k.per_ad(bad)
+
+    def test_paris_budget_steps_come_from_edits_not_spend(self):
+        out = k.budget_steps(PARIS)
+        self.assertEqual([s['change'] for s in out['steps']], [0.2, 0.2, 0.2, 0.2])
+        self.assertEqual(out['over_limit'], [])
+        self.assertAlmostEqual(out['delivered_spend']['day_change']['2026-12-18'], 0.573)
+        self.assertIn('not a budget edit', out['delivered_spend']['note'])
+
+    def test_a_real_jump_over_twenty_percent_is_named(self):
+        out = k.budget_steps({'edits': [{'at': 'd1', 'old': 250, 'new': 360}]})
+        self.assertEqual(out['over_limit'], ['d1'])
+
+    def test_spend_projection_is_capped_by_the_budget_sum(self):
+        pace = k.budget_steps(PARIS)['pace']
+        self.assertGreater(pace['straight_line'], 3000)
+        self.assertEqual(pace['budget_sum'], 2659.0)
+        self.assertEqual(pace['projected'], 2659.0)
+        self.assertTrue(pace['capped'])
+        self.assertAlmostEqual(pace['ceiling'], 4653.25)
+
+    def test_step_claim_is_split_by_step_for_the_same_hours(self):
+        case = {'claim_step': 'gift', 'partial_day': True, 'same_hours': '00:00-09:00 PT',
+                'steps': [{'name': 'first-price checkout start', 'before': [71, 409], 'after': [7, 93]},
+                          {'name': 'gift', 'before': [16, 232], 'after': [3, 53]}]}
+        out = k.steps(case)
+        self.assertEqual(out['first_moved'], 'first-price checkout start')
+        self.assertFalse(out['claim_matches'])
+        self.assertGreater(out['steps'][1]['p'], 0.5)
+        self.assertIn('hold', k.steps(dict(case, same_hours=None)))
+
+    def test_platform_ratio_prints_seven_days_beside_the_recent_days(self):
+        days = {f'12-{d}': {'cash': c, 'spend': 1000.0} for d, c in
+                zip(range(12, 19), (1350, 1350, 1350, 1350, 1100, 1100, 780))}
+        out = k.ratio_windows({'iphone': days}, ['12-16', '12-17', '12-18'])['iphone']
+        self.assertAlmostEqual(out['last_7_days'], 1.2)
+        self.assertAlmostEqual(out['target_days'], 0.99)
+        self.assertEqual(out['by_day']['12-18'], 0.78)
+        self.assertIn('cash_per_spend', k.decompose(LOSS_DAY))
+
+
 if __name__ == '__main__':
     unittest.main()

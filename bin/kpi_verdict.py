@@ -22,10 +22,24 @@ that drifted when done by hand:
   outcome <id> confirmed|contradicted|too-small --quote '<later reading>'
   due | score         verdicts past observe_after with no outcome; accuracy of scored verdicts. The
                       end-of-session learning reads both.
+  per_ad <case.json>  per-ad (or ad set) money from the payment ledger: buyers = ledger kind new, upgrades
+                      (kind update) as dollars, net of refunds and disputes, last touch (ledger ad_content at
+                      pay) with first touch (the attribution audit's acquired_ad) beside it; cash and LTV:CAC
+                      since the ad's launch beside the recent window, with the ad platform's value. Refuses a
+                      buyer count from funnel enrollment rows (they drop in-app payers and upgrades).
+  budget <case.json>  budget moves from the ad platform's budget-edit activity log (old -> new, % per edit,
+                      edits over 20% a day named), delivered spend shown apart; a spend jump never reads as
+                      a budget jump. With `pace`, a day's spend projection capped at the active budget sum
+                      (1.75x printed as the one-day overdelivery ceiling), budget sum printed.
+  steps <case.json>   a claim naming a funnel step: every step's before/after rate with Fisher p for the SAME
+                      hours of day, the first step that moved, and whether the claimed step is it. A partial
+                      day without a same-hours window is held.
   decompose <case.json> why a day or period made or lost money against a baseline: the net swing split
                       into spend, renewals, store, disputes and new sales (per platform: traffic,
                       conversion, price; plus sales outside the first flow), a sum check, and every
                       losing day in the window so a "first day down" premise is tested, not assumed.
+                      With `ratio_days`, it also prints cash per $ of spend over the last 7 days beside the
+                      target days, per platform, so neither the average nor the trend stands alone.
 
 A merge or switch regression is a judge case too: control = the window before the change, challenger =
 the window after it, dealt = the people who reached the step that changed.
@@ -421,7 +435,132 @@ def decompose(case: dict) -> dict:
         'sum_check': 'OK' if abs(total - swing) <= 0.05 else f'parts sum to {total:.2f}, swing is {swing:.2f}',
         'daily_net': nets, 'losing_days': losing,
         'target_is_first_loss': bool(losing) and losing[0] == target[0],
+        'cash_per_spend': ratio_windows(case.get('ratio_days'), target),
     }
+
+
+def _ratio(rows: list[dict]) -> float | None:
+    spend = sum(r['spend'] for r in rows)
+    return round(sum(r['cash'] for r in rows) / spend, 2) if spend else None
+
+
+def ratio_windows(ratio_days: dict | None, target: list[str], last_n: int = 7) -> dict:
+    """Per platform cash per $ of spend: the last 7 days AND the target days AND each day, side by side.
+
+    ratio_days: {platform: {day: {cash, spend}}}. A 7-day average and a recent-days trend are both true
+    and each misleads alone (e.g. iPhone 1.23x over 7 days while its last 3 days read 1.08x).
+    """
+    out = {}
+    for plat, by_day in (ratio_days or {}).items():
+        keys = sorted(by_day)
+        out[plat] = {'last_7_days': _ratio([by_day[k] for k in keys[-last_n:]]),
+                     'target_days': _ratio([by_day[k] for k in target if k in by_day]),
+                     'by_day': {k: _ratio([by_day[k]]) for k in keys}}
+    return out
+
+
+# ------------------------------------------------------------------ per-ad money from the payment ledger
+LEDGER_SOURCES = ('payment_ledger',)
+BUDGET_STEP_LIMIT = 0.20  # the ad platform's learning guidance: budget edits over ~20% a day can reset learning
+OVERDELIVERY = 1.75  # a daily budget may deliver up to 75% over on one day (weekly cap 7x)
+
+
+def _money(block: dict, spend: float, renewal_rate: float) -> dict:
+    net = block.get('net', 0.0)
+    cash = round(net / spend, 2) if spend else None
+    return {'buyers': block.get('buyers', 0), 'upgrades': block.get('upgrades', 0), 'net': round(net, 2),
+            'spend': round(spend, 2), 'cash_per_spend': cash,
+            'ltv_cac': round(cash * (1 + renewal_rate), 2) if cash is not None else None}
+
+
+def per_ad(case: dict) -> dict:
+    """Per-ad verdict inputs from the payment ledger, since launch beside the recent window.
+
+    case: renewal {rate}, ads {name: {platform, launched, recent_from, buyer_source, tag_coverage?,
+    spend {life, recent}, platform_value {life, recent}, last_touch {life {buyers, upgrades, net},
+    recent {...}}, first_touch {life {...}, recent {...}}}}.
+    """
+    rate = (case.get('renewal') or {}).get('rate', 0.0)
+    out = {}
+    for name, ad in case['ads'].items():
+        src = ad.get('buyer_source')
+        if src not in LEDGER_SOURCES:
+            raise ValueError(f'{name}: buyers from {src!r} refused; count buyers from the payment ledger '
+                             '(kind new, upgrades as dollars, net of refunds and disputes): funnel enrollment '
+                             'rows drop in-app payers and upgrades')
+        if not ad.get('launched') or not ad.get('recent_from'):
+            raise ValueError(f'{name}: name the launch day and the recent window start; both windows print')
+        row = {'platform': ad.get('platform'), 'launched': ad['launched'], 'recent_from': ad['recent_from']}
+        for window in ('life', 'recent'):
+            spend = ad['spend'][window]
+            w = {'last_touch': _money(ad['last_touch'][window], spend, rate)}
+            if ad.get('first_touch'):
+                w['first_touch'] = _money(ad['first_touch'][window], spend, rate)
+            value = (ad.get('platform_value') or {}).get(window)
+            w['platform_value_per_spend'] = round(value / spend, 2) if value is not None and spend else None
+            cov = ad.get('tag_coverage')
+            if cov:
+                w['last_touch']['cash_per_spend_scaled'] = round(w['last_touch']['net'] / cov / spend, 2) if spend else None
+            row[window] = w
+        if ad['recent_from'] > ad['launched']:
+            row['window_note'] = f"recent window starts {ad['recent_from']}, after launch {ad['launched']}: read both"
+        out[name] = row
+    return {'rule': 'last touch = ledger ad tag at payment; first touch = attribution audit acquired_ad',
+            'ads': out}
+
+
+def budget_steps(case: dict) -> dict:
+    """Budget moves from budget-edit activities, never from delivered spend; spend projections capped.
+
+    case: edits [{at, old, new}] (one ad set or campaign), optional spend_by_day {day: spend}, optional
+    pace {spent, hours, budgets [daily budgets of every active ad set and campaign]}.
+    """
+    steps = []
+    for e in sorted(case.get('edits') or [], key=lambda x: x['at']):
+        pct = (e['new'] - e['old']) / e['old'] if e['old'] else None
+        steps.append({'at': e['at'], 'old': e['old'], 'new': e['new'],
+                      'change': None if pct is None else round(pct, 3),
+                      'over_limit': pct is not None and pct > BUDGET_STEP_LIMIT + 1e-9})
+    out = {'source': 'budget-edit activity log', 'steps': steps,
+           'over_limit': [s['at'] for s in steps if s['over_limit']]}
+    spend = case.get('spend_by_day') or {}
+    if spend:
+        keys = sorted(spend)
+        out['delivered_spend'] = {
+            'note': 'delivered spend, not a budget edit: delivery may run up to 75% over budget on a day',
+            'by_day': {k: spend[k] for k in keys},
+            'day_change': {keys[i]: round(spend[keys[i]] / spend[keys[i - 1]] - 1, 3)
+                           for i in range(1, len(keys)) if spend[keys[i - 1]]}}
+    pace = case.get('pace')
+    if pace:
+        budget_sum = sum(pace['budgets'])
+        straight = pace['spent'] / pace['hours'] * 24 if pace['hours'] else None
+        cap = budget_sum * OVERDELIVERY
+        # a day's spend tracks the active budget sum; overdelivery up to 1.75x is a ceiling, not a forecast
+        out['pace'] = {'budget_sum': round(budget_sum, 2), 'straight_line': straight and round(straight, 2),
+                       'ceiling': round(cap, 2),
+                       'projected': None if straight is None else round(min(straight, budget_sum), 2),
+                       'capped': straight is not None and straight > budget_sum}
+    return out
+
+
+def steps(case: dict) -> dict:
+    """Split a step claim by step for the same hours: which step moved first, and is it the claimed one.
+
+    case: claim_step, partial_day (bool), same_hours ('00:00-09:00 PT' or None),
+    steps [{name, before [x, n], after [x, n]}] in funnel order.
+    """
+    if case.get('partial_day') and not case.get('same_hours'):
+        return {'hold': 'a partial day compared without a same-hours window: re-read every day to the same hour'}
+    rows = []
+    for st in case['steps']:
+        (a, n1), (c, n2) = st['before'], st['after']
+        rows.append({'step': st['name'], 'before': round(a / n1, 4) if n1 else None,
+                     'after': round(c / n2, 4) if n2 else None, 'p': round(fisher_two_sided(a, n1, c, n2), 4)})
+    moved = next((r['step'] for r in rows if r['p'] < ALPHA), None)
+    claim = case.get('claim_step')
+    return {'same_hours': case.get('same_hours'), 'steps': rows, 'first_moved': moved,
+            'claim_step': claim, 'claim_matches': None if claim is None else claim == moved}
 
 
 # ------------------------------------------------------------------ ledger
@@ -505,7 +644,7 @@ def score() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description='Corroborated KPI verdicts and their outcome ledger.')
     sub = ap.add_subparsers(dest='cmd', required=True)
-    for name in ('judge', 'record', 'compare', 'decompose'):
+    for name in ('judge', 'record', 'compare', 'decompose', 'per_ad', 'budget', 'steps'):
         sub.add_parser(name).add_argument('case')
     sub.add_parser('prior').add_argument('test')
     o = sub.add_parser('outcome')
@@ -521,6 +660,8 @@ def main(argv=None) -> int:
 
     run = {'judge': lambda: judge(load(a.case)), 'record': lambda: record(load(a.case)),
            'compare': lambda: compare(load(a.case)), 'decompose': lambda: decompose(load(a.case)),
+           'per_ad': lambda: per_ad(load(a.case)), 'budget': lambda: budget_steps(load(a.case)),
+           'steps': lambda: steps(load(a.case)),
            'prior': lambda: prior(a.test),
            'outcome': lambda: outcome(a.id, a.result, a.quote), 'due': due, 'score': score}
     print(json.dumps(run[a.cmd](), indent=2))
