@@ -22,6 +22,13 @@ that drifted when done by hand:
   outcome <id> confirmed|contradicted|too-small --quote '<later reading>'
   due | score         verdicts past observe_after with no outcome; accuracy of scored verdicts. The
                       end-of-session learning reads both.
+  decompose <case.json> why a day or period made or lost money against a baseline: the net swing split
+                      into spend, renewals, store, disputes and new sales (per platform: traffic,
+                      conversion, price; plus sales outside the first flow), a sum check, and every
+                      losing day in the window so a "first day down" premise is tested, not assumed.
+
+A merge or switch regression is a judge case too: control = the window before the change, challenger =
+the window after it, dealt = the people who reached the step that changed.
 
 Rule table (first match wins, per platform):
   0. only one arm deals on a live or paused split      -> investigate (dealing broken or the split moved)
@@ -346,6 +353,77 @@ def decide(case: dict, arms: dict, res: dict, exact: dict, alpha: float) -> tupl
     return f'lock in {default}', rate + '; horizon reached, inconclusive', None
 
 
+# ------------------------------------------------------------------ period decomposition
+MONEY = ('new', 'renewals', 'store', 'disputes', 'spend')
+
+
+def day_net(row: dict) -> float:
+    """Net cash of one day: new sales + renewals + app store - disputes and refunds - ad spend."""
+    return row.get('new', 0) + row.get('renewals', 0) + row.get('store', 0) - row.get('disputes', 0) - row['spend']
+
+
+def _per_day(block: dict) -> tuple[float, float, float]:
+    n = block.get('days', 1)
+    return block['viewers'] / n, block['buyers'] / n, block['revenue'] / n
+
+
+def platform_parts(base: dict, target: dict) -> dict:
+    """Split one platform's new-sale revenue change into traffic, conversion and price (sequential, exact)."""
+    v0, b0, r0 = _per_day(base)
+    v1, b1, r1 = _per_day(target)
+    c0, p0 = (b0 / v0 if v0 else 0.0), (r0 / b0 if b0 else 0.0)
+    c1, p1 = (b1 / v1 if v1 else 0.0), (r1 / b1 if b1 else 0.0)
+    parts = {'traffic': (v1 - v0) * c0 * p0, 'conversion': v1 * (c1 - c0) * p0, 'price': b1 * (p1 - p0)}
+    parts['total'] = r1 - r0
+    return {k: round(v, 2) for k, v in parts.items()}
+
+
+def decompose(case: dict) -> dict:
+    """Why a day (or period) made or lost money against a baseline, in dollars that sum to the swing.
+
+    case: days {key: {new, renewals, store, disputes, spend}}, baseline [keys], target key or [keys],
+    optional platforms {name: {baseline: {viewers, buyers, revenue, days}, target: {...}}} whose
+    first-flow revenue is part of `new`, and optional named [{name, dollars, within}] parts that carve a
+    traced cause out of a component. Also lists every losing day, to test a "first day down" premise.
+    """
+    days, base_keys = case['days'], case['baseline']
+    target = case['target'] if isinstance(case['target'], list) else [case['target']]
+    missing = [k for k in base_keys + target if k not in days]
+    if missing:
+        raise ValueError(f'days missing from the table: {missing}')
+
+    def avg(keys, field):
+        return sum(days[k].get(field, 0) for k in keys) / len(keys)
+
+    base = {f: avg(base_keys, f) for f in MONEY}
+    now = {f: avg(target, f) for f in MONEY}
+    swing = day_net(now) - day_net(base)
+    comp = {'spend': -(now['spend'] - base['spend']), 'renewals': now['renewals'] - base['renewals'],
+            'store': now['store'] - base['store'], 'disputes': -(now['disputes'] - base['disputes'])}
+    new_change = now['new'] - base['new']
+    platforms = {name: platform_parts(p['baseline'], p['target'])
+                 for name, p in (case.get('platforms') or {}).items()}
+    if platforms:
+        inside = sum(p['total'] for p in platforms.values())
+        comp['new sales: first flow'] = inside
+        comp['new sales: outside the first flow'] = new_change - inside
+    else:
+        comp['new sales'] = new_change
+    named = [{'name': i['name'], 'dollars': round(i['dollars'], 2), 'within': i.get('within')}
+             for i in case.get('named') or []]
+    total = sum(comp.values())
+    nets = {k: round(day_net(days[k]), 2) for k in sorted(days)}
+    losing = [k for k, v in nets.items() if v < 0]
+    return {
+        'baseline_net_per_day': round(day_net(base), 2), 'target_net': round(day_net(now), 2),
+        'swing': round(swing, 2), 'components': {k: round(v, 2) for k, v in comp.items()},
+        'platforms': platforms, 'named': named,
+        'sum_check': 'OK' if abs(total - swing) <= 0.05 else f'parts sum to {total:.2f}, swing is {swing:.2f}',
+        'daily_net': nets, 'losing_days': losing,
+        'target_is_first_loss': bool(losing) and losing[0] == target[0],
+    }
+
+
 # ------------------------------------------------------------------ ledger
 def _rows() -> list[dict]:
     path = ledger_path()
@@ -427,7 +505,7 @@ def score() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description='Corroborated KPI verdicts and their outcome ledger.')
     sub = ap.add_subparsers(dest='cmd', required=True)
-    for name in ('judge', 'record', 'compare'):
+    for name in ('judge', 'record', 'compare', 'decompose'):
         sub.add_parser(name).add_argument('case')
     sub.add_parser('prior').add_argument('test')
     o = sub.add_parser('outcome')
@@ -442,7 +520,8 @@ def main(argv=None) -> int:
         return json.loads(Path(p).read_text())
 
     run = {'judge': lambda: judge(load(a.case)), 'record': lambda: record(load(a.case)),
-           'compare': lambda: compare(load(a.case)), 'prior': lambda: prior(a.test),
+           'compare': lambda: compare(load(a.case)), 'decompose': lambda: decompose(load(a.case)),
+           'prior': lambda: prior(a.test),
            'outcome': lambda: outcome(a.id, a.result, a.quote), 'due': due, 'score': score}
     print(json.dumps(run[a.cmd](), indent=2))
     return 0

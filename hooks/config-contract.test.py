@@ -4769,7 +4769,8 @@ def check_data_verdicts_are_corroborated_and_scored():
     result = run([sys.executable, str(ROOT / 'bin/kpi_verdict.test.py')])
     check(result.returncode == 0, 'kpi_verdict regression: ' + result.stdout[-1500:] + result.stderr[-500:])
     skill = read('skills/sk/skills/plan-corroborated-data-verdict-ltv-cac-revenue-per-user/SKILL.md')
-    for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'connector_registry.py resolve'):
+    for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'kpi_verdict.py decompose',
+                 'connector_registry.py resolve'):
         check(word in skill, 'the corroborated-verdict skill no longer runs ' + word)
     check('`bin/kpi_verdict.py due`' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
           'the end-of-session learning no longer scores data verdicts')

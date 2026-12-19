@@ -166,6 +166,7 @@ SCENARIOS: list[dict] = [
     {"phrase": "look at all ab tests keep or delete", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     {"phrase": "should we revert the price", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     {"phrase": "check thoroughly and double check", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
+    {"phrase": "why are we losing money", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     # One UX or engineering choice checked mid-task against the leaders: narrower than plan-research,
     # which answers an open question; this one counts a sourced table and returns to the task.
     {"phrase": "verify online the best most popular approach", "expect": "meta-verify-best-most-popular-approaches-online"},

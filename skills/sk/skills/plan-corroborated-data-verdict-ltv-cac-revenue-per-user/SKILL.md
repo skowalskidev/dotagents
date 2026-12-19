@@ -1,6 +1,6 @@
 ---
 name: plan-corroborated-data-verdict-ltv-cac-revenue-per-user
-description: Turn a business question ("should we revert X", "which A/B tests to keep or delete", "should we turn on Y", "reply with a data driven decision") into one corroborated, double-checked verdict in the KPI frame. Per arm and platform, same days, team and test devices out, it reports revenue per user dealt, revenue per paying customer, first-year LTV, CAC from real spend, LTV to CAC, with significance, denominators and "too small" when it is. Corroborates every load-bearing number through every connector route, Supabase Vault ones included, re-derives each headline cell a second way, compares a restarted test with its stored prior apples to apples, checks every arm still renders its concept, and records each verdict to score it against the later real outcome. Use for "corroborate the data", "check thoroughly and double check", "data driven decision", "ltv to cac and rev per user", "look at all ab tests, keep or delete", "should we keep this test", or "should we revert the price".
+description: Turn a business question ("should we revert X", "which A/B tests to keep or delete", "should we turn on Y", "reply with a data driven decision") into one corroborated, double-checked verdict in the KPI frame. Per arm and platform, same days, team and test devices out, it reports revenue per user dealt, revenue per paying customer, first-year LTV, CAC from real spend, LTV to CAC, with significance, denominators and "too small" when it is. Corroborates every load-bearing number through every connector route, Supabase Vault ones included, re-derives each headline cell a second way, compares a restarted test with its stored prior apples to apples, checks every arm still renders its concept, and records each verdict to score it against the later real outcome. Use for "corroborate the data", "check thoroughly and double check", "data driven decision", "ltv to cac and rev per user", "look at all ab tests, keep or delete", "why are we losing money", or "should we revert the price".
 argument-hint: "[the question, the test or switch, and who asked; default: every live A/B test]"
 ---
 
@@ -31,6 +31,24 @@ in the last hour; a test "running" that dealt nobody because its host arm went t
 DO check that every arm still renders its concept when the test was restarted or a redesign touched
 its screen: screenshot each arm at phone width and name the distinguishing element (e.g. the dismiss
 link in the link arm). An arm missing its element tests nothing; report it before any number.
+DO test a premise stated as a fact about the money ("first day we were down", "revenue dropped since
+the deploy") against the daily table before building on it, and open the reply with the correction
+when it is false (e.g. three earlier losing days in the same fortnight).
+
+## 1b · A loss or a regression rather than a test
+DO answer "why did we lose money on day X" with `kpi_verdict.py decompose <case.json>`: per day new
+sales, renewals, app-store revenue, disputes and real ad spend; a baseline of at least 14 days; per
+platform first-flow viewers, buyers and revenue. It splits the swing into spend, renewals, store,
+disputes, new sales per platform (traffic, conversion, price) and sales outside the first flow, checks
+the parts sum to the swing, and lists every losing day. Carve a traced cause out of its component as a
+`named` part (e.g. one offer step's lost sales inside a platform's conversion).
+DO judge a suspected merge or switch regression as a `judge` case: control = the window before the
+change, challenger = the window after, dealt = the people who reached the step that changed.
+DO split each platform's buyers by price tier (full year, month, offer or gift) and by funnel step
+(paywall, pay tap, second offer) before saying "no regression": a flat platform total hides a halved
+offer step (the fix for a "no flow regression" read that missed an offer step down 60% on one platform).
+TEST: the reply's dollar parts sum to the swing, each regression claim names its step, denominator and
+p, and every change in the window has a verdict.
 
 ## 2 · Build the KPI table
 DO compute, per arm and per platform, from one query with one bucket definition:
@@ -60,6 +78,13 @@ app-store revenue and ad spend) and read each one; record every outcome with `re
 DO compare each source with the database for the same window: charges, refunds and disputes against
 the ledger, app-store transactions against its rows, ad spend daily against the spend snapshot.
 Report each as MATCH or MISMATCH with both numbers; never the database against itself.
+DO read the payment provider's open disputes with their response due dates in the same pass, and list
+the count, the amount and those due within 3 days: an unanswered dispute is lost money the revenue
+table never shows.
+DO compute per-ad LTV:CAC from our own tagged buyers, state the tag coverage (tagged payers over all
+payers on that platform) and print the ad platform's reported value beside it; a platform with no
+tags reads on the ad platform's value and says so. Name every source with no route (e.g. an ad network
+with no connector) instead of leaving it out silently.
 DO re-derive each headline cell a second, independent way (another table, the provider, simpler
 exclusions) and put it in the arm's `second` block, or the provider's whole-test total in
 `second_total`; `judge` names every mismatch and prints `hold` while a cell lacks one or a mismatch is

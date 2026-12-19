@@ -332,6 +332,80 @@ class Rules(unittest.TestCase):
         self.assertAlmostEqual(k.fisher_two_sided(8, 10, 1, 6), 0.0350, places=4)
 
 
+# Case 5: why one day lost money, 2-15 Dec 2026 baseline against 18 Dec (Pacific days). Per day:
+# payments-provider new sales, renewals, app-store revenue, disputes, ad spend; first-flow viewers,
+# buyers and revenue per platform. The reviewer had split this swing by hand; "first day down" was false.
+RAW = {'12-02': [4574.44, 503.96, 49.77, 34.99, 5792.22], '12-03': [4644.44, 1341.74, 0.0, 0.0, 5607.66],
+       '12-04': [6371.52, 792.89, 0.0, 114.97, 4322.38], '12-05': [6329.26, 1403.99, 0.0, 99.99, 5379.74],
+       '12-06': [5254.36, 1205.97, 0.0, 179.98, 6140.4], '12-07': [4404.41, 1002.41, 24.99, 0.0, 4681.18],
+       '12-08': [5403.41, 3453.94, 0.0, 0.0, 4952.63], '12-09': [3874.53, 732.48, 0.0, 34.99, 5526.5],
+       '12-10': [4379.48, 606.95, 199.98, 99.99, 5973.74], '12-11': [4551.44, 976.93, 34.99, 0.0, 5105.52],
+       '12-12': [4287.51, 1337.01, 0.0, 318.96, 4628.56], '12-13': [4923.39, 1229.98, 0.0, 199.98, 5735.11],
+       '12-14': [5769.35, 3008.08, 0.0, 318.99, 5540.18], '12-15': [5609.32, 1180.95, 107.73, 99.99, 5625.87],
+       '12-16': [5484.33, 4021.44, 0.0, 0.0, 6491.76], '12-17': [5594.3, 2698.38, 0.0, 540.63, 5640.89],
+       '12-18': [4114.48, 1455.68, 49.99, 49.99, 6593.25]}
+LOSS_DAY = {
+    'days': {d: dict(zip(k.MONEY, v)) for d, v in RAW.items()},
+    'baseline': [f'12-{i:02d}' for i in range(2, 16)], 'target': '12-18',
+    'platforms': {
+        'iphone': {'baseline': {'viewers': 2361, 'buyers': 297, 'revenue': 26982, 'days': 14},
+                   'target': {'viewers': 213, 'buyers': 16, 'revenue': 1585}},
+        'web': {'baseline': {'viewers': 4314, 'buyers': 487, 'revenue': 36646, 'days': 14},
+                'target': {'viewers': 318, 'buyers': 33, 'revenue': 2365}}},
+    'named': [{'name': 'second-chance offer step halved after a merge', 'dollars': -320,
+               'within': 'iphone conversion'}]}
+
+# Case 6: a merge regression judged before/after: people shown a second-chance offer, 5 days before the
+# merge (control) against 3 days after (challenger); a second source counts the same sales by payment date.
+REGRESSION = {'test': 'offer-step-after-merge', 'state': '100', 'days': 3, 'horizon_days': 14,
+              'renewal': {'rate': 0.27, 'price': 99.99},
+              'platforms': {'iphone': {
+                  'control': {'dealt': 561, 'buyers': 41, 'revenue': 2049.59, 'amounts': [49.99] * 41,
+                              'second': {'buyers': 50, 'revenue': 2499.50, 'source': 'ledger by payment date',
+                                         'explained': 'payment-date window includes later buys'}},
+                  'challenger': {'dealt': 343, 'buyers': 10, 'revenue': 519.90,
+                                 'amounts': [49.99] * 9 + [69.99],
+                                 'second': {'buyers': 18, 'revenue': 939.82, 'source': 'ledger by payment date',
+                                            'explained': 'payment-date window includes later buys'}}}}}
+
+
+class Decompose(unittest.TestCase):
+    def test_loss_day_parts_sum_to_the_swing(self):
+        out = k.decompose(LOSS_DAY)
+        self.assertEqual(out['sum_check'], 'OK')
+        self.assertAlmostEqual(out['swing'], -1955.74, places=1)
+        self.assertAlmostEqual(out['target_net'], -1023.09, places=1)
+        c = out['components']
+        self.assertAlmostEqual(c['spend'], -1235.27, places=1)
+        self.assertAlmostEqual(c['new sales: first flow'] + c['new sales: outside the first flow'], -912.44, places=1)
+        self.assertAlmostEqual(c['new sales: outside the first flow'], -317.58, places=0)
+        self.assertLess(out['platforms']['iphone']['conversion'], -900)
+        self.assertGreater(out['platforms']['iphone']['traffic'], 400)
+        self.assertEqual(out['named'][0]['dollars'], -320)
+
+    def test_first_day_down_premise_is_tested(self):
+        out = k.decompose(LOSS_DAY)
+        self.assertEqual(out['losing_days'], ['12-02', '12-09', '12-10', '12-18'])
+        self.assertFalse(out['target_is_first_loss'])
+
+    def test_without_platforms_new_sales_stay_whole(self):
+        out = k.decompose(dict(LOSS_DAY, platforms=None))
+        self.assertAlmostEqual(out['components']['new sales'], -912.44, places=1)
+        self.assertEqual(out['sum_check'], 'OK')
+
+    def test_missing_day_is_refused(self):
+        with self.assertRaises(ValueError):
+            k.decompose(dict(LOSS_DAY, target='12-19'))
+
+    def test_merge_regression_reverts_on_per_user_ltv(self):
+        out = k.judge(REGRESSION)
+        res = out['platforms']['iphone']
+        self.assertTrue(out['corroborated'], out)
+        self.assertEqual(res['verdict'], 'revert')
+        self.assertEqual(res['p_basis'], 'LTV per dealt')
+        self.assertLess(res['p'], 0.01)
+
+
 class Ledger(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
