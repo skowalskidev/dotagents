@@ -525,6 +525,43 @@ videos re-recorded where reuse proof was enough; and an Android walk "blocked" o
 already held, scripted checks skipped at a 403 earlier sessions had run past, a store upload debugged
 without reading how the last one succeeded).
 
+## Decide within standing authority
+
+Owned by `rules/process.md` § Plan within the authorized scope. Simon, 2026-12-19, after a worker asked
+him the same backfill question for eight hours while he slept on an authorized merge: "I expected it to
+get done and you're still asking questions".
+
+DO record the approach before large or multi-file work, then continue within explicit or standing
+scope. Reuse a recorded answer. DON'T offer to hold or hand back authorized work ("now, or hold?"); the
+asks kept are in `references/tldr-report-formats.md` § Answer-first TEST.
+
+**DO let the source's own written plan win over a worker brief's gate.** When a check in a brief (a
+count, a tolerance, an estimate) disagrees with the ticket's or PR's own text (its Deploy TLDR, its
+stated count, its scope), the ticket or PR text is the plan: proceed on it. A brief's number is a hint,
+never a gate, unless Simon typed that number himself. A worker that still sees a real conflict asks its
+orchestrator, which resolves it from the source; neither asks Simon. e.g. a backfill brief said "about
+438 ±10%", the merged PR's Deploy TLDR said "at least 438" and "about 1,400": run it at the PR's count.
+
+**DO take the recommended option yourself when it sits inside standing authority,** record the
+decision and its evidence (`bin/decision_ledger.py` or the plan), and say in one line what you did.
+Inside authority, among others: a green, clean test-only, CI, monitoring-bot or config/registry/docs-only
+PR of your own; each Deploy TLDR step of a PR merged on a merge word (Simon's, or the teammate's he
+deferred to); a step-order or tooling pick; a retry. When Simon says he does not know what to do, the
+same rule applies: pick the recommended option within authority, do it and report it.
+
+**DO keep asking Simon only for these:** a product merge with no merge word; a production write outside
+a merged PR's Deploy TLDR; a paid call; a message to a person; security or access; an irreversible data
+change outside a merged Deploy TLDR. Each ask carries a recommendation and the exact reply words.
+
+**DON'T repeat an unchanged ask.** A `Questions`, `Your call` or `Needs you` block appears when its
+content changed or Simon wrote since it was last shown; a wake or background-event reply with no change
+is one line or nothing. A block that shrank because you took items yourself shows once beside the line
+naming what you did, then stays quiet like any unchanged block. `bin/obligations.py` keeps an unchanged Needs you footer quiet on wakes, and its
+Stop hook blocks a wake final that repeats the previous final's ask block.
+
+TEST: replay the backfill case (proceeds on the PR's count, no ask to Simon), an overnight run of wakes
+(the ask block appears once), and a control (a product merge with no merge word still asks).
+
 ## Close the session
 
 Owned by `rules/communication.md` § Close the session. Detail:

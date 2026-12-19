@@ -1906,6 +1906,9 @@ def needs_you_contract():
         native.write_text('\n'.join(map(json.dumps,(final,user)))+'\n')
         ob.receipt_after_input(root,sid,dict(evt,prompt='SESSION WAKE [timer]'),ob.latest_final(native,sid))
         check(bool(ob.needs_footer(root,sid,rendered)), 'wake or unmatched synthetic prompt cannot receipt a footer')
+        check(not ob.needs_footer(root,sid,rendered,human=False), 'a footer shown in a wake final stays quiet on the next wake')
+        check(ob.needs_footer(root,sid,rendered+'\n- changed',human=False), 'a changed list is shown again on a wake')
+        ob.needs_footer(root,sid,rendered)  # re-offer the unchanged list for the delivery receipt below
         ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
         check(not ob.needs_footer(root,sid,rendered), 'native delivered footer silences identical list')
         empty = ob.needs_text([])
@@ -2049,6 +2052,43 @@ def conditional_promise_isolation():
     made = ob.capture_subagent_asks(root, "s1", str(main))
     check(len(made) == 1 and made[0]["after"] == {"kind": "deployed", "prs": ["77"]},
           f"the next prompt captures what contention deferred: {made}")
+
+
+def repeated_ask_contract():
+    """Overnight wakes never repeat an unchanged ask block; Simon writing, or a changed block, shows it again."""
+    import tempfile
+    sid = "wake-sid"
+    block = "Your call\n1. Merge #2563? Recommended: yes. Reply `merge 2563`.\n2. Day 2-6? Recommended: keep."
+    def final(text):
+        return dict(type="assistant", sessionId=sid, message=dict(stop_reason="end_turn", content=text))
+    def wake(n):
+        return dict(type="user", sessionId=sid, origin={"kind": "task-notification"}, message=dict(content=f"SESSION WAKE [{n}]"))
+    human = dict(type="user", sessionId=sid, origin={"kind": "human"}, promptSource="typed", message=dict(content="I don't know"))
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "t.jsonl"
+        def stop(rows, said):
+            path.write_text("\n".join(map(json.dumps, rows + [final(said)])) + "\n")
+            return ob.repeated_ask_reason(said, dict(transcript_path=str(path), session_id=sid))
+        first = "Worker 3 still on the backfill.\n\n" + block
+        check(stop([human], first) == "", "the first ask block after Simon writes is shown")
+        replay = [human, final(first)]
+        blocked = 0
+        for n in range(40):  # the overnight replay: 40 wakes, nothing changed
+            said = f"Wake {n}: nothing new.\n\n" + block
+            if stop(replay + [wake(n)], said):
+                blocked += 1
+            replay += [wake(n), final(f"Wake {n}: nothing new.")]
+        check(blocked == 40, f"every unchanged repeat on a wake is blocked ({blocked}/40)")
+        check(stop(replay + [wake(41)], "Wake 41: nothing new.") == "", "a one-line wake reply passes")
+        check(bool(stop([human, final(first), wake(1)], first)), "a verbatim repeat of the whole reply is blocked")
+        changed = block + "\n3. #2443 is green now. Recommended: merge. Reply `merge 2443`."
+        check(stop([human, final(first), wake(1)], "New: #2443 green.\n\n" + changed) == "", "a changed block is shown on a wake")
+        check(stop([human, final(first), wake(1), human], "Here is where things stand.\n\n" + block) == "",
+              "the unchanged block is shown again once Simon writes")
+        check(stop([human, final(first)], "> " + block.replace("\n", "\n> ")) == "", "a quoted block is not an ask block")
+
+
+repeated_ask_contract()
 
 
 conditional_promise_isolation()

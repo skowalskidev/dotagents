@@ -3120,6 +3120,51 @@ def native_tail(path, limit=4 * 1024 * 1024):
         yield from _transcript_index().reverse_lines(path, max_bytes=limit)
 
 
+ASK_BLOCK = re.compile(r"(?mi)^[ \t]*(?:#{1,4}[ \t]*)?\**[ \t]*(?:Questions|Your call|Needs you)\b[^\n]*$")
+
+
+def ask_block(text):
+    """The end ask block (`Questions`, `Your call` or `Needs you` to the end), whitespace-normalized, or ''."""
+    match = ASK_BLOCK.search(_strip_quoted(text or ''))
+    return ' '.join(_strip_quoted(text)[match.start():].split()) if match else ''
+
+
+def repeated_ask_reason(said, payload):
+    """Block a final that repeats the last shown ask block unchanged with no message from Simon since
+    (references/planning-and-tracking.md § Decide within standing authority)."""
+    block = ask_block(said)
+    path, sid = payload.get('transcript_path'), payload.get('session_id')
+    if not block or not path or not sid:
+        return ''
+    index = _transcript_index()
+    current, skipped = said.strip(), False
+    try:
+        for raw in native_tail(path):
+            row = json.loads(raw)
+            if not isinstance(row, dict) or row.get('sessionId') != sid or row.get('isSidechain'):
+                continue
+            message = row.get('message') or {}
+            if row.get('type') == 'user' and not row.get('isMeta') and (row.get('origin') or {}).get('kind') == 'human':
+                return ''  # Simon wrote since: showing the asks again answers him
+            if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
+                text = index.content_text(message.get('content'))
+                previous = ask_block(text)
+                if text.strip() == current and not skipped:
+                    skipped = True  # this turn's own final, when the transcript already holds it
+                    continue
+                if not previous:
+                    continue  # compare with the last final that showed an ask block
+                if previous != block:
+                    return ''
+                return ("This reply repeats the previous reply's unchanged ask block and Simon has not written since. "
+                        "Drop the block: answer this wake with one line naming the new fact, or nothing. Take any "
+                        "recommended option inside standing authority yourself and say what you did "
+                        "(references/planning-and-tracking.md § Decide within standing authority).")
+    except (OSError, ValueError):
+        return ''
+    return ''
+
+
 def latest_final(path, sid):
     """Read the preceding native reply for next-prompt bookkeeping."""
     if not path:
@@ -3350,6 +3395,9 @@ def hook(payload):
         bare = bare_option_reason(said, payload)
         if bare:
             return json.dumps({'decision': 'block', 'reason': bare})
+        repeated = repeated_ask_reason(said, payload)
+        if repeated:
+            return json.dumps({'decision': 'block', 'reason': repeated})
         status = status_reply_reason(said, payload)
         if status:
             return json.dumps({'decision': 'block', 'reason': status})
@@ -3544,7 +3592,8 @@ def prompt_context(payload):
     if needs_driver(payload):
         receipt_after_input(root, sid, payload, prior)
         rows, unknown = needs_view(root, sid, refresh=None)
-        footer = needs_footer(root, sid, needs_text(rows, unknown))
+        prompt = str(payload.get('prompt') or '').strip()
+        footer = needs_footer(root, sid, needs_text(rows, unknown), human=bool(prompt) and own_words(prompt) == prompt)
         if footer:
             footer = 'End this orchestrator reply with the following current list:\n' + footer
     if quiet_wake:
@@ -4625,8 +4674,13 @@ def receipt_after_input(root, sid, payload, prior):
     prompt = str(payload.get('prompt') or '').strip()
     if not (context_directory(root, sid) / 'needs-you-offered').is_file():
         return
-    if (not path or payload.get('hook_event_name') != 'UserPromptSubmit' or not prompt or
-            own_words(prompt) != prompt or not unanswered_input(payload, expected=prompt)):
+    if not path or payload.get('hook_event_name') != 'UserPromptSubmit':
+        return
+    if not prompt or own_words(prompt) != prompt or not unanswered_input(payload, expected=prompt):
+        # A wake or other non-human input: the previous final was still shown. Record it as shown so an
+        # unchanged list stays quiet on the next wake; only Simon's own turn proves he read it.
+        if prior and 'Needs you' in prior[1] and not corrected_after(path, sid, prior[1]):
+            acknowledge_needs_footer(root, sid, prior[1], 'needs-you-shown')
         return
     if prior:
         if 'Needs you' not in prior[1]:
@@ -4681,7 +4735,26 @@ def receipt_after_input(root, sid, payload, prior):
         return
 
 
-def acknowledge_needs_footer(root, sid, delivered):
+def corrected_after(path, sid, final):
+    """True unless `final` is the newest native end_turn reply with no hook correction after it."""
+    index = _transcript_index()
+    for raw in native_tail(path):
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            return True
+        if row.get('sessionId') != sid or row.get('isSidechain'):
+            continue
+        message = row.get('message') or {}
+        if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
+            return index.content_text(message.get('content')) != final
+        if row.get('type') == 'user' and ((row.get('origin') or {}).get('kind') == 'hook'
+                                          or 'Stop hook feedback' in index.content_text(message.get('content'))):
+            return True
+    return True
+
+
+def acknowledge_needs_footer(root, sid, delivered, receipt='needs-you-delivered'):
     """A native final may acknowledge the exact offered footer, without refreshing any facts."""
     import atomic_file
     import hashlib
@@ -4693,22 +4766,28 @@ def acknowledge_needs_footer(root, sid, delivered):
         offered = path.read_text().strip()
         shown = 'Needs you' + delivered[match.end():].rstrip()
         if hashlib.sha256(shown.encode()).hexdigest() == offered:
-            atomic_file.write_text(path.with_name('needs-you-delivered'), offered, mode=0o600)
+            atomic_file.write_text(path.with_name(receipt), offered, mode=0o600)
     except OSError:
         pass
 
 
-def needs_footer(root, sid, rendered):
-    """Delivery receipts contain presentation fingerprints only."""
+def needs_footer(root, sid, rendered, human=True):
+    """Delivery receipts contain presentation fingerprints only. A list already shown in a final stays quiet
+    on a non-human turn (a wake) until it changes or Simon writes (references/planning-and-tracking.md
+    § Decide within standing authority: the fix for one ask block repeated on ~40 overnight wakes)."""
     import atomic_file
     import hashlib
     path = context_directory(root, sid) / 'needs-you-delivered'
     digest = hashlib.sha256(rendered.encode()).hexdigest()
-    try:
-        previous = path.read_text().strip()
-    except FileNotFoundError:
-        previous = ''
+    def receipt(name):
+        try:
+            return path.with_name(name).read_text().strip()
+        except FileNotFoundError:
+            return ''
+    previous = receipt('needs-you-delivered')
     if previous == digest or (not previous and rendered == needs_text([])):
+        return ''
+    if not human and receipt('needs-you-shown') == digest:
         return ''
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path.with_name('needs-you-offered'), digest, mode=0o600)
@@ -5035,7 +5114,7 @@ def main(argv):
             print('Read the current local Needs you view before replying.')
             return 0
         rendered = needs_text(rows, unknown)
-        offered = needs_footer(root, a.session, rendered)
+        offered = needs_footer(root, a.session, rendered, human=not a.changed)
         if not a.changed or offered:
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
