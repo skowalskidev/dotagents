@@ -8,6 +8,8 @@ Lookup order (first match wins; Chromium launch failures fall through to the nex
   3. node_modules in the current directory and each parent (Node's own resolution)
   4. node_modules beside every tracked package.json of the current git repo
   5. the global npm root (npm root -g)
+  5b. each nvm-installed Node's global root ($NVM_DIR/versions/node/*/lib/node_modules, newest first),
+      because a non-interactive shell's PATH can reach a different, older npm than nvm's default
   6. the same package dirs in the repo's other git worktrees (a sibling checkout that ran npm install)
   7. ~/.agents/node_modules
 Each dir is searched for playwright, playwright-core and @playwright/test. Nothing is installed; the
@@ -49,6 +51,21 @@ def _npm_root() -> list:
     return [pathlib.Path(res.stdout.strip())] if res.returncode == 0 and res.stdout.strip() else []
 
 
+def _version_key(path: pathlib.Path) -> tuple:
+    return tuple(int(n) for n in path.name.lstrip("v").split(".") if n.isdigit())
+
+
+def _nvm_roots(env) -> list:
+    """Global node_modules of every nvm-installed Node, newest version first."""
+    home = env.get("HOME", str(pathlib.Path.home()))
+    base = pathlib.Path(env.get("NVM_DIR") or pathlib.Path(home, ".nvm"), "versions", "node")
+    try:
+        versions = sorted((d for d in base.iterdir() if d.is_dir()), key=_version_key, reverse=True)
+    except OSError:
+        return []
+    return [d / "lib" / "node_modules" for d in versions]
+
+
 def search_groups(cwd=None, env=None) -> list:
     """[(label, [node_modules dirs])] in lookup order."""
     env = os.environ if env is None else env
@@ -69,6 +86,7 @@ def search_groups(cwd=None, env=None) -> list:
     else:
         groups.append(("this repo's package dirs (the current directory is not in a git repo)", []))
     groups.append(("npm root -g", _npm_root()))
+    groups.append(("nvm-installed Node versions", _nvm_roots(env)))
     if top:
         groups.append(("other worktrees of this repo",
                        [pathlib.Path(w, d, "node_modules") for w in worktrees for d in package_dirs][:MAX_DIRS]))

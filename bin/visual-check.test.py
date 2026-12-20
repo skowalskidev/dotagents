@@ -278,6 +278,14 @@ def discovery_checks(root) -> dict:
         (root / "outside").mkdir()
         found, groups = node_playwright.find(root / "outside", env)
         msg = node_playwright.not_found_message(groups)
+        nvm_old = root / "home" / ".nvm" / "versions" / "node" / "v9.0.0" / "lib" / "node_modules" / "playwright"
+        nvm_new = root / "home" / ".nvm" / "versions" / "node" / "v24.21.0" / "lib" / "node_modules" / "playwright"
+        for pkg_dir in (nvm_old, nvm_new):
+            pkg_dir.mkdir(parents=True)
+            (pkg_dir / "package.json").write_text("{}")
+        nvm_found, _ = node_playwright.find(root / "outside", env)
+        checks["an nvm-installed Node's global Playwright is found, newest version first"] = (
+            nvm_found[:2] == [str(nvm_new), str(nvm_old)])
         checks["a miss lists every place searched and the fix"] = (
             found == [] and msg.startswith(node_playwright.NOT_FOUND) and "current directory and parents" in msg
             and "not in a git repo" in msg and "MOCKUP_SHOTS_NODE_MODULES" in msg

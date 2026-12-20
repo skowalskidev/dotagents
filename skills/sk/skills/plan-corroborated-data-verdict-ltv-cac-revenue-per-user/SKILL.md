@@ -10,6 +10,15 @@ The failure this prevents: a verdict read off one table (paid % alone, all-time 
 the database checked against itself), so Simon has to ask again to "corroborate", "double check" and
 "look at LTV to CAC and revenue per user". Run all of it on the first ask.
 
+**LTV:CAC decides; revenue per user leads beside it.** This skill is the one home of that rule
+(`rules/process.md` and `work-investigate-and-fix` point here). It covers every business, product, ads,
+A/B, price, revert and regression verdict, and every revenue or conversion analysis a brief asks for.
+DO put first in the table and the reply, per arm, platform and window: LTV:CAC (first-year LTV over
+real CAC from all paid channels), revenue per user dealt and revenue per paying customer, each
+re-derived a second way. Conversion %, step p-values and funnel splits follow as supporting rows.
+TEST: `judge` prints a `lead` block per platform and holds any case whose dealt arm lacks revenue or
+real CAC (the fix for a revert recommended on paywall conversion % and p-values with no LTV:CAC).
+
 Compose, never restate:
 - `rules/connectors.md` and `references/connectors-setup.md` § Hybrid secrets own the routes (local
   keys and Supabase Vault pointers through `connector_registry.py run`) and the record step.
@@ -121,7 +130,7 @@ exclusions, side by side, reported as confirms / contradicts / too small. Align 
 when it prints `apples_to_apples: NO`.
 
 ## 5 · Decide and act within the standing rules
-DO give one verdict per platform with the one deciding number and what would change it. A platform
+DO give one verdict per platform, decided on LTV:CAC, with that number and what would change it. A platform
 split is the default whenever the platforms disagree (e.g. revert the losing price on web while the
 iPhone read is still too small).
 DO apply Simon's standing rules: pay and upgrade features ship on for everyone unless the data says
@@ -132,6 +141,9 @@ then one fact per bullet) and checked by `bin/outbound_message.py`.
 DO answer the goal behind the question as well as the question (e.g. "turn on the email field so
 buyers get receipts": keep the field off on the data, and fix receipts another way).
 DO own the reply once sent: `references/planning-and-tracking.md` § Reply watches.
+DO post a re-check of a verdict already sent only when the recommendation changes: run `compare`
+against the recorded prior and update the thread only for a platform it prints `contradicts`, or a
+LTV:CAC that crossed 1.0. Same call with refreshed numbers: record it, send nothing.
 
 ## 6 · Record, then learn from the outcome
 DO run `kpi_verdict.py record <case.json>` for every verdict handed back; it stores the window,

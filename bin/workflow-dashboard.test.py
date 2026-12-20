@@ -1057,9 +1057,32 @@ class DashboardTests(unittest.TestCase):
             s['sections'][0]['target'] = {'kind': 'image','label': 'Missing','path': 'missing.png','source': 'Capture'}
             block = '```dashboard-state\n'+json.dumps(s)+'\n```\n'
             p.write_text(block)
-            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.render(p)
+            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.public_spec(p, tolerate=set())
             p.write_text(block+block)
             with self.assertRaisesRegex(ValueError, 'exactly one'): d.read_plan(p)
+
+    def test_removed_asset_renders_marker_but_new_missing_asset_fails(self):
+        # A file the plan already referenced and that cleanup later removed must not block every
+        # render; a NEW reference to a missing file still fails before the state advances.
+        with workspace_fixture() as tmp:
+            base = Path(tmp); p = base/'task-plan.md'; s = fixture()
+            (base/'shot.png').write_bytes(b'\x89PNG\r\n\x1a\n')
+            (base/'notes.txt').write_text('notes')
+            s['sections'][0]['current'] = {'kind': 'image', 'label': 'Shot', 'path': 'shot.png', 'source': 'Capture'}
+            s['sections'][0]['links'] = [{'label': 'Notes', 'path': 'notes.txt'}]
+            p.write_text('```dashboard-state\n'+json.dumps(s)+'\n```\n')
+            (base/'shot.png').unlink(); (base/'notes.txt').unlink()
+            html = d.render(p)
+            self.assertIn('Missing asset: shot.png', html)
+            spec = d.public_spec(p)
+            self.assertTrue(spec['sections'][0]['current']['missing'])
+            self.assertTrue(spec['sections'][0]['links'][0]['missing'])
+            state = d.read_plan(p)[2]
+            state['sections'][0]['summary'] = 'Edited after cleanup'
+            new, _ = d.update(p, state, state['revision'])
+            self.assertEqual(new['sections'][0]['current']['path'], 'shot.png')
+            new['sections'][0]['target'] = {'kind': 'image', 'label': 'New', 'path': 'never.png', 'source': 'Capture'}
+            with self.assertRaisesRegex(ValueError, 'Missing asset'): d.update(p, new, new['revision'])
 
     def test_links_validate_needs_label_and_path(self):
         for bad_links in (
@@ -1098,7 +1121,8 @@ class DashboardTests(unittest.TestCase):
             s['sections'][0]['links'] = [{'label': 'Gone', 'path': 'missing.txt'}]
             plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')
             with self.assertRaisesRegex(ValueError, '^Missing link:'):
-                d.public_spec(plan)
+                d.public_spec(plan, tolerate=set())
+            self.assertTrue(d.public_spec(plan)['sections'][0]['links'][0]['missing'])
 
             s['sections'][0]['links'] = [{'label': 'Escape', 'path': '../outside.txt'}]
             plan.write_text('```dashboard-state\n' + json.dumps(s) + '\n```\n')

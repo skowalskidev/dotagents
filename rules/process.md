@@ -40,7 +40,9 @@ and Attributing a defect to a change to each claim on another product, applied p
 or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
 library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
-DO send each money, access or data call, and each verdict Simon acts on, to its § Independent judges.
+DO decide every revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
+(`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
+and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
 
 ### Research online BEFORE retrying — don't grind on a brick wall
@@ -56,9 +58,8 @@ empty loop input, end waits non-zero on timeout, run a wait over 60 s in the bac
 ### Fix the CLASS of failure, not the one instance I reported
 Name the class, rule, example and checks; tie each symptom's cause chain to logs/data; close after N
 consecutive clean observations on its live surface: `references/planning-and-tracking.md` § Fix the class of failure.
-**DO keep a final verdict final: before it and any fix after it, write the audit (same §):** each sink
-of the invariant, gated path and earlier reported bug, with a verdict at file:line; then edit.
-TEST: the audit predates the first edit and cites its sink count.
+**DO keep a final verdict final: audit before it and any fix after it (same §):** each sink, gated
+path and earlier reported bug, a verdict at file:line. TEST: it predates the edit, cites the sink count.
 
 ### Front-load everything you need from me — at the START of a session
 DO recover recorded answers before asking, then front-load all missing inputs in one block:
@@ -83,7 +84,8 @@ turn: `references/parallelization.md` § Verify a worker is alive before you cal
 
 ### Never go silent on a long wait
 DO end each turn that answers Simon or hands back with one line per running job: what, progress,
-ETA in Simon's timezone with its zone, or a relative duration; act at 3x its ETA.
+ETA in Simon's timezone with its zone, or a relative duration. DO apply the `run_in_background` bounds and lease rule
+in `references/dev-server-hygiene.md` § Waiting on a background job; act at 3x its ETA.
 DO verify any Simon-blocking wait against the deliverable before relaying it, challenge an ETA over
 10 min immediately, and send READY as soon as it serves: `references/parallelization.md` § Verify readiness before relaying a wait.
 TEST: each such turn names every running job and its ETA; no message queued behind a wait.
@@ -92,7 +94,6 @@ TEST: each such turn names every running job and its ETA; no message queued behi
 When a new request lands mid-work, add it to the checklist and keep going — never drop the current task
 to serve it, and never make me label it. Say in one line where it landed: running now in parallel
 (independent) or queued next. Treat it as an interrupt only if it says stop, or changes work in flight.
-DO answer it in the final message (`rules/communication.md` § Answer first).
 
 ### Tell the live session your change affects
 DO send one `SendMessage` to each live session (`ListAgents`) your work changes: its files, branch, PR,
@@ -115,14 +116,14 @@ can give (a credential, a prod authorization, a decision where guessing wrong wa
 interrupt. On a blocker, do every other item first and stop with that one named.
 
 **DO run an evaluation skill as a stage of work I asked done, never its deliverable:**
-`references/planning-and-tracking.md` § Asked-for work ends built.
+same file, § Asked-for work ends built.
 **DO run the do-it-better check (now, elsewhere, cheaper, parallel) before any BLOCKED, deferred or
 queued step or worker pause:** same file, § Do it better before deferring.
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
 **Work in fix → verify → fix loops.** Close every change only after real use proves its intended outcome.
-Register its metric and bounded observations in `references/planning-and-tracking.md` § Runtime asks.
+Register its metric and bounded observations in that file's § Runtime asks.
 
 ### Prove every point of the ask was built, before handing back
 
@@ -136,7 +137,7 @@ TEST: every ask clause in the ledger has a verdict against it. A missing verdict
 **DO ship each part the ask names on every target it names (surface, platform, audience), and walk the
 whole deliverable to its last stage on each target yourself before handing Simon a step, link or
 "ready".** A recommended default fills only what the ask leaves open. Detail and TEST:
-`references/planning-and-tracking.md` § Every named part on every named target.
+same file, § Every named part on every named target.
 
 **DO run `/sk:ship-full-detailed-workflow` at the PR's tier on every open PR the work opened or pushed
 to, before hand-back.** Ship-report proves the journeys; the harness reviews and verifies the pushed PR and lands
@@ -146,7 +147,7 @@ TEST: a hand-back naming an open PR from this run cites that PR's landing-gate r
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing
 authorization overriding the default ask-first behavior (`references/git-pr-deploy.md` § Git, PRs, integration).
-If on the default branch (`main`), create a branch first (worktree WIP: § Git worktree discipline).
+If on the default branch (`main`), create a branch first.
 
 DO apply `rules/self-healing-config.md` to Simon's own config repairs; that explicit standing authority
 includes their merge, push and cleanup. The following default still governs project work.
@@ -161,7 +162,7 @@ teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to ma
 push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
 § Monitoring-only changes.
 **DO run a merged PR's whole Deploy TLDR, switch turn-ons included, on Simon's merge or deploy word**
-unless he says keep it off: `references/git-pr-deploy.md` § A merge word runs the Deploy TLDR.
+unless he says keep it off: same file, § A merge word runs the Deploy TLDR.
 
 **DEFAULT: push each finished commit to its tracking branch when it backs an open PR or is shared for
 review or testing** (a teammate's PR counts); no PR outside the harness: commit only. A bare "wait"/"hold"
