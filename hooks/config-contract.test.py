@@ -150,6 +150,10 @@ CRITERIA: list[tuple[str, str]] = [
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
      "reference and ship report say so. Next-input context lists work while the "
      "newest reconcile holds a runtime: open line outside a fence, and clears once it reads observed or blocked."),
+    ("final-verdicts-hold-after-a-sink-audit",
+     "Before a final verdict and before any fix after one, the rule and planning-and-tracking.md § Fix the "
+     "class of failure require the written audit: every sink of the invariant, gated path and earlier report, "
+     "each with a verdict at file:line, the audit preceding the first edit."),
     ("codex-subscription-only-inference",
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
     ("secret-echo-guard-denies-printed-credentials-both-ways",
@@ -1029,6 +1033,17 @@ def check_session_learning_gates_archive_line() -> None:
         check(note("reconcile", "- \"rename\" -> done, verified\n- \"tooltip\" -> done, verified").returncode == 0, "reconcile note failed")
         check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode == 0,
               "A finished session with nothing open was refused the unasked learning (the fix for a go ask after Simon said everything was done).")
+
+
+def check_final_verdicts_hold_after_a_sink_audit() -> None:
+    rule = read("rules/process.md").split("### Fix the CLASS of failure", 1)[-1].split("\n### ", 1)[0]
+    for need in ("keep a final verdict final", "any fix after it", "each sink", "earlier reported bug", "file:line",
+                 "§ Fix the class of failure", "TEST:"):
+        check(need in rule, f"rules/process.md § Fix the CLASS of failure lost: {need}")
+    ref = read("references/planning-and-tracking.md").split("## Fix the class of failure", 1)[-1].split("\n## ", 1)[0]
+    for need in ("by SINK, not by trigger", "continuations and callbacks included", "cites the sink count",
+                 "before ANY follow-up fix after a verdict", "each earlier reported bug", "precedes the first edit"):
+        check(need in ref, f"planning-and-tracking.md § Fix the class of failure lost: {need}")
 
 
 def check_runtime_asks_met_only_in_production() -> None:

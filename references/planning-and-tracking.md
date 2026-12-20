@@ -1070,6 +1070,19 @@ he hasn't hit.
   persisted or saved shape;** the feature's own suites are not the scope (the fix for a renamed saved
   answer key where five tests in two other directories still saved the old shape). TEST: the evidence
   names the repo-wide grep and its zero remaining hits.
+- **DO sweep a state invariant by SINK, not by trigger, before a final verdict.** For an invariant
+  "X never runs in state S" (e.g. a background import never starts while the app is off screen), list
+  every call site of X, continuations and callbacks included (a `then`, an `await` resume, a listener,
+  a retry timer), and give each one a verdict: guarded at file:line, or unreachable in S with the reason
+  at file:line. Walking the triggers you remember finds the paths you already know; the sink list finds
+  the one nobody named. TEST: the verdict cites the sink count and zero sites lack a verdict.
+- **DO write the audit before ANY follow-up fix after a verdict, then edit.** In the plan: every path
+  the change gates (a sheet or permission prompt that takes the app off screen, a lifecycle transition,
+  a retry), each earlier reported bug in this work it could reopen (read the reporter's messages and the
+  PR's quoted reports, not memory), and a verdict per item. Fix every item the audit fails in one batch,
+  never one symptom per round. TEST: the audit's timestamp precedes the first edit of the fix, and each
+  earlier report has a row (the fix for a "final" verdict followed by single-symptom fixes, each found
+  by the next check and edited straight in, none checked against the tester's earlier reports).
 - **Tell me which class you concluded and what you checked** to rule out a one-off, so I can judge
   whether the generalization went too far or not far enough.
 - **DO land every class fix with a drift guard in the same change:** a check that fails on the old
