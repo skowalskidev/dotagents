@@ -4484,7 +4484,7 @@ def check_dashboard_runtime_preserves_completion() -> None:
     for name in ("workflow-dashboard.py", "workflow-dashboard.html", "workflow-dashboard.test.py"):
         check((package / name).is_file(), f"Missing dashboard runtime file: {name}")
     # The standard criterion must execute browser assertions, not pass by skipping a missing dependency.
-    missing = run([sys.executable, '-S', str(package / 'workflow-dashboard.test.py')],
+    missing = run([sys.executable, '-S', str(ROOT / 'bin' / 'workflow-dashboard.test.py')],
                   env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
     check(missing.returncode != 0 and 'SETUP: Python Playwright is required' in missing.stderr,
           'Missing Python Playwright must fail the strict dashboard invocation rather than skip browser assertions.')
@@ -4495,13 +4495,19 @@ def check_dashboard_runtime_preserves_completion() -> None:
     # Pin the Python binding to the global Node Playwright's minor release, whose Chromium README setup installs:
     # an unpinned offline resolve takes the newest cached wheel, whose browser may be missing (the fix for 1.66.0
     # entering the uv cache beside installed 1.65 browsers). Same pairing as dotfiles/remote-box-userspace.sh.
+    # Node Playwright comes from bin/node_playwright.py's shared lookup (global npm root, then each nvm Node),
+    # because the suite's PATH can reach an older npm than nvm's default (the fix for an unpinned 1.66.0 wheel
+    # whose browser was missing while Node Playwright 1.65 lived under nvm).
     spec = 'playwright'
-    npm = shutil.which('npm')
-    npm_root = run([npm, 'root', '-g']).stdout.strip() if npm else ''
-    node_pkg = Path(npm_root, 'playwright', 'package.json') if npm_root else None
-    if node_pkg and node_pkg.is_file():
-        major, minor = json.loads(node_pkg.read_text())['version'].split('.')[:2]
-        spec = f'playwright~={major}.{minor}.0'
+    sys.path.insert(0, str(package))
+    import node_playwright
+    for found in node_playwright.find(ROOT)[0]:
+        node_pkg = Path(found, 'package.json')
+        version = json.loads(node_pkg.read_text()).get('version', '') if Path(found).name == 'playwright' else ''
+        if version.count('.') >= 1:
+            major, minor = version.split('.')[:2]
+            spec = f'playwright~={major}.{minor}.0'
+            break
     result = run([uv, 'run', '--no-project', '--offline', '--with', spec,
                   'python3', str(package / 'workflow-dashboard.test.py')],
                  env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})
