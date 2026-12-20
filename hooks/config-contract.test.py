@@ -322,6 +322,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("native-slot-serializes-native-work-across-sessions",
      "The compatibility frontend uses the shared capacity leases, defers conflicts with exit 75, "
      "and a native project hears the protocol while an idle web project stays silent."),
+    ("native-comparison-walks-head-then-one-base-pass",
+     "A base-vs-head simulator check walks the head first, lists the steps needing a base, then runs "
+     "one base build outside the held lease (or as a stage of it) and one base pass over exactly those "
+     "steps; testing-strategy and the regression skill point to that one section."),
 
     ("port-registry-drops-claims-for-deleted-workspaces",
      "A port claim whose workspace is confirmed deleted and has no listener is dropped on list, "
@@ -1694,6 +1698,24 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         check(time.monotonic() - started < 4 and "watchdog: HOT pid=501" in slow.stdout
               and "the live read was still running" in slow.stdout,
               "A slow capacity read held the session start instead of showing the last finished read.")
+
+
+def check_native_comparison_walks_head_then_one_base_pass() -> None:
+    sim = read("references/ios-simulator.md")
+    head = "## Compare base after the head walk"
+    check(sim.count(head) == 1, "ios-simulator.md needs exactly one § Compare base after the head walk")
+    section = sim.split(head, 1)[1].split("\n## ", 1)[0]
+    for phrase in ("walk the head build first", "build the base app ONCE", "run ONE base pass",
+                   "`local-capacity.py stage`", "DON'T start a second `native-slot.sh run`",
+                   "DON'T build or walk the base per finding mid-walk",
+                   "one base build and one base device pass per comparison", "TEST:"):
+        check(phrase in section, f"§ Compare base after the head walk lost: {phrase}")
+    pointer = "§ Compare base after the head walk"
+    check(pointer in read("references/testing-strategy.md"),
+          "testing-strategy.md § Native simulator suites must point to the base comparison section")
+    skill = read("skills/sk/skills/work-verify-regressions-against-original/SKILL.md")
+    check("Compare base\n  after the head walk" in skill or "Compare base after the head walk" in skill,
+          "work-verify-regressions-against-original must compose the base comparison section")
 
 
 def check_intake_has_an_off_switch() -> None:

@@ -16,7 +16,8 @@ It composes, and does not restate:
 - `~/.agents/references/screenshot-review.md` §§ Capture and review, Verification run videos, PR
   evidence template (`bin/pr-evidence.py`).
 - `~/.agents/references/browser-debugging.md` §§ The test browser, Navigate by the page text first.
-- `~/.agents/references/ios-simulator.md` §§ Local backend safety, Drive and capture.
+- `~/.agents/references/ios-simulator.md` §§ Local backend safety, Drive and capture, Compare base
+  after the head walk.
 - `~/.agents/references/parallelization.md` § Strong models orchestrate and design; smaller models implement.
 - `~/.agents/references/dev-server-hygiene.md` for the lane and capacity lease.
 

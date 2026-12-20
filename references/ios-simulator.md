@@ -520,3 +520,23 @@ a WORKAROUND for a known simulator-runtime bug
 TEST: the run receipt shows at most one web stack up while a simulator is booted, the Supabase
 `-x` list used, one dry run, one recording per take plus named retakes, one driver build, and no
 `MercuryPosterExtension` process over 50% CPU during a take.
+
+## Compare base after the head walk
+
+DO walk the head build first in a base-vs-head check on the simulator, and list every step whose
+result needs a base comparison: a difference from the expected result, a surprise, a reported-bug
+check. Then build the base app ONCE in a detached base worktree (`git worktree add --detach <path>
+<base ref>`, override names per § Install an old release build) and run ONE base pass that repeats
+exactly the listed steps, with the same data, account state and order.
+WHY: the head walk is what shows which steps need a base (Simon, 2026-12-20).
+DO run that base build as a `local-capacity.py stage` inside the run still holding the device, or
+after the head walk's lease ends (§ Hold for the user) in its own `run`.
+DON'T start a second `native-slot.sh run` while this owner's simulator lease is held: admission
+refuses it ("one owner holds at most one lease") and nothing builds; read that command's own exit,
+never a piped `echo $?`. DON'T build or walk the base per finding mid-walk.
+NUMBER: one base build and one base device pass per comparison; extra base repeats only to measure
+the rate of a flaky difference, each named with its count. A recorded take scripted before the walk
+keeps § Light capture for before/after takes's base-first order; the build rules above still apply.
+TEST: each comparison's receipt names its listed steps and one base pass; no native build starts
+under the session's own held simulator lease outside `stage` (the fix for a base build queued behind
+its own simulator lease, reported exit 0, then a release, rebuild and second boot).

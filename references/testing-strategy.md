@@ -1732,6 +1732,7 @@ TEST: a compile command exiting does not release a still-running simulator's cap
 
 DO use `references/ios-simulator.md` for every simulator run and apply the following runtime procedure
 to each.
+DO order a base-vs-head device comparison per `references/ios-simulator.md` § Compare base after the head walk.
 
 **DO distinguish compile-only artifacts from runtime-test artifacts.** Before a full native suite,
 run one scoped fixture for each required platform service with the same app, signing and simulator
