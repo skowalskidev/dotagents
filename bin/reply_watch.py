@@ -18,6 +18,11 @@ WHAT IT DOES (no daemon; Slack has no push into a CLI session, so the session re
   watch     one bin/obligations.py row (source reply-watch, owner t1) carrying channel, ts and thread. It is
             OVERDUE CHECK_MIN after the last check: the line names the exact Slack reads. The session wake
             (scheduled_tasks.session_wake, armed while obligations are open) gives the bounded cadence.
+  poll      the reader the Orchestrator needs no Slack login for: while a watch is due, each Orchestrator prompt (the
+            session wake included) spawns one bounded detached `reply_watch.py poll`, which reads every due thread in
+            one read-only slack/codex-app run (the route registry's readRecipe), ingests what it returns and records
+            the route outcome. WHY: 20 Dec 2026 the Orchestrator's own Slack connector needed /login, so two watches
+            never saw a teammate's thread replies and Simon pasted them in.
   ingest    every Slack read the Orchestrator makes (PostToolUse on slack_read_channel / slack_read_thread)
             is matched against open watches: a later message from another person records the reply and
             prints "<name> replied: <text>" at once; no reply records the check. `ingest` CLI does the same
@@ -31,8 +36,9 @@ WHAT IT DOES (no daemon; Slack has no push into a CLI session, so the session re
             to bin/decision_ledger.py as a signed delegated-choice decision bound only to the one PR the sent
             message or his words name. Anything else goes to Simon.
 
-CLI: sent <permalink> [--text-file F] [--pr N] | ingest --channel C [--thread T] [FILE] | checked <id> | list | hook
-Env: REPLY_WATCH_STATE (state dir), REPLY_WATCH_NOW (epoch seconds, tests).
+CLI: sent <permalink> [--text-file F] [--pr N] | poll [--force] | ingest --channel C [--thread T] [FILE] | checked <id> | list | hook
+Env: REPLY_WATCH_STATE (state dir), REPLY_WATCH_NOW (epoch seconds, tests), REPLY_WATCH_READER (a reader command
+     that takes the prompt file path last and prints the marked JSON: tests), REPLY_WATCH_SPAWN=off (no auto poll).
 """
 from __future__ import annotations
 
@@ -52,6 +58,10 @@ sys.path.insert(0, str(HERE))
 CHECK_MIN = 20          # the 30-minute session wake always finds an unchecked watch due
 EXPIRE_H = 72           # no reply after three days: Simon decides whether to chase
 DELEGATION_WINDOW_H = 48
+POLL_TIMEOUT_S = 600    # one codex-app read of every due thread; a 53-thread export once took ~600 s
+BEGIN, END = "REPLY_WATCH_BEGIN", "REPLY_WATCH_END"
+CODEX_READ = ["timeout", str(POLL_TIMEOUT_S), str(Path.home() / ".agents/bin/codex-launch.py"), "exec",
+              "--skip-git-repo-check", "-C", "/tmp", "-s", "read-only"]  # slack/codex-app readRecipe
 
 LINK_RE = re.compile(r"https://[\w.-]+\.slack\.com/archives/(?P<channel>[CDG][A-Z0-9]+)/p(?P<sec>\d{10})(?P<frac>\d{6})"
                      r"(?:\?\S*?thread_ts=(?P<thread>\d+\.\d+))?")
@@ -295,6 +305,107 @@ def ingest(root, sid, channel, messages, thread="", transcript="", observed=Fals
     return lines
 
 
+def due(root, now, force=False):
+    """Open watches with no reply yet, inside 72 h, unchecked for CHECK_MIN (any age with force)."""
+    out = []
+    for o in _store_items(root).values():
+        if o.get("source") != "reply-watch" or o.get("state") != "open" or o.get("reply"):
+            continue
+        opened = float(o.get("opened") or 0)
+        last = max(float(o.get("checked_at") or 0), opened)
+        if now - opened <= EXPIRE_H * 3600 and (force or now - last >= CHECK_MIN * 60):
+            out.append(o)
+    return out
+
+
+def read_prompt(targets):
+    asks = "\n".join(f"- key \"{c} {a}\": conversation {c}, the reply thread of parent message ts {a} (parent and every "
+                     f"reply), plus the conversation's top-level messages from ts {a} on" for c, a in targets)
+    return ("Read-only task. Use only slack_read_*, slack_list_*, slack_search_* tools; never send, post, react, upload "
+            "or modify anything. On a refused call print REFUSED: <error> and stop.\n"
+            f"Read these Slack messages:\n{asks}\n"
+            f"Print one line {BEGIN}, then ONE JSON object mapping each key above to a list of messages, oldest first, "
+            'each {"ts": "<message ts>", "user": "<Slack user id>", "name": "<display name>", "bot": <true|false>, '
+            f'"text": "<full text>"}}, then one line {END}. Print nothing else between the markers.')
+
+
+def parse_reader(raw):
+    """{key: [message]} from the last marked block of a reader's stdout+stderr (Codex may log the answer to stderr)."""
+    blocks = re.findall(re.escape(BEGIN) + r"\s*\n([\s\S]*?)\n\s*" + re.escape(END), raw or "")
+    for block in reversed(blocks):
+        try:
+            data = json.loads(block.strip().strip("`").removeprefix("json").strip())
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return {str(k).strip(): [{"ts": str(m["ts"]), "name": m.get("name") or m.get("user", ""),
+                                      "uid": m.get("user") or m.get("uid", ""),
+                                      "email": "bot@slack-bots.com" if m.get("bot") else "",
+                                      "text": m.get("text") or ""} for m in v if isinstance(m, dict) and m.get("ts")]
+                    for k, v in data.items() if isinstance(v, list)}
+    return None
+
+
+def _record_route(cwd, ok, reason):
+    try:
+        subprocess.run([sys.executable, str(HERE / "connector_registry.py"), "record", "slack", "codex-app",
+                        "ok" if ok else "fail", "--reason", reason[:200]], cwd=cwd, capture_output=True, timeout=30)
+    except Exception:
+        pass
+
+
+def poll(root, sid, cwd, force=False):
+    """Read every due watch's thread through one reader run and ingest it; returns INBOUND or failure lines."""
+    watches = due(root, _now(), force)
+    targets = sorted({(o["channel"], o.get("thread_ts") or o["msg_ts"]) for o in watches})
+    if not targets:
+        return []
+    prompt = _state() / "reply-watch-poll-prompt.txt"
+    prompt.write_text(read_prompt(targets), encoding="utf-8")
+    custom = os.environ.get("REPLY_WATCH_READER")
+    cmd = (custom.split() if custom else CODEX_READ) + [str(prompt) if custom else prompt.read_text(encoding="utf-8")]
+    try:
+        run = subprocess.run(cmd, cwd="/tmp", stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=POLL_TIMEOUT_S + 30,
+                             env={**os.environ, "AGENT_ALLOW_CROSS_PROVIDER": "1"})
+        raw, code = (run.stdout or "") + "\n" + (run.stderr or ""), run.returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raw, code = str(exc), -1
+    found = parse_reader(raw)
+    if found is None:
+        refused = re.search(r"REFUSED:[^\n]*", raw)
+        reason = refused.group(0) if refused else f"reader exit {code}, no {BEGIN} block"
+        if not custom:
+            _record_route(cwd, False, f"reply_watch poll: {reason}")
+        return [f"REPLY WATCH READ FAILED ({reason}): read the threads on the next slack.read route "
+                "(connector_registry.py resolve slack.read), then reply_watch.py ingest"]
+    if not custom:
+        _record_route(cwd, True, f"reply_watch poll read {len(targets)} thread(s)")
+    lines = []
+    for channel, anchor in targets:
+        messages = found.get(f"{channel} {anchor}")
+        if messages is not None:
+            lines += ingest(root, sid, channel, messages, anchor, observed=False, cwd=cwd)
+    return lines
+
+
+def spawn_poll(root, sid, cwd):
+    """Fire-and-forget: one detached bounded poll while a watch is due and no poll is in flight."""
+    if os.environ.get("REPLY_WATCH_SPAWN") == "off" or not due(root, _now()):
+        return False
+    lock = _state() / "reply-watch-poll.lock"
+    try:
+        if time.time() - lock.stat().st_mtime < POLL_TIMEOUT_S + 60:
+            return False
+    except OSError:
+        pass
+    lock.write_text(str(os.getpid()))
+    log = (_state() / "reply-watch-poll.log").open("a", encoding="utf-8")
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "poll", "--cwd", str(cwd), "--sid", sid],
+                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    return True
+
+
 def view(o, now):
     """(status, item, next) for bin/obligations.py collect()."""
     ref = f"Slack {o['channel']} ts {o['msg_ts']}" + (f" thread {o['thread_ts']}" if o.get("thread_ts") else "")
@@ -318,7 +429,9 @@ def view(o, now):
         return ("overdue", f"No reply in {EXPIRE_H} h to the ask \"{(o.get('ask') or '')[:120]}\" ({ref})",
                 f"tell Simon in the Needs you block, or {close}")
     last = max(float(o.get("checked_at") or 0), float(o.get("opened") or o.get("ts") or 0))
-    reads = (f"slack_read_thread(channel_id={o['channel']}, message_ts={o.get('thread_ts') or o['msg_ts']}, "
+    reads = ("`reply_watch.py poll` (each prompt spawns it in the background while a watch is due; it reads through "
+             "slack/codex-app, no Slack login needed) or, with the Slack MCP loaded, "
+             f"slack_read_thread(channel_id={o['channel']}, message_ts={o.get('thread_ts') or o['msg_ts']}, "
              "response_format=detailed)")
     if not o.get("thread_ts"):
         reads += f" and slack_read_channel(channel_id={o['channel']}, limit=15, response_format=detailed)"
@@ -341,7 +454,12 @@ def capture_prompt(payload):
     root = _obligations()._root(payload.get("cwd"))
     sid = str(payload.get("session_id") or "")
     opened = [add_watch(root, sid, e) for e in from_prompt(payload.get("prompt") or "")]
-    return [r for r in opened if r] + adopt(root, sid)
+    opened = [r for r in opened if r] + adopt(root, sid)
+    try:
+        spawn_poll(root, sid, payload.get("cwd") or root)
+    except Exception:  # background side work: a failed spawn never blocks the prompt
+        pass
+    return opened
 
 
 SEND_TOOL = re.compile(r"slack.*send_message(?!_draft)$|slack.*(?:post|reply)_message$", re.I)
@@ -396,6 +514,10 @@ def main(argv):
     s.add_argument("--text-file")
     s.add_argument("--pr", default="")
     s.add_argument("--cwd", default=os.getcwd())
+    p = sub.add_parser("poll")
+    p.add_argument("--force", action="store_true", help="read every open unanswered watch now")
+    p.add_argument("--sid", default="")
+    p.add_argument("--cwd", default=os.getcwd())
     i = sub.add_parser("ingest")
     i.add_argument("--channel", required=True)
     i.add_argument("--thread", default="")
@@ -426,8 +548,22 @@ def main(argv):
         pr = a.pr or (PR_RE.search(text).group(1) if text and PR_RE.search(text) else "")
         payload = {"session_id": sid, "cwd": a.cwd}
         orchestrator = _is_orchestrator(payload) and os.environ.get("AGENT_DELEGATED_WORKER") != "1"
-        row = capture(from_link(m, text, pr, repo_of(a.cwd)), root if orchestrator else None, sid)
-        print(json.dumps(row) if row else "no watch: the message asks nothing")
+        entry = from_link(m, text, pr, repo_of(a.cwd))
+        if asks(text) is False:
+            print("no watch: the message asks nothing")
+            return 0
+        ident = watch_id(entry["channel"], entry["ts"])
+        if orchestrator and ident in _store_items(root):
+            print(f"watch already open: {ident}")
+            return 0
+        print(json.dumps(capture(entry, root if orchestrator else None, sid)))
+        return 0
+    if a.cmd == "poll":
+        try:
+            for line in poll(root, a.sid or sid, a.cwd, a.force) or ["no new reply"]:
+                print(line)
+        finally:
+            (_state() / "reply-watch-poll.lock").unlink(missing_ok=True)
         return 0
     if a.cmd == "ingest":
         raw = sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8")

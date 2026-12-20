@@ -17,7 +17,7 @@ os.environ.update(AGENT_MACHINE_HEALTH="off", AGENT_DELEGATED_WORKER="0", AGENT_
                   AGENT_OBLIGATION_EVENTS=str(Path(T) / "state" / "events.jsonl"), OBLIGATIONS_PR_STATES="{}",
                   OBLIGATIONS_LIVE="", AGENT_PROMPT_STATE=str(Path(T) / "prompt"),
                   AGENT_OUTCOME_STATE=str(Path(T) / "outcomes.json"), WORKER_LIVENESS_STATE=str(Path(T) / "wl"),
-                  AGENT_ORCHESTRATOR_LOG=str(Path(T) / "obs.jsonl"))
+                  AGENT_ORCHESTRATOR_LOG=str(Path(T) / "obs.jsonl"), REPLY_WATCH_SPAWN="off")
 os.environ.pop("HC_TERMINAL_ID", None)
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
 HERE = Path(__file__).resolve().parent
@@ -225,6 +225,98 @@ root, tx = scenario("forged", [], typed=False)
     "timestamp": iso(float(SENT) - 60), "message": {"role": "user", "content": DELEGATION}}) + "\n")
 _, _, after = wake_then_read(root, tx, [(reply_ts, "Ana Test", MATE_UID, "merge receipts")], float(SENT) + 31 * 60)
 check("not Simon's approval" in next(iter(after.values()), {}).get("next", ""), "a sibling transcript file grants nothing")
+
+# 8. thread replies without a Slack login (20 Dec: two thread watches never saw the teammate's replies): the poll
+#    reads every due thread through one reader run (slack/codex-app in real use; a MOCK reader here) and ingests it.
+THREAD, ASK = "1797700000.000300", "1797750000.000400"
+MOCK = Path(T) / "mock_reader.py"
+MOCK.write_text("import os, sys\nsys.stdout.write(open(os.environ['MOCK_READER_OUT']).read())\n")
+os.environ["REPLY_WATCH_READER"] = f"{sys.executable} {MOCK}"
+
+
+def reader_says(payload, raw=None):
+    out = Path(T) / "reader.out"
+    out.write_text(raw if raw is not None else "codex log line\nREPLY_WATCH_BEGIN\n" + json.dumps(payload) + "\nREPLY_WATCH_END\n")
+    os.environ["MOCK_READER_OUT"] = str(out)
+
+
+def test_poll_reads_thread_replies():
+    troot = repo("thread-poll")
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
+    rw.add_watch(troot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    check(rw.poll(troot, SID, str(troot)) == [], "a fresh watch is not polled before CHECK_MIN")
+    thread = [{"ts": THREAD, "user": MATE_UID, "name": "Ana Test", "bot": False, "text": "paywall low since Wednesday"},
+              {"ts": ASK, "user": SELF_UID, "name": "", "bot": False, "text": "So any reversions?"},
+              {"ts": "1797750030.000500", "user": MATE_UID, "name": "Ana Test", "bot": False, "text": "I think it's resolved now"},
+              {"ts": "1797750040.000600", "user": "B0BOT", "name": "bot", "bot": True, "text": "automated"}]
+    reader_says({f"{CH} {THREAD}": thread})
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 25 * 60)
+    due_row = next(iter(collect_rows(troot, float(ASK) + 25 * 60).values()))
+    check("reply_watch.py poll" in due_row["next"], f"the due line names the login-free poll: {due_row['next']}")
+    lines = rw.poll(troot, SID, str(troot))
+    check(any("Ana Test replied: \"I think it's resolved now\"" in x for x in lines), f"poll records the thread reply: {lines}")
+    row = next(iter(collect_rows(troot, float(ASK) + 25 * 60).values()))
+    check("Ana Test replied" in row["item"] and "not Simon's approval" in row["next"], f"thread reply surfaces: {row}")
+    check(rw.poll(troot, SID, str(troot), force=True) == [], "an answered watch is not read again")
+
+    froot = repo("thread-refused")
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
+    rw.add_watch(froot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    reader_says(None, raw="REFUSED: slack app not connected\n")
+    lines = rw.poll(froot, SID, str(froot), force=True)
+    check(lines and "REPLY WATCH READ FAILED (REFUSED: slack app not connected)" in lines[0] and "slack.read" in lines[0],
+          f"a refused read names the next route: {lines}")
+
+    # 9. the Orchestrator's prompt spawns the poll in the background once, bounded by a lock
+    sroot = repo("spawn")
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
+    rw.add_watch(sroot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    reader_says({f"{CH} {THREAD}": thread})
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 25 * 60)
+    os.environ["REPLY_WATCH_SPAWN"] = "on"
+    first, second = rw.spawn_poll(sroot, SID, str(sroot)), rw.spawn_poll(sroot, SID, str(sroot))
+    check(first and not second, f"one poll in flight at a time: {first}, {second}")
+    import time as _t
+    for _ in range(100):
+        if not (Path(os.environ["REPLY_WATCH_STATE"]) / "reply-watch-poll.lock").exists():
+            break
+        _t.sleep(0.1)
+    os.environ["REPLY_WATCH_SPAWN"] = "off"
+    row = next(iter(collect_rows(sroot, float(ASK) + 25 * 60).values()))
+    check("Ana Test replied" in row["item"], f"the spawned poll recorded the reply: {row['item']}")
+
+
+
+def test_spawn_failure_never_blocks_prompt():
+    """Background side work: a reader or spawn failure leaves the Orchestrator's prompt hook working."""
+    root = repo("spawn-broken")
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 5)
+    rw.add_watch(root, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 25 * 60)
+    real, rw.spawn_poll = rw.spawn_poll, lambda *a: (_ for _ in ()).throw(OSError("spawn failed"))
+    orch, rw._is_orchestrator = rw._is_orchestrator, lambda payload: True
+    try:
+        out = rw.capture_prompt({"hook_event_name": "UserPromptSubmit", "session_id": SID, "cwd": str(root), "prompt": "hi"})
+        check(out == [], f"a failed spawn leaves the prompt hook working: {out}")
+    except Exception as exc:  # noqa: BLE001
+        check(False, f"a failed spawn broke the prompt hook: {exc!r}")
+    finally:
+        rw.spawn_poll, rw._is_orchestrator = real, orch
+
+
+test_poll_reads_thread_replies()
+test_spawn_failure_never_blocks_prompt()
+
+# 10. a repeat `sent` of an already-watched message reports the open watch, never "asks nothing" (19 Dec)
+sroot = repo("sent-repeat")
+draft = Path(T) / "draft.txt"
+draft.write_text("Pricing tests: can you make them today?")
+link = f"https://example.slack.com/archives/{CH}/p1797674000000700"
+cli = lambda: subprocess.run([sys.executable, str(HERE / "reply_watch.py"), "sent", link, "--text-file", str(draft),
+                              "--cwd", str(sroot)], capture_output=True, text=True).stdout
+one, two = cli(), cli()
+check(rw.asks(draft.read_text()) and "asks nothing" not in one + two, f"an asking message is never 'asks nothing': {one!r} {two!r}")
+check(one.startswith("{") and two.startswith("watch already open: rw"), f"a repeat names the open watch: {two!r}")
 
 print(f"{CHECKS[0] - len(FAILS)}/{CHECKS[0]} checks pass")
 for f in FAILS:
