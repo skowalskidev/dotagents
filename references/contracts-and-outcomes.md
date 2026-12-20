@@ -60,6 +60,12 @@ The initial checkout must be clean at the canonical remote default branch. The g
 default-branch advance when Git verifies the new first parent. The accepted clause declares its capability
 IDs; a repair with an empty list names its existing implementation as `existing_behavior: path#symbol`.
 The gate also checks new dependencies in the actual PR diff.
+DO expect the row to print `N/A` (never FAIL) in a repo whose default branch and PR head hold no
+`.github/workflows/*.yml` and whose body cites no plan: no executed CI step exists to prove a criterion,
+so the Test matrix's local suite results on that head are the proof (`obligations.product_gate_not_applicable`).
+A repo with CI, a PR that adds CI, or a cited plan keeps the full row. TEST: `bin/obligations.test.py`
+product_gate_without_ci_contract (the fix for an app-repo PR that passed every body row, then failed
+`cite the frozen product plan ID` in a repo with no workflows).
 
 The observation object has an agent `owner` and one entry per accepted criterion in `criteria`. Each names
 `id`, original `criterion` text, `capabilities`, `workflow` (a trusted GitHub Actions workflow file),

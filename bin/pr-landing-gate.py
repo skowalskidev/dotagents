@@ -1726,7 +1726,11 @@ def main():
                     facts['first_parent']=subprocess.check_output(['git','--no-replace-objects','rev-parse',first+'^1'],
                                                                   text=True,timeout=3).strip()
                 return facts
-            missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
+            not_applicable = obligations.product_gate_not_applicable(os.getcwd(), args.repo, head, body)
+            if not_applicable:
+                print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
+            else:
+                missing += obligations.product_gate(os.getcwd(), args.repo, args.pr, head, body, acceptance_checks)
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             missing.append("Acceptance: product observation could not be armed: "+str(exc))
     for row in waived:

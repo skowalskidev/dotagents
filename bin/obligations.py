@@ -899,6 +899,28 @@ def product_ci_receipts(route,repo,head,criteria):
     return dict(headRefOid=head,proofs=result)
 
 
+def product_gate_not_applicable(root, repo, head, body):
+    """The reason the acceptance row does not apply, or None. Only a repo whose default branch AND PR head
+    hold no GitHub Actions workflow, with no plan cited, qualifies: its proof is the PR's local suite results.
+    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed)."""
+    import feature_criteria as fc
+    import monitoring_only
+    if re.search(r'^Acceptance plan:',body,re.M) or not re.fullmatch('[0-9a-f]{40}',head or ''):
+        return None
+    try:
+        if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
+            return None
+        main=product_main(root)
+        for ref in (main,head):
+            names=fc.git(root,'ls-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
+            if any(n.endswith(('.yml','.yaml')) for n in names):
+                return None
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+    return (f'{repo} has no GitHub Actions workflow on {main.rsplit("/",1)[-1]} or the head, so no executed '
+            'CI step can prove a criterion; the Test matrix local suite results on this head are the proof')
+
+
 def product_gate(root, repo, pr, head, body, fetch_checks):
     import feature_criteria as fc
     import monitoring_only

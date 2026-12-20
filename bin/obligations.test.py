@@ -2091,6 +2091,44 @@ def repeated_ask_contract():
 repeated_ask_contract()
 
 
+def product_gate_without_ci_contract():
+    """A repo with no Actions workflow could never pass the acceptance row (the fix for an app repo PR that
+    passed every body row, then failed 'cite the frozen product plan ID' with no CI to prove a criterion).
+    The row reads N/A there, and only there: CI on main or the head, a cited plan, or a foreign checkout keep it."""
+    import subprocess
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        def git(*args):
+            return subprocess.check_output(['git', '-C', temp, '-c', 'user.name=Test', '-c', 'user.email=t@example.test',
+                                            *args], text=True).strip()
+        git('init', '-q', '-b', 'feature')
+        git('remote', 'add', 'origin', 'https://github.com/o/r.git')
+        (root / 'app.txt').write_text('v1\n')
+        git('add', 'app.txt')
+        git('commit', '-qm', 'base')
+        git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        (root / 'app.txt').write_text('v2\n')
+        git('commit', '-qam', 'change')
+        head = git('rev-parse', 'HEAD')
+        na = ob.product_gate_not_applicable
+        reason = na(root, 'o/r', head, 'TLDR body')
+        check(bool(reason) and 'no GitHub Actions workflow' in reason, f'no-CI repo still demands a CI proof: {reason}')
+        check(na(root, 'O/R', head, 'TLDR body'), 'repo slug compared case-sensitively')
+        check(na(root, 'x/other', head, 'TLDR body') is None, 'a foreign checkout read as the PR repo')
+        check(na(root, 'o/r', head, 'Acceptance plan: product-' + '0' * 32) is None, 'a cited plan skipped its proof')
+        check(na(root, 'o/r', 'not-a-sha', 'TLDR body') is None, 'an unreadable head passed')
+        (root / '.github/workflows').mkdir(parents=True)
+        (root / '.github/workflows/ci.yml').write_text('name: ci\n')
+        git('add', '.github')
+        git('commit', '-qm', 'add ci')
+        check(na(root, 'o/r', git('rev-parse', 'HEAD'), 'TLDR body') is None, 'a PR adding CI skipped the row')
+        git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
+        check(na(root, 'o/r', head, 'TLDR body') is None, 'a head that drops CI on a CI repo skipped the row')
+
+
+product_gate_without_ci_contract()
+
+
 conditional_promise_isolation()
 
 needs_you_contract()
