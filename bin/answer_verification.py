@@ -227,7 +227,7 @@ def stop_reason(said, payload):
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
         return ""
     path = payload.get("transcript_path")
-    if not path:
+    if not path or not os.access(path, os.R_OK):  # reverse_lines yields nothing for a missing file
         return ""
     try:
         entries = _entries_tail(path)
