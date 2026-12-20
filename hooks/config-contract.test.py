@@ -154,6 +154,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Before a final verdict and before any fix after one, the rule and planning-and-tracking.md § Fix the "
      "class of failure require the written audit: every sink of the invariant, gated path and earlier report, "
      "each with a verdict at file:line, the audit preceding the first edit."),
+    ("unattended-release-checks-the-lock-and-splits-export",
+     "git-pr-deploy.md § Release preflight checks the Mac's screen lock (or a provisioned App Store Connect key) "
+     "before a long native release build ending in an upload, asks once at the start, and keeps archive and "
+     "export separate so a failed upload reruns only -exportArchive."),
     ("codex-subscription-only-inference",
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
     ("secret-echo-guard-denies-printed-credentials-both-ways",
@@ -1044,6 +1048,15 @@ def check_final_verdicts_hold_after_a_sink_audit() -> None:
     for need in ("by SINK, not by trigger", "continuations and callbacks included", "cites the sink count",
                  "before ANY follow-up fix after a verdict", "each earlier reported bug", "precedes the first edit"):
         check(need in ref, f"planning-and-tracking.md § Fix the class of failure lost: {need}")
+
+
+def check_unattended_release_checks_the_lock_and_splits_export() -> None:
+    ref = read("references/git-pr-deploy.md").split("## Release preflight before building or uploading", 1)[-1]
+    ref = ref.split("\n## ", 1)[0]
+    for need in ("ioreg -n Root -d1", "CGSSessionScreenIsLocked", "-authenticationKeyPath", "once at the start",
+                 "xcodebuild -exportArchive", "reruns the export alone", "no new archive"):
+        check(need in ref, f"git-pr-deploy.md § Release preflight lost: {need}")
+    check("§ Release preflight" in read("references/skill-stack.md"), "skill-stack.md lost the release preflight route")
 
 
 def check_runtime_asks_met_only_in_production() -> None:

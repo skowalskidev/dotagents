@@ -1329,6 +1329,21 @@ exact missing evidence and use the connector's documented fallback or auth gate.
 local work. **DON'T infer eligibility from source metadata, old archives or a prior successful release,
 or deliberately use a rejected upload as the discovery step.** This check grants no publication permission.
 
+**DO check the Mac's login session before a long native release build that ends in an upload, and ask
+once at the start, never at the upload step.** `-allowProvisioningUpdates` signs in through the Xcode
+account stored in the login keychain unless an App Store Connect key is passed
+(`-authenticationKeyPath` with `-authenticationKeyID` and `-authenticationKeyIssuerID`, per
+`xcodebuild -help`); a locked screen makes that keychain read fail with "User interaction is not
+allowed" (errSecInteractionNotAllowed, -25308). Before the archive starts: when no provisioned key route
+exists, read `ioreg -n Root -d1` and treat `"CGSSessionScreenIsLocked"=Yes` as locked (the key is absent
+while unlocked). Then ask Simon once, in the run's first message, to keep the screen unlocked for the ETA
+or provision an App Store Connect key, and hold only the upload step on his answer.
+**DO run archive and export/upload as separate steps** (`xcodebuild archive` to a kept `.xcarchive`,
+then `xcodebuild -exportArchive`), so a failed upload reruns the export alone against the same archive.
+TEST: every unattended release run records the lock check or the key route before its archive, and a
+failed upload's retry starts at `-exportArchive` with no new archive (the fix for an overnight export
+that failed on a locked screen after a 20-minute archive).
+
 TEST: each release attempt has live-state evidence predating its first release-only build/archive
 and an artifact/identifier-strategy match before upload; unknown version eligibility causes zero
 release archives or uploads. Closed trains and wrong app/team are resolved before expensive work;
