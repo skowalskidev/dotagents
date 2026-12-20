@@ -991,6 +991,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "init and link resolve --root through bin/session-root.sh when CLAUDE_CODE_SESSION_ID is set, so a nested-worktree shell reuses the session's one plan.",
             "Project narrative plan sections plus computed artifacts and remaining actions into Session record without storing a duplicate.",
+            "Render an asset or link the plan already referenced and whose file was later removed as a visible missing marker instead of failing every render; a NEW reference to a missing file and the validate command still fail before the state advances; bin/workflow-dashboard.test.py proves both.",
             "Atomically initialize one ordinary plan and canonical dashboard in an empty task workspace; reuse its active record on repeated or concurrent intake. Temporary dashboard test workspaces own a Git boundary, including below a Git ancestor, so initialization never reads or writes a caller workspace.",
             "Seed and retain a deferred after-run analysis item, migrate active plans on intake, and exempt only this reserved artifact-free lifecycle section from independent judgement.",
             "Rewrite a legacy after-run-analysis item (a criterion text listed in LEGACY_AFTER_RUN_TEXTS) and its skeleton task line to the current end-of-session learning wording on read, init and update, keeping its status and evidence, so the reservation check and the retain check never both refuse one plan; bin/workflow-dashboard.test.py proves it on the pre-learning plan shape.",

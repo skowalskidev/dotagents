@@ -546,7 +546,7 @@ def update(path, replacement, expected):
                     section['status'] = 'review'
         validate(new)
         # Validate and render every referenced file BEFORE advancing the canonical state.
-        rendered = render_spec(public_spec(path, state=new))
+        rendered = render_spec(public_spec(path, state=new, tolerate=state_file_paths(old)))
         block = '```dashboard-state\n' + json.dumps(new, indent=2) + '\n```\n'
         # Block offsets index the unmigrated text, so migrate the prose on each side of the block.
         final=migrate_content(content[:match.start()])+block+migrate_content(content[match.end():])
@@ -660,7 +660,31 @@ def compute_unlinked(base, sections):
     return entries, False
 
 
-def public_spec(plan, state=None):
+def state_file_paths(state):
+    """Every asset and link path a dashboard state names, relative to its plan."""
+    paths = set()
+    for section in (state or {}).get('sections') or []:
+        if not isinstance(section, dict):
+            continue
+        for key in ('before', 'target', 'current'):
+            asset = section.get(key)
+            if isinstance(asset, dict) and asset.get('kind') != 'text' and asset.get('path'):
+                paths.add(asset['path'])
+        for link in section.get('links') or []:
+            if isinstance(link, dict) and link.get('path'):
+                paths.add(link['path'])
+    return paths
+
+
+def public_spec(plan, state=None, tolerate=None):
+    """Inline assets and resolve links for the rendered page.
+
+    A file the plan already referenced and that has since been removed (scratch cleanup, an archived
+    evidence folder) renders as a visible missing marker, so one stale reference never blocks the
+    whole dashboard. `tolerate` is the set of paths allowed to be missing; None tolerates every path
+    (plain render), while update() passes the on-disk plan's paths so a NEW reference to a missing
+    file still fails before the state advances.
+    """
     content = project_standing(Path(plan).read_text(),workspace_root(Path(plan).parent))
     if state is None:
         _, _, state = read_plan(plan)
@@ -675,6 +699,11 @@ def public_spec(plan, state=None):
                 continue
             path = (base / asset['path']).resolve()
             require(path.is_relative_to(base), 'Assets must stay inside the plan directory')
+            if not path.is_file() and (tolerate is None or asset['path'] in tolerate):
+                section[key] = {'kind': 'text', 'label': asset.get('label') or 'Missing file',
+                                'source': asset.get('source') or '', 'missing': True,
+                                'text': 'Missing asset: ' + asset['path'] + ' was removed; recapture it or drop the reference.'}
+                continue
             require(path.is_file(), 'Missing asset: ' + str(path))
             raw = path.read_bytes()
             require(len(raw) <= 12_000_000, 'Compress asset below 12 MB')
@@ -689,6 +718,9 @@ def public_spec(plan, state=None):
         for link in section.get('links') or []:
             path = (base / link['path']).resolve()
             require(path.is_relative_to(base), 'Links must stay inside the plan directory')
+            if not path.is_file() and (tolerate is None or link['path'] in tolerate):
+                link['missing'] = True
+                continue
             require(path.is_file(), 'Missing link: ' + str(path))
             link['href'] = path.as_uri()
             link['bytes'] = path.stat().st_size
@@ -1123,7 +1155,7 @@ def main():
         elif args.command == 'state':
             print(json.dumps(read_plan(args.plan)[2], indent=2))
         elif args.command == 'validate':
-            public_spec(args.plan)
+            public_spec(args.plan, tolerate=set())
             print('Plan and assets valid')
         elif args.command == 'export':
             print(export_dashboard(args.plan, output))
