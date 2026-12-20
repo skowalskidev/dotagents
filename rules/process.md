@@ -40,7 +40,9 @@ and Attributing a defect to a change to each claim on another product, applied p
 or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
 library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
-DO send each money, access or data call, and each verdict Simon acts on, to its § Independent judges.
+DO decide every revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
+(`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
+and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
 
 ### Research online BEFORE retrying — don't grind on a brick wall
@@ -91,7 +93,6 @@ TEST: each such turn names every running job and its ETA; no message queued behi
 When a new request lands mid-work, add it to the checklist and keep going — never drop the current task
 to serve it, and never make me label it. Say in one line where it landed: running now in parallel
 (independent) or queued next. Treat it as an interrupt only if it says stop, or changes work in flight.
-DO answer it in the final message (`rules/communication.md` § Answer first).
 
 ### Tell the live session your change affects
 DO send one `SendMessage` to each live session (`ListAgents`) your work changes: its files, branch, PR,
@@ -145,8 +146,7 @@ TEST: a hand-back naming an open PR from this run cites that PR's landing-gate r
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing
 authorization overriding the default ask-first behavior (`references/git-pr-deploy.md` § Git, PRs, integration).
-If on the default branch (`main`), create a branch first. Never commit or
-disturb my uncommitted WIP in the main checkout when working in a worktree.
+If on the default branch (`main`), create a branch first.
 
 DO apply `rules/self-healing-config.md` to Simon's own config repairs; that explicit standing authority
 includes their merge, push and cleanup. The following default still governs project work.

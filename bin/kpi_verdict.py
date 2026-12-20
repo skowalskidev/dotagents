@@ -256,6 +256,31 @@ def economic_p(arms: dict, ctl: dict, chg: dict, renewal: dict | None, payer_gap
     return None, None
 
 
+LEAD = ('ltv_cac', 'rev_per_dealt', 'rev_per_payer')
+
+
+def lead_gaps(plat: str, arms: dict, res: dict) -> list[str]:
+    """Every verdict leads with LTV:CAC and revenue per user: an arm that deals without revenue or real
+    CAC has no deciding number, so a conversion-only case holds instead of shipping a verdict."""
+    gaps = []
+    for side in ('control', 'challenger'):
+        arm = arms.get(side) or {}
+        if not arm.get('dealt'):
+            continue
+        if 'revenue' not in arm and 'ltv' not in arm:
+            gaps.append(f'{plat} {side}: no revenue; revenue per user and LTV:CAC decide every verdict, '
+                        'conversion and step p-values only support it')
+        if res[side].get('ltv_cac') is None:
+            gaps.append(f'{plat} {side}: no LTV:CAC; add real ad spend and arrivals for the same platform '
+                        'and days (or cac_per_dealt) over all paid channels')
+    return gaps
+
+
+def lead(res: dict) -> dict:
+    """The deciding columns, control then challenger, printed ahead of conversion and p-values."""
+    return {key: {side: res[side].get(key) for side in ('control', 'challenger')} for key in LEAD}
+
+
 def judge(case: dict) -> dict:
     out = {'test': case['test'], 'platforms': {}}
     out['gaps'], out['mismatches'] = double_check(case)
@@ -292,6 +317,8 @@ def judge(case: dict) -> dict:
             exact['decide'] = exact['paid'] if basis == 'buyers per dealt' else p_econ
             res['p_basis'] = basis
             res['p'] = None if exact['decide'] is None else round(exact['decide'], 4)
+        out['gaps'] += lead_gaps(plat, arms, res)
+        res['lead'] = lead(res)
         res['verdict'], res['deciding'], res['winner'] = decide(case, arms, res, exact, alpha)
         if res['verdict'] == 'keep (too small)' and ('days' not in case or 'horizon_days' not in case):
             out['gaps'].append(f'{plat}: days or horizon_days missing; take the horizon from the test registry')

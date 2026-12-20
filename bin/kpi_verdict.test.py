@@ -359,7 +359,8 @@ LOSS_DAY = {
 # merge (control) against 3 days after (challenger); a second source counts the same sales by payment date.
 REGRESSION = {'test': 'offer-step-after-merge', 'state': '100', 'days': 3, 'horizon_days': 14,
               'renewal': {'rate': 0.27, 'price': 99.99},
-              'platforms': {'iphone': {
+              # one platform CAC over both windows: iPhone ad spend over its arrivals, same days
+              'platforms': {'iphone': {'spend': 1800.0, 'arrivals': 904,
                   'control': {'dealt': 561, 'buyers': 41, 'revenue': 2049.59, 'amounts': [49.99] * 41,
                               'second': {'buyers': 50, 'revenue': 2499.50, 'source': 'ledger by payment date',
                                          'explained': 'payment-date window includes later buys'}},
@@ -404,6 +405,7 @@ class Decompose(unittest.TestCase):
         self.assertEqual(res['verdict'], 'revert')
         self.assertEqual(res['p_basis'], 'LTV per dealt')
         self.assertLess(res['p'], 0.01)
+        self.assertEqual(res['lead']['ltv_cac'], {'control': 2.83, 'challenger': 1.16})
 
 
 class Ledger(unittest.TestCase):
@@ -518,6 +520,52 @@ class MethodReplays(unittest.TestCase):
         self.assertAlmostEqual(out['target_days'], 0.99)
         self.assertEqual(out['by_day']['12-18'], 0.78)
         self.assertIn('cash_per_spend', k.decompose(LOSS_DAY))
+
+
+
+class LeadsWithLtvToCac(unittest.TestCase):
+    """Every verdict leads with LTV:CAC and revenue per user; conversion and p-values only support it."""
+
+    CONVERSION_ONLY = {'test': 'paywall-revert', 'state': '100', 'days': 7, 'horizon_days': 14,
+                       'platforms': {'iphone': {
+                           'control': {'dealt': 2000, 'buyers': 120, 'second': {'buyers': 120, 'source': 'ledger'}},
+                           'challenger': {'dealt': 2000, 'buyers': 80, 'second': {'buyers': 80, 'source': 'ledger'}}}}}
+
+    def test_conversion_only_verdict_is_refused(self):
+        out = k.judge(self.CONVERSION_ONLY)
+        self.assertFalse(out['corroborated'])
+        self.assertIn('hold', out)
+        self.assertTrue(any('no revenue' in g for g in out['gaps']), out['gaps'])
+        self.assertTrue(any('no LTV:CAC' in g for g in out['gaps']), out['gaps'])
+
+    def test_revenue_without_real_spend_is_refused(self):
+        case = json_copy(self.CONVERSION_ONLY)
+        for side, rev in (('control', 6000.0), ('challenger', 4000.0)):
+            case['platforms']['iphone'][side]['revenue'] = rev
+        out = k.judge(case)
+        self.assertIn('hold', out)
+        self.assertEqual([g for g in out['gaps'] if 'no revenue' in g], [])
+        self.assertEqual(len([g for g in out['gaps'] if 'no LTV:CAC' in g]), 2)
+
+    def test_full_case_leads_with_ltv_cac_and_revenue_per_user(self):
+        case = json_copy(self.CONVERSION_ONLY)
+        plat = case['platforms']['iphone']
+        plat.update(spend=8000.0, arrivals=4000)
+        for side, rev in (('control', 6000.0), ('challenger', 4000.0)):
+            plat[side]['revenue'] = rev
+            plat[side]['second']['revenue'] = rev
+        out = k.judge(case)
+        self.assertNotIn('hold', out, out['gaps'])
+        res = out['platforms']['iphone']
+        self.assertEqual(list(res['lead']), ['ltv_cac', 'rev_per_dealt', 'rev_per_payer'])
+        self.assertEqual(res['lead']['ltv_cac'], {'control': 1.5, 'challenger': 1.0})
+        self.assertEqual(res['lead']['rev_per_payer'], {'control': 50.0, 'challenger': 50.0})
+        self.assertIn('LTV:CAC 1.0 vs 1.5', res['deciding'])
+
+
+def json_copy(obj):
+    import json
+    return json.loads(json.dumps(obj))
 
 
 if __name__ == '__main__':

@@ -130,6 +130,8 @@ DON'T report a silenced alert as a fix.
 DO dispatch a read-only parallel agent (`references/parallelization.md`) over every deploy in the
 window (yesterday and today by default): before and after rates per surface, each with its
 denominator. Fold in-scope fixes into the same PR.
+DO judge a deploy or switch that moved sales, revenue or a pay step, and any revert call, through
+`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1b: LTV:CAC and revenue per user decide it.
 TEST: every deploy in the window has a per-surface before/after line or a stated reason it has none.
 
 ## 8 · After merge
