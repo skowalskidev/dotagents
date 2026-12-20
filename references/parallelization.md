@@ -1791,8 +1791,11 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   shared assets and sequential IDs such as migration numbers are created in the START commit or assigned to
   a single slice in the prompts. Two slices that both add one cause a conflict at every merge, or a
   duplicate that breaks the integrated build. e.g. 4 worktree agents each added the same image sets, 2
-  declared the same type, and 2 branches both took migration 200. TEST: no two dispatch prompts are free to
-  create the same asset, type or ID.
+  declared the same type, and 2 branches both took migration 200. A shared doc that several slices would
+  edit counts too: give every edit to it to one slice, or land the slices that touch it one at a time (the
+  fix for 5 parallel PRs editing one context doc, one conflicting twice after its siblings merged, ~70 min
+  lost). TEST: no two dispatch prompts are free to create the same asset, type or ID, or to edit the same
+  shared doc in PRs meant to land in parallel.
 - **DO give a builder of a visible screen its design source, measured spec, target images, capture and
   measure commands and the project's gate constraints in the first brief**
   (`references/workflow-loops.md` § Build from a supplied design source), and require the measurement
