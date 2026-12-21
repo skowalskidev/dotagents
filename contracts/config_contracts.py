@@ -2236,6 +2236,7 @@ CONTRACTS: dict[str, dict] = {
             "A typed non-PR ask with no live owner past 60 minutes (2x its ETA when set) is queued as ob <id> and printed as ASK NOT MOVING; a chat question or a 4-word ask is surfaced for the orchestrator's reply, never handed to a worker; human-only (simon/blocked) asks are never relaunched (bin/ask_watch.test.py NonPrAsk).",
             "A live worker, an armed auto-merge or merge-queue entry, a merged PR, or any change in the ask's fingerprint means no line; at most 3 repairs per check, newest first, 8 lines shown, and asks over 24 h old are counted for triage instead of relaunched (bin/ask_watch.test.py).",
             "An unreadable terminal inventory never reads as a dead owner, and a held subscription quota repairs nothing (work_queue.py cmd_check).",
+            "A live terminal named merge-<N> or labelled queue.pr=<N> (or carrying the ask id) owns the ask though no queue row is bound to it, so a hand-relaunched worker is never duplicated (bin/ask_watch.test.py test_live_terminal_named_for_the_pr_owns_it).",
         ],
     },
     "bin/work_queue.py": {

@@ -72,6 +72,20 @@ class MergeOrder(unittest.TestCase):
         self.assertEqual(run([ORDER], [live], alive=LIVE)[0], [])
         self.assertEqual(run([ORDER], [], prs=[dict(PR, autoMergeRequest={'enabledAt': 'x'})])[0], [])
 
+    def test_live_terminal_named_for_the_pr_owns_it(self):
+        """t1 relaunched #2561 by hand as merge-2561 while claim 056f1abe sat unbound: no duplicate launch."""
+        for term in ({'address': 'server/t139', 'name': 'merge-2561', 'state': 'live'},
+                     {'address': 'server/t140', 'name': 'pr-fix', 'labels': {'queue.pr': '2561'}}):
+            lines, launches, _, rows, _ = aw.watch([ORDER], [dict(CLAIMED)], [PR], NOW, DEAD, {}, apply=True,
+                                                   terms=[term])
+            self.assertEqual((lines, launches), ([], []))
+        other = {'address': 'server/t141', 'name': 'merge-25610', 'state': 'live'}
+        self.assertEqual(aw.watch([ORDER], [dict(CLAIMED)], [PR], NOW, DEAD, {}, apply=True, terms=[other])[1],
+                         [CLAIMED['decision_id']])
+        gone = {'address': 'server/t139', 'name': 'merge-2561', 'state': 'exited'}
+        self.assertEqual(aw.watch([ORDER], [dict(CLAIMED)], [PR], NOW, DEAD, {}, apply=True, terms=[gone])[1],
+                         [CLAIMED['decision_id']])
+
     def test_merged_pr_is_skipped(self):
         self.assertEqual(run([ORDER], [], prs=[{'number': 9999}])[0], [])
 

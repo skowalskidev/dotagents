@@ -1890,7 +1890,7 @@ def cmd_check(args):
     watch_state = ask_watch.read_state()
     ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
         items, rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
-        apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)})
+        apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)}, terms=terms)
     found = ask_lines + found
     ask_watch.write_state(watch_state)
     if args.apply:
