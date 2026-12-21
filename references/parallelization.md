@@ -1245,7 +1245,11 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     hand-off check: the worker's machine labels it `cleanup.handoff`, `fleet` sends its parent (the Reviewer or
     Orchestrator that launched it) one line and labels `cleanup.notified`, and a pass an hour later parks or ends
     the worker and runs `local-capacity.py stack-stop` (volumes kept, lease dropped), unless the parent ran
-    `hc label <worker> cleanup.keep=1` or `stack-keep`. A `claude-login*` tab idle past the line ends. TEST: same
+    `hc label <worker> cleanup.keep=1` or `stack-keep`. A `claude-login*` tab idle past the line ends. A dev server or
+    shell an ended session left in a task worktree (adopted by init or the user's systemd/launchd, no agent or
+    terminal foreground, no lease, no other live process there, no write for 24 h) is stopped by the same tick
+    (`orphan_servers`: SIGTERM, SIGKILL after 10 s for the same-birth members), which frees its ports and lets the
+    worktree sweep remove the folder (the fix for wrangler servers 11 and 19 days old on a server). TEST: same
     file, `StackHandoff` (the fix for two Reviewer children idle 90 h beside a preview stack quiet 95 h on a server
     at 8/8 GiB swap: the lease kept the worker and the worker's live terminal kept the lease).
   - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open

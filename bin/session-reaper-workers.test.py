@@ -506,5 +506,49 @@ class Fleet(unittest.TestCase):
         self.assertTrue(out["auto"][0].startswith("parked t2"))
 
 
+class OrphanServers(unittest.TestCase):
+    """Dev servers an ended session left in a task worktree (2026-12-21: wrangler servers 11 and 19 days old,
+    adopted by systemd, still on ports and pinning their worktrees). Pure decision over a process table."""
+    W = "/r/.wt/c5"
+
+    def procs(self, **over):
+        rows = {1: dict(pid=1, ppid=0, pgid=1, tpgid=-1, name="systemd"),
+                50: dict(pid=50, ppid=1, pgid=50, tpgid=-1, name="systemd"),
+                100: dict(pid=100, ppid=50, pgid=100, tpgid=-1, name="sh"),
+                101: dict(pid=101, ppid=100, pgid=100, tpgid=-1, name="node-MainThread"),
+                102: dict(pid=102, ppid=101, pgid=100, tpgid=-1, name="workerd")}
+        for pid, fields in over.items():
+            rows[int(pid[1:])].update(fields)
+        return rows
+
+    def decide(self, procs=None, cwds=None, held=(), lease=(), quiet_h=48):
+        cwds = {100: self.W + "/site", 101: self.W + "/site"} if cwds is None else cwds
+        return r.orphan_server_groups("/r", procs or self.procs(), cwds, [self.W], set(held), set(lease),
+                                      lambda w: 1_000_000 - quiet_h * 3600, 1_000_000)
+
+    def test_an_adopted_quiet_server_group_in_a_task_worktree_is_stopped(self):
+        stop, kept = self.decide()
+        self.assertEqual([(g["pgid"], g["worktree"], g["members"]) for g in stop], [(100, self.W, [100, 101, 102])])
+
+    def test_live_owner_foreground_lease_other_worker_or_recent_write_keeps_it(self):
+        self.assertEqual(self.decide(self.procs(p100=dict(ppid=777)))[0], [], "parent alive: owner not ended")
+        self.assertEqual(self.decide(self.procs(p101=dict(name="claude")))[0], [], "an agent is never a server")
+        self.assertIn("foreground", self.decide(self.procs(p100=dict(tpgid=100)))[1][100])
+        self.assertIn("lease", self.decide(lease={101})[1][100])
+        self.assertIn("lease", self.decide(held={self.W})[1][100])
+        self.assertIn("another process", self.decide(cwds={100: self.W, 999: self.W + "/x"})[1][100])
+        self.assertIn("written to", self.decide(quiet_h=2)[1][100])
+
+    def test_two_left_over_groups_in_one_worktree_do_not_keep_each_other(self):
+        procs = self.procs()
+        procs[200] = dict(pid=200, ppid=50, pgid=200, tpgid=-1, name="npm exec wrangl")
+        stop, kept = self.decide(procs, cwds={100: self.W + "/site", 200: self.W + "/site/web"})
+        self.assertEqual(sorted(g["pgid"] for g in stop), [100, 200])
+
+    def test_main_checkout_or_outside_any_worktree_is_ignored(self):
+        self.assertEqual(self.decide(cwds={100: "/r", 101: "/r/site"}), ([], {}))
+        self.assertEqual(self.decide(cwds={100: "/home/u"}), ([], {}))
+
+
 if __name__ == "__main__":
     unittest.main()
