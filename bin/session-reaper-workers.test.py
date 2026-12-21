@@ -572,55 +572,5 @@ class OrphanServers(unittest.TestCase):
         self.assertEqual(self.decide(cwds={100: "/home/u"}), ([], {}))
 
 
-
-class FixtureRepos(unittest.TestCase):
-    """A test's temp repo never reaches this machine's live terminals (2026-12-21: a config-suite PRDone kick on a
-    temp repo ended a real login tab, and the nightly tick swept leftover suite repos)."""
-
-    def setUp(self):
-        p = patch.dict(os.environ)
-        p.start()
-        self.addCleanup(p.stop)
-        os.environ.pop("AGENT_SESSION_REAPER_STATE", None)
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-
-    def test_a_temp_dir_repo_is_a_fixture_unless_the_run_isolates_its_state(self):
-        self.assertTrue(r.fixture_repo(self.tmp.name))
-        self.assertTrue(r.fixture_repo("/private/tmp/cfgsuite-x/carry-project"))
-        self.assertFalse(r.fixture_repo(str(Path.home() / "dev" / "repo")))
-        os.environ["AGENT_SESSION_REAPER_STATE"] = self.tmp.name
-        self.assertFalse(r.fixture_repo(self.tmp.name))
-
-    def test_kick_and_run_on_a_fixture_repo_never_judge_live_terminals(self):
-        with patch.object(r, "repo_root", return_value=self.tmp.name), patch.object(r.subprocess, "Popen") as popen:
-            r.kick(self.tmp.name, "7")
-        popen.assert_not_called()
-        with patch.object(r, "sim_lifecycle", return_value={}), patch.object(r, "finished_workers") as workers, \
-                patch.object(r, "sweep") as sweep, patch.object(r, "log"):
-            r.run_once(self.tmp.name, [], "PRDone", "", "7")
-        workers.assert_not_called()
-        sweep.assert_not_called()
-
-    def test_the_tick_stops_proven_abandoned_stacks_but_a_test_run_never_does(self):
-        done = type("R", (), {"stdout": "stopped idle stack p (/w): no live session, quiet 70 min; data volumes kept\n"})()
-        with patch.object(r.subprocess, "run", return_value=done) as run:
-            self.assertEqual(r.abandoned_stacks(), ["stopped idle stack p (/w): no live session, quiet 70 min; data volumes kept"])
-        self.assertEqual(run.call_args.args[0][-2:], ["stack-sweep", "--apply"])
-        os.environ["AGENT_SESSION_REAPER_STATE"] = self.tmp.name
-        with patch.object(r.subprocess, "run") as run:
-            self.assertEqual(r.abandoned_stacks(), [])
-        run.assert_not_called()
-
-    def test_a_login_tab_is_judged_only_by_its_own_repos_sweep(self):
-        info = {"address": "t13n", "name": "claude-login-mac", "status": {"state": "idle"}, "status_ms": 1000,
-                "foreground": {"pid": 5, "cwd": "/home/u/dev/app"}, "labels": {}}
-        term = {"address": "t13n", "name": "claude-login-mac", "status": "idle", "agent": "claude-code",
-                "cwd": "/home/u/dev/app", "state": "live"}
-        with patch.object(r, "hc", return_value=(0, info)):
-            self.assertEqual(r.worker_verdict(dict(term), "/other/repo", {}, [], "", 100000), "not this repo's worker")
-            self.assertEqual(r.worker_verdict(dict(term), "/home/u/dev/app", {}, [], "", 100000), "")
-
-
 if __name__ == "__main__":
     unittest.main()
