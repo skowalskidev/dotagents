@@ -381,6 +381,28 @@ class ClaimedLaunch(unittest.TestCase):
         self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
         self.assertEqual(wq.alloc._reserved(wq.now_ts()), [])
 
+    def test_a_brief_guard_refusal_steps_aside_so_the_next_item_takes_the_slot(self):
+        refusal = 'Connector-first: supabase: API routes lack current recorded failures. Rule: rules/connectors.md.'
+        with patch('worker_launch.launch', return_value=(2, {'error': refusal})):
+            self.assertEqual(wq.cmd_launch(self.args), 1)
+        refused = wq.alloc.read_parked()[0]
+        self.assertEqual(refused['state'], 'queued')
+        self.assertTrue(refused['brief_refused']['reason'].startswith('Connector-first'))
+        loads = {'box': dict(LOAD), 'mac': dict(LOAD)}
+        ts = refused['brief_refused']['at']
+        nxt = dict(row('next item', at=99), cwd=self.row['cwd'], agent='codex')
+        picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + 60)
+        self.assertEqual(picked['label'], 'next item', why)
+        found, _, _ = wq.findings([refused], {}, ts=ts + 60, machines=MACHINES)
+        self.assertTrue(any(f.startswith('BRIEF REFUSED: run pinned suite') for f in found), found)
+        picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + wq.BRIEF_RETRY_S + 1)
+        self.assertEqual(picked['label'], 'run pinned suite', why)
+        # A transient refusal is never held.
+        wq.write([self.row])
+        with patch('worker_launch.launch', return_value=(2, {'error': 'checkout unavailable'})):
+            wq.cmd_launch(self.args)
+        self.assertNotIn('brief_refused', wq.alloc.read_parked()[0])
+
     def test_uncertain_start_requires_reconciliation_and_never_launches_twice(self):
         def unknown(args, *, placement, before_start):
             before_start()
@@ -393,7 +415,7 @@ class ClaimedLaunch(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, json.dumps({'terminals': rows}))
         with patch.object(wq.subprocess, 'run', side_effect=OSError()):
             self.assertEqual(wq.cmd_reclaim(self.args), 1)
-        name = wq.slug(self.row['label']) + '-' + self.args.claim[:10]
+        name = wq.worker_name(self.row['label'], self.args.claim)
         with patch.object(wq.subprocess, 'run', return_value=listing([{'name': name, 'state': 'live'}])):
             self.assertEqual(wq.cmd_reclaim(self.args), 1)
         with patch.object(wq.subprocess, 'run', return_value=listing([])):
@@ -819,6 +841,32 @@ class ProactiveReconciliation(unittest.TestCase):
             with patch.object(wq, 'quota_hold', return_value=False):
                 self.assertIn('ownership inventory', wq.reconcile_event(args)['held'])
             launch.assert_not_called()
+
+
+class WorkerName(unittest.TestCase):
+    def test_every_claim_name_is_a_valid_herdr_name(self):
+        import re
+        valid = re.compile(r'[a-z][a-z0-9_.-]{0,31}')
+        for label in ('#2464 backup email for everyone, no switch', 'ob product-missing-1885-bec965f1c8684ec73c1440e4f3',
+                      '2589', '', 'Pip MCP compatibility (Simon 17 Dec)', 'merge-2561'):
+            name = wq.worker_name(label, '962698f8fdc54e3e97d8894aa231361d')
+            self.assertRegex(name, valid)
+            self.assertTrue(valid.fullmatch(name), name)
+            self.assertTrue(name.endswith('-962698f8fd'), name)
+        self.assertTrue(wq.worker_name('#2464 backup', 'abcdef0123').startswith('pr-2464-backup'))
+
+
+class SetupHold(unittest.TestCase):
+    def test_a_machine_held_in_setup_beside_queued_work_is_a_loud_finding(self):
+        held = dict(BOX, state='setup', setup_reason='sleep hold', setup_since=0)
+        machines = {'mac': MAC, 'box': held}
+        found, _, _ = wq.findings([row('a')], {}, ts=3 * 3600, machines=machines)
+        self.assertTrue(any(f.startswith('SETUP HOLDS IDLE MACHINE: box in setup 3.0 h (sleep hold) beside 1')
+                            for f in found), found)
+        found, _, _ = wq.findings([row('a')], {}, ts=3600, machines=machines)
+        self.assertFalse(any('SETUP HOLDS' in f for f in found), found)
+        found, _, _ = wq.findings([], {}, ts=3 * 3600, machines=machines)
+        self.assertFalse(any('SETUP HOLDS' in f for f in found), found)
 
 
 class IdleFinding(unittest.TestCase):

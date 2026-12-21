@@ -74,6 +74,19 @@ def slug(label):
     return re.sub(r'[^a-z0-9]+', '-', (label or 'task').lower()).strip('-')[:40] or 'task'
 
 
+HERDR_NAME_MAX = 32
+
+
+def worker_name(label, claim):
+    """The Herdr terminal name for a claim: 1-32 of a-z 0-9 - _ . starting with a letter (`hc run` refuses any
+    other, so a '#2464 ...' label never launched and its claim sat NOT LAUNCHED, 2026-12-21)."""
+    base = slug(label)
+    if not base[0].isalpha():
+        base = ('pr-' if (label or '').lstrip().startswith('#') else 'w-') + base
+    suffix = '-' + claim[:10]
+    return base[:HERDR_NAME_MAX - len(suffix)].rstrip('-') + suffix
+
+
 def action_line(row, machine, worker=None):
     brief = shlex.quote(row.get('brief') or row['label'])
     if row.get('state') == 'paused' and row.get('worker'):
@@ -213,6 +226,8 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             brief=task.get('brief') or task['label']))
         if obsolete_refresh(task) or cached_repair_hold(task):
             reason = 'generated assignment awaits current discovery'
+        elif brief_hold(task, ts):
+            reason = brief_hold(task, ts)
         elif task.get('discovery_hold'):
             reason = task['discovery_hold']
         elif task.get('constraints_pending'):
@@ -871,6 +886,15 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if r.get('state') == 'waiting-human' and not (r.get('on') or '').strip():
             out.append('UNNAMED WAIT: %s waits with no named human-only step; name it (work_queue.py report '
                        '--label "%s" --status blocked --on "<step>") or requeue it' % (r['label'], r['label']))
+    for r in rows:
+        if r.get('state', 'queued') in alloc.FILLABLE and brief_hold(r, ts):
+            out.append('BRIEF REFUSED: %s skipped for %d min; fix its brief now: %s' % (
+                r['label'], BRIEF_RETRY_S // 60, r['brief_refused']['reason'][:200]))
+    queued = sum(1 for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r))
+    for machine in (machines or {}).values():
+        line = alloc.setup_stall(machine, queued, ts)
+        if line:
+            out.append(line)
     return out, rows, workers
 
 
@@ -1228,7 +1252,7 @@ def prepare_launch(args):
                 return release_claim(rows,row,'clock-triggered claim has no verified native orchestrator parent')
             print('clock-triggered claim has no verified native orchestrator parent')
             return 1
-    name = slug(row['label']) + '-' + args.claim[:10]
+    name = worker_name(row['label'], args.claim)
     if row.get('launch_attempted'):
         print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
               f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
@@ -1335,10 +1359,10 @@ def cmd_launch(args):
 def clear_claim_reservation(row):
     """Caller owns the reservations lock and has established no native start for this claim."""
     key = row['decision_id']
-    worker_name = slug(row['label']) + '-' + key[:10]
+    worker_name_ = worker_name(row['label'], key)
     held = alloc._rows(now_ts())
     kept = [r for r in held if not (r.get('label') == row['label'] and
-            (r.get('task') or {}).get('decision_id') == key and (r.get('task') or {}).get('worker_name') == worker_name)]
+            (r.get('task') or {}).get('decision_id') == key and (r.get('task') or {}).get('worker_name') == worker_name_)]
     if len(kept) != len(held):
         alloc._write_rows(alloc.reservations_path(), kept)
 
@@ -1355,9 +1379,29 @@ def release_claim(rows, row, reason):
     row.update(state='queued', worker=None)
     for key in ('decision_id', 'started_at', 'to', 'launch_attempted', 'event_headroom'):
         row.pop(key, None)
+    if brief_guard(reason):
+        # Its brief fails the same check on every machine: retrying it first would hold every free slot.
+        row['brief_refused'] = {'at': now_ts(), 'reason': str(reason)[:300]}
     write(rows)
     print(f'{row["label"]} returned to queue: {reason}')
     return 1
+
+
+BRIEF_RETRY_S = 30 * 60
+BRIEF_GUARDS = ('Connector-first:',)
+
+
+def brief_guard(reason):
+    """True for a launch refusal caused by the brief itself (a guard that refuses it on every machine)."""
+    return str(reason or '').lstrip().startswith(BRIEF_GUARDS)
+
+
+def brief_hold(row, ts):
+    """The skip reason while a refused brief waits for its fix, or None once it is retried."""
+    refused = row.get('brief_refused') or {}
+    if refused and ts - refused.get('at', 0) < BRIEF_RETRY_S:
+        return 'brief refused at launch; fix the brief (work_queue.py check names the guard): ' + refused['reason'][:120]
+    return None
 
 
 def cmd_reclaim(args):
@@ -1382,7 +1426,7 @@ def cmd_reclaim(args):
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         print('native inventory unavailable; claim retained')
         return 1
-    name = slug(row['label']) + '-' + args.claim[:10]
+    name = worker_name(row['label'], args.claim)
     if any(t['name'] == name and t.get('state') not in ('exited', 'ended', 'dead') for t in terms):
         print(f'{name} is present; verify its address and bind it with work_queue.py started')
         return 1
@@ -1572,7 +1616,7 @@ def prepare_reconcile(args):
     names = {t.get('name') for t in inventory}
     def known_claim(row):
         claim = row.get('decision_id')
-        if not claim or claim in finished or slug(row['label']) + '-' + claim[:10] in names:
+        if not claim or claim in finished or worker_name(row['label'], claim) in names:
             return False
         if row.get('event_headroom'):
             return True
