@@ -71,8 +71,53 @@ def task_brief(brief):
     return brief.partition(CATALOG_MARKER)[0]
 
 
+# A brief that points at a file ("Read and do the brief in ~/.local/state/agents/briefs/x.md") names a path
+# only the dispatcher has. A remote worker gets the file's text inline (2026-12-21: two Linux workers got a
+# Mac-only brief path, stopped at once, and one asked to ssh back to the Mac).
+BRIEF_FILE = re.compile(r"""(?<![\w/.-])(~?/[^\s'"`<>()]+\.(?:md|txt))""")
+BRIEF_FILE_MAX = 48 * 1024  # one argv string stays well under Linux's 128 KiB MAX_ARG_STRLEN
+INLINE_MARK = '\n\n--- inlined brief file '
+
+
+def brief_files(brief):
+    """[(path as written, text)] for each local text file under $HOME the brief names."""
+    found, home = [], Path.home().resolve()
+    for written in dict.fromkeys(BRIEF_FILE.findall(task_brief(brief or '').split(INLINE_MARK)[0])):
+        path = Path(written).expanduser()
+        try:
+            real = path.resolve()
+            real.relative_to(home)
+            if not real.is_file():
+                continue
+            if real.stat().st_size > BRIEF_FILE_MAX:
+                raise ValueError(f'brief file {written} is over {BRIEF_FILE_MAX // 1024} KiB; shorten it '
+                                 'or place the worker on this machine')
+            found.append((written, real.read_text(errors='replace')))
+        except (OSError, RuntimeError):
+            continue
+        except ValueError as exc:
+            if 'brief file' in str(exc):
+                raise
+    return found
+
+
+def inline_brief_files(brief):
+    """The brief with each named local file's text appended, for a worker on another machine."""
+    if INLINE_MARK in brief:
+        return brief
+    head, marker, catalog = brief.partition(CATALOG_MARKER)
+    for written, text in brief_files(head):
+        head += (f'{INLINE_MARK}{written} (that path exists only on the dispatching machine; this is its full '
+                 f'text, so do not look for the file) ---\n{text.rstrip()}\n--- end {written} ---')
+    return head + marker + catalog
+
+
 def requires_macos(brief):
-    return bool(MACOS_JOB.search(task_brief(brief)))
+    try:
+        files = ''.join('\n' + text for _, text in brief_files(brief))
+    except ValueError:
+        files = ''
+    return bool(MACOS_JOB.search(task_brief(brief) + files))
 
 
 def platform_need(args):
@@ -906,6 +951,11 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     if not sync_worker_catalog(ssh_on, boundary, run):
         return 2, {'name': args.name, 'error': 'work connector metadata sync failed; no worker started'}
+    if ssh_on:
+        try:
+            args.brief = inline_brief_files(args.brief)
+        except ValueError as exc:
+            return 2, {'name': args.name, 'error': str(exc)}
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):

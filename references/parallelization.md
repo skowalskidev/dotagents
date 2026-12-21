@@ -1932,6 +1932,12 @@ running.** Evidence, read fresh that turn: its transcript's last entry time and 
 uncommitted files in its checkout, its lease (`local-capacity.py status`), its stage receipts. One
 command reads it for Agent-tool workers: `python3 ~/.agents/bin/worker_liveness.py check` (this
 session's workers; `--agent <id>` for one, never a positional worker name).
+**DO run `python3 ~/.agents/bin/worker_liveness.py terminals` on every orchestrator wake that has Herdr
+workers;** it reads each child terminal's screen beside its native status. `BLOCKED` (an approval prompt is
+open, even under a `done` status record): reroute the task or surface the prompt to Simon, never approve
+it for the worker. `NO_WORK` (first turn ended with no tool call, e.g. a brief path missing on that
+machine): read why, fix the cause, resend or take it over. Heartbeat raises both at the first wake.
+`worker_launch.py` inlines a brief file the brief names when the worker runs on another machine.
 DO inspect a Herdr worker with `hc get <machine/tN>` and `hc read <machine/tN>`, plus its checkout
 and report file. `hc read` takes the address directly, never `--on`. Use the launch result's `address`
 as the obligation owner; `on` and the placement line name allocator machines, not terminal addresses.

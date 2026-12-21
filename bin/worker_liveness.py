@@ -3,6 +3,11 @@
 
     worker_liveness.py check [--session ID] [--agent ID ...] [--quiet-min N] [--json]
     worker_liveness.py hook          (Stop hook: stdin payload with transcript_path / session_id)
+    worker_liveness.py terminals [--parent T] [--json]   (Herdr workers under this terminal)
+
+`terminals` reads each child terminal's screen beside its native status: BLOCKED (an approval prompt is
+open, even when the status record says done), NO_WORK (its first turn ended with no tool call), WEDGED,
+RUNNING or STALLED (idle after work). It exits 1 on BLOCKED, NO_WORK or WEDGED.
 
 A worker's own transcript is the evidence: ~/.claude/projects/<slug>/<session>/subagents/agent-<id>.jsonl
 and its .meta.json. Verdicts (references/parallelization.md § Verify a worker is alive before you call it
@@ -261,10 +266,30 @@ def codex_duration_footer(tail: str) -> bool:
     return False
 
 
-def inspect_terminal(terminal: dict, screen: str) -> dict:
-    """Fresh Herdr status plus screen evidence; Codex's input stays visible while working."""
+# A permission or approval dialog: a numbered menu whose first option is "Yes" (Claude Code and Codex both
+# draw one). The agent's own status record can still say done or idle under it (2026-12-21: a remote worker
+# sat on an auto-mode approval dialog while `hc ls` and the Herdr sidebar showed it done).
+APPROVAL_MENU = re.compile(r"^\s*(?:[❯›>▌]\s*)?1\.\s+Yes\b", re.M)
+# Evidence that the agent ran a tool: a tool-call header or the TUI's collapsed summary line.
+TOOL_EVIDENCE = re.compile(
+    r"^\s*(?:[●⏺•]\s*)?(?:Bash|Read|Edit|MultiEdit|Write|Update|Grep|Glob|Search|Task|Agent|WebFetch|WebSearch|"
+    r"Skill|NotebookEdit|mcp__[\w-]+)\(|"
+    r"\b(?:Ran|Read|Searched for|Listed|Wrote|Edited|Called|Updated)\s+\d+\s+\w+|"
+    r"^\s*•\s+(?:Ran|Explored|Edited|Read|Searched|Called)\b", re.M)
+
+
+def native_state(terminal: dict):
     status = terminal.get("status")
-    status = status.get("state") if isinstance(status, dict) else status
+    return status.get("state") if isinstance(status, dict) else status
+
+
+def inspect_terminal(terminal: dict, screen: str) -> dict:
+    """Fresh Herdr status plus screen evidence; Codex's input stays visible while working.
+
+    BLOCKED: an approval dialog is open (or the native status says blocked), whatever the status record says.
+    NO_WORK: started, then idle at done/idle within its first turn with no tool call on screen: it ended
+    without doing its brief (a brief path missing on that machine, a refusal, a question it asked itself)."""
+    status = native_state(terminal)
     # Read the active status area, not a quoted old output line further up the screen.
     tail = "\n".join((screen or "").splitlines()[-10:])
     busy = bool(re.search(r"^\s*(?:[•●◦]\s*)?(?:Working|Thinking|Running|Compacting)\s*\([^\n]*interrupt",
@@ -277,6 +302,19 @@ def inspect_terminal(terminal: dict, screen: str) -> dict:
     alive = terminal.get("state") not in ("finished", "exited", "ended", "dead") and terminal.get("agent") in ("codex", "claude-code")
     queued = bool(re.search(r"Messages to be submitted(?: after next tool call)?", tail, re.I))
     wedged = alive and queued and idle and not busy
+    menu = bool(APPROVAL_MENU.search("\n".join((screen or "").splitlines()[-30:])))
+    if alive and (status == "blocked" or menu and not busy):
+        return {"agent": terminal.get("address", ""), "verdict": "BLOCKED",
+                "reason": "approval prompt open" + (f" (status {status})" if status not in (None, "blocked") else ""),
+                "next": "read the prompt (hc read); reroute the task around it or surface it to Simon; "
+                        "never approve it on the worker's behalf"}
+    turn = terminal.get("turn")
+    if (alive and screen and not busy and not wedged and status in ("done", "idle")
+            and isinstance(turn, int) and turn <= 1 and not TOOL_EVIDENCE.search(screen)):
+        return {"agent": terminal.get("address", ""), "verdict": "NO_WORK",
+                "reason": f"first turn ended at {status} with no tool call on screen",
+                "next": "read its screen (hc read) for why it stopped; fix the cause (a brief path missing on "
+                        "that machine, a question) and send the task again, or take it over"}
     verdict = "WEDGED" if wedged else ("RUNNING" if alive and screen and (busy or status == "working" and not idle) else "STALLED")
     return {"agent": terminal.get("address", ""), "verdict": verdict,
             "reason": "queued messages at idle prompt" if wedged else ("busy screen and live status" if verdict == "RUNNING" else "idle, ended or busy evidence unavailable"),
@@ -356,8 +394,8 @@ def confirm_send(address, text, run=subprocess.run, sleep=time.sleep, polls=2, b
             queued = 'Messages to be submitted' in '\n'.join(screen.splitlines()[-10:])
             if accepted and screen and isinstance(turn, int) and turn > send_turn and not queued:
                 return {"delivered": True, "address": address, "turn": turn}
-            if verdict["verdict"] == "WEDGED":
-                return {"delivered": False, "address": address, "verdict": "WEDGED", "next": verdict["next"]}
+            if verdict["verdict"] in ("WEDGED", "BLOCKED"):
+                return {"delivered": False, "address": address, "verdict": verdict["verdict"], "next": verdict["next"]}
             busy = status.get('state') if isinstance(status, dict) else status
             if queued or verdict['verdict'] == 'RUNNING' or busy == 'working':
                 return {"delivered": False, "pending": True, "address": address, "before": baseline,
@@ -594,6 +632,40 @@ def cmd_check(args) -> int:
     return 1 if any(r["verdict"] == "STALLED" for r in rows) else 0
 
 
+ALERT_VERDICTS = ("BLOCKED", "NO_WORK", "WEDGED")
+
+
+def child_terminals(terms: list, me: str) -> list:
+    """Agent terminals whose parent chain reaches `me`, local and remote alike."""
+    kids, frontier = [], {me}
+    while frontier:
+        nxt = [t for t in terms if t.get("parent") in frontier and t not in kids]
+        kids += nxt
+        frontier = {t.get("address") for t in nxt}
+    return [t for t in kids if t.get("agent") in ("claude-code", "codex")]
+
+
+def cmd_terminals(args, run=subprocess.run) -> int:
+    """The orchestrator's per-turn check of its Herdr workers: exit 1 on BLOCKED, NO_WORK or WEDGED."""
+    me = args.parent or os.environ.get("HC_TERMINAL_ID", "")
+    if not me:
+        print("worker_liveness: give --parent or run inside a Herdr terminal", file=sys.stderr)
+        return 2
+    terms = hc_json(["ls"], run, timeout=10).get("terminals") or []
+    rows = []
+    for t in child_terminals(terms, me):
+        screen = hc_json(["read", t["address"]], run, timeout=5).get("text", "")
+        r = terminal_observation(t, screen)
+        rows.append(dict(r, address=t["address"], name=t.get("name") or "", status=native_state(t)))
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    else:
+        for r in rows:
+            print(f"{r['verdict']} {r['address']} ({r['name'] or '?'}, native {r['status']}): "
+                  f"{r.get('reason', '')}" + (f"; next: {r['next']}" if r['verdict'] in ALERT_VERDICTS else ""))
+    return 1 if any(r["verdict"] in ALERT_VERDICTS for r in rows) else 0
+
+
 def cmd_hook() -> int:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -646,6 +718,9 @@ def main(argv: list) -> int:
                    help=f"minutes with no transcript entry before a worker with no hand-back is STALLED "
                         f"(default {QUIET_MIN:g})")
     c.add_argument("--json", action="store_true")
+    tc = sub.add_parser("terminals", help="verdict per Herdr worker under this terminal; exit 1 on BLOCKED/NO_WORK/WEDGED")
+    tc.add_argument("--parent", help="the orchestrator terminal (default: $HC_TERMINAL_ID)")
+    tc.add_argument("--json", action="store_true")
     r = sub.add_parser('report', help='verify a Simon-blocking report before relaying it; no target means UNVERIFIED')
     r.add_argument('--text', required=True)
     r.add_argument('--timezone', required=True, help='orchestrator IANA timezone, never inferred from the worker host')
@@ -665,6 +740,8 @@ def main(argv: list) -> int:
                                probe_artifact(args.asset, args.url, args.expect), args.eta_minutes)
         print(json.dumps(result))
         return 1 if result['flags'] else 0
+    if args.cmd == "terminals":
+        return cmd_terminals(args)
     return cmd_hook() if args.cmd == "hook" else cmd_check(args)
 
 

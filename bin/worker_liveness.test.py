@@ -153,6 +153,46 @@ check(inspect_terminal({"agent":"claude-code","state":"live","status":"working"}
                        "❯\n⏵⏵ auto mode on · 1 shell · esc to interrupt")["verdict"] == "RUNNING",
       "Claude auto-mode footer remains active with a background shell")
 
+# 21 Dec incident: an approval dialog under a native "done" status, and a first turn that did no work.
+APPROVAL = " Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n"
+claude_done = {"agent": "claude-code", "address": "vps/t1", "state": "live", "status": "done", "turn": 1}
+check(inspect_terminal(claude_done, APPROVAL)["verdict"] == "BLOCKED", "approval dialog at done was not BLOCKED")
+check(inspect_terminal(dict(claude_done, status={"state": "blocked", "kind": "permission"}), "❯ ")["verdict"]
+      == "BLOCKED", "native blocked status was not BLOCKED")
+check(inspect_terminal({"agent": "codex", "address": "c", "state": "live", "status": "idle", "turn": 0},
+                       "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No")["verdict"]
+      == "BLOCKED", "Codex approval menu was not BLOCKED")
+check(inspect_terminal(dict(claude_done, status="working"), APPROVAL + "✻ Thinking… (3s · esc to interrupt)\n"
+                       "⏵⏵ auto mode on · esc to interrupt")["verdict"] == "RUNNING", "an old menu above live work")
+check(inspect_terminal(claude_done, "● I cannot find /Users/x/brief.md on this machine.\n❯ \n")["verdict"]
+      == "NO_WORK", "a first turn with no tool call was not NO_WORK")
+check(inspect_terminal(claude_done, "  Read 3 files, ran 2 shell commands\n● Ran 4 shell commands\n❯ \n")["verdict"]
+      == "STALLED", "a worker that ran tools was NO_WORK")
+check(inspect_terminal(dict(claude_done, turn=5), "● All done.\n❯ \n")["verdict"] == "STALLED",
+      "a later-turn idle worker was NO_WORK")
+
+
+def fake_hc(cmd, **kw):
+    terms = [{"address": "t1", "agent": "claude-code", "status": "working"},
+             {"address": "vps/t2", "agent": "claude-code", "parent": "t1", "status": "done", "turn": 1, "name": "a"},
+             {"address": "vps/t3", "agent": "claude-code", "parent": "t1", "status": "working", "turn": 0, "name": "b"},
+             {"address": "t9", "agent": "claude-code", "parent": "t8", "status": "done", "turn": 1}]
+    screens = {"vps/t2": APPROVAL, "vps/t3": "✻ Working… (3s · esc to interrupt)\n⏵⏵ auto mode on · esc to interrupt"}
+    out = {"terminals": terms} if cmd[1] == "ls" else {"text": screens.get(cmd[2], "")}
+    return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+
+import argparse as _ap
+with tempfile.TemporaryDirectory() as tmp, patch.object(wl_mod := __import__("worker_liveness"), "state_dir",
+                                                        return_value=Path(tmp)):
+    import contextlib as _cl, io as _io
+    buf = _io.StringIO()
+    with _cl.redirect_stdout(buf):
+        rc = wl_mod.cmd_terminals(_ap.Namespace(parent="t1", json=True), run=fake_hc)
+    rows = {r["address"]: r["verdict"] for r in json.loads(buf.getvalue())}
+    check(rc == 1 and rows == {"vps/t2": "BLOCKED", "vps/t3": "RUNNING"},
+          f"terminals check missed the blocked remote child or listed a stranger: {rc} {rows}")
+
 # The 15 Dec incident: a rebuild was reported pending after the requested asset was already served.
 import worker_liveness as wl
 check(any('BARE_HOST_TIME' in f for f in wl.report_flags('Waiting on preview rebuild, due about 20:50')),

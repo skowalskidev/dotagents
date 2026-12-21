@@ -652,6 +652,22 @@ for footer in ("Working (1h 55m)", "Compacting (4m 2s)"):
              screens={"t12g": f"• {footer}\n›\nMessages to be submitted after next tool call"})
     check(any("t12g" in line for line in h["moving"]) and "IDLE WORKER" not in kinds(h),
           f"live {footer} overrides idle inventory in heartbeat: {h}")
+# 2026-12-21: a remote worker sat on an approval dialog at native "done"; another ended turn 1 with no work.
+APPROVAL = ("● Bash(ssh -o UserKnownHostsFile=/tmp/kh mac cat brief.md)\n\n Do you want to proceed?\n"
+            " ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n")
+h = beat(TOP + [{"address": "vps/t12q", "agent": "claude-code", "parent": "t1", "status": "done", "turn": 1,
+                 "name": "reverse-scroll"}], tasks="1", screens={"vps/t12q": APPROVAL})
+check(kinds(h) == ["BLOCKED WORKER"] and "reverse-scroll" in h["findings"][0]
+      and not any("vps/t12q" in m for m in h["moving"]), f"an approval dialog under a done status is BLOCKED: {h}")
+h = beat(TOP + [{"address": "vps/t12s", "agent": "claude-code", "parent": "t1", "status": "done", "turn": 1,
+                 "name": "dm-reply"}], tasks="1",
+         screens={"vps/t12s": "● The brief file /Users/x/.local/state/agents/briefs/n.md is not on this machine.\n\n❯ \n"})
+check(kinds(h) == ["NO WORK WORKER"] and "dm-reply" in h["findings"][0],
+      f"a first turn that ended with no tool call is NO-WORK at the first wake: {h['findings']}")
+h = beat(TOP + [{"address": "vps/t12s", "agent": "claude-code", "parent": "t1", "status": "done", "turn": 1,
+                 "name": "dm-reply"}], tasks="1", screens={"vps/t12s": "  Ran 6 shell commands\n● Done; reported to t1.\n❯ \n"})
+check("NO WORK WORKER" not in kinds(h) and "BLOCKED WORKER" not in kinds(h),
+      f"a worker that ran tools and finished is not NO-WORK: {h['findings']}")
 # 4. a subagent stalled waiting on a background job
 h = beat(TOP, subs=json.dumps([{"agent": "abc12345", "verdict": "STALLED", "description": "suite wait", "age_min": 21}]),
          tasks="1")

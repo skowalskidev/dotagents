@@ -2650,7 +2650,11 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     for t, status in observations:
         if status['verdict'] == 'WEDGED' and t['address'] not in covered:
             f.append(f"WEDGED WORKER {t['address']}: {status['reason']}; next: {status['next']}")
-    idle = [t for t, observation in observations if observation["verdict"] != "RUNNING"
+    for t, status in observations:
+        if status['verdict'] in ('BLOCKED', 'NO_WORK') and t['address'] not in covered:
+            word = 'BLOCKED WORKER' if status['verdict'] == 'BLOCKED' else 'NO WORK WORKER'
+            f.append(f"{word} {t['address']} ({t.get('name') or '?'}): {status['reason']}; next: {status['next']}")
+    idle = [t for t, observation in observations if observation["verdict"] not in ("RUNNING", "BLOCKED", "NO_WORK")
             and t.get("status") in ("done", "idle") and t['address'] not in covered]
     if idle and out["open"]:
         f.append("IDLE WORKER: " + ", ".join(f"{t['address']} ({t.get('name') or '?'})" for t in idle[:5])

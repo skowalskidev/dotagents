@@ -350,8 +350,40 @@ def test_started_worker_survives_observation_failure():
               and 'recovery receipt could not be saved' not in output.getvalue(), 'wrong receipt failure warning')
 
 
+def test_remote_worker_gets_local_brief_file():
+    """2026-12-21: Linux workers got "Read and do the brief in <Mac path>" and stopped at once."""
+    briefs = Path(home) / '.local' / 'state' / 'agents' / 'briefs'
+    briefs.mkdir(parents=True, exist_ok=True)
+    (briefs / 'task.md').write_text('Step 1: fix the reverse scroll.\n')
+    pointer = f'Read and do the brief in {briefs}/task.md'
+    for on, inlined in (('server', True), ('here', False)):
+        state, run = fake_hc(codex_starts=True)
+        request = args(on)
+        request.brief = pointer
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+        sent = state['runs'][0][-1] if state['runs'] else ''
+        check(rc == 0 and ('Step 1: fix the reverse scroll.' in sent) == inlined and pointer in sent,
+              f'brief file inline on {on}: rc={rc} {result} {sent[-300:]}')
+    once = worker_launch.inline_brief_files(pointer)
+    check(worker_launch.inline_brief_files(once) == once, 'inlining ran twice')
+    outside = tempfile.NamedTemporaryFile('w', suffix='.md', dir='/tmp' if Path('/tmp').resolve() != Path(home).resolve() else None, delete=False)
+    outside.write('secret-ish'); outside.close()
+    check(worker_launch.brief_files(f'see {outside.name}') == [], 'a file outside $HOME was inlined')
+    (briefs / 'native.md').write_text('Run the simulator suite.')
+    check(worker_launch.requires_macos(f'Read and do the brief in {briefs}/native.md'),
+          'platform inference ignored the brief file text')
+    (briefs / 'huge.md').write_text('x' * (worker_launch.BRIEF_FILE_MAX + 1))
+    state, run = fake_hc(codex_starts=True)
+    request = args('server')
+    request.brief = f'Read and do the brief in {briefs}/huge.md'
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+    check(rc == 2 and 'over' in result.get('error', '') and not state['runs'], f'oversized brief file: {rc} {result}')
+
+
 test_platform_placement_and_receipt()
 test_started_worker_survives_observation_failure()
+with mock.patch.object(worker_launch, 'place_worker', transport_placement):
+    test_remote_worker_gets_local_brief_file()
 
 
 def test_legacy_platform_conflict_retains_linux_owner():
