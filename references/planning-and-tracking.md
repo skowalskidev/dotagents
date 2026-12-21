@@ -955,6 +955,11 @@ The existing Stop handler issues one actionable correction per unchanged missing
 native Stop continuations never repeat it. Negated completion and explicit pending real-use status pass.
 The correction grants no observed verdict and never changes closure history or KPIs. Record the next
 step with a tool; send no filler status to satisfy a Stop hook.
+DO forward an ask with a delivered `hc send <owner>` that says "forward" and quotes Simon's words: the
+Stop check then registers it owned by that terminal and parks it on its report. A live background task
+started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop
+only. For any other wait, ONE call: `register ... --park --owner <owner> --trigger <event>
+--next-observation <check> --reason <evidence>`; `park <ask-id>` parks an existing record.
 The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
 observation history feed `kpi.py units`; historical premature closes remain measurable after later proof.

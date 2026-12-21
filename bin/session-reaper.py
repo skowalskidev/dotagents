@@ -1910,6 +1910,117 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
             out["ended"].append(label)
 
 
+INIT_NAMES = {"systemd", "launchd", "init"}  # the user manager adopts an orphan as a child subreaper
+AGENT_NAMES = {"claude", "codex", "hc", "herdr", "herdr-app"}
+ORPHAN_SERVER_QUIET_H = float(os.environ.get("AGENT_SESSION_REAPER_ORPHAN_SERVER_H", "24"))
+
+
+def pid_cwds():
+    """{pid: real cwd} from one `lsof -d cwd` snapshot, or None when lsof is unavailable (then nothing is stopped)."""
+    try:
+        r = subprocess.run(["lsof", "-nP", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode not in (0, 1):
+        return None
+    out, pid = {}, None
+    for line in r.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:]) if line[1:].isdigit() else None
+        elif line.startswith("n/") and pid:
+            out[pid] = os.path.realpath(line[1:])
+    return out
+
+
+def orphan_server_groups(root: str, procs: dict, cwds: dict, listed: list, held: set, lease_pids: set,
+                         activity, now: float) -> tuple:
+    """Pure decision: ([{pgid, worktree, members}], {pgid: why kept}). A process group is an orphaned dev server when
+    every top process of the group was adopted by init or the user's systemd/launchd (its owner session ended), no
+    member is an agent or a terminal's foreground, one member's cwd is inside a task worktree of this repo (never the
+    main checkout), no process outside the group works in that worktree, it holds no lease or leased stack, and the
+    worktree had no real write for ORPHAN_SERVER_QUIET_H."""
+    groups = {}
+    for p in procs.values():
+        groups.setdefault(p["pgid"], []).append(p)
+    orphans = {}  # pgid -> (members, pids, worktree)
+    for pgid, members in groups.items():
+        pids = {p["pid"] for p in members}
+        if pgid == os.getpgrp() or any(p["name"].lstrip("-") in AGENT_NAMES for p in members):
+            continue
+        tops = [p for p in members if p["ppid"] not in pids]
+        if not tops or not all(p["ppid"] == 1 or (procs.get(p["ppid"]) or {}).get("name") in INIT_NAMES for p in tops):
+            continue
+        homes = {w for p in members for w in listed if p["pid"] in cwds and inside(cwds[p["pid"]], w)}
+        if homes:
+            orphans[pgid] = (members, pids, sorted(homes)[0])
+    stop, kept = [], {}
+    for pgid, (members, pids, w) in orphans.items():
+        # Another orphan group in the same worktree is left over too (a dev server and its watcher), never an owner.
+        siblings = {pid for g, (_, ps, ww) in orphans.items() if ww == w for pid in ps}
+        if any(p["tpgid"] == pgid for p in members):
+            kept[pgid] = f"{w}: foreground of a terminal"
+        elif pids & lease_pids or any(inside(w, h) or inside(h, w) for h in held):
+            kept[pgid] = f"{w}: holds a lease or leased stack"
+        elif any(inside(c, w) for pid, c in cwds.items() if pid not in siblings):
+            kept[pgid] = f"{w}: another process works in it"
+        elif now - activity(w) < ORPHAN_SERVER_QUIET_H * 3600:
+            kept[pgid] = f"{w}: written to under {ORPHAN_SERVER_QUIET_H:g} h ago"
+        else:
+            stop.append({"pgid": pgid, "worktree": w, "members": sorted(pids),
+                         "names": sorted({p["name"] for p in members})})
+    return stop, kept
+
+
+def orphan_servers(root: str, dry: bool, grace_s: float = 10.0) -> dict:
+    """Stop dev servers and shells an ended session left in a task worktree (2026-12-21: wrangler dev servers 11 and
+    19 days old on a server, adopted by systemd, still bound to ports and keeping their worktrees from removal).
+    SIGTERM the group, then SIGKILL only the members with the same birth after grace_s; ports close with them."""
+    import supervisor
+    import session_park
+    procs, cwds = supervisor.ps_table(), pid_cwds()
+    if not procs or cwds is None:
+        return {"skipped": "process or cwd inventory unavailable"}
+    try:
+        lease_pids, held = session_park.capacity_holds()
+    except Exception as e:  # noqa: BLE001 - unreadable capacity state stops nothing
+        return {"skipped": f"capacity state unreadable: {type(e).__name__}"}
+    listed = [os.path.realpath(w["worktree"]) for w in worktrees(root) if os.path.realpath(w["worktree"]) != root]
+
+    def activity(w):
+        gitdir = git(w, "rev-parse", "--absolute-git-dir")[1].strip()
+        return newest_activity(w, gitdir) if gitdir else time.time()  # unknown counts as active
+    stop, kept = orphan_server_groups(root, procs, cwds, listed, held, lease_pids, activity, time.time())
+    out = {"stopped": [], "kept": {str(k): v for k, v in kept.items()}}
+    for g in stop:
+        label = f"pgid {g['pgid']} {'/'.join(g['names'])} in {g['worktree']}"
+        if dry:
+            out["stopped"].append("would stop " + label)
+            continue
+        births = {pid: process_birth(pid) for pid in g["members"]}
+        fresh = supervisor.ps_table()
+        if any(fresh.get(pid, {}).get("pgid") != g["pgid"] or process_birth(pid) != b for pid, b in births.items() if b):
+            out["kept"][str(g["pgid"])] = "group changed before signal"
+            continue
+        try:
+            os.killpg(g["pgid"], signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            out["kept"][str(g["pgid"])] = "PermissionError; not retried"
+            continue
+        deadline = time.time() + grace_s
+        while time.time() < deadline and any(p["pgid"] == g["pgid"] for p in supervisor.ps_table().values()):
+            time.sleep(0.5)
+        left = [pid for pid, b in births.items() if b and process_birth(pid) == b]
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        out["stopped"].append(label + (" (killed after grace)" if left else ""))
+    return out
+
+
 def park_worker(term: dict, info: dict, item: str, children) -> str:
     """'' once the open-item worker is parked by bin/session_park.py park (resume note, waiting queue row, hc kill)."""
     import session_park
@@ -2009,6 +2120,10 @@ def tick(event: str = "Timer") -> list:
         report = {"event": event, **sweep(root, [], False)}
         report["workers"] = finished_workers(root, False, pressure_idle_hours())
         report['orphan_workers'] = orphan_workers(root, False)
+        try:
+            report["orphan_servers"] = orphan_servers(root, False)
+        except Exception as e:  # noqa: BLE001 - one failed pass never stops the tick
+            report["orphan_servers"] = {"skipped": type(e).__name__}
         fh.close()
         reports.append(report)
     spaces = stale_spaces(False)

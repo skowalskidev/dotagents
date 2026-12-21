@@ -174,13 +174,26 @@ def reset(ident, now=None, live_log=None):
         return dict(row)
 
 
-def park(ident, owner, trigger, next_observation, reason, now=None):
+def resolve_ident(data, ident, session=''):
+    """A record id, or an ask id (`ask-...`) resolved to its one record; --session settles an ask shared by sessions."""
+    if ident in data:
+        return ident
+    rows = [r['id'] for r in data.values() if r.get('ask') == ident and (not session or r.get('session') == session)]
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        raise ValueError(f'no outcome record for {ident}; register it with `register --session <sid> --ask {ident} '
+                         '--outcome ... --observe ... --park --owner ... --trigger ... --next-observation ... --reason ...`')
+    raise ValueError(f'{ident} has records in several sessions; add --session <sid>')
+
+
+def park(ident, owner, trigger, next_observation, reason, now=None, session=''):
     """Record an external dependency without marking success or granting any approval."""
     if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
         raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
     now = time.time() if now is None else now
     with transaction() as data:
-        row = data[ident]
+        row = data[resolve_ident(data, ident, session)]
         if row['state'] != 'pending':
             raise ValueError('only pending observations can wait; repair a reopened outcome first')
         waiting = dict(trigger=trigger, next=next_observation, reason=reason)
@@ -724,7 +737,186 @@ def metrics(asks, records=None):
                 observedBeforeCloseSloMet=(held==len(done)),reopenedAfterCloseSloMet=(reopened==0))
 
 
-def completion_problem(root, session, said):
+BG_STARTED = re.compile(r'Command running in background with ID: ([A-Za-z0-9_-]+)')
+WORKER_ADDRESS = re.compile(r'(?m)^worker address: (\S+)')
+HC_FROM = re.compile(r'<hc from="([^"]+)"')
+TASK_DONE = re.compile(r'<task-id>([A-Za-z0-9_-]+)</task-id>[\s\S]*?<status>(\w+)</status>')
+FORWARD = re.compile(r"\bforward(?:s|ed|ing)?\b|\byours\b|\bover to you\b|\bhand(?:s|ed|ing)?\s+(?:it\s+|this\s+)?(?:off|over)\b", re.I)
+DISPATCH_WINDOW_S = 60  # the ledger stamps an ask at intake; the agent's first action can land up to a minute before
+
+
+def _epoch(stamp):
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(b.get('text', '') if isinstance(b, dict) else str(b) for b in content)
+    return ''
+
+
+def hc_sends(command):
+    """[(terminal, text)] for each `hc send [opts] <terminal> <text>` in a shell command."""
+    import shlex
+    try:
+        lex = shlex.shlex(command, posix=True, punctuation_chars=';&|()<>')
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:
+        return []
+    sends, i = [], 0
+    while i < len(words) - 1:
+        if words[i] == 'hc' and words[i+1] == 'send':
+            j = i + 2
+            while j < len(words) and words[j].startswith('--'):
+                j += 2 if words[j] in ('--if', '--timeout') else 1
+            if j + 1 < len(words):
+                sends.append((words[j], words[j+1]))
+            i = j + 2
+        else:
+            i += 1
+    return sends
+
+
+def _dependency_init():
+    return dict(pending={}, dispatches=[], bg={}, heard={})
+
+
+def _dependency_step(state, entry, _streams):
+    """Fold: delivered hc sends and worker launches, live background tasks, and reports heard back."""
+    at = _epoch(entry.get('timestamp'))
+    message = entry.get('message') or {}
+    content = message.get('content')
+    texts = []
+    if entry.get('type') == 'attachment' and (entry.get('attachment') or {}).get('type') == 'queued_command':
+        texts.append(_text(entry['attachment'].get('prompt')))
+    if isinstance(content, str) and entry.get('type') == 'user':
+        texts.append(content)
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict):
+            continue
+        kind = block.get('type')
+        if kind == 'text' and entry.get('type') == 'user':
+            texts.append(block.get('text', ''))
+        elif kind == 'tool_use':
+            args = block.get('input') or {}
+            if block.get('name') in ('KillShell', 'TaskStop'):
+                state['bg'].pop(str(args.get('shell_id') or args.get('task_id') or ''), None)
+            command = str(args.get('command') or '')
+            if block.get('name') == 'Bash' and (args.get('run_in_background') or 'hc send' in command or 'launch' in command):
+                state['pending'][block.get('id', '')] = dict(at=at, command=command[:4000])
+        elif kind == 'tool_result':
+            use = state['pending'].pop(block.get('tool_use_id', ''), None)
+            if not use:
+                continue
+            out = _text(block.get('content'))
+            started = BG_STARTED.search(out)
+            if started:
+                state['bg'][started.group(1)] = use['at']
+            if block.get('is_error'):
+                continue
+            sends = hc_sends(use['command'])
+            receipts = []
+            for line in out.splitlines():
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(value, dict) and isinstance(value.get('turn'), int) and not value.get('error'):
+                    receipts.append(value['turn'])
+            if sends and len(receipts) >= len(sends):
+                for (target, text), turn in zip(sends, receipts):
+                    state['dispatches'].append(dict(at=use['at'], target=target, text=text[:2000], receipt=f'turn {turn}'))
+            for target in WORKER_ADDRESS.findall(out):
+                state['dispatches'].append(dict(at=use['at'], target=target, text=use['command'][:2000], receipt='worker launch'))
+            del state['dispatches'][:-300]
+    for text in texts:
+        for source in HC_FROM.findall(text):
+            state['heard'][source.split()[0]] = at  # from="t13f mac-evidence" carries the terminal's label
+        for task, status in TASK_DONE.findall(text):
+            if status.lower() != 'running':
+                state['bg'].pop(task, None)
+    return state
+
+
+def dependencies(transcript):
+    """The session's recorded dependencies, read incrementally from its transcript; empty when unreadable."""
+    if not transcript:
+        return _dependency_init()
+    import transcript_index
+    try:
+        return transcript_index.fold(transcript, 'outcome-dependencies', 2, _dependency_init, _dependency_step,
+                                     checkpoint_bytes=4*transcript_index.CHUNK)[0]
+    except (OSError, ValueError, transcript_index.Deferred):
+        return _dependency_init()  # fail closed: no dependency evidence keeps the ask flagged
+
+
+def _same_terminal(a, b):
+    return a == b or a.endswith('/'+b) or b.endswith('/'+a)
+
+
+def _quotes(ask, text):
+    """The dispatch carries Simon's words: the ask's opening (up to 60 characters, at least 8) appears verbatim."""
+    norm = lambda s: ' '.join(re.sub(r'\\(["\'$`\\])', r'\1', s).lower().split())
+    head = norm(ask)[:60]
+    return len(head) >= 8 and head in norm(text)
+
+
+def _about(ask, text):
+    """The ask_verdicts match rule: 40% of the ask's first 12 content words (at least 2), or its verbatim opening."""
+    import obligations
+    words = [w for w in obligations.WORD.findall(ask.lower()) if w not in obligations.STOP][:12]
+    found = obligations._tokens(text)
+    return _quotes(ask, text) or (len(words) >= 2 and len(set(words) & found) >= max(2, round(len(set(words))*0.4)))
+
+
+def settle_dependencies(root, session, asks, said, transcript, now=None):
+    """Asks still missing proof once recorded dependencies are counted.
+
+    A delivered hc send that says it forwards and quotes the ask is registered as owned by its target and parked on
+    its report (persisted). A status ping quoting the ask keeps it here. An ask waiting on a live recorded dependency
+    (a background task started after it or named in the reply; a worker launched for it, or a dispatched worker
+    named in the reply, silent since) is skipped for this Stop only, so the check re-arms once it resolves.
+    """
+    if not asks or not transcript:
+        return asks
+    deps = dependencies(transcript)
+    said = said or ''
+    left = []
+    for ask in asks:
+        since = (ask.get('ts') or 0) - DISPATCH_WINDOW_S
+        text = ask.get('ask') or ''
+        silent = lambda d: all(not _same_terminal(src, d['target']) or at < d['at'] for src, at in deps['heard'].items())
+        forward = next((d for d in reversed(deps['dispatches']) if d['at'] >= since and d['receipt'].startswith('turn')
+                        and FORWARD.search(d['text']) and _quotes(text, d['text'])), None)
+        if forward:
+            stamp = datetime.datetime.fromtimestamp(forward['at'], datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ')
+            try:
+                row = register(session, ask['id'], f"{forward['target']} completes the forwarded ask: {text[:160]}",
+                               f"{forward['target']}'s report back by hc, then the asked outcome in real use",
+                               root=str(root), owner=forward['target'], now=now)
+                if row.get('state') == 'pending':
+                    park(row['id'], forward['target'], f"{forward['target']} reports back by hc",
+                         f"read {forward['target']}'s report and verify the outcome it names",
+                         f"forwarded by hc send {forward['target']} at {stamp}, delivered ({forward['receipt']})", now=now)
+                    continue
+            except (ValueError, BlockingIOError):
+                pass
+        named = lambda word: bool(re.search(r'(?<![\w/-])' + re.escape(word) + r'(?![\w-])', said))
+        live_bg = any(at >= since or named(task) for task, at in deps['bg'].items())
+        worker = any(silent(d) and ((d['at'] >= since and d['receipt'] == 'worker launch' and _about(text, d['text']))
+                                    or named(d['target'])) for d in deps['dispatches'])
+        if not (live_bg or worker):
+            left.append(ask)
+    return left
+
+
+def completion_problem(root, session, said, transcript=''):
     """A hand-back may report progress; an ask declared done needs its live verdict first."""
     # A quoted example or a negated status is not the agent claiming an outcome.
     import obligations
@@ -767,20 +959,23 @@ def completion_problem(root, session, said):
               if r.get('source')=='symptom' and r.get('session')==session and r.get('state') not in ('closed','cancelled')]
     if symptoms:
         return 'Keep the reported symptom open until consecutive real-use observations close it: '+', '.join(r['id'] for r in symptoms)
+    missing = settle_dependencies(root, session, missing, said, transcript)
     if not missing:
         return ''
     return ('Outcome proof is missing for '+', '.join(a['id'] for a in missing)+'. '
-            'Use outcome_verification.py register with the actual outcome and observation. For a human or future-event '
-            'dependency, use park <record-id> --owner <owner> --trigger <event> --next-observation <check> '
-            '--reason <dependency-evidence>. Keep the ask open and unobserved. Record the next step with a tool; '
-            'do not send filler, repeat a status, or manufacture evidence.')
+            f'Use outcome_verification.py register --session {session} --ask <ask-id> with the actual outcome and '
+            'observation. For a human or future-event dependency, add --park --owner <owner> --trigger <event> '
+            '--next-observation <check> --reason <dependency-evidence> to that one call (or park <ask-id> once '
+            'registered). A delivered hc send that forwards and quotes the ask parks it on its target; a live background '
+            'task started after it, or a silent worker launched for it or named in the reply, holds it. Keep the ask open and unobserved. '
+            'Record the next step with a tool; do not send filler, repeat a status, or manufacture evidence.')
 
 
-def stop_problem(root, session, said, stop_hook_active=False):
+def stop_problem(root, session, said, stop_hook_active=False, transcript=''):
     """Notify once per unchanged condition; native continuation never retries an impossible wait."""
     if stop_hook_active:
         return ''
-    problem = completion_problem(root, session, said)
+    problem = completion_problem(root, session, said, transcript)
     if not problem:
         return ''
     # This latch is not a verdict. No outcome, ledger or KPI is closed or credited here.
@@ -840,12 +1035,16 @@ def main():
     obs=sub.add_parser('observe');obs.add_argument('id');obs.add_argument('result',choices=('pass','fail'))
     obs.add_argument('--offset',type=int,required=True);obs.add_argument('--quote',required=True)
     rst=sub.add_parser('reset');rst.add_argument('id');rst.add_argument('--live-log')
-    parked=sub.add_parser('park');parked.add_argument('id')
+    parked=sub.add_parser('park');parked.add_argument('id',nargs='?')
     for key in ('owner','trigger','next-observation','reason'):parked.add_argument('--'+key,required=True)
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
     sub.add_parser('scan');sub.add_parser('status')
     arm=sub.add_parser('config-arm');arm.add_argument('root');arm.add_argument('sha');arm.add_argument('base')
+    # One call parks a new ask: register --park ... ; park also takes an ask id (park ask-... or park --ask ask-...).
+    reg.add_argument('--park',action='store_true')
+    for key in ('trigger','next-observation','reason'):reg.add_argument('--'+key,default='')
+    parked.add_argument('--ask',default='');parked.add_argument('--session',default='')
     a=p.parse_args()
     if a.cmd=='config-arm':result=arm_config_observation(a.root,a.sha,sys.stdin.read(1024*1024),base=a.base)
     elif a.cmd=='register':
@@ -853,10 +1052,15 @@ def main():
         if a.placement_events:
             if a.placement_events<1 or not a.machine or not 0<a.min_share<=1:p.error('placement window needs events, machine and share (0,1]')
             policy=dict(events=a.placement_events,machine=a.machine,min_share=a.min_share)
+        if a.park and not all((a.owner,a.trigger,a.next_observation,a.reason)):
+            p.error('register --park needs --owner, --trigger, --next-observation and --reason')
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root,owner=a.owner)
+        if a.park:result=park(result['id'],a.owner,a.trigger,a.next_observation,a.reason)
     elif a.cmd=='observe':result=observe(a.id,a.offset,a.quote,a.result)
     elif a.cmd=='reset':result=reset(a.id,live_log=a.live_log)
-    elif a.cmd=='park':result=park(a.id,a.owner,a.trigger,a.next_observation,a.reason)
+    elif a.cmd=='park':
+        if bool(a.id)==bool(a.ask):p.error('park takes one record id or ask id, positionally or as --ask')
+        result=park(a.id or a.ask,a.owner,a.trigger,a.next_observation,a.reason,session=a.session)
     elif a.cmd=='resume':result=resume(a.id,a.evidence,live_log=a.live_log)
     elif a.cmd=='scan':result=scan()
     else:result=list(read().values())
