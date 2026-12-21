@@ -171,6 +171,73 @@ def expect(label: str, got: str, want: str) -> None:
         FAILURES.append(f"{label}: expected {want}, got {got}")
 
 
+def relayed_send_cases(td: str) -> None:
+    """21 Dec 2026: a relayed bare "reply to <teammate> where i told you" with a wrong relayer guess. Until a cite of
+    Simon's own bound ask is recorded, a delegated codex send and a Slack MCP send are denied; after it, the cited text
+    passes and any other text is denied. A read-only codex run, Gmail and a session with no relay pass."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("abt", CHECK.parent / "ask_binding.test.py")
+    abt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(abt)
+    state = str(Path(td) / "citations.json")
+    os.environ["ASK_BINDING_STATE"] = state
+    orch, quiet = abt.incident(td), abt.incident(td, relay=False)
+    slack = "mcp__claude_ai_Slack__slack_send_message"
+    table = "Top 10 spenders by name, last 12 months:\n- one image attached"
+
+    def hook(tool, tool_input, transcript):
+        payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+                              "transcript_path": transcript, "session_id": "orch-1", "cwd": td})
+        env = dict(os.environ, ASK_BINDING_STATE=state,
+                   OUTBOUND_GUARD_STATE=os.path.join(td, "long.json"))
+        r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, timeout=20, env=env)
+        return "allow" if not r.stdout.strip() else json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    send_cmd = ('cd /tmp && timeout 280 ~/.agents/bin/codex-launch.py exec --skip-git-repo-check -C /repo '
+                '"$(cat /tmp/send-reply.txt)"  # post to slack')
+    read_cmd = "codex exec -s read-only 'read the last 15 slack messages'"
+    expect("relay pending, no cite: delegated codex send denied", hook("Bash", {"command": send_cmd}, orch), "deny")
+    expect("relay pending, no cite: Slack send denied", hook(slack, {"channel_id": "C0TESTCHAN1", "message": table}, orch), "deny")
+    expect("read-only codex run passes", hook("Bash", {"command": read_cmd}, orch), "allow")
+    expect("an unrelated Bash command passes", hook("Bash", {"command": "git status"}, orch), "allow")
+    expect("Gmail is out of this check", hook("mcp__claude_ai_Gmail__send_message", {"body": table}, orch), "allow")
+    expect("no relay pending: Slack send passes", hook(slack, {"channel_id": "C0TESTCHAN1", "message": table}, quiet), "allow")
+    draft = Path(td) / "draft.txt"
+    draft.write_text(table)
+    found = None
+    r = subprocess.run([sys.executable, str(CHECK.parent / "ask_binding.py"), "bind", "--transcript", orch, "--json",
+                        "--text", abt.RELAY_QUOTE], text=True, capture_output=True, timeout=20,
+                       env=dict(os.environ, ASK_BINDING_STATE=state, CLAUDE_CODE_SESSION_ID="orch-1"))
+    found = json.loads(r.stdout)[0]["id"] if r.returncode == 0 else ""
+    r = subprocess.run([sys.executable, str(CHECK.parent / "ask_binding.py"), "cite", "--transcript", orch, "--ask",
+                        found, "--draft", str(draft), "--text", abt.RELAY_QUOTE], text=True, capture_output=True,
+                       timeout=20, env=dict(os.environ, ASK_BINDING_STATE=state, CLAUDE_CODE_SESSION_ID="orch-1"))
+    expect("cite of the bound ask exits 0", r.returncode, 0)
+    expect("after the cite: the cited text sends", hook(slack, {"channel_id": "C0TESTCHAN1", "message": table}, orch), "allow")
+    expect("after the cite: other text is denied",
+           hook(slack, {"channel_id": "C0TESTCHAN1", "message": "Pro+ gap summary: selling again"}, orch), "deny")
+    expect("after the cite: the delegated send passes", hook("Bash", {"command": send_cmd}, orch), "allow")
+    os.environ.pop("ASK_BINDING_STATE", None)
+
+
+def broken_reader_cases(td: str) -> None:
+    """The relay check is side reading on the send path: a transcript it cannot read (a folder, garbage lines) or a
+    corrupt citation file never blocks a send that passes the shape check."""
+    state = Path(td) / "citations.json"
+    state.write_text("{not json")
+    garbage = Path(td) / "garbage.jsonl"
+    garbage.write_text("not json\n\x00\x01\n{\"type\": \"user\"\n")
+    for name, path in (("a folder as transcript", td), ("garbage transcript lines", str(garbage))):
+        for tool, tool_input in (("mcp__claude_ai_Slack__slack_send_message", {"channel_id": "C1", "message": SHORT}),
+                                 ("Bash", {"command": "codex exec -C /repo 'post the reply to slack'"})):
+            payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+                                  "transcript_path": path, "session_id": "s-broken", "cwd": td})
+            r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, timeout=20,
+                               env=dict(os.environ, ASK_BINDING_STATE=str(state),
+                                        OUTBOUND_GUARD_STATE=os.path.join(td, "long.json")))
+            expect(f"fails open on {name} ({tool})", (r.returncode, r.stdout.strip()), (0, ""))
+
+
 def main() -> int:
     slack = "mcp__claude_ai_Slack__slack_send_message"
     expect("24 Nov dense DM denied", decide(slack, {"channel_id": "C1", "message": DENSE_DM}), "deny")
@@ -240,6 +307,10 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         typed_ask_cases(td)
+    with tempfile.TemporaryDirectory() as td:
+        relayed_send_cases(td)
+    with tempfile.TemporaryDirectory() as td:
+        broken_reader_cases(td)
         draft = Path(td) / "draft.txt"
         for label, text, want in (("over cap", LONG, "1:over"), ("dense DM", DENSE_DM, "1:over"),
                                   ("within cap", SHORT, "0:ok"), ("bulleted DM", BULLETED_DM, "0:ok"),

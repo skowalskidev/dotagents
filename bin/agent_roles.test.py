@@ -190,5 +190,28 @@ with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar
     check(code==3 and 'focused' in notice and 'hc attach' not in notice,
           'agent focuses a blocked role and leaves its permission choice to Simon')
 
+# 21 Dec 2026: a Reviewer forward mixed its own guess of the subject into Simon's relayed words. forward sends his
+# words verbatim (verified typed in the relayer's transcript) with the guess on its own marked line, and refuses
+# words he did not type there.
+import io, contextlib, os as _os
+_spec = importlib.util.spec_from_file_location("abt", Path(__file__).resolve().parent / "ask_binding.test.py")
+abt = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(abt)
+with _tf.TemporaryDirectory() as _td:
+    _os.environ["ASK_BINDING_STATE"] = str(_P(_td) / "c.json")
+    rt = abt.write(_P(_td) / "reviewer.jsonl", [(0, "user", abt.RELAY_QUOTE)])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = ar.main(["forward", "orchestrator", "--quote", abt.RELAY_QUOTE, "--guess", abt.WRONG_GUESS,
+                        "--transcript", rt, "--dry-run"])
+    lines = out.getvalue().splitlines()
+    check(code == 0 and lines[1] == "> " + abt.RELAY_QUOTE
+          and "Relayer's guess (unverified): " + abt.WRONG_GUESS in lines,
+          "forward relays Simon's words verbatim with the guess on its own marked line")
+    with contextlib.redirect_stderr(io.StringIO()):
+        code = ar.main(["forward", "orchestrator", "--quote", "reply to dana with the Pro+ facts",
+                        "--transcript", rt, "--dry-run"])
+    check(code == 1, "forward refuses words Simon did not type in the relayer's session")
+    _os.environ.pop("ASK_BINDING_STATE", None)
+
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

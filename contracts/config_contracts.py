@@ -2145,6 +2145,7 @@ CONTRACTS: dict[str, dict] = {
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
+            "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",
         ],
     },
     "bin/routing_check.py": {
@@ -3551,7 +3552,19 @@ CONTRACTS: dict[str, dict] = {
             "The deny reason names each problem, the bullet-shape Fix with an example, that only Simon's own typed ask allows more, and references/tldr-report-formats.md § Message for someone else.",
             "One of Simon's last 3 typed prompts (bin/typed_messages.py typed_messages, with pasted blocks removed) that bin/outbound_message.py asks_for_length matches allows one over-cap message per prompt, recorded in state/outbound-long-sends.json; the same text again passes, a different one is denied. His short typed send word after a draft shown in the session allows that exact text. Agent text, a peer relay, a pasted block, a file the agent writes and an older prompt allow nothing.",
             "Called with arguments, it exits 2 naming bin/outbound_message.py check. Fails open on a malformed payload.",
+            "While a relayed send instruction is pending (bin/ask_binding.py pending: an <hc> block forwarding Simon's typed words with a send verb, newer than his last typed prompt; a worker's own report never counts), a Slack send passes only with a bin/ask_binding.py cite recorded after the relay for that exact text, and a Bash `codex exec` send (naming Slack or a send, not read-only) only with a cite recorded after the relay; the deny names the bind and cite commands. Gmail, read-only runs and sessions with no pending relay pass this check (the 21 Dec relayed heavy-hitter case, hooks/outbound-message-guard.test.py).",
             "hooks/outbound-message-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
+    "bin/ask_binding.py": {
+        "mission": "When Simon's ask reaches an agent through another agent, or as a bare \"reply to X\", the message that goes out answers what he asked, never a relayer's guess.",
+        "purpose": "Forwards Simon's words verbatim, binds a relayed or bare send to his newest open typed ask for that recipient or channel, and records the ask id a send cites for hooks/outbound-message-guard.py.",
+        "criteria": [
+            "forward_text quotes Simon's words verbatim after checking he typed them in the relayer's transcript (bin/human_record.py typed texts); words he did not type, or saw only as a relay, exit 1; a subject guess rides on its own `Relayer's guess (unverified):` line and never inside the quote; quote_of reads back exactly his words.",
+            "bind takes recipient terms from names after a send verb, Slack channel ids and URLs, plus --to; groups Simon's typed prompts from one naming a term (his words or a block he pasted) with follow-ups typed within 15 minutes of each other; skips pointer-only groups (a send verb and at most one content word); returns the newest group first and lists older ones; a group already cited is skipped while another is open.",
+            "cite refuses an ask id Simon did not type in the session and one outside the newest bound group, naming the bound ask and its words; on success it records session, ask, time and the draft's digest in state/ask-citations.json.",
+            "Ask ids come from bin/obligations.py ask_id over its own_words and split_asks, so they match the intent ledger's ids.",
+            "bin/ask_binding.test.py pins the 21 Dec case (generalized): the relayed `reply to <teammate> where i told you` binds to the five heavy-hitter asks after the pasted thread, the older Pro+ ask and the relayer's guess do not bind, and two mutants (oldest group wins; guess merged into the quote) fail it.",
         ],
     },
     "bin/outbound_message.py": {

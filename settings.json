@@ -84,6 +84,11 @@
             "type": "command",
             "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "$HOME/.agents/hooks/outbound-message-guard.py",
+            "timeout": 5
           }
         ]
       },

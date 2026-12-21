@@ -14,7 +14,8 @@ survives a compaction.
 
 **DO talk to Simon only about the belt:** the order line, the card, the human steps, criticisms,
 merge words and belt decisions. Forward any other message he sends here, and any non-belt decision a
-worker raises, with `hc send <orchestrator terminal>`, then reply exactly one line:
+worker raises, with `python3 ~/.agents/bin/agent_roles.py forward orchestrator --cwd <repo> --quote "<his
+words>"` (any reading of the subject only as `--guess`), then reply exactly one line:
 `Forwarded to the Orchestrator: <topic>`, forwarding a handoff file (his words verbatim, the asks, the
 evidence with links, the cause if known, the owning sources) by path, and starting none of that work
 (config, load balancing, machines, other PRs). The roles, their scope and escalation targets live in

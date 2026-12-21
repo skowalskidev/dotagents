@@ -975,6 +975,19 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   any machine reports only to its parent and never addresses Simon. TEST: `bin/agent_roles.test.py`:
   a config ask typed in the Reviewer routes up to the Orchestrator, a review ask typed in the
   Orchestrator routes down to the Reviewer, and a worker never talks to Simon.
+- **DO forward Simon's words with `python3 ~/.agents/bin/agent_roles.py forward <role> --cwd <repo>
+  --quote "<his words>" [--guess "<subject>"]`:** his words verbatim (checked typed in your session),
+  the source and time, and any reading of the subject only on its own `Relayer's guess (unverified):`
+  line. DON'T restate, summarize or complete his ask inside the forward when you do not own its subject.
+- **DO bind a relayed or bare send ("reply to X", "send it", "post it where i told you") to Simon's own
+  newest open ask for that recipient or channel before drafting:** `python3 ~/.agents/bin/ask_binding.py
+  bind --text "<his words>"` prints the asks he typed (a pasted thread included) to answer, and older ones.
+  Two candidates: answer the newest and say so. None: ask him. Draft only from the bound asks, never from a
+  relayer's guess, then `ask_binding.py cite --ask <id> --draft <file> --to <recipient>` and send that
+  text; `hooks/outbound-message-guard.py` denies a Slack or `codex exec` send while a relayed send waits
+  uncited. TEST: `bin/ask_binding.test.py` binds the 21 Dec relayed "reply to <teammate> where i told
+  you" to the five heavy-hitter asks, not to the relayer's Pro+ guess (the fix for a wrong summary posted
+  top-level from a relayer's guess, then a second relay with a second wrong guess).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
   terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
@@ -1040,7 +1053,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
 - **DO keep each role to its own topics with Simon (single responsibility).** The Reviewer talks to
   him only about belt items: order line, card, human steps, criticisms, merge words, belt decisions.
   The Orchestrator owns every other topic and every other question to Simon. The Reviewer forwards
-  a non-belt message from Simon with `hc send <orchestrator terminal>` and replies one line,
+  a non-belt message from Simon with `agent_roles.py forward orchestrator` and replies one line,
   `Forwarded to the Orchestrator: <topic>`; a non-belt decision a belt worker raises goes the same
   way, never to Simon. Simon, 2026-12-02: "the reviewer should have its own role and talk about its
   own stuff ... the orchestrator should ask me about stuff".

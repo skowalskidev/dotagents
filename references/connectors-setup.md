@@ -470,6 +470,8 @@ video upload):
    uploads bytes with `curl`.
 3. Measures the draft first: `python3 ~/.agents/bin/outbound_message.py check <draft-file>`;
    expect `ok`, and cut the draft on exit 1. The PreToolUse guard does not see a `codex exec` prompt.
+   After a relayed send ask, also `python3 ~/.agents/bin/ask_binding.py cite --ask <id> --draft
+   <draft-file> --to <recipient>`; the guard denies the `codex exec` until a cite follows the relay.
 4. Verifies the workspace by display name OR URL subdomain (a workspace-list tool can return either)
    and the signed-in identity, runs the thread dedupe check below, sends exactly once, never retries,
    and returns the permalink. Check the conversation before any retry.

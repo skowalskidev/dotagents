@@ -593,6 +593,14 @@ HOOK_ROUTING: list[dict] = [
           ({"pageId": 1, "viewport": "844x390x3,mobile,touch,landscape"}, "deny"),
           ({"pageId": 1, "viewport": "750x402x3,mobile,touch,landscape"}, "allow"),
       )),
+    # The outbound-message guard on Bash: a delegated `codex exec` send needs a cite of Simon's own bound ask only
+    # while a relayed send instruction is pending (bin/ask_binding.py); with no transcript nothing is pending.
+    *({"event": "PreToolUse", "tool": "Bash",
+       "expect": ["work-resource-guard.sh", "background-process-guard.py", "secret-echo-guard.py",
+                  "process-kill-guard.py", "capacity-timeout-guard.py", "formatter-scope-guard.py",
+                  "check-cache-guard.py", "headless-agent-guard.py", "detached-job-guard.py"],
+       "tool_input": {"command": command}, "decides": {"outbound-message-guard.py": "allow"}}
+      for command in ("git status", "codex exec -C /repo 'post the reply to slack'")),
     # The outbound-message guard: a Slack or Gmail send/draft over the 5-line TLDR cap, with a line
     # over 25 words or 3+ unbulleted lines, for a message to someone else is denied
     # (references/tldr-report-formats.md § Message for someone else).
@@ -773,6 +781,11 @@ for case in HOOK_ROUTING:
     if case['event'] in ('PreToolUse', 'PostToolUse') and case['tool'] == 'Bash':
         if 'worker_liveness.py' not in case['expect']:
             case['expect'].append('worker_liveness.py')
+# The outbound-message guard also reads every Bash call: a delegated `codex exec` send waits on a cite of Simon's
+# own bound ask while a relayed send instruction is pending (bin/ask_binding.py).
+for case in HOOK_ROUTING:
+    if case['event'] == 'PreToolUse' and case['tool'] == 'Bash' and 'outbound-message-guard.py' not in case['expect']:
+        case['expect'].append('outbound-message-guard.py')
 # Connector-first context also reaches browser tools before navigation or a URL is available.
 HOOK_ROUTING += [
     {'event': 'PreToolUse', 'tool': tool, 'expect': ['work-resource-guard.sh', 'connector-first-guard.py'],

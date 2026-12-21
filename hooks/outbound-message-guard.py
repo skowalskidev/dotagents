@@ -29,6 +29,14 @@ him allows that exact text. A file or flag the agent writes unlocks nothing (202
 `.context/long-message-ok` escape was the agent writing his words, the auto-mode classifier denied
 it, and Simon had to act again on a DM he had asked for in full).
 
+A RELAYED SEND IS BOUND TO SIMON'S OWN ASK FIRST (2026-12-21: a relayed "reply to <teammate> where i told you"
+carried the relayer's guess of the subject, and the orchestrator posted the wrong summary). When a relayed send
+instruction (an <hc> block forwarding his typed words, with a send verb) arrived after Simon's last typed prompt (bin/ask_binding.py pending), a
+Slack send needs a citation from `bin/ask_binding.py cite` recorded after that relay, for this exact message text;
+a delegated `codex exec` send (a Bash command, not read-only, naming Slack or a send) needs one recorded after the
+relay. The deny names the bind command, which prints the asks to answer. Gmail and sessions with no pending relay
+pass this check unchanged.
+
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
 
@@ -61,6 +69,9 @@ HTML_KEYS = ("htmlBody", "html")
 HTML_BREAK = re.compile(r"<\s*(br|/p|/li|/div|/h\d)\b[^>]*>", re.I)
 HTML_ITEM = re.compile(r"<\s*li\b[^>]*>", re.I)  # a list item keeps its bullet
 HTML_TAG = re.compile(r"<[^>]+>")
+DELEGATED_EXEC = re.compile(r"\bcodex(?:-launch\.py)?\b[^\n|;&]*?\sexec\b")
+READ_ONLY = re.compile(r"(?:\s-s|--sandbox)[\s=]+read-only\b")
+SENDISH = re.compile(r"slack|\bsend|\bpost|\brepl(?:y|ies)\b", re.I)
 
 
 def message_text(tool_input: dict) -> str | None:
@@ -147,6 +158,33 @@ def typed_allowance(transcript: str, text: str) -> str:
     return ""
 
 
+def unbound_relay(payload: dict, text: str | None) -> str:
+    """The deny reason when a relayed send instruction is pending and no citation covers this send, else ""."""
+    try:
+        import ask_binding  # the one owner of relayed-ask binding; loaded only for a send
+        transcript = str(payload.get("transcript_path") or "")
+        relay = ask_binding.pending(transcript) if transcript else None
+        if not relay or ask_binding.citation(str(payload.get("session_id") or ""), relay, text):
+            return ""
+    except Exception:
+        return ""  # fail open: a broken reader must not block a send
+    return ("Blocked: a relayed send instruction arrived after Simon's last typed prompt, and this send cites no ask "
+            "of his. A relay's words point at an ask; the relayer's guess of its subject is not one.\n"
+            "1. python3 ~/.agents/bin/ask_binding.py bind --text \"<the relayed words>\" prints the newest open ask "
+            "Simon typed for that recipient (and older ones).\n"
+            "2. Draft the message from those asks only, then: python3 ~/.agents/bin/ask_binding.py cite --ask <id> "
+            "--draft <message file> --to <recipient or channel>.\n"
+            "3. Send that exact text. Two candidates: answer the newest and say so; none: ask Simon.\n"
+            "Rule: references/parallelization.md § Agent roles (relayed asks).")
+
+
+def deny(reason: str) -> int:
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": reason}}))
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) > 1:
         print("This is a PreToolUse hook; measure a draft with "
@@ -160,11 +198,22 @@ def main() -> int:
         return 0
     tool_name = payload.get("tool_name")
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_name, str) or not isinstance(tool_input, dict) or not is_send(tool_name):
+    if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
+        return 0
+    if tool_name == "Bash":
+        command = str(tool_input.get("command") or "")
+        if DELEGATED_EXEC.search(command) and SENDISH.search(command) and not READ_ONLY.search(command):
+            return deny(unbound_relay(payload, None))
+        return 0
+    if not is_send(tool_name):
         return 0
     text = message_text(tool_input)
     if text is None or outbound_message is None:
         return 0
+    if re.search(r"slack", tool_name, re.I):
+        reason = unbound_relay(payload, text)
+        if reason:
+            return deny(reason)
     found = outbound_message.problems(text)
     if not found:
         return 0

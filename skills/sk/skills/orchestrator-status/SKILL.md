@@ -24,8 +24,9 @@ DO name this session's Herdr space `Orchestrator`, and send Simon's review asks 
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 
 DO route by role (`contracts/agent_roles.json`, `references/parallelization.md` § Agent roles): forward a
-review-belt topic Simon raises here verbatim to the `Reviewer` with `hc send` and let it answer you on that
-topic. When he asks what to test or review ("should i test something?"), asks to see, try or preview an item
+review-belt topic Simon raises here verbatim to the `Reviewer` with `agent_roles.py forward reviewer` and let it
+answer you on that topic. Bind a relayed or bare send ("reply to X where i told you") to his newest open ask with
+`ask_binding.py bind` and cite it before sending; a relayer's guess is never the subject (same section). When he asks what to test or review ("should i test something?"), asks to see, try or preview an item
 ("I want to see #1922 in test Chrome before I greenlight it"), or an item is ready for his testing or review,
 hand the item and his words (PR link, head sha, what to check, how to reach the preview) with
 `python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> "<message>"`, never a preview you or a

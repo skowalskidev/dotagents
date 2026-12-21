@@ -221,6 +221,8 @@ DO write it as:
 3. A figure the reader needs gets its own bullet. DON'T pack figures into parentheses or chain two
    facts with "and"/"so" on one line.
 
+**DO bind a relayed or bare send ask to Simon's own newest open ask first** (`bin/ask_binding.py bind`,
+`references/parallelization.md` § Agent roles): the draft answers only the asks it prints and cites one.
 **DO before drafting:** read the whole thread (every reply, file and image since the message you
 answer), check the person you address is the one acting now, and state as done only what is done
 (never "I'll …" for work an agent can finish first). Under a draft shown to Simon, add one

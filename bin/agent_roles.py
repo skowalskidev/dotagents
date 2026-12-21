@@ -339,6 +339,31 @@ def send(roles, role, cwd, message, argv=None):
     return 0, address
 
 
+def forward(roles, role, args):
+    """Relay Simon's words to another role verbatim (bin/ask_binding.py forward_text verifies he typed them here);
+    a subject guess rides on its own "Relayer's guess (unverified)" line, never mixed into his words."""
+    import ask_binding
+    dry = "--dry-run" in args
+    args = [a for a in args if a != "--dry-run"]
+    opts = {k: v for k, v in zip(args[::2], args[1::2])}
+    if role not in roles or not opts.get("--quote"):
+        print("usage: agent_roles.py forward <role> --cwd <repo> --quote \"<his words>\" [--guess \"<subject>\"] "
+              "[--transcript <this session's transcript>]", file=sys.stderr)
+        return 2
+    try:
+        text = ask_binding.forward_text(opts["--quote"], ask_binding.transcript_for(opts.get("--transcript", "")),
+                                        opts.get("--guess", ""), os.environ.get("HC_TERMINAL_ID", ""))
+    except ValueError as err:
+        print(f"agent_roles: {err}", file=sys.stderr)
+        return 1
+    if dry:
+        print(text)
+        return 0
+    code, line = send(roles, role, opts.get("--cwd") or os.getcwd(), text)
+    print(line)
+    return code
+
+
 def _opts(args):
     cwd, argv, rest = os.getcwd(), None, []
     handover = "--handover" in args
@@ -363,6 +388,8 @@ def main(argv):
     if argv[:1] == ["route"] and len(argv) >= 3:
         print(route(roles, argv[1], " ".join(argv[2:])))
         return 0
+    if argv[:1] == ["forward"] and len(argv) >= 2:
+        return forward(roles, argv[1], argv[2:])
     if argv[:1] in (["find"], ["start"], ["send"]) and len(argv) >= 2:
         action, role = argv[0], argv[1]
         if role not in roles:
