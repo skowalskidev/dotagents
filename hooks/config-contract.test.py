@@ -95,6 +95,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("native-worktrees-keep-external-owned-checkouts", "Native isolated workers use the external task root, preserve caller HEAD and setup files, retain changed or foreign work, and keep Claude-only lifecycle events out of Codex."),
     ("guarded-rollback-keeps-native-proof", "Automatic rollback requires source-bound HARD/SRM evidence, native deployment ownership, exact reverse trees and the unchanged pinned merge bar."),
 
+    ("kpi-default-builds-and-asks-only-the-human-step", "A decision that overall meets KPIS.md is built and landed by default; Simon is asked only the human-only step, replayed on the server read-role case where only the role mint is his."),
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
@@ -4269,6 +4270,48 @@ def check_guarded_rollback_keeps_native_proof() -> None:
     check("guarded_rollback.capture_merges(payload)" in ledger,
           "Native merge/deploy execution receipts are no longer captured")
 
+def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
+    """The KPI default: build every part, ask Simon only the human-only step (the remote read-route case)."""
+    rule = " ".join(read("rules/self-healing-config.md").split())
+    for phrase in ("decision that overall meets `KPIS.md`", "only its human-only step", "§ KPI default",
+                   "trades a KPI", "spends money", "credentials or access only Simon can provide"):
+        check(phrase in rule, "rules/self-healing-config.md lost its KPI default clause: " + phrase)
+    plan = read("references/planning-and-tracking.md")
+    check("## KPI default" in plan, "references/planning-and-tracking.md lost § KPI default")
+    body = " ".join(plan.split("## KPI default", 1)[-1].split("\n## ", 1)[0].split())
+    for phrase in ("no KPI traded", "prod write gates", "a credential only he can mint", "`BUILT, AWAITING:",
+                   "NOT DONE, needs Simon", "trades one KPI for another", "asked only the read-only role mint"):
+        check(phrase in body, "§ KPI default lost: " + phrase)
+    setup = " ".join(read("references/connectors-setup.md").split())
+    check("Simon mints the role (the route's `auth.steps`, his one human step); agents provision, verify and record."
+          in setup, "The server read-role case no longer limits Simon to the mint step")
+    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py"), "-k", "server_role"],
+                            capture_output=True, text=True, timeout=120)
+    check(result.returncode == 0 and "Ran 3 tests" in result.stderr,
+          "Server read-role fixture failed: " + result.stdout + result.stderr)
+    # Replay on the live work registry when this host has it: the Simon steps are the mint alone.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("registry_for_kpi_default", ROOT / "bin/connector_registry.py")
+    registry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(registry)
+    try:
+        roots = registry.load_all(registry.read_identity())
+    except Exception:
+        roots = []
+    for root in roots:
+        for route in registry.flat_routes(root):
+            if route["provider"] != "supabase" or route["route"] != "supabase-readonly-server":
+                continue
+            steps = (route.get("auth") or {}).get("steps") or []
+            human = [s for s in steps if s.startswith("Simon:")]
+            check(steps and all(s.startswith(("Simon:", "Agent:")) for s in steps),
+                  "supabase-readonly-server steps must each name Simon or Agent")
+            check(len(human) == 3 and "sql/new" in human[0] and "vault.create_secret" in human[1]
+                  and "minted" in human[2], "supabase-readonly-server asks Simon more than the role mint")
+            check(route.get("readOnly") is True and route.get("quietWindow"),
+                  "supabase-readonly-server lost read-only or its quiet window")
+
+
 def check_broker_task_runner_keeps_boundary() -> None:
     result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/data_broker.test.py")], capture_output=True, text=True, timeout=60)
     check(result.returncode == 0, "Task broker regression tests failed: " + result.stdout + result.stderr)
@@ -4276,8 +4319,9 @@ def check_broker_task_runner_keeps_boundary() -> None:
     check(result.returncode == 0, "Rollout source coverage fixtures failed: " + result.stdout + result.stderr)
     text = " ".join(read("references/connectors-setup.md").split())
     for phrase in ("bounded event-driven runner", "10 hours or 100 reads", "BROKER DONE:",
-                   "unique `request-id`", "15-second statement timeout", "servers keyless",
-                   "Simon explicitly authorizes", "never a read request in its chat"):
+                   "unique `request-id`", "15-second statement timeout", "one server-scoped read-only role",
+                   "Simon explicitly authorizing", "never a read request in its chat",
+                   "DON'T put any other production key on a server"):
         check(phrase in text, "Remote data runner policy lost: " + phrase)
 
 

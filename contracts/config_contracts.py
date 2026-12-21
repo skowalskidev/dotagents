@@ -1218,6 +1218,7 @@ CONTRACTS: dict[str, dict] = {
             "A proposed fix keeps that part's contract true, or changes the contract out loud.",
             "Land an evidence-backed safeguard change in either direction unasked only when its commit states evidence, before and after, the hand-back lists it, and no agent can grant itself a runtime approval only Simon gives.",
             "Keep asking for spend, private information, credentials, another owner's files and a new preference; Simon's dated words back the safeguard authorization.",
+            "Take and land a decision that overall meets KPIS.md by default, building every part and asking Simon only its human-only step; ask for the decision itself only when it trades a KPI or no KPI settles it.",
         ],
     },
     "rules/living-plan.md": {

@@ -315,6 +315,11 @@ secret masking, untouched ids and timestamps, freshness).
 
 ## Finish a config repair
 
+DO land each in-scope repair in the same task: `/sk:agent-config-update`, then `/sk:agent-config-sync`:
+review, validate, commit, merge to the config repo's main branch, push, activate the live checkout and
+remove the merged temporary worktree and local branch. (Moved from `rules/self-healing-config.md`
+§ Standing authorization.)
+
 DO report the outcome using the existing communication rules: what changed, verification and any
 remaining blocker. For project-specific lessons, use the project's policy;
 this standing config authorization does not grant new remote or production actions in that project.

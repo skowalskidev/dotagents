@@ -263,6 +263,64 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('connector_registry.py run billing billing-vault -- <cmd reading $BILLING_KEY>', text)
         self.assertNotIn('must-not-print', text)
 
+    # ---------------------------------------------------------------- server read-only role on a worker
+
+    def server_role_setup(self):
+        """A worker's work root as provisioned: the one server read-only route, its key file not yet written,
+        plus the home catalog that lists the same route id after the home broker route."""
+        key = self.base / 'secrets' / 'supabase-readonly.env'
+        route = {'id': 'supabase-readonly-server', 'name': 'supabase-readonly-server', 'kind': 'cli',
+                 'readOnly': True, 'gated': False, 'serves': ['alpha'], 'capabilities': ['supabase.read'],
+                 'secret': {'path': str(key), 'var': 'PGRO_DATABASE_URL'},
+                 'quietWindow': {'minutes': [20, 35], 'reason': 'SRE sweep shares the rate limit',
+                                 'hosts': ['pooler.supabase.com'], 'clis': ['psql']}}
+        self.provider('work', 'supabase', [route], capabilities=['supabase.read'])
+        home = {'provider': 'supabase', 'name': 'supabase-vault', 'kind': 'api', 'scope': 'shared-account',
+                'environment': 'prod', 'capabilities': ['supabase.read'], 'alsoServes': [], 'readOnly': True,
+                'gated': True, 'disabled': False, 'authNote': ''}
+        catalog = {'capabilities': {'supabase.read': ['supabase/supabase-vault', 'supabase/supabase-readonly-server']},
+                   'routes': {'supabase/supabase-vault': dict(home, route='supabase-vault'),
+                              'supabase/supabase-readonly-server': dict(home, route='supabase-readonly-server',
+                                                                       name='supabase-readonly-server')}}
+        patch.object(reg, 'read_catalog', return_value=catalog).start()
+        return key
+
+    def run_server_role(self, minute, expected='postgresql://agents_readonly.ref:pw-must-not-print@pooler/x'):
+        identity = self.base / 'identity.json'
+        identity.write_text(json.dumps(self.identity))
+        child = [os.sys.executable, '-c', 'import os, sys; sys.exit(0 if os.environ.get("PGRO_DATABASE_URL") == '
+                 + repr(expected) + ' else 3)']
+        at = NOW.replace(minute=minute)
+        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity)}), \
+                patch.object(reg, 'origin', return_value=WORK_REMOTE), patch.object(reg, 'quiet_now', return_value=at):
+            return reg.run_with_key('supabase', 'supabase-readonly-server', child, self.cwd)
+
+    def test_server_role_ranks_first_on_a_worker_and_the_home_broker_follows(self):
+        self.server_role_setup()
+        order, routes, boundary, _ = self.resolve('supabase.read')
+        self.assertEqual(boundary, 'work')
+        self.assertEqual(order, ['supabase-readonly-server', 'supabase-vault'])
+        self.assertEqual(routes[0]['secret']['store'], 'local')
+        self.assertEqual(routes[1]['state'], 'catalog-only')
+        self.assertEqual(routes[1]['execution'], 'home-broker (approved read template)')
+
+    def test_server_role_names_the_missing_key_file_before_provisioning(self):
+        key = self.server_role_setup()
+        with self.assertRaises((reg.RegistryError, OSError)) as caught:
+            self.run_server_role(minute=5)
+        self.assertIn(str(key), str(caught.exception))
+
+    def test_server_role_loads_its_key_into_the_child_only_and_honours_the_quiet_window(self):
+        key = self.server_role_setup()
+        key.parent.mkdir()
+        key.write_text('PGRO_DATABASE_URL=postgresql://agents_readonly.ref:pw-must-not-print@pooler/x\n')
+        key.chmod(0o600)
+        self.assertEqual(self.run_server_role(minute=5), 0)
+        self.assertNotIn('PGRO_DATABASE_URL', os.environ)
+        with self.assertRaises(reg.QuietWindow) as caught:
+            self.run_server_role(minute=25)
+        self.assertNotIn('pw-must-not-print', str(caught.exception))
+
     def run_child(self, route, expected, opener=None):
         """The real child process exits 0 only when it received the expected key in its environment."""
         identity = self.base / 'identity.json'

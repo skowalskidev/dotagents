@@ -566,6 +566,27 @@ Stop hook blocks a wake final that repeats the previous final's ask block.
 TEST: replay the backfill case (proceeds on the PR's count, no ask to Simon), an overnight run of wakes
 (the ask block appears once), and a control (a product merge with no merge word still asks).
 
+## KPI default
+
+Owned by `rules/self-healing-config.md` § Standing authorization. Simon, 2026-12-21, after a worker
+returned its remote read-route item "NOT DONE, needs Simon": "update config too to do it by default ie
+any learnings which overall meet kpis".
+
+**DO take and land a decision whose net effect on the `KPIS.md` SLOs is a gain with no KPI traded,**
+keeping security and credential boundaries, paid-call approvals and prod write gates, and record it with
+its `KPI:` line. **DO build every part an agent can build, then ask Simon only the human-only step left:**
+a credential only he can mint, spend, a message to a person, a prod write. The ask names the built part,
+the one step in copy-paste form and the reply words.
+DON'T report a KPI-meeting item "NOT DONE, needs Simon" or hold its buildable parts for his yes; report it
+`BUILT, AWAITING: <the one human step>`.
+DO ask Simon for the decision itself only when it trades one KPI for another (the `KPIS.md` DEFAULT), no
+KPI settles it, or it fails § Safeguard changes of the owning rule.
+e.g. remote workers needed a production read route (speed, no coverage or quality loss): the worker built
+the server route, its fallback and its tests, and asked only the read-only role mint (the fix for that
+"NOT DONE, needs Simon" item).
+TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
+case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
+
 ## Close the session
 
 Owned by `rules/communication.md` § Close the session. Detail:

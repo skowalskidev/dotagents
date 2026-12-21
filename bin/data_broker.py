@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The home machine answers a remote worker's one-off reads through its own connectors, CLI logins and signed-in
 browser, so a task whose only Mac need is a read still runs on the worker (machine_allocator.py place --needs
-brokers it) and remote machines stay credential-free (references/connectors-setup.md § Remote data requests).
+brokers it) and remote machines hold no home key, only their server read-only role (references/connectors-setup.md
+§ Remote data requests).
 This is the ONE request channel from a worker to the orchestrator; add a read kind here, never a second channel.
 
 Read kinds (capability field): a connector capability (supabase.read, the connector_registry.py route),

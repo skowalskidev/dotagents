@@ -168,7 +168,8 @@ No personal catalog, key value, secret path, arbitrary auth text or executable r
 DO distinguish locally declared routes from source-host routes: declaration still needs a live tool,
 identity and action check; a home-only read uses the existing approved broker template. A send stays
 on an already authorized host and retains its exact-action approval. Catalog-only routes cannot run
-through `connector_registry.py run` or acquire credentials. Keep the remote keyless.
+through `connector_registry.py run` or acquire credentials. Keep the remote keyless except the server
+read-only role (§ Remote data requests).
 DO require local outcome receipts only for locally declared routes. A `catalog-only` resolver entry
 is home-host metadata, so the worker's Stop check skips its unrecordable local outcome requirement;
 use the approved broker or report the actual missing host capability without inventing a provider.
@@ -608,11 +609,12 @@ never see. DO keep them uncommitted, not just ignored: `~/.gitignore_global` ign
 pre-commit scans content on commit (the `~/.agents` repo gates with gitleaks; team repos rely on their
 own CI). DON'T commit or force-add a personal or secret file past `.gitignore`; git commands themselves stay unblocked.
 
-## Remote data requests: the home machine reads, the remote stays credential-free
+## Remote data requests: the server's read-only role first, then the home machine
 
-A remote agent machine holds no production keys and no personal connectors; the home machine does. When
-a remote session needs a read only a home connector can answer, the home machine runs it and sends back
-the result. This is the gatekeeper pattern (a dedicated broker validates each request so the worker
+A remote agent machine holds no personal connectors and exactly one production credential, the server
+read-only role below; every other key stays on the home machine. When a remote session needs a read its
+own role cannot answer (another capability, or the role's route failed), the home machine runs it and
+sends back the result. This is the gatekeeper pattern (a dedicated broker validates each request so the worker
 never touches the data store, [Microsoft, Gatekeeper pattern](https://learn.microsoft.com/azure/architecture/patterns/gatekeeper))
 with least-privilege identities ([Google Cloud, service account best practices](https://docs.cloud.google.com/iam/docs/best-practices-service-accounts):
 narrowest scope, no keys where another option exists). The home broker reaches out and owns each read;
@@ -624,8 +626,9 @@ need is a one-off read still runs on the worker (`machine_allocator.py place --n
 of the home machine's CLI logins) and `browser.read` (look at a signed-in page; a click, submit, payment or sign-in is refused).
 Add a read kind in `bin/data_broker.py`, never a second channel.
 
-- **Remote side: DO stop and ask, never guess.** When `connector_registry.py resolve <capability>` shows
-  no route on the remote host and the read would change a decision, end the turn with a block starting
+- **Remote side: DO run the read on the worker's own route first, then stop and ask, never guess.** When
+  `connector_registry.py resolve <capability>` shows no usable route on the remote host, or every local
+  route failed with its outcome recorded, and the read would change a decision, end the turn with a block starting
   exactly `DATA REQUEST:`, one line per read:
   `- capability: <cap> | query: <the read> | answers: <the question it settles> | why: <the decision>`.
   DON'T ask for a credential, a key or a token, and DON'T continue on an assumed answer.
@@ -706,9 +709,20 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   (`https://status.supabase.com/api/v2/incidents.json`) lacks a verified exhaustive-history contract;
   it remains incomplete. Unknown region/components, incomplete telemetry or config audit coverage
   keep mitigation manual; no template registration asserts those gaps resolved.
-- **DO keep servers keyless (Simon's broker-only decision, 15 Dec 2026).** Revisit a server-scoped
-  read-only role only if measured broker waits recur and Simon explicitly authorizes that change.
-  A busy broker or sleeping orchestrator never authorizes copying a production key to a server.
+- **DO give each work server one server-scoped read-only role and use it first** (Simon, 21 Dec 2026:
+  "server role", replacing the 15 Dec broker-only decision after measured broker waits slowed merges).
+  Route `supabase/supabase-readonly-server` (`supabase.read`): role `agents_readonly`, SELECT on `public`
+  and `supabase_migrations`, nothing in `auth`, `vault`, `storage` or `cron`, with
+  `default_transaction_read_only` on and a 15-second statement timeout set on the role, and the :20-:35
+  UTC quiet window honoured by `run`. The connection string's master copy is a Supabase Vault secret; the
+  home machine provisions each server's mode-600 copy from Vault over SSH stdin, never printed. Simon mints
+  the role (the route's `auth.steps`, his one human step); agents provision, verify and record.
+  DON'T put any other production key on a server, a Vault reader included: it would expose every secret.
+  A busy broker or sleeping orchestrator never authorizes copying a home key to a server; widening the
+  role or adding a second server credential needs Simon explicitly authorizing that change.
+  DO fall back to a `DATA REQUEST:` only after the role's route fails and its outcome is recorded.
+  TEST: `bin/connector_registry.test.py` worker fixture: the route ranks first, loads its key into the
+  child only, refuses inside the quiet window and names the missing file before provisioning.
 - **DON'T probe a secret's value for a remote session, in any form:** a listing with digests, a
   digest or hash compared to guessed values, a printed key. A hash comparison leaks the value one guess at
   a time. `gate` cuts that clause out, refuses it, notes it in the task's `notes.md` and gates the rest; a
@@ -721,7 +735,7 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   --task <id>` prints, "used the home machine for N data requests", with what each answered.
 
 TEST: a remote hand-back that used a home connector carries that line; no remote machine's registry or
-environment holds a production key; every logged request in `state/data-requests.jsonl` has a verdict
+environment holds a production key other than the server read-only role's mode-600 file; every logged request in `state/data-requests.jsonl` has a verdict
 and a task. (First live use: a server task finishing a PR that needed production wait counts.)
 
 ## Scope: shared-account vs per-project
