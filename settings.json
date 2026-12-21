@@ -1,4 +1,5 @@
 {
+  "cleanupPeriodDays": 90,
   "env": {
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
     "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "10",
@@ -586,12 +587,16 @@
   "worktree": {
     "baseRef": "head"
   },
-  "skipWorkflowUsageWarning": true,
-  "agentPushNotifEnabled": true,
-  "cleanupPeriodDays": 90,
-  "effortLevel": "high",
   "statusLine": {
     "type": "command",
     "command": "$HOME/.agents/bin/quota_resume.py statusline"
-  }
+  },
+  "effortLevel": "high",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "high"
+    }
+  },
+  "skipWorkflowUsageWarning": true,
+  "agentPushNotifEnabled": true
 }
