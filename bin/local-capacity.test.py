@@ -3251,6 +3251,21 @@ class StackTests(unittest.TestCase):
         self.assertEqual(gate.read_stack_leases(self.root),
                          {str(real): {"owner": "newer", "created": now, "keep_until": now + 3600}})
 
+    def test_the_leased_only_sweep_never_stops_an_unleased_stack(self):
+        """The reaper's every-tick sweep stops only a leased stack whose holder is proven ended; an unleased stack may
+        serve a live worker working from another cwd (2026-12-21: two unleased stacks of live work read idle)."""
+        old = time.time() - (gate.STACK_IDLE_MIN + 5) * 60
+        self.running("/w/a", "/w/b")
+        self.host["activity"] = {"/w/a": old, "/w/b": old}
+        gate.stack_acquire(self.root, "11111111", "/w/a")
+        with mock.patch.object(gate, "owner_transcript_age", return_value=(gate.STACK_IDLE_MIN + 5) * 60), \
+                mock.patch.object(gate, "owner_session_live", return_value=False), \
+                mock.patch.object(gate, "machine_stack_leases", side_effect=lambda: gate.read_stack_leases(self.root)), \
+                mock.patch.object(gate, "stop_stack") as stop:
+            lines = gate.stack_sweep(True, leases=gate.read_stack_leases(self.root), leased_only=True)
+        stop.assert_called_once_with("a")
+        self.assertFalse(any("/w/b" in line for line in lines))
+
     def test_a_full_session_id_owner_has_a_transcript_age(self):
         """`--owner <session-id>` records the full id; its transcript must be found, or an ended owner's stack reads
         as held forever (2026-12-21: a preview stack held 4 days after its owner ended)."""

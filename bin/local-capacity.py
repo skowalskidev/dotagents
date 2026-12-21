@@ -1828,7 +1828,7 @@ def machine_stack_leases():
     return read_stack_leases(root)
 
 
-def stack_sweep(apply, exclude=None, leases=None, at_cap=False):
+def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=False):
     """Name (apply=False) or stop (apply=True) idle stacks. A stack the machine's lease file holds is
     stopped only when the caller's own `leases` carries that same lease, i.e. the caller is the machine's
     capacity engine and idle_stacks has proven the holder ended. A sweep run under any other root (a test
@@ -1837,6 +1837,11 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False):
     idle, unknown = idle_stacks(observe_stacks(), exclude, leases, at_cap)
     if unknown:
         return ["idle stacks unknown (%s); nothing stopped" % unknown]
+    if leased_only:
+        # The reaper's every-tick pass: only a leased stack whose holder idle_stacks proved ended. An unleased stack
+        # may belong to a live worker whose cwd is elsewhere, so it waits for the session-start and deferral sweeps.
+        held = {canonical_workspace(ws) for ws in (leases or {})}
+        idle = [row for row in idle if row[0] in held]
     if apply and idle:
         try:
             machine = machine_stack_leases()
@@ -3119,6 +3124,8 @@ def main(argv=None):
     stop_parser.add_argument("--owner", required=True, help="the session id the lease names")
     sweep_parser = sub.add_parser("stack-sweep", help="list idle stacks; --apply stops them, keeping data volumes")
     sweep_parser.add_argument("--apply", action="store_true")
+    sweep_parser.add_argument("--leased-only", action="store_true",
+                              help="only leased stacks whose holder is proven ended (the reaper tick)")
     acquire_parser = sub.add_parser("acquire")
     acquire_parser.add_argument("--owner", required=True)
     acquire_parser.add_argument("--pid", required=True, type=int)
@@ -3263,7 +3270,8 @@ def main(argv=None):
         elif args.action == "stack-stop":
             print(stack_stop_owned(root, args.workspace, args.owner))
         elif args.action == "stack-sweep":
-            for line in stack_sweep(args.apply, leases=read_stack_leases(root)) or ["no idle stacks"]:
+            for line in stack_sweep(args.apply, leases=read_stack_leases(root),
+                                    leased_only=args.leased_only) or ["no idle stacks"]:
                 print(line)
         elif args.action == "acquire":
             refuse_nested_lease(root)
