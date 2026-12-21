@@ -96,10 +96,39 @@ def pr_facts(prs, number):
     return ('open', pr) if pr else ('gone', {})
 
 
-def live_owner(rows, pr, alive):
-    """A short owner description, or None: an armed PR merge, or a running row bound to a live worker."""
+def merge_terminal(pr, name, labels):
+    """True when a terminal named merge-<N> or labelled queue.pr=<N> works PR <N>'s merge (merge-<N>0 never
+    matches). The one PR-ownership test for asks here and queue rows in work_queue.terminal_for_row."""
+    pr = str(pr or '')
+    labels = labels if isinstance(labels, dict) else {}
+    return bool(pr) and (str(labels.get('queue.pr') or '') == pr
+                         or bool(re.search(r'(?:^|[^0-9])merge[-_ ]?%s(?![0-9])' % pr, str(name or ''))))
+
+
+def terminal_owner(item, terms):
+    """A live agent terminal working this ask though no queue row is bound to it: named merge-<N> / labelled
+    queue.pr=<N> for a merge order, or carrying the ask id in its name (2026-12-21: #2561 relaunched by hand as
+    merge-2561 while its old claim sat unbound)."""
+    pr = str(item.get('pr') or '') if item.get('merge_order') else ''
+    for t in terms or ():
+        if t.get('state', 'live') in ('finished', 'exited', 'ended', 'dead'):
+            continue
+        name = str(t.get('name') or '')
+        if merge_terminal(pr, name, t.get('labels')):
+            return t.get('address') or name
+        if item['id'] in name:
+            return t.get('address') or name
+    return None
+
+
+def live_owner(rows, pr, alive, item=None, terms=()):
+    """A short owner description, or None: an armed PR merge, a running row bound to a live worker, or a live
+    terminal named for the ask."""
     if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'):
         return 'auto-merge armed'
+    named = terminal_owner(item, terms) if item else None
+    if named:
+        return 'worker %s' % named
     for r in rows:
         if r.get('state') == 'running' and r.get('worker') and alive(r['worker']) is not False:
             return 'worker %s' % r['worker']
@@ -171,7 +200,7 @@ def repair(item, rows, matched, ts, ctx):
     return 'queued "%s" at high priority' % label, None, None
 
 
-def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None):
+def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
     """(lines, launches, reclaims, rows, state). The lines lead the check output; launches and reclaims run after
     the queue is written so they never race its write."""
     ctx = ctx or {}
@@ -192,7 +221,7 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None):
             moved = min(item.get('since') or ts, ts) if not prior else ts
             state[key] = {'fp': fp, 'moved_at': moved}
         age = ts - state[key]['moved_at']
-        if live_owner(matched, pr, alive) or age < interval(item):
+        if live_owner(matched, pr, alive, item, terms) or age < interval(item):
             continue
         if ts - (item.get('since') or ts) > WINDOW_S and not item.get('merge_order'):
             older += 1

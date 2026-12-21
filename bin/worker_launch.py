@@ -1124,7 +1124,23 @@ def main(argv=None):
     p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
     p.add_argument('brief')
     args = p.parse_args(argv)
-    rc, result = launch(args)
+    # A hand launch of queued work claims that queue row, so the queue never starts a second copy; an owned row
+    # refuses (2026-12-21: team-testers-split parked, launched by hand, then launched again from the queue).
+    import work_queue
+    try:
+        token, row = work_queue.claim_for_hand_launch(args.name, args.label, args.brief,
+                                                       work_queue.agent_terminals(timeout=10))
+    except ValueError as exc:
+        print(json.dumps({'name': args.name, 'error': str(exc)}))
+        return 2
+    if row:
+        print(f'worker_launch: claimed queue row "{row}" for {args.name}', file=sys.stderr)
+    rc, result = 1, {'name': args.name, 'error': 'launch interrupted'}
+    try:
+        rc, result = launch(args)
+    finally:
+        if token:
+            work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None)
     print(json.dumps(result))
     return rc
 

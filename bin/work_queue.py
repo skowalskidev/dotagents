@@ -1286,6 +1286,12 @@ def prepare_launch(args):
             print('clock-triggered claim has no verified native orchestrator parent')
             return 1
     name = worker_name(row['label'], args.claim)
+    address, why = terminal_for_row(row, getattr(args, 'terms', None) or (), {r.get('worker') for r in rows})
+    if address:
+        bind_row(row, address, why)
+        write(rows)
+        print('BOUND: "%s" to live worker %s (%s); no second launch' % (row['label'], address, why))
+        return 0
     if row.get('launch_attempted'):
         print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
               f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
@@ -1354,6 +1360,8 @@ def cmd_launch(args):
     """Serialize a given native launch while letting unrelated queue writers proceed during startup."""
     import worker_launch
     with launch_lock(args.claim):
+        if not hasattr(args, 'terms'):
+            args.terms = agent_terminals(timeout=10)   # read before the queue lock: hc ls can take seconds
         with queue_lock():
             prepared = prepare_launch(args)
         if isinstance(prepared, int):
@@ -1466,6 +1474,189 @@ def claim_present(row, claim, terms):
 def unbound_attempts(rows):
     return [r for r in rows if r.get('state') == 'running' and not r.get('worker') and r.get('launch_attempted')
             and r.get('decision_id')]
+
+
+# One live worker per queue row. A row is owned by a live terminal that carries its name (the hand name or the
+# queue's <name>-<claim> name), its queue.label, its merge PR, or its brief (text or brief file). Every launch path
+# asks this first: a worker_launch.py hand launch claims the row, and `launch --claim`, `check` and `reconcile`
+# bind a found owner instead of starting a second copy (2026-12-21: team-testers-split parked, launched by hand as
+# asus/t64 without claiming the row, then launched again from the row as t17d: #2624 and #2625 built the same
+# change; #2561's claim sat unbound beside the hand relaunch merge-2561).
+CLAIM_SUFFIX = re.compile(r'-[0-9a-f]{10}$')
+BRIEF_KEY_CHARS = 200
+BRIEF_KEY_MIN = 40      # shorter briefs ("Simon: \"pip tests\"") match too much; the name and label still match
+HAND_CLAIM_S = IDLE_MIN * 60
+OPEN_ROW_STATES = ('queued', 'paused', 'running', 'waiting-human')
+GENERATED_ROW = ('refilled', 'source_id', 'stalled_followup', 'ask_id')
+
+
+def _collapse(text):
+    return re.sub(r'\s+', ' ', text or '').strip()
+
+
+def brief_key(brief):
+    """The row brief's leading text, as a worker's launch brief carries it, or '' when too short to identify."""
+    import worker_launch
+    text = worker_launch.task_brief(brief or '')
+    if text.startswith(worker_launch.FILESYSTEM_BRIEF):
+        text = text[len(worker_launch.FILESYSTEM_BRIEF):]
+    text = re.sub(r'^\s*Provider: \w+\s*\n', '', text)
+    key = _collapse(text)[:BRIEF_KEY_CHARS]
+    return key if len(key) >= BRIEF_KEY_MIN else ''
+
+
+def launch_brief_text(brief):
+    """(collapsed text, brief-file stems) of a launch brief: its own text, inlined files and named local files."""
+    import worker_launch
+    head = worker_launch.task_brief(brief or '')
+    stems = {slug(Path(p).stem) for p in worker_launch.BRIEF_FILE.findall(head)}
+    try:
+        files = [text for _, text in worker_launch.brief_files(head)]
+    except ValueError:
+        files = []
+    return _collapse('\n'.join([head] + files)), stems
+
+
+def owns_row(row, name='', labels=None, brief=None):
+    """The reason a terminal or hand launch (name, native labels, launch brief) is this row's worker, or None."""
+    label = row.get('label') or ''
+    key = slug(label)
+    name = str(name or '')
+    if name and (slug(name) == key or (CLAIM_SUFFIX.search(name) and
+                                       name[:-11] == worker_name(label, '0' * 10)[:-11])):
+        return 'name %s' % name
+    labels = labels if isinstance(labels, dict) else {}
+    if labels.get('queue.label') and slug(str(labels['queue.label'])) == key:
+        return 'label queue.label=%s' % labels['queue.label']
+    if label.lower().startswith('merge') or re.search(r'\bmerge\b', label, re.I):
+        import ask_watch
+        pr = next(iter(ask_watch.PR_RE.findall(label)), '')
+        if ask_watch.merge_terminal(pr, name, labels):
+            return 'merge PR #%s' % pr
+    # Generated rows share template text ("Inspect failing checks ...") and a stalled follow-up carries its source
+    # worker's brief, so only a hand-written row (machine_allocator.py park, a pasted brief) matches by brief.
+    if brief and not any(row.get(k) for k in GENERATED_ROW):
+        text, stems = launch_brief_text(brief)
+        if key in stems:
+            return 'brief file %s' % key
+        row_key = brief_key(row.get('brief'))
+        if row_key and row_key in text:
+            return 'brief text'
+    return None
+
+
+def launch_receipt_brief(address):
+    """The brief a worker_launch.py receipt recorded for this terminal address (local receipts only), or None."""
+    import worker_launch
+    try:
+        return json.loads(worker_launch.receipt_path(address).read_text()).get('brief')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def terminal_for_row(row, terms, taken=(), receipts=None):
+    """(address, reason) of the live terminal already working this row, or (None, None)."""
+    receipts = {} if receipts is None else receipts
+    for t in terms or ():
+        address = t.get('address') or t.get('name')
+        if not address or address in taken or t.get('state', 'live') not in ('live', None):
+            continue
+        if address not in receipts:
+            receipts[address] = launch_receipt_brief(address)
+        why = owns_row(row, t.get('name'), t.get('labels'), receipts[address])
+        if why:
+            return address, why
+    return None, None
+
+
+def bind_row(row, address, why, ts=None, machines=None):
+    """Bind a row to the live worker already doing it, journalled like a started claim."""
+    machines = machines_by_name() if machines is None else machines
+    name = machine_of(address, machines)
+    actual = alloc.machine_alias({'machines': list(machines.values())}, name)
+    row.pop('hand_claim', None)
+    row.update(state='running', worker=address, to=(actual or {}).get('name', name), bound_at=now_ts() if ts is None else ts,
+               bound_by=why)
+    with alloc.migration_log() as (_, append):
+        append(dict(t='queue-started' if row.get('decision_id') else 'queue-bound', decision_id=row.get('decision_id'),
+                    at=alloc.now(), label=row['label'], actual_machine=row['to'], worker=address, bound_by=why))
+
+
+def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
+    """Bind every unowned row (queued, or a claim not yet launched) to the live terminal already doing it.
+    Returns one line per row found; with apply False the rows are left as they are."""
+    if not terms:
+        return []
+    taken = {r.get('worker') for r in rows if r.get('worker')}
+    receipts, out = {}, []
+    for r in rows:
+        # A row with an owner is a follow-up for that live worker (take_next sends it there); a waiting-human
+        # row's worker already reported and waits on Simon.
+        if r.get('worker') or r.get('owner') or r.get('state', 'queued') not in ('queued', 'running'):
+            continue
+        address, why = terminal_for_row(r, terms, taken, receipts)
+        if not address:
+            continue
+        taken.add(address)
+        if apply:
+            bind_row(r, address, why, ts, machines)
+            out.append('BOUND: "%s" to live worker %s (%s); no second launch' % (r['label'], address, why))
+        else:
+            out.append('OWNED: "%s" is worked by live worker %s (%s); bind it: work_queue.py check --apply'
+                       % (r['label'], address, why))
+    return out
+
+
+def claim_for_hand_launch(name, label, brief, terms, ts=None):
+    """worker_launch.py's claim on the queue row it duplicates: (token, row label) after claiming a queued row,
+    (None, None) when no open row matches, or raises ValueError naming the existing owner."""
+    ts = now_ts() if ts is None else ts
+    live = {t.get('address') for t in terms or () if t.get('state', 'live') == 'live'}
+    with queue_lock():
+        rows = alloc.read_parked()
+        matched = [r for r in rows if r.get('state', 'queued') in OPEN_ROW_STATES and
+                   (owns_row(r, name, {'queue.label': label} if label else None, brief))]
+        if not matched:
+            return None, None
+        r = matched[0]
+        address, why = terminal_for_row(r, terms)
+        if r.get('worker') and (r['worker'] in live or not terms):
+            raise ValueError('already running as %s (queue row "%s"); message it with hc send instead'
+                             % (r['worker'], r['label']))
+        if address:
+            bind_row(r, address, why, ts)
+            write(rows)
+            raise ValueError('already worked by live worker %s (%s); bound queue row "%s" to it'
+                             % (address, why, r['label']))
+        if r.get('state') == 'running' and r.get('decision_id') and not r.get('worker'):
+            raise ValueError('already queued as "%s"; use work_queue.py launch --claim %s'
+                             % (r['label'], r['decision_id']))
+        held = r.get('hand_claim') or {}
+        if held and ts - held.get('at', 0) < HAND_CLAIM_S:
+            raise ValueError('queue row "%s" is being launched by hand as %s' % (r['label'], held.get('name')))
+        token = hashlib.sha256(f'{name}/{ts}/{os.getpid()}'.encode()).hexdigest()[:16]
+        r['hand_claim'] = {'token': token, 'name': name, 'at': ts, 'from': held.get('from') or r.get('state', 'queued'),
+                           'worker': r.get('worker')}
+        r.update(state='running', worker=None, started_at=ts)
+        write(rows)
+        return token, r['label']
+
+
+def finish_hand_launch(token, address):
+    """Bind the claimed row to the started worker, or return it to its earlier state when nothing started."""
+    with queue_lock():
+        rows = alloc.read_parked()
+        r = next((r for r in rows if (r.get('hand_claim') or {}).get('token') == token), None)
+        if r is None:
+            return None
+        if address:
+            bind_row(r, address, 'hand launch ' + r['hand_claim']['name'])
+        else:
+            held = r.pop('hand_claim')
+            r.update(state=held['from'], worker=held.get('worker'))
+            r.pop('started_at', None)
+        write(rows)
+        return r['label']
 
 
 def cmd_reclaim(args):
@@ -1699,6 +1890,7 @@ def prepare_reconcile(args):
         args.check_snapshot[:] = prs
     notes = [unknown] if unknown else []
     rows, workers = alloc.read_parked(), read_workers()
+    notes += bind_live_owners(rows, terms, now_ts())
     # Only queue-pick receipts identify unstarted manual claims. A native name or completed
     # receipt excludes recovery even if a queue writer missed the worker-address update.
     picked = {(r.get('decision_id'), r.get('label'), r.get('to')) for r in history
@@ -1788,10 +1980,12 @@ def reconcile_event(args):
     claim = decision.get('claim')
     if not claim:
         return decision
+    asked = now_ts()
     with redirect_stdout(io.StringIO()) as output:
         rc = cmd_launch(argparse.Namespace(claim=claim, wait=5))
     actual = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), {})
-    return {**decision, 'launched': rc == 0, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
+    bound = bool(actual.get('bound_by')) and actual.get('bound_at', 0) >= asked
+    return {**decision, 'launched': rc == 0 and not bound, 'bound': bound, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
             'worker': actual.get('worker'), 'machine': actual.get('to')}
 
 
@@ -1829,7 +2023,7 @@ def cmd_reconcile(args):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
                 passes.append(dict(result, event_id=event_id))
-                if not (result.get('launched') or result.get('duplicate')):
+                if not (result.get('launched') or result.get('duplicate') or result.get('bound')):
                     break
         else:
             result = reconcile_event(args)
@@ -1878,19 +2072,21 @@ def cmd_check(args):
     except ValueError:
         boundary = None
     terms = agent_terminals()
+    # A live worker already doing a row owns it before anything is handed out (no second copy).
+    bound = bind_live_owners(rows, terms, now_ts(), apply=args.apply)
     found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=alloc.merge_order_prs(root))
-    found += queue_findings
+    found = bound + found + queue_findings
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     import ask_watch
     watch_state = ask_watch.read_state()
     ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
         items, rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
-        apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)})
+        apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)}, terms=terms)
     found = ask_lines + found
     ask_watch.write_state(watch_state)
     if args.apply:

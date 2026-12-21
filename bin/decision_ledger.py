@@ -874,6 +874,12 @@ def forward_standing(root: Path, d: dict, repo: str, pr, ttl_h: float, facts=Non
     facts = _pr_facts(root, str(pr), repo) if facts is None else facts
     head = facts.get("headRefOid", "")
     order = class_order_for(root, str(pr), facts, repo=repo, head=head)
+    if order and order.get("reason") == "source backfill incomplete" and d.get("session") and d.get("transcript"):
+        # The order's source session typed (or received an <hc>) after its last capture: run the same capture its
+        # prompt hook runs, then decide once. A hold in that tail still wins (2026-12-21: #2623 refused while t1's
+        # transcript ran ahead of its cursor; the same call passed seconds later).
+        capture_standing(root, {"session_id": d["session"], "transcript_path": d["transcript"]})
+        order = class_order_for(root, str(pr), facts, repo=repo, head=head)
     if not order or order.get("id") != d["id"] or order.get("action") != "merge" or not order.get("verified"):
         why = (order or {}).get("reason") or ("another order wins" if order else "its scope does not cover the PR")
         raise SystemExit(f"standing order {d['id']} does not cover #{pr} at {head[:12]}: {why}")

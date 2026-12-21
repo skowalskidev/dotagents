@@ -3,6 +3,7 @@
 idle slot beside a fitting item is a finding with the fix applied; ready/blocked waits name a human-only step.
 Replays 2026-12-10: remote workers sat at 'done' for hours while items were queued."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -1433,6 +1434,159 @@ class Reports(unittest.TestCase):
             self.assertIn(check.returncode, (0, 1), check.stderr)
             self.assertIn('queue: 1 queued, 1 running', check.stdout)
 
+
+
+class NoDuplicateLaunch(unittest.TestCase):
+    """Replays 2026-12-21: team-testers-split was parked, launched by hand as asus/t64 (worker_launch.py --name
+    team-testers-split) without claiming the row, then launched again from the row as t17d, so #2624 and #2625 built
+    the same change; and #2561, whose merge claim sat unbound beside the hand relaunch merge-2561."""
+    BRIEF = ('Simon (verbatim, 21 Dec), on "Should 20 live switches\' testers count as team traffic?": "keep real '
+             'because some are staff but many are real". Do: classify each tester as staff or real, count staff only.')
+
+    def setUp(self):
+        import argparse
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / 'machines.json').write_text(json.dumps({'machines': list(MACHINES.values())}))
+        env = patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(self.root / 'machines.json'),
+                         AGENT_ORCHESTRATOR_LOG=str(self.root / 'events.jsonl'), WORK_QUEUE_NOW='1000')
+        env.start()
+        self.addCleanup(env.stop)
+        receipts = patch.object(wq, 'launch_receipt_brief', side_effect=lambda a: self.receipts.get(a))
+        receipts.start()
+        self.addCleanup(receipts.stop)
+        self.receipts = {}
+        self.argparse = argparse
+        self.parked = dict(row('team-testers-split', priority='high', at=500), brief=self.BRIEF, agent='claude',
+                           cwd=str(self.root))
+
+    @staticmethod
+    def term(address, name, status='working', labels=None):
+        return {'address': address, 'name': name, 'state': 'live', 'status': status, 'agent': 'claude-code',
+                'labels': labels}
+
+    def check(self, terms):
+        """`work_queue.py check --apply` against this queue and live inventory; (output, launches started)."""
+        args = self.argparse.Namespace(root=str(self.root), apply=True, json=False)
+        started = []
+        out = io.StringIO()
+        with patch('obligations.collect', return_value=([], None)), patch('obligations._ledger_text', return_value=''), \
+                patch.object(wq, 'open_prs', return_value=[]), patch.object(wq, 'quota_hold', return_value=False), \
+                patch('worker_launch.repo_boundary', return_value='work'), patch('worker_launch.identity', return_value={}), \
+                patch.object(wq, 'agent_terminals', return_value=terms), \
+                patch.object(wq, 'machine_activity', return_value={'mac': 0, 'box': 0}), \
+                patch.object(wq.alloc, 'merge_order_prs', return_value=set()), \
+                patch.object(wq, 'provider_hold', return_value=False), \
+                patch('ask_watch.run_actions', side_effect=lambda launches, reclaims: started.extend(launches)), \
+                patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', out):
+            wq.cmd_check(args)
+        return out.getvalue(), started
+
+    def test_hand_launch_claims_the_parked_row_and_check_never_launches_a_second(self):
+        wq.write([self.parked])
+        token, label = wq.claim_for_hand_launch('team-testers-split', None, self.BRIEF, [])
+        self.assertEqual(label, 'team-testers-split')
+        held = wq.alloc.read_parked()[0]
+        self.assertEqual((held['state'], held['worker']), ('running', None))
+        wq.finish_hand_launch(token, 'asus/t64')
+        hand = self.term('asus/t64', 'team-testers-split')
+        output, started = self.check([hand])
+        r = wq.alloc.read_parked()[0]
+        self.assertEqual((r['state'], r['worker'], r['to']), ('running', 'asus/t64', 'asus'), output)
+        self.assertNotIn('launch:', output)
+        self.assertNotIn('handed out', output)
+        self.assertEqual(started, [])
+
+    def test_unclaimed_hand_launch_binds_the_queue_claim_instead_of_a_second_worker(self):
+        # The incident's order: the row was claimed by the queue after the hand launch never claimed it.
+        wq.write([dict(self.parked, state='running', decision_id='44150f30218a4a53', to='mac', started_at=900)])
+        args = self.argparse.Namespace(claim='44150f30218a4a53', terms=[self.term('asus/t64', 'team-testers-split')])
+        with patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', io.StringIO()):
+            self.assertEqual(wq.cmd_launch(args), 0)
+        r = wq.alloc.read_parked()[0]
+        self.assertEqual((r['worker'], r['bound_by']), ('asus/t64', 'name team-testers-split'))
+        events = [json.loads(line) for line in (self.root / 'events.jsonl').read_text().splitlines()]
+        self.assertTrue(any(e.get('t') == 'queue-started' and e.get('worker') == 'asus/t64' for e in events))
+
+    def test_check_binds_a_queued_row_to_a_live_terminal_by_name_label_or_brief(self):
+        cases = [(self.term('asus/t64', 'team-testers-split'), 'name team-testers-split'),
+                 (self.term('asus/t70', 'testers', labels={'queue.label': 'team-testers-split'}), 'label'),
+                 (self.term('asus/t71', 'staff-vs-real'), 'brief text')]
+        self.receipts['asus/t71'] = 'Provider: claude\nWorker file operations ...\n\n' + self.BRIEF
+        for terminal, why in cases:
+            wq.write([dict(self.parked)])
+            output, started = self.check([terminal])
+            r = wq.alloc.read_parked()[0]
+            self.assertEqual(r['worker'], terminal['address'], output)
+            self.assertIn(why, r['bound_by'])
+            self.assertIn('BOUND: "team-testers-split"', output)
+            self.assertEqual(started, [])
+
+    def test_brief_file_named_for_the_row_binds(self):
+        brief = self.root / 'team-testers-split.md'
+        brief.write_text(self.BRIEF)
+        self.receipts['asus/t72'] = 'Read and do the brief in %s' % brief
+        wq.write([dict(self.parked)])
+        self.check([self.term('asus/t72', 'testers-fix')])
+        self.assertEqual(wq.alloc.read_parked()[0]['bound_by'], 'brief file team-testers-split')
+
+    def test_2561_unbound_merge_claim_binds_to_the_hand_relaunch(self):
+        claim = dict(row('merge-2561', priority='high'), state='running', decision_id='056f1abe0000', to='mac',
+                     started_at=100, merge_lane=True)
+        wq.write([claim])
+        output, started = self.check([self.term('t139', 'merge-2561')])
+        r = wq.alloc.read_parked()[0]
+        self.assertEqual(r['worker'], 't139', output)
+        self.assertNotIn('NOT LAUNCHED', output)
+        self.assertEqual(started, [])
+
+    def test_no_false_owner(self):
+        generated = dict(self.parked, label='#2600 fix ci', refilled=True)
+        followup = dict(self.parked, label='team-testers-split', owner='asus/t64', stalled_followup=True)
+        merge = dict(row('merge-2561'), brief='Simon\'s merge order for #2561')
+        self.receipts['t9'] = self.BRIEF
+        terms = [self.term('t9', 'other-task'), self.term('t8', 'merge-25610'),
+                 self.term('t7', 'team-testers-split-extra')]
+        rows = [generated, followup, merge]
+        self.assertEqual(wq.bind_live_owners(rows, terms, 1000), [])
+        self.assertTrue(all(r.get('worker') is None for r in rows))
+
+    def test_hand_launch_refuses_a_claimed_or_running_row_and_releases_on_failure(self):
+        wq.write([dict(self.parked, state='running', decision_id='abc123', to='mac', started_at=900)])
+        with self.assertRaisesRegex(ValueError, 'already queued as "team-testers-split"; use work_queue.py launch --claim abc123'):
+            wq.claim_for_hand_launch('team-testers-split', None, 'x', [])
+        wq.write([dict(self.parked, state='running', worker='t17d')])
+        with self.assertRaisesRegex(ValueError, 'already running as t17d'):
+            wq.claim_for_hand_launch('other-name', 'team-testers-split', 'x', [self.term('t17d', 'q')])
+        wq.write([dict(self.parked)])
+        token, _ = wq.claim_for_hand_launch('team-testers-split', None, 'x', [])
+        with self.assertRaisesRegex(ValueError, 'being launched by hand'):
+            wq.claim_for_hand_launch('team-testers-split', None, 'x', [])
+        wq.finish_hand_launch(token, None)
+        r = wq.alloc.read_parked()[0]
+        self.assertEqual((r['state'], r['worker'], 'hand_claim' in r), ('queued', None, False))
+
+    def test_worker_launch_cli_claims_then_binds(self):
+        import worker_launch
+        wq.write([dict(self.parked)])
+        seen = {}
+        def start(args):
+            seen['row'] = dict(wq.alloc.read_parked()[0])
+            return 0, {'address': 'asus/t64'}
+        with patch.dict(sys.modules, {'work_queue': wq}), patch.object(wq, 'agent_terminals', return_value=[]), \
+                patch.object(worker_launch, 'launch', side_effect=start), patch('sys.stdout', io.StringIO()), \
+                patch('sys.stderr', io.StringIO()):
+            rc = worker_launch.main(['--name', 'team-testers-split', '--cwd', str(self.root), self.BRIEF])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen['row']['state'], 'running')
+        self.assertEqual(wq.alloc.read_parked()[0]['worker'], 'asus/t64')
+        with patch.dict(sys.modules, {'work_queue': wq}), \
+                patch.object(wq, 'agent_terminals', return_value=[self.term('asus/t64', 'team-testers-split')]), \
+                patch.object(worker_launch, 'launch', side_effect=AssertionError('second launch')), \
+                patch('sys.stdout', io.StringIO()) as out:
+            self.assertEqual(worker_launch.main(['--name', 'team-testers-split', '--cwd', str(self.root), 'x']), 2)
+        self.assertIn('already running as asus/t64', out.getvalue())
 
 if __name__ == '__main__':
     unittest.main()
