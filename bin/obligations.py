@@ -921,6 +921,26 @@ def product_gate_not_applicable(root, repo, head, body):
             'CI step can prove a criterion; the Test matrix local suite results on this head are the proof')
 
 
+def product_plan_waiver(body, created_at, ordered, epoch=None):
+    """Why the plan-ID row reads N/A for a PR that cites no plan, or None. A PR opened before the product plan
+    store reached production could never have frozen a plan (a late capture needs the supervisor), and Simon's
+    logged merge order is his acceptance of the PR as built. A cited plan always keeps the full proof.
+    `epoch` is product_rollout_epoch() (passed in tests); an unreadable epoch leaves only the merge-order path."""
+    if re.search(r'^Acceptance plan:', body or '', re.M):
+        return None
+    if ordered:
+        return "Simon's logged merge order accepts the PR as built; no frozen product plan was cited"
+    try:
+        epoch = product_rollout_epoch() if epoch is None else epoch
+        from datetime import datetime
+        opened = datetime.fromisoformat(str(created_at).replace('Z', '+00:00')).timestamp()
+    except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+        return None
+    if opened < epoch:
+        return f'the PR was opened at {created_at}, before the product plan store reached production'
+    return None
+
+
 def product_gate(root, repo, pr, head, body, fetch_checks):
     import feature_criteria as fc
     import monitoring_only

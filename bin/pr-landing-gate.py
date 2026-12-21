@@ -104,7 +104,13 @@ names its `cause:` from DESIGN_CAUSES. A reasoned does-not-apply passes only whe
 When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered) and the body records his
 own walk (a `Walked by Simon: <where, when, what>` line) or Screenshots states no visible surface, the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
-(evidence_waiver). Every other row still fails.
+(evidence_waiver). Every other row still fails. The acceptance row ('cite the frozen product plan ID')
+prints N/A instead of failing for a PR that cites no plan and either was opened before the plan store
+reached production or carries Simon's logged merge order (obligations.product_plan_waiver).
+
+`--rerun-plan <sha>` prints which ship-harness work a merge-ordered PR still owes since the head that
+last passed: CARRY (every later commit is catch-up only: run the local gates, affected tests and CI,
+re-run no harness stage) or RERUN with the first commit that changed product files.
 
 hooks/intent-ledger.sh `gate <branch> <sha> PASS` runs this for a branch with an open PR and refuses
 to record PASS unless it exits 0. Exit 0: one PASS line. Exit 1: one FAIL line per missing row.
@@ -1487,6 +1493,16 @@ def evidence_carries(commits, named, files_of):
     return True, ""
 
 
+def rerun_plan(commits, passed, files_of):
+    """("CARRY", why) when every commit after `passed` (the head whose harness stages last passed) is catch-up
+    only: the PR owes its local gates, affected tests and CI, and no harness stage re-runs. ("RERUN", why) names
+    the first commit that changed product files: re-run only the stages that read those files."""
+    ok, why = evidence_carries(commits, passed, files_of)
+    if ok:
+        return "CARRY", "catch-up commits only: run local gates, affected tests and CI; re-run no harness stage"
+    return "RERUN", why
+
+
 def class_evidence_order(repo, pr, head, root=None):
     """An evidence waiver binds to the current repository, PR and immutable head."""
     try:
@@ -1675,6 +1691,8 @@ def main():
     ap.add_argument("--class-evidence-waiver", action="store_true",
                     help="check the evidence-only stage waiver for an exact current class-policy head")
     ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
+    ap.add_argument("--rerun-plan", metavar="SHA",
+                    help="the head that last passed: print CARRY or RERUN for the commits after it, then exit")
     args = ap.parse_args()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         print(f"pr-landing-gate: usage: --repo must be owner/name, got {args.repo}", file=sys.stderr)
@@ -1686,6 +1704,16 @@ def main():
             print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
             return 2
         return 0
+    if args.rerun_plan:
+        try:
+            commits = gh("api", f"repos/{args.repo}/pulls/{args.pr}/commits?per_page=100")
+            verdict, why = rerun_plan(commits, args.rerun_plan,
+                                      lambda sha: gh("api", f"repos/{args.repo}/commits/{sha}").get("files") or [])
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: {err}", file=sys.stderr)
+            return 2
+        print(f"{verdict} {args.repo}#{args.pr} since {args.rerun_plan[:9]}: {why}")
+        return 0 if verdict == "CARRY" else 1
     if args.class_evidence_waiver:
         if not re.fullmatch(r"[0-9a-f]{40}", args.head or ""):
             return 2
@@ -1727,6 +1755,10 @@ def main():
                                                                   text=True,timeout=3).strip()
                 return facts
             not_applicable = obligations.product_gate_not_applicable(os.getcwd(), args.repo, head, body)
+            if not not_applicable and not re.search(r'^Acceptance plan:', body, re.M):
+                not_applicable = obligations.product_plan_waiver(
+                    body, gh_out("api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".created_at").strip(),
+                    merge_ordered(args.repo, args.pr, head=head, classes=False))
             if not_applicable:
                 print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
             else:

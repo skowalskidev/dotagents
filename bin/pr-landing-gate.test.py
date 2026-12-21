@@ -1667,6 +1667,11 @@ for label, commits, named, want in (
     check(ok is want, f"evidence carry, {label}: got {ok} ({why})")
 check("site/web/app/menu.tsx" in gate.evidence_carries([_c("a" * 40), _c("v1" * 20)], "aaaaaaaaa", CARRY_FILES.get)[1],
       "a visible change must name the file that needs new evidence")
+# A merge-ordered PR re-runs only what its post-PASS commits changed (2026-12-21: pure catch-up PRs re-ran Deep).
+check(gate.rerun_plan([_c("44440dc712" + "0" * 30), _c("6f11602de4" + "0" * 30, 2)], "44440dc712", CARRY_FILES.get)[0]
+      == "CARRY", "a pure main merge after the last PASS asked for a harness rerun")
+verdict, why = gate.rerun_plan([_c("a" * 40), _c("v1" * 20)], "aaaaaaaaa", CARRY_FILES.get)
+check(verdict == "RERUN" and "site/web/app/menu.tsx" in why, f"a product change after the last PASS carried: {why}")
 STALE = PASSING.replace("## Test matrix\n", "## Test matrix (head 26744a15c)\n", 1)
 CARRY_HEAD = "4a84eeef4e" + "0" * 30
 check(any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(STALE, HTML, 0, head=CARRY_HEAD)),

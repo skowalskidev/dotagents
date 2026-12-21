@@ -2145,6 +2145,22 @@ def product_gate_without_ci_contract():
 product_gate_without_ci_contract()
 
 
+def product_plan_waiver_contract():
+    """The plan-ID row cannot block a PR that predates the plan store or that Simon ordered merged (2026-12-21:
+    merge-ordered pre-store PRs waited on a supervisor capture they could never get). A cited plan keeps its proof."""
+    w = ob.product_plan_waiver
+    epoch = 1_766_000_000  # 2025-12-17T19:33Z
+    check(w('TLDR', '2025-12-01T10:00:00Z', False, epoch) and 'before the product plan store' in w('TLDR', '2025-12-01T10:00:00Z', False, epoch),
+          'a PR opened before the plan store still needs a frozen plan')
+    check(w('TLDR', '2026-12-21T10:00:00Z', False, epoch) is None, 'a new unordered PR skipped the plan row')
+    check('merge order' in (w('TLDR', '2026-12-21T10:00:00Z', True, epoch) or ''), 'a merge-ordered PR still needs a frozen plan')
+    check(w('Acceptance plan: product-' + '0' * 32, '2025-12-01T10:00:00Z', True, epoch) is None, 'a cited plan skipped its proof')
+    check(w('TLDR', 'not-a-date', False, epoch) is None, 'an unreadable open date passed')
+
+
+product_plan_waiver_contract()
+
+
 conditional_promise_isolation()
 
 needs_you_contract()
