@@ -442,6 +442,7 @@ CONTRACTS: dict[str, dict] = {
             "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
+            "Run the newest stable Claude Code of Conductor's bundle and the native install (~/.local/share/claude/versions); a delegated worker launches at agent_runtime.WORKER_NICE, a role agent at its own priority (bin/claude-launch.test.py).",
         ],
     },
     "references/agent-hosts.md": {
@@ -2037,6 +2038,15 @@ CONTRACTS: dict[str, dict] = {
             "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
+        ],
+    },
+    "bin/session_rotate.py": {
+        "mission": "Simon's long-lived orchestrator stays responsive: its process restarts fresh before it slows his terminal, with every open ask, worker and watch carried over and nothing lost.",
+        "purpose": "Rotate a shell-hosted Claude Code or Codex agent in place on its own session id (nonce-bound checkpoint ack, /compact, exit, --resume in the same Herdr terminal, pickup marker); due by process age or the agent process's memory; discovered by a detached child that machine_allocator.py fill spawns.",
+        "criteria": [
+            "Rotates only a shell-hosted terminal, never the caller's own and never an hc run worker; trusts only this attempt's nonce in the ack file, never the screen; resumes the SAME session id with the terminal's own launcher and kept flags, verified as the new foreground; counts only after <note>.<nonce>.picked-up exists (bin/session_rotate.test.py).",
+            "Holds /exit while the agent is busy, new input arrived after compaction, Simon typed within QUIET_S or a migration holds switch.lock; any failed step records stopped in state/quota/rotations.jsonl and prints the resume command; nothing is killed.",
+            "due selects live agents whose launcher is ROTATE_AGE_H old or whose agent process holds ROTATE_RSS_MB, skips in-flight attempts younger than STALE_S and a COOLDOWN_H window; start_due spawns discovery at most every SCAN_EVERY_S and never acts in an isolated home or fixture environment.",
         ],
     },
     "bin/subscription_switch.py": {

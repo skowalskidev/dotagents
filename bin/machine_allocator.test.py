@@ -2324,6 +2324,8 @@ class FillFreeCapacity(unittest.TestCase):
                                ('fill_decision',([],{},{})),('live_reroute',[]),('run_hold_sync',[]),
                                ('log_rows',None),('_write_rows',None),('apply_reservations',None)]:
                 stack.enter_context(mock.patch.object(alloc,name,return_value=value))
+            import session_rotate
+            stack.enter_context(mock.patch.object(session_rotate,'start_due',return_value=None))
             start=stack.enter_context(mock.patch.object(subscription_switch,'start_rebalance',return_value=123))
             pending=stack.enter_context(mock.patch.object(subscription_switch,'pending_rebalance',return_value=False))
             with contextlib.redirect_stdout(io.StringIO()):

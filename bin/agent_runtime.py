@@ -355,6 +355,30 @@ def subscription_environment():
     return environment
 
 
+# A delegated worker and every process it starts (tests, builds, browsers) run at this nice value, so the
+# interactive role agents Simon types into (Orchestrator, Reviewer, at 0) and his apps win the CPU on a loaded host
+# (Simon, 2026-12-21: "hardly able to even scroll the terminal for the orchestrator" at load 79-106 on 8 cores).
+# Apple's guidance: user-interactive work at the highest QoS, background work below it (Energy Efficiency Guide,
+# Prioritize Work at the Task Level); nice(1)/setpriority(2) is the portable lever on macOS and Linux. Leased heavy
+# steps add bin/local-capacity.py HEAVY_NICE on top. AGENT_WORKER_NICE overrides it (0 disables).
+WORKER_NICE = 5
+
+
+def lower_worker_priority(environment=None):
+    """Lower this process to WORKER_NICE when it launches a delegated worker; the new nice value, or None."""
+    env = os.environ if environment is None else environment
+    if env.get('AGENT_DELEGATED_WORKER') != '1':
+        return None
+    try:
+        target = int(env.get('AGENT_WORKER_NICE', WORKER_NICE))
+        if target <= os.getpriority(os.PRIO_PROCESS, 0):
+            return None
+        os.setpriority(os.PRIO_PROCESS, 0, min(target, 19))
+        return min(target, 19)
+    except (ValueError, OSError):
+        return None  # priority is a courtesy; a launch never fails on it
+
+
 def worker_environment(args, environment=None, provider='openai'):
     """Headless tasks and explicit worker launches leave the supervisor's state alone."""
     env = dict(os.environ if environment is None else environment)
@@ -797,6 +821,7 @@ def launch():
         for line in model_check_lines:
             print('agent setup: ' + line, file=sys.stderr)
         close_idle_stdin(args)
+        lower_worker_priority(env)
         os.chdir(cwd)
         os.execve(binary, [binary, *config, *billing, *args], env)
     except (ValueError, OSError, json.JSONDecodeError) as error:

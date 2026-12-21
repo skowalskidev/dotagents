@@ -363,6 +363,50 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'not found'):
                 launcher.executable()
 
+    def test_a_delegated_worker_launches_below_the_interactive_role_agents(self):
+        binary = self.base / 'claude'
+        binary.write_text('fixture')
+        binary.chmod(0o700)
+        for marker, current, expected in (('1', 0, [((launcher.os.PRIO_PROCESS, 0, 5),)]), (None, 0, []),
+                                          ('1', 10, [])):
+            env = {'AGENT_DELEGATED_WORKER': marker} if marker else {}
+            with patch.dict(os.environ, env), \
+                 patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+                 patch.object(launcher, 'executable', return_value=str(binary)), \
+                 patch('agent_runtime.os.getpriority', return_value=current), \
+                 patch('agent_runtime.os.setpriority') as setpriority, \
+                 patch.object(launcher.os, 'chdir'), patch.object(launcher.os, 'execve'), \
+                 patch.object(launcher, 'run_with_settings', return_value=0), \
+                 patch.object(launcher.sys, 'argv', ['claude-launch.py', 'go']):
+                if not marker:
+                    os.environ.pop('AGENT_DELEGATED_WORKER', None)
+                try:
+                    launcher.launch()
+                except SystemExit:
+                    pass
+            self.assertEqual([c.args for c in setpriority.call_args_list], [a[0] for a in expected],
+                             'worker marker %r at nice %d' % (marker, current))
+
+    def test_binary_selection_takes_the_newer_of_bundle_and_active_native_build(self):
+        directory, home = self.base / 'conductor', self.base / 'home'
+        versions = home / '.local/share/claude/versions'
+        for path in (directory / 'claude/2.1.331/claude', versions / '2.1.353', versions / '2.1.360'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture')
+            path.chmod(0o700)
+        (home / '.local/bin').mkdir(parents=True)
+        (home / '.local/bin/claude').symlink_to(versions / '2.1.353')
+        env = {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory), 'HOME': str(home)}
+        with patch.dict(os.environ, env):
+            os.environ.pop('AGENT_CLAUDE_BIN', None)
+            # the installer's active 2.1.353 beats the stale bundle; the cached, inactive 2.1.360 is never run
+            self.assertEqual(launcher.executable(), str((versions / '2.1.353').resolve()))
+            (directory / 'claude/2.1.370/claude').parent.mkdir(parents=True)
+            (directory / 'claude/2.1.370/claude').write_text('fixture')
+            (directory / 'claude/2.1.370/claude').chmod(0o700)
+            self.assertEqual(launcher.executable(), str((directory / 'claude/2.1.370/claude').resolve()))
+        with patch.dict(os.environ, dict(env, AGENT_CLAUDE_BIN=str(versions / '2.1.360'))):
+            self.assertEqual(launcher.executable(), str((versions / '2.1.360').resolve()))
 
 if __name__ == '__main__':
     unittest.main()
