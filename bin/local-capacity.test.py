@@ -3251,6 +3251,23 @@ class StackTests(unittest.TestCase):
         self.assertEqual(gate.read_stack_leases(self.root),
                          {str(real): {"owner": "newer", "created": now, "keep_until": now + 3600}})
 
+    def test_a_full_session_id_owner_has_a_transcript_age(self):
+        """`--owner <session-id>` records the full id; its transcript must be found, or an ended owner's stack reads
+        as held forever (2026-12-21: a preview stack held 4 days after its owner ended)."""
+        sid = "5c353338-eca8-496b-b1ea-ef7d67667e91"
+        with tempfile.TemporaryDirectory() as home:
+            project = Path(home) / ".claude" / "projects" / "-repo"
+            project.mkdir(parents=True)
+            transcript = project / (sid + ".jsonl")
+            transcript.write_text("{}\n")
+            old = time.time() - 7200
+            os.utime(transcript, (old, old))
+            with mock.patch.object(gate.Path, "home", return_value=Path(home)), \
+                    mock.patch.object(gate, "host_fixture", side_effect=lambda key, default: default):
+                for owner in (sid, sid[:8]):
+                    self.assertAlmostEqual(gate.owner_transcript_age(owner), 7200, delta=60)
+                self.assertIsNone(gate.owner_transcript_age("reviewer-t34"))
+
     def test_stack_stop_runs_only_for_its_lease_owner_and_never_a_kept_stack(self):
         """stack-stop is the owner's stop, run for a parked or ended owner by the reaper: a wrong owner or a keep
         marker stops nothing; the owner's stop stops the stack (volumes kept) and drops the lease."""

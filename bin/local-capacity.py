@@ -1682,7 +1682,9 @@ def session_owns_workspace(workspace, cwds):
         raise GateError("workspace ownership probe failed; idle stacks are unknown") from exc
 
 
-SESSION_OWNER = re.compile(r"[0-9a-f]{8}")  # a lease owner that names a session: its id's first 8 hex digits
+# A lease owner that names a session: its id's first 8 hex digits, or the full session id `--owner <session-id>`
+# records (2026-12-21: a full-id owner read as "no transcript", so its stack was held 4 days after it ended).
+SESSION_OWNER = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?")
 
 
 def owner_transcript_age(owner, now=None):
