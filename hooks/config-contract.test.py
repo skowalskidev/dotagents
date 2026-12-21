@@ -155,6 +155,9 @@ CRITERIA: list[tuple[str, str]] = [
      "Before a final verdict and before any fix after one, the rule and planning-and-tracking.md § Fix the "
      "class of failure require the written audit: every sink of the invariant, gated path and earlier report, "
      "each with a verdict at file:line, the audit preceding the first edit."),
+    ("existing-user-handling-needs-a-live-feature",
+     "git-pr-deploy.md § Migration safety checks the production branch and newest store build before proposing "
+     "migration, backfill, compatibility or re-ask handling; a never-shipped feature gets none."),
     ("qa-build-hand-off-merges-into-integration-branch",
      "git-pr-deploy.md § Release preflight merges a QA or tester build's app PRs into the integration branch "
      "at the hand-off, or carries one merge ask in it; only production merges wait."),
@@ -1069,6 +1072,13 @@ def check_unattended_release_checks_the_lock_and_splits_export() -> None:
                  "xcodebuild -exportArchive", "reruns the export alone", "no new archive"):
         check(need in ref, f"git-pr-deploy.md § Release preflight lost: {need}")
     check("§ Release preflight" in read("references/skill-stack.md"), "skill-stack.md lost the release preflight route")
+
+
+def check_existing_user_handling_needs_a_live_feature() -> None:
+    ref = read("references/git-pr-deploy.md").split("### 2. Migration safety", 1)[-1].split("\n### ", 1)[0]
+    for need in ("check that a feature is live before proposing handling", "newest store build",
+                 "never reached\nproduction", "TEST: every proposed existing-user or old-data step"):
+        check(need in ref, f"git-pr-deploy.md § Migration safety lost the live-feature gate: {need}")
 
 
 def check_qa_build_hand_off_merges_into_integration_branch() -> None:

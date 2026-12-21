@@ -1085,6 +1085,14 @@ result; a conflict or red suite is fixed before hand-back, never reported as a c
 
 ### 2. Migration safety
 
+**DO check that a feature is live before proposing handling for its existing users or data**
+(a migration, a backfill, a compatibility path, a re-ask for permission already granted): read
+the production branch and the newest store build for it first. A feature that never reached
+production has no existing users or data, so it gets none of that handling and no question to
+Simon about it. TEST: every proposed existing-user or old-data step cites the production commit
+or store build carrying the feature (the fix for a migration estimate and a permission question
+raised for a never-released import feature).
+
 **DO record five facts per migration:**
 1. **Number.** Above every migration on the default branch and every open PR's
    (§ Git, PRs, integration, the open-PR numbering check), timestamps included.
