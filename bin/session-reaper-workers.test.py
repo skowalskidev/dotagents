@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -459,6 +460,22 @@ class Fleet(unittest.TestCase):
         self.addCleanup(p.stop)
         p.start()
 
+    def test_the_remote_start_runs_before_the_shell_exits(self):
+        """Run the real command under sh with fakes: the unit start must have run when sh returns, since hc exec ends
+        everything left behind (a trailing `&` once backgrounded the whole list and nothing started)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)
+            (fake / "systemctl").write_text('#!/bin/sh\necho "$@" > "%s/started"\n' % tmp)
+            (fake / "systemctl").chmod(0o755)
+            cmd = r.REMOTE_TICK % {"unit": r.UNIT, "event": "Wake"}
+            env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"], HOME=tmp)
+            subprocess.run(["sh", "-c", cmd], env=env, timeout=10, check=True)
+            self.assertIn("start --no-block agents-session-reaper.service", (fake / "started").read_text())
+            (fake / "systemctl").write_text("#!/bin/sh\nexit 1\n")  # no unit: the nohup fallback, still a child
+            fallback = subprocess.run(["sh", "-c", cmd + "; echo after"], env=env, timeout=10, capture_output=True,
+                                      text=True)
+            self.assertEqual(fallback.stdout.strip(), "after")
+
     def test_each_machine_gets_one_detached_tick_per_window(self):
         started = []
         popen = lambda argv, **kw: started.append((argv, kw.get("start_new_session")))
@@ -471,7 +488,7 @@ class Fleet(unittest.TestCase):
             # hc exec ends a nohup child on return; the box's own installed reaper unit outlives it, nohup only
             # where that unit is absent (the fix for a first fleet kick that started no remote tick).
             self.assertTrue(remote.startswith("systemctl --user start --no-block agents-session-reaper.service"))
-            self.assertIn("|| nohup python3", remote)
+            self.assertIn("|| { nohup python3", remote)
             self.assertIn("session-reaper.py\" tick --event Wake", remote)
             self.assertTrue(all(detached for _, detached in started))
             again = r.fleet("Wake", popen=popen)

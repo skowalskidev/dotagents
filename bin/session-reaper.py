@@ -2165,8 +2165,10 @@ FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
 # one instance at a time, the unit's PATH; nothing new is installed); a host without it (macOS) falls back to nohup.
+# The braces keep the start in the foreground: a bare trailing `&` backgrounds the whole `a || b` list, so `sh` exits
+# at once and `hc exec` ends the job before the start runs (2026-12-21: a forced kick started nothing).
 REMOTE_TICK = ('systemctl --user start --no-block %(unit)s.service 2>/dev/null || '
-               'nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %(event)s >/dev/null 2>&1 &')
+               '{ nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %(event)s >/dev/null 2>&1 & }')
 
 
 def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
