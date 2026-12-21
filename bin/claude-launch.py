@@ -220,14 +220,16 @@ def executable():
     if not explicit:
         directory = Path(os.environ.get('CONDUCTOR_AGENT_BINARIES_DIR') or
                          Path.home() / 'Library/Application Support/com.conductor.app/agent-binaries')
-        # The newest stable build wins, Conductor's bundle or Anthropic's native install (which auto-updates):
-        # a stale bundle kept every session on 2.1.331 while 2.1.353 had the long-session memory and
-        # transcript-bloat fixes (code.claude.com/docs/en/changelog 2.1.336, 2.1.352).
+        # The newer of Conductor's bundle and the native install's ACTIVE build (the ~/.local/bin/claude symlink
+        # the installer points at its chosen version, so a channel pin or rollback holds and a half-downloaded
+        # cached version is never run): a stale bundle kept every session on 2.1.331 while 2.1.353 had the
+        # long-session memory and transcript-bloat fixes (code.claude.com/docs/en/changelog 2.1.336, 2.1.352).
         stable = r'\d+\.\d+\.\d+'
         versioned = [(path.parent.name, path) for path in (directory / 'claude').glob('*/claude')
                      if re.fullmatch(stable, path.parent.name)]
-        versioned += [(path.name, path) for path in (Path.home() / '.local/share/claude/versions').glob('*')
-                      if re.fullmatch(stable, path.name)]
+        active = Path.home() / '.local' / 'bin' / 'claude'
+        if active.is_symlink() and re.fullmatch(stable, active.resolve().name):
+            versioned.append((active.resolve().name, active.resolve()))
         versioned.sort(key=lambda item: tuple(int(part) for part in item[0].split('.')), reverse=True)
         candidates = [str(path) for _, path in versioned]
         candidates.extend(str(Path(part) / 'claude') for part in os.get_exec_path())

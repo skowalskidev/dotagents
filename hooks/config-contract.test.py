@@ -4404,13 +4404,13 @@ def check_lean_long_running_sessions() -> None:
     alloc = (ROOT / "bin" / "machine_allocator.py").read_text()
     check("session_rotate.start_due()" in alloc, "machine_allocator.py fill no longer starts due rotations")
     launch = (ROOT / "bin" / "claude-launch.py").read_text()
-    check("lower_worker_priority()" in launch and ".local/share/claude/versions" in launch,
+    check("lower_worker_priority()" in launch and "'.local' / 'bin' / 'claude'" in launch,
           "claude-launch.py lost the worker priority or the newest-build selection")
     check("lower_worker_priority(env)" in (ROOT / "bin" / "agent_runtime.py").read_text(),
           "the Codex launcher no longer lowers a delegated worker's priority")
     ref = " ".join((ROOT / "references/agent-hosts.md").read_text().split())
     for required in ("## Lean long-running sessions", "session_rotate.py rotate <address>", "ROTATION DEFERRED",
-                     "Nothing is killed", "nice 5"):
+                     "Nothing is killed", "nice 5", "SAME session id", "<note>.<nonce>.picked-up"):
         check(required in ref, "references/agent-hosts.md § Lean long-running sessions lost: " + required)
 
 

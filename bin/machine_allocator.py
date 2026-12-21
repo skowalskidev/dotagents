@@ -3398,7 +3398,7 @@ def cmd_fill(args):
         if rebalance:
             print('rebalance: checkpoint/relaunch event pid %s; state/quota/migrations.jsonl owns its outcome' % rebalance)
         if rotation:
-            print('rotation: %s rotating in place (pid %s, %s); state/quota/rotations.jsonl owns its outcome' % rotation)
+            print('rotation: due-agent discovery pid %s; state/quota/rotations.jsonl owns its outcome' % rotation)
         for line in hold_lines:
             print(line)
         for r in reroutes:

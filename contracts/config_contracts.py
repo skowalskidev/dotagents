@@ -2042,11 +2042,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/session_rotate.py": {
         "mission": "Simon's long-lived orchestrator stays responsive: its process restarts fresh before it slows his terminal, with every open ask, worker and watch carried over and nothing lost.",
-        "purpose": "Rotate a shell-hosted Claude Code or Codex agent in place on its own session id (checkpoint ack, /compact, exit, --resume in the same Herdr terminal, pickup); due by process age or memory; started detached by machine_allocator.py fill.",
+        "purpose": "Rotate a shell-hosted Claude Code or Codex agent in place on its own session id (nonce-bound checkpoint ack, /compact, exit, --resume in the same Herdr terminal, pickup marker); due by process age or the agent process's memory; discovered by a detached child that machine_allocator.py fill spawns.",
         "criteria": [
-            "Rotates only a shell-hosted terminal, never the caller's own and never an hc run worker; resumes the SAME session id with the terminal's own launcher; counts a rotation only after the successor creates <note>.picked-up (bin/session_rotate.test.py).",
-            "A deferral, a missing ack, a busy agent after compaction or a hung exit stops the rotation, records it in state/quota/rotations.jsonl and prints the resume command; nothing is killed.",
-            "due selects live agents whose process is ROTATE_AGE_H old or holds ROTATE_RSS_MB with its children, skips in-flight rotations and a COOLDOWN_H window; start_due starts one detached rotation under state/quota/switch.lock and never acts from an isolated home or a load fixture.",
+            "Rotates only a shell-hosted terminal, never the caller's own and never an hc run worker; trusts only this attempt's nonce in the ack file, never the screen; resumes the SAME session id with the terminal's own launcher and kept flags, verified as the new foreground; counts only after <note>.<nonce>.picked-up exists (bin/session_rotate.test.py).",
+            "Holds /exit while the agent is busy, new input arrived after compaction, Simon typed within QUIET_S or a migration holds switch.lock; any failed step records stopped in state/quota/rotations.jsonl and prints the resume command; nothing is killed.",
+            "due selects live agents whose launcher is ROTATE_AGE_H old or whose agent process holds ROTATE_RSS_MB, skips in-flight attempts younger than STALE_S and a COOLDOWN_H window; start_due spawns discovery at most every SCAN_EVERY_S and never acts in an isolated home or fixture environment.",
         ],
     },
     "bin/subscription_switch.py": {
