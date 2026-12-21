@@ -163,7 +163,7 @@ class Outcomes(unittest.TestCase):
                 self.assertEqual(obligations.hook(dict(payload,last_assistant_message=statuses[i%len(statuses)])),'')
             first=json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))
             self.assertEqual(first['decision'],'block')
-            for word in ('park <record-id>','--owner','--trigger','--next-observation','do not send filler'):
+            for word in ('register --session session --ask <ask-id>','--park','park <ask-id>','--owner','--trigger','--next-observation','do not send filler'):
                 self.assertIn(word,first['reason'])
             for i in range(120):
                 self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.',stop_hook_active=bool(i%2))),'')
@@ -369,5 +369,133 @@ class Outcomes(unittest.TestCase):
         recovered=outcome.read()[row['id']]
         self.assertFalse(recovered['staged'])
         self.assertEqual(recovered['landed_at'],101)
+
+
+ASK_TS=1797865390.0  # 2026-12-21T15:03:10Z
+
+
+def stamp(offset):
+    import datetime
+    return datetime.datetime.fromtimestamp(ASK_TS+offset,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+
+
+class RecordedDependencies(unittest.TestCase):
+    """The Stop check counts forwards and live dependencies already in the transcript (2026-12-21 Reviewer incident)."""
+    ASK=dict(id='ask-fwd',session='session',verdict='none',ts=ASK_TS,ask='also reply to the client and investigate the two DMs')
+
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        env=mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(self.root/'outcomes.json'),
+                            TRANSCRIPT_INDEX_HOME=str(self.root/'index'))
+        env.start();self.addCleanup(env.stop)
+        self.transcript=self.root/'session.jsonl';self.transcript.write_text('')
+        self.n=0
+        for target in (obligations,):
+            for name,value in (('_ledger_text','ledger'),('ledger_asks',[]),('ask_verdicts',[dict(self.ASK)])):
+                patch=mock.patch.object(target,name,return_value=value);patch.start();self.addCleanup(patch.stop)
+
+    def write(self,*entries):
+        with self.transcript.open('a') as f:
+            for e in entries:f.write(json.dumps(e)+'\n')
+
+    def bash(self,offset,command,output,background=False,error=False):
+        self.n+=1;ident=f'toolu_{self.n}'
+        self.write(dict(type='assistant',timestamp=stamp(offset),message=dict(role='assistant',content=[
+                       dict(type='tool_use',id=ident,name='Bash',input=dict(command=command,run_in_background=background))])),
+                   dict(type='user',timestamp=stamp(offset+1),message=dict(role='user',content=[
+                       dict(type='tool_result',tool_use_id=ident,content=output,is_error=error)])))
+
+    def heard(self,offset,text):
+        self.write(dict(type='user',timestamp=stamp(offset),message=dict(role='user',content=text)))
+
+    def problem(self,said='Done.'):
+        return outcome.completion_problem(self.root,'session',said,str(self.transcript))
+
+    def test_unowned_ask_still_blocks_and_names_the_one_call_fix(self):
+        problem=self.problem()
+        self.assertIn('ask-fwd',problem)
+        for words in ('register --session session --ask <ask-id>','--park --owner'):self.assertIn(words,problem)
+        self.assertIn('ask-fwd',outcome.completion_problem(self.root,'session','Done.'))  # no transcript: unchanged
+
+    def test_delivered_forward_parks_the_ask_on_its_target(self):
+        self.bash(5,'hc send t1 "t14j forward: Simon (typed, verbatim): \'also reply to the client and investigate the two DMs\'. Yours." 2>&1 | tail -1',
+                  '{"started":true,"status":"working","turn":3393}')
+        self.assertEqual(self.problem(),'')
+        row=outcome.read()[outcome.record_id('session','ask-fwd')]
+        self.assertEqual((row['owner'],row['state']),('t1','pending'))
+        self.assertIn('reports back',row['waiting']['trigger'])
+        self.assertIn('turn 3393',row['waiting']['reason'])
+        self.assertFalse(outcome.verdict('session','ask-fwd'))  # parked is never proof
+
+    def test_status_ping_undelivered_or_failed_forward_keeps_the_ask_here(self):
+        quote="'also reply to the client and investigate the two DMs'"
+        self.bash(5,f'hc send t1 "t14j: Simon typed {quote}. Will report."','{"started":true,"status":"done","turn":3312}')
+        self.bash(6,f'hc send t1 "t14j forward: {quote}"','error: terminal t1 not found',error=True)
+        self.bash(7,f'hc send t1 "t14j forward: {quote}"; hc send t2 "t14j forward: {quote}" | tail -1',
+                  '{"started":true,"status":"done","turn":1}')
+        self.bash(-300,f'hc send t1 "t14j forward: {quote}"','{"started":true,"status":"done","turn":1}')
+        self.assertIn('ask-fwd',self.problem())
+        self.assertEqual(outcome.read(),{})
+
+    def test_live_background_task_started_after_the_ask_holds_until_it_ends(self):
+        self.bash(-600,'npm run dev','Command running in background with ID: old1. Output is being written to: x',True)
+        self.assertIn('ask-fwd',self.problem())
+        self.bash(8,'gh run watch 1 --exit-status','Command running in background with ID: bz2eemc74. Output is being written to: x',True)
+        self.assertEqual(self.problem(),'')
+        self.heard(60,'<task-notification>\n<task-id>bz2eemc74</task-id>\n<status>completed</status>\n</task-notification>')
+        self.assertIn('ask-fwd',self.problem())
+        self.assertEqual(self.problem('Done. Waiting on old1.'),'')  # a live task the reply names
+        self.assertEqual(outcome.read(),{})
+
+    def test_silent_worker_launched_for_the_ask_or_named_in_the_reply_holds_until_it_reports(self):
+        self.bash(-900,'hc send box/t131 "t14j: matrix rerun"','{"started":true,"status":"done","turn":7}')
+        self.assertIn('ask-fwd',self.problem())
+        self.assertEqual(self.problem('Done. Waiting on box/t131.'),'')
+        self.bash(9,'python3 worker_launch.py launch --brief "reply to the client: investigate the two DMs"',
+                  'worker address: box/t13d\n{"name": "client-dms"}')
+        self.assertEqual(self.problem(),'')
+        self.heard(90,'<hc from="box/t13d label">t13d: READY</hc>')
+        self.heard(91,'<hc from="box/t131">t131: done</hc>')
+        self.assertIn('ask-fwd',self.problem())
+        self.assertIn('ask-fwd',self.problem('Done. Waiting on box/t131.'))
+
+    def test_hc_send_parsing(self):
+        self.assertEqual(outcome.hc_sends('cd x && hc send --if idle --force t1 "a b" 2>&1 | tail -1; hc send m/t2 c'),
+                         [('t1','a b'),('m/t2','c')])
+        self.assertEqual(outcome.hc_sends('echo "unbalanced'),[])
+
+    def test_stop_hook_passes_the_transcript(self):
+        self.bash(5,'hc send t1 "forwarded: \'also reply to the client and investigate the two DMs\'"','{"turn":2}')
+        payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root),last_assistant_message='Done.',
+                     transcript_path=str(self.transcript))
+        with mock.patch.object(obligations,'_root',return_value=self.root):
+            self.assertEqual(json.loads(obligations.hook(payload) or '{}').get('decision'),None)
+
+
+class OneCallParking(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.env=dict(os.environ,AGENT_OUTCOME_STATE=str(Path(self.tmp.name)/'outcomes.json'))
+        self.script=str(Path(__file__).resolve().parent/'outcome_verification.py')
+
+    def run_cli(self,*args):
+        import subprocess
+        return subprocess.run([sys.executable,self.script,*args],capture_output=True,text=True,env=self.env)
+
+    def test_register_park_and_park_by_ask_id(self):
+        wait=['--owner','t1','--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
+        missing=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park','--owner','t1')
+        self.assertNotEqual(missing.returncode,0);self.assertIn('--trigger',missing.stderr)
+        done=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park',*wait)
+        self.assertEqual(done.returncode,0,done.stderr)
+        self.assertEqual(json.loads(done.stdout)['waiting']['trigger'],'t1 reports back')
+        self.run_cli('register','--session','s2','--ask','ask-b','--outcome','o','--observe','b')
+        self.assertEqual(self.run_cli('park','ask-b',*wait).returncode,0)
+        self.run_cli('register','--session','s3','--ask','ask-b','--outcome','o','--observe','b')
+        self.assertIn('several sessions',self.run_cli('park','--ask','ask-b',*wait).stderr)
+        self.assertEqual(json.loads(self.run_cli('park','--ask','ask-b','--session','s3',*wait).stdout)['owner'],'t1')
+        self.assertIn('register --session',self.run_cli('park','ask-none',*wait).stderr)
+
 
 if __name__=='__main__':unittest.main()

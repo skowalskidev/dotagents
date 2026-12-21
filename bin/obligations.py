@@ -3456,7 +3456,8 @@ def hook(payload):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
         root = _root(payload.get('cwd'))
-        problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False))
+        problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
+                                                     payload.get('transcript_path') or '')
         if problem:
             return json.dumps({'decision':'block','reason':problem})
         bare = bare_option_reason(said, payload)

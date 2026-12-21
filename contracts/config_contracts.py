@@ -3756,6 +3756,7 @@ CONTRACTS: dict[str, dict] = {
             "Issue one actionable Stop correction for unchanged missing proof; skip native continuations, negated completion and explicit pending verification. Preserve unobserved verdicts and closure KPIs; new missing asks or failures surface again (outcome_verification.test.py).",
             "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
+            "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop only. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
         ],
     },
     "bin/kpi.py": {
