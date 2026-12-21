@@ -219,11 +219,16 @@ def executable():
     if not explicit:
         directory = Path(os.environ.get('CONDUCTOR_AGENT_BINARIES_DIR') or
                          Path.home() / 'Library/Application Support/com.conductor.app/agent-binaries')
-        bundled = [path for path in (directory / 'claude').glob('*/claude')
-                   if re.fullmatch(r'\d+\.\d+\.\d+', path.parent.name)]
-        bundled.sort(key=lambda path: tuple(int(part) for part in path.parent.name.split('.')),
-                     reverse=True)
-        candidates = [str(path) for path in bundled]
+        # The newest stable build wins, Conductor's bundle or Anthropic's native install (which auto-updates):
+        # a stale bundle kept every session on 2.1.331 while 2.1.353 had the long-session memory and
+        # transcript-bloat fixes (code.claude.com/docs/en/changelog 2.1.336, 2.1.352).
+        stable = r'\d+\.\d+\.\d+'
+        versioned = [(path.parent.name, path) for path in (directory / 'claude').glob('*/claude')
+                     if re.fullmatch(stable, path.parent.name)]
+        versioned += [(path.name, path) for path in (Path.home() / '.local/share/claude/versions').glob('*')
+                      if re.fullmatch(stable, path.name)]
+        versioned.sort(key=lambda item: tuple(int(part) for part in item[0].split('.')), reverse=True)
+        candidates = [str(path) for _, path in versioned]
         candidates.extend(str(Path(part) / 'claude') for part in os.get_exec_path())
         # Anthropic's native installer puts it here, which a non-interactive ssh shell's PATH lacks.
         candidates.append(str(Path.home() / '.local' / 'bin' / 'claude'))

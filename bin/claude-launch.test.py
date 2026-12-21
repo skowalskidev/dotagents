@@ -363,6 +363,23 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'not found'):
                 launcher.executable()
 
+    def test_binary_selection_takes_the_newest_of_bundle_and_native_install(self):
+        directory, home = self.base / 'conductor', self.base / 'home'
+        for path in (directory / 'claude/2.1.331/claude', home / '.local/share/claude/versions/2.1.353',
+                     home / '.local/share/claude/versions/2.1.40'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture')
+            path.chmod(0o700)
+        env = {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory), 'HOME': str(home)}
+        with patch.dict(os.environ, env):
+            os.environ.pop('AGENT_CLAUDE_BIN', None)
+            self.assertEqual(launcher.executable(),
+                             str((home / '.local/share/claude/versions/2.1.353').resolve()))
+            (directory / 'claude/2.1.360/claude').parent.mkdir(parents=True)
+            (directory / 'claude/2.1.360/claude').write_text('fixture')
+            (directory / 'claude/2.1.360/claude').chmod(0o700)
+            self.assertEqual(launcher.executable(), str((directory / 'claude/2.1.360/claude').resolve()))
+
 
 if __name__ == '__main__':
     unittest.main()
