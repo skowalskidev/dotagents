@@ -611,6 +611,13 @@ with a verdict, and zero `in scope, not fixed` rows (the fix for a checkout PR w
 log sweep; it found wallet setup errors, an in-sheet retry refused and a stale-guest refusal, all
 folded in through the shared retry owner).
 
+**DO compare every limitation a PR or hand-off lists as accepted against the words already sent to
+the tester or reporter, before listing it.** A limitation that contradicts a promise they hold ("past
+days keep their value") is a tester-visible bug: fix it, or send them the correction in the same
+hand-off. TEST: each listed limitation names the sent message it was checked against (the fix for a
+limitation the PR accepted while the tester's message promised the opposite, which the next device
+check failed on).
+
 ## Value safety: five answers before a money or access change is handed back
 
 **DO answer all five questions below, unprompted and with evidence, on the final head of every PR

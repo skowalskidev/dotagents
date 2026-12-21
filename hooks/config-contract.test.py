@@ -158,6 +158,9 @@ CRITERIA: list[tuple[str, str]] = [
     ("existing-user-handling-needs-a-live-feature",
      "git-pr-deploy.md § Migration safety checks the production branch and newest store build before proposing "
      "migration, backfill, compatibility or re-ask handling; a never-shipped feature gets none."),
+    ("accepted-limitations-checked-against-tester-messages",
+     "testing-strategy.md requires every limitation a PR or hand-off accepts to be checked against the words "
+     "already sent to the tester or reporter; a contradiction is fixed or corrected in the same hand-off."),
     ("qa-build-hand-off-merges-into-integration-branch",
      "git-pr-deploy.md § Release preflight merges a QA or tester build's app PRs into the integration branch "
      "at the hand-off, or carries one merge ask in it; only production merges wait."),
@@ -1079,6 +1082,13 @@ def check_existing_user_handling_needs_a_live_feature() -> None:
     for need in ("check that a feature is live before proposing handling", "newest store build",
                  "never reached\nproduction", "TEST: every proposed existing-user or old-data step"):
         check(need in ref, f"git-pr-deploy.md § Migration safety lost the live-feature gate: {need}")
+
+
+def check_accepted_limitations_checked_against_tester_messages() -> None:
+    ref = read("references/testing-strategy.md")
+    for need in ("compare every limitation a PR or hand-off lists as accepted",
+                 "words already sent to\nthe tester or reporter", "TEST: each listed limitation names the sent message"):
+        check(need in ref, f"testing-strategy.md lost the accepted-limitation check: {need}")
 
 
 def check_qa_build_hand_off_merges_into_integration_branch() -> None:
