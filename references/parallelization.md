@@ -1236,8 +1236,9 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
   - **The cadence:** every `machine_allocator.py rebalance --event wake` and `work_queue.py check --apply` starts one
-    detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or `hc exec
-    --on` a remote), plus the hand-off relay below. No daemon; the nightly job and hourly Linux timer stay. Simon,
+    detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or on a remote
+    `hc exec --on` starts the oneshot service of its installed cleanup timer, since `hc exec` ends a `nohup` child
+    when it returns), plus the hand-off relay below. No daemon; the nightly job and hourly Linux timer stay. Simon,
     21 Dec 2026: "are the herdr stale processes etc being cleaned up regularly? we should fix the config if not" (the
     Mac swept once a night). TEST: `bin/session-reaper-workers.test.py` `Fleet`.
   - **A preview stack is no hold once nobody uses it:** a worker's stack lease keeps it only while the stack is in use
