@@ -3384,14 +3384,21 @@ def cmd_fill(args):
     elif any(m.get('local') and (m.get('audit') or {}).get('os') == 'macos'
              and thrash_reason(loads.get(m['name']) or {}, m) for m in data['machines']):
         hold_lines.append('rebalance: local memory pressure; check running work with should-move at a clean checkpoint')
+    rotation = None
+    if not args.dry_run and not rebalance:
+        import session_rotate  # a long-lived agent restarts in place, same conversation (references/agent-hosts.md)
+        rotation = session_rotate.start_due()
     if args.json:
         print(json.dumps({'picks': picks, 'notes': notes, 'reroutes': reroutes, 'holds': hold_lines,
-                          'rebalance_pid': rebalance, 'queue_command': queue_command}, indent=2))
+                          'rebalance_pid': rebalance, 'rotation': rotation,
+                          'queue_command': queue_command}, indent=2))
     else:
         if queue_command:
             print('queue: ' + queue_command)
         if rebalance:
             print('rebalance: checkpoint/relaunch event pid %s; state/quota/migrations.jsonl owns its outcome' % rebalance)
+        if rotation:
+            print('rotation: %s rotating in place (pid %s, %s); state/quota/rotations.jsonl owns its outcome' % rotation)
         for line in hold_lines:
             print(line)
         for r in reroutes:

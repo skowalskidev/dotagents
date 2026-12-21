@@ -2040,6 +2040,15 @@ CONTRACTS: dict[str, dict] = {
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
         ],
     },
+    "bin/session_rotate.py": {
+        "mission": "Simon's long-lived orchestrator stays responsive: its process restarts fresh before it slows his terminal, with every open ask, worker and watch carried over and nothing lost.",
+        "purpose": "Rotate a shell-hosted Claude Code or Codex agent in place on its own session id (checkpoint ack, /compact, exit, --resume in the same Herdr terminal, pickup); due by process age or memory; started detached by machine_allocator.py fill.",
+        "criteria": [
+            "Rotates only a shell-hosted terminal, never the caller's own and never an hc run worker; resumes the SAME session id with the terminal's own launcher; counts a rotation only after the successor creates <note>.picked-up (bin/session_rotate.test.py).",
+            "A deferral, a missing ack, a busy agent after compaction or a hung exit stops the rotation, records it in state/quota/rotations.jsonl and prints the resume command; nothing is killed.",
+            "due selects live agents whose process is ROTATE_AGE_H old or holds ROTATE_RSS_MB with its children, skips in-flight rotations and a COOLDOWN_H window; start_due starts one detached rotation under state/quota/switch.lock and never acts from an isolated home or a load fixture.",
+        ],
+    },
     "bin/subscription_switch.py": {
         "mission": "A subscription switch moves every running agent on every machine, the orchestrator included, with no PR losing its owner.",
         "purpose": "migrate: checkpoint every running agent of the other provider, relaunch each from its resume note one at a time, close the old one after its successor confirms; overlays: apply the worker order on every machine.",

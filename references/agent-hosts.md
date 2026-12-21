@@ -277,6 +277,42 @@ owns the list, read from `profiles` in the identity overlay.
 - **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
 TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
 
+## Lean long-running sessions
+
+A long-lived agent process slows its own terminal: the orchestrator's Claude Code process reached 15.7 days,
+1.8 GB and 40 compactions, and scrolling it stalled at load 79-106 on 8 cores (2026-12-21). Four levers, all
+automatic:
+
+1. **Newest Claude Code.** `bin/claude-launch.py` runs the newest stable build of Conductor's bundle and Anthropic's
+   native install (`~/.local/share/claude/versions`, auto-updated). A stale bundle had kept every session on 2.1.331
+   without the 2.1.336 compaction-memory and 2.1.352 transcript-bloat fixes. TEST: `executable()` resolves to the
+   highest version on the machine.
+2. **Rotate in place.** `bin/session_rotate.py` restarts a shell-hosted agent (Orchestrator, Reviewer) as a fresh
+   process on the SAME session id: checkpoint note and ack, `/compact`, `/exit` (Codex `/quit`), then `clear &&
+   <launcher> --resume <id>` (Codex `resume <id>`) in the same Herdr terminal, then a `[from session-rotate]`
+   pickup brief. Same address, same session-keyed obligations, scheduled tasks, reply watches and ask watch;
+   nothing to re-own. `machine_allocator.py fill` starts it detached, at most one at a time, when an agent's process
+   is 72 h old or holds 1536 MB (children included); 6 h cooldown after any outcome.
+   - Trigger by hand: `python3 ~/.agents/bin/session_rotate.py rotate <address>` from ANOTHER terminal (a session
+     never rotates itself from its own turn); `due` lists candidates; `--dry-run` prints the plan.
+   - The agent answers `ROTATION DEFERRED <reason>` during a live walk, preview or pairing with Simon, or within 10
+     minutes of his last typed message; the rotation retries after the cooldown.
+   - A missing ack, a hung compaction or exit stops it, records `stopped` in `state/quota/rotations.jsonl` and
+     prints the resume command. Nothing is killed.
+   - An `hc run` worker ends with its program, so it is skipped: workers are short-lived and hand off through their
+     checkpoint (`subscription_switch.py`) instead.
+3. **Workers yield the CPU.** A delegated worker (`AGENT_DELEGATED_WORKER=1`) and every process it starts run at
+   nice 5 (`agent_runtime.lower_worker_priority`, both launchers); the role agents Simon types into stay at 0;
+   leased heavy steps add nice 10 on top. `AGENT_WORKER_NICE` overrides it.
+4. **Resume cost.** A resume reads the whole transcript (anthropics/claude-code#111197): 31 s and 437 MB peak for
+   550 MB at load ~100. Past 1 GB, start a fresh session from the checkpoint instead of resuming.
+
+Why fresh processes: Claude Code's troubleshooting page says to restart and `claude --continue` for high CPU or
+memory (https://code.claude.com/docs/en/troubleshooting#high-cpu-or-memory-usage); its fullscreen renderer never
+trims its message list at compaction (anthropics/claude-code#111647); Anthropic's long-running-harness guidance,
+OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp all start a fresh context from a
+progress note.
+
 ## Verification
 
 Run `python3 bin/agent_runtime.test.py` and `python3 hooks/config-contract.test.py` from the config root.
