@@ -1249,7 +1249,10 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     shell an ended session left in a task worktree (adopted by init or the user's systemd/launchd, no agent or
     terminal foreground, no lease, no other live process there, no write for 24 h) is stopped by the same tick
     (`orphan_servers`: SIGTERM, SIGKILL after 10 s for the same-birth members), which frees its ports and lets the
-    worktree sweep remove the folder (the fix for wrangler servers 11 and 19 days old on a server). TEST: same
+    worktree sweep remove the folder (the fix for wrangler servers 11 and 19 days old on a server). Each tick
+    also runs `local-capacity.py stack-sweep --apply`, so a stack whose owner ended any other way stops within an
+    hour of its last change. A repo under the system temp dir is a test fixture: no kick, session run or tick
+    judges live terminals from it (`fixture_repo`; the fix for a config-suite test that ended a real terminal). TEST: same
     file, `StackHandoff` (the fix for two Reviewer children idle 90 h beside a preview stack quiet 95 h on a server
     at 8/8 GiB swap: the lease kept the worker and the worker's live terminal kept the lease).
   - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open
