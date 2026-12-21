@@ -11,7 +11,9 @@ one at a time. Three events skip that debounce, because they are the moment work
 Events alone miss a days-long orchestrator session (it never ends) and work merged by someone else, so `tick`
 sweeps every repo of the machine with no event: the nightly LaunchAgent runs it on macOS
 (bin/nightly_learning.py), and an hourly systemd user timer on a Linux agent box (`install-timer`, run by the
-remote-machine setup; Simon, 2026-12-10, asked for cleanup to happen automatically on both machines). Each
+remote-machine setup; Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`
+(started detached by every orchestrator wake and `work_queue.py check --apply`) starts one `tick` on every registry
+machine at most every 30 min and relays stack hand-off checks to the workers' parents. Each
 machine runs its own copy on its own sessions. The merge happens on one machine while the worktree may live on another, so the merge/close
 trigger also starts the same one-shot sweep over ssh on every remote machine in the machine registry
 (bin/machine_allocator.py; `AGENT_SESSION_REAPER_REMOTES` overrides), at the same repo path under $HOME.
@@ -57,8 +59,13 @@ A sweep removes ONLY:
      and clean merged work: `hc kill`, which keeps it in `hc ls --all`. One idle as long with an OPEN item (an open PR
      it resumes, an obligation, dirty or unmerged work) is parked instead (bin/session_park.py park: resume note under state/resume-notes/,
      a waiting `resume` row in parked.json, then hc kill); protected roles, walk owners, live
-     prompts, background jobs and capacity holds stay. Under memory thrash or load per core at the allocator's
-     line the idle line drops to park_idle_min;
+     prompts, background jobs, heavy leases, simulator claims and stacks in use stay. A worker whose OWN stack lease
+     sits quiet past local-capacity's STACK_HELD_QUIET_MIN is a preview nobody uses: after a hand-off check with
+     its parent (labels cleanup.handoff, then cleanup.notified by `fleet`, then HANDOFF_WAIT_S; label cleanup.keep
+     or stack-keep keeps it) it is ended or parked and `local-capacity.py stack-stop` stops its stack and drops the
+     lease. A `claude-login*` helper tab idle past the line ends. Under memory thrash or load per core at the
+     allocator's line the idle line drops to park_idle_min, and the tick runs `session_park.py auto` (lowest queue
+     priority first);
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
   9. a receipt-bound orphan of an ended native terminal, after explicit final task completion and learning,
      with no live adopter, open task, obligation, lease or unmerged work: one birth-checked SIGTERM attempt.
@@ -1410,11 +1417,9 @@ def worker_open_obligations(root: str, address: str, sessions: set) -> bool:
 
 
 def worker_owner_reason(info: dict) -> str:
+    import session_park  # the one owner of the protected-role rule
     labels = info.get("labels") or {}
-    role = str(labels.get("role") or "").lower()
-    name = str(info.get("name") or "").lower()
-    if "orchestrator" in role or "reviewer" in role or "orchestrator" in name or name.startswith("reviewer") or \
-            labels.get("herdr.pinned") == "1":
+    if session_park.protected_reason(info, labels.get("where") or ""):
         return "protected role or pinned terminal"
     protected = set(filter(None, os.environ.get("AGENT_SESSION_REAPER_PROTECT", "").split(",")))
     if info.get("address") in protected or info.get("address") == os.environ.get("HC_TERMINAL_ID"):
@@ -1677,6 +1682,12 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     status_ms = float(info.get("status_ms") or 0)
     if not status_ms or now - status_ms / 1000 < DONE_IDLE_HOURS * 3600:
         return f"finished less than {DONE_IDLE_HOURS:g} h ago"
+    if LOGIN_HELPER.match(str(term.get("name") or info.get("name") or "")):
+        # bin/claude_login.py's visible login tab: no conversation to learn from or resume, so idle past the line it
+        # ends (one sat 121 h kept as "transcript not on disk", 2026-12-21).
+        term["_proof_status_ms"] = info.get("status_ms")
+        term["_proof_pid"] = (info.get("foreground") or {}).get("pid") or info.get("pid")
+        return ""
     found = worker_transcripts(info, str(term.get("agent")))
     if not found:
         return "transcript not on disk"
@@ -1694,8 +1705,8 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     pid = (info.get("foreground") or {}).get("pid") or info.get("pid")
     children = session_park.descendants(pid) if pid else []
     lease_pids, held = session_park.capacity_holds()
-    if set([pid, *children]) & lease_pids or any(inside(c, h) for c in cwds for h in held):
-        return "holds a heavy lease, simulator or stack"
+    if set([pid, *children]) & lease_pids:
+        return "holds a heavy lease"
     sessions = {p.stem[-36:] for p in found}
     term["_sessions"] = sorted(sessions)
     import supervisor
@@ -1705,6 +1716,12 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     labels = info.get("labels") or {}
     if "walk" in str(labels.get("queue.role") or labels.get("role") or "").lower():
         return "walk owner"
+    # A walk owner and a live background job outrank the stack check, so neither ever gets a hand-off label.
+    touched = sorted({h for c in cwds for h in held if inside(c, h)})
+    if touched:
+        why = stack_hold_reason(term, info, touched, sessions, session_park.stack_holds(now), now)
+        if why:
+            return why
     term["_proof_status_ms"] = status_ms
     term["_proof_pid"] = pid
     # From here on every reason is an OPEN ITEM, not a hold: the agent waits on an event (a merge word, CI, a reply).
@@ -1748,6 +1765,67 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
 
 
 PARK = "PARK: "  # a worker_verdict reason with this prefix is an open item: park (note + queue row), never just keep
+HANDOFF = "HANDOFF: "  # a worker_verdict reason with this prefix opens the stack hand-off check (a terminal label)
+LOGIN_HELPER = re.compile(r"^(claude|codex)-login(-|$)")
+# How long a parent has, after the fleet pass relayed the stack hand-off check, to keep the preview.
+HANDOFF_WAIT_S = float(os.environ.get("AGENT_SESSION_REAPER_HANDOFF_WAIT", "3600"))
+
+
+def stack_hold_reason(term: dict, info: dict, touched: list, sessions: set, stacks: dict, now: float) -> str:
+    """'' when no held workspace the finished worker touched still needs it. A simulator claim or a stack in use (a
+    keep marker, or a change within the watchdog's STACK_HELD_QUIET_MIN) keeps it. Another session's quiet stack does
+    not. Its OWN quiet stack is a preview nobody uses: it is stopped with the worker (term['_stacks']) after a
+    hand-off check with its parent (the Reviewer or Orchestrator that launched it): this pass labels the terminal
+    cleanup.handoff, the orchestrator's `fleet` pass sends the parent one line and labels cleanup.notified, and a pass
+    HANDOFF_WAIT_S later proceeds unless the parent ran stack-keep or labelled it cleanup.keep. Before, any stack lease
+    kept its idle owner forever, and the owner's live terminal kept the stack (2026-12-21: two Reviewer children idle
+    90 h beside a preview stack quiet 95 h on a server at 8/8 GiB swap)."""
+    owned = []
+    for ws in touched:
+        s = stacks.get(ws)
+        if s is None:
+            return f"holds a simulator claim in {ws}"
+        if s["kept"]:
+            return f"its stack in {ws} is kept (stack-keep)"
+        if s["quiet_min"] < s["quiet_line_min"]:
+            return f"holds a stack in use: {ws} changed {s['quiet_min']} min ago"
+        if s["owner"] in sessions:
+            owned.append(ws)
+    if not owned:
+        return ""
+    labels = info.get("labels") or {}
+    if labels.get("cleanup.keep"):
+        return "its parent kept its stack (label cleanup.keep)"
+    if not labels.get("cleanup.handoff"):
+        term["_handoff"] = owned
+        return HANDOFF + "stack hand-off check opened with its parent: " + ", ".join(owned)
+    try:
+        notified = float(labels.get("cleanup.notified") or 0)
+        if not notified and not info.get("parent"):
+            notified = float(labels["cleanup.handoff"])  # no parent to ask: the wait alone is the check
+    except ValueError:
+        return "unreadable cleanup labels"
+    if not notified:
+        return "stack hand-off check waiting for the fleet pass to reach its parent"
+    if now - notified < HANDOFF_WAIT_S:
+        return "stack hand-off check with its parent open until %s" % time.strftime(
+            "%H:%M UTC", time.gmtime(notified + HANDOFF_WAIT_S))
+    term["_stacks"] = {ws: stacks[ws]["owner"] for ws in owned}
+    return ""
+
+
+def stop_worker_stacks(term: dict) -> list:
+    """Stop each quiet stack the ended or parked worker owned, as its owner would (local-capacity.py stack-stop)."""
+    out = []
+    for ws, owner in (term.get("_stacks") or {}).items():
+        try:
+            r = subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("local-capacity.py")),
+                                "stack-stop", "--workspace", ws, "--owner", owner],
+                               capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+            out.append((r.stdout or r.stderr).strip() or f"stack-stop exit {r.returncode}")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            out.append(f"stack-stop {ws} failed: {type(e).__name__}")
+    return out
 
 
 def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
@@ -1783,6 +1861,11 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
             why = worker_verdict(term, root, prs, listed, slug_, now)
         except Exception as e:  # noqa: BLE001 - one bad terminal never stops the sweep
             why = f"check failed: {type(e).__name__}"
+        if why.startswith(HANDOFF):
+            why = why[len(HANDOFF):]
+            if not dry and hc("label", addr, "cleanup.handoff=%d" % int(now),
+                              "cleanup.stack=" + ",".join(term.get("_handoff") or []))[0] != 0:
+                why = "stack hand-off label failed"
         item = why[len(PARK):] if why.startswith(PARK) else ""
         if item:
             why = "" if not dry else f"would park: {item}"
@@ -1810,10 +1893,14 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
                     if not why:
                         out['children'] = out.get('children', {})
                         out['children'][addr] = stop_owned_children(children)
+                        if term.get('_stacks'):
+                            out.setdefault('stacks', {})[addr] = stop_worker_stacks(term)
                 elif hc("kill", addr)[0] != 0:
                     why = 'hc kill failed'
                 else:
                     out.setdefault('children', {})[addr] = stop_owned_children(children)
+                    if term.get('_stacks'):
+                        out.setdefault('stacks', {})[addr] = stop_worker_stacks(term)
         label = f"{addr} {term.get('name') or ''}".strip()
         if why:
             out["kept"][label] = why
@@ -1925,6 +2012,9 @@ def tick(event: str = "Timer") -> list:
         fh.close()
         reports.append(report)
     spaces = stale_spaces(False)
+    parked = pressure_park(event)
+    if parked:
+        reports.append({"event": event, "repo": "", "pressure_park": parked})
     if low:
         reports.append({"event": event, "repo": "", "disk_floor": floor_alert(low, machine_repos())})
     for report in reports or [{"event": event, "repo": ""}]:
@@ -1932,6 +2022,110 @@ def tick(event: str = "Timer") -> list:
         log(report)
     supervise(event)
     return reports
+
+
+FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
+
+
+def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
+    """The orchestrator's periodic trigger, started detached by every `machine_allocator.py rebalance --event wake`
+    and `work_queue.py check --apply` (kick_cleanup): relay open stack hand-off checks to their parents, then start one
+    detached `tick` on each registry machine whose last fleet kick is over FLEET_DEBOUNCE_S old: locally, and over
+    `hc exec --on` on a remote. The nightly job and the Linux hourly timer stay; this adds the wake cadence, so a
+    machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
+    nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started."""
+    now = time.time() if now is None else now
+    out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now)}
+    try:
+        import machine_allocator
+        machines = machine_allocator.read_registry().get("machines") or []
+    except (Exception, SystemExit):  # noqa: BLE001 - an unreadable registry still sweeps this machine
+        machines = []
+    if not any(m.get("local") for m in machines):
+        machines = [*machines, {"name": "local", "local": True}]
+    STATE.mkdir(parents=True, exist_ok=True)
+    for m in machines:
+        name = str(m.get("name") or "")
+        stamp = STATE / ("fleet-%s.stamp" % re.sub(r"[^A-Za-z0-9_.-]", "_", name))
+        try:
+            age = now - stamp.stat().st_mtime
+        except OSError:
+            age = None
+        if age is not None and age < FLEET_DEBOUNCE_S:
+            out["skipped"][name] = "kicked %d min ago" % (age // 60)
+            continue
+        if m.get("local"):
+            argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
+        else:
+            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), "sh", "-c",
+                    'nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %s >/dev/null 2>&1 &'
+                    % shlex.quote(event)]
+        try:
+            popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL)
+        except OSError as e:
+            out["skipped"][name] = "start failed: %s" % type(e).__name__
+            continue
+        stamp.touch()
+        out["kicked"].append(name)
+    log({"event": event, "fleet": out})
+    return out
+
+
+def handoff_message(addr: str, info: dict, wait_s: float, now: float) -> str:
+    labels = info.get("labels") or {}
+    idle_h = (now - float(info.get("status_ms") or now * 1000) / 1000) / 3600
+    return ("Cleanup check: worker %s (%s) is %s and idle %.0f h; its preview stack in %s has had no change for over "
+            "2 h. It is parked and the stack stopped after %s unless you keep it: hc label %s cleanup.keep=1"
+            % (addr, info.get("name") or "unnamed", ((info.get("status") or {}).get("state")
+                                                     if isinstance(info.get("status"), dict) else info.get("status")),
+               idle_h, labels.get("cleanup.stack") or "its workspace",
+               time.strftime("%H:%M UTC", time.gmtime(now + wait_s)), addr))
+
+
+def relay_handoffs(now: float) -> dict:
+    """Send each open stack hand-off check (label cleanup.handoff, set by the worker's own machine) to the parent that
+    launched the worker, then label it cleanup.notified. Runs where the parents live: the orchestrator's machine, which
+    sees every machine's terminals. A failed send leaves it unlabelled, so the next pass retries."""
+    rc, data = hc("ls", "--json")
+    if rc or not isinstance(data, dict):
+        return {"skipped": "hc unavailable"}
+    out = {"sent": [], "failed": []}
+    for term in data.get("terminals") or []:
+        addr = str(term.get("address") or "")
+        if term.get("agent") not in ("claude-code", "codex") or term.get("state") != "live":
+            continue
+        rc, info = hc("get", addr, "--json")
+        labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
+        if rc or not labels.get("cleanup.handoff") or labels.get("cleanup.notified") or labels.get("cleanup.keep"):
+            continue
+        parent = info.get("parent")
+        if not parent:
+            continue  # no parent to ask: the reaper counts the wait from the hand-off label itself
+        if hc("send", str(parent), handoff_message(addr, info, HANDOFF_WAIT_S, now))[0] == 0 and \
+                hc("label", addr, "cleanup.notified=%d" % int(now))[0] == 0:
+            out["sent"].append(f"{addr} -> {parent}")
+        else:
+            out["failed"].append(addr)
+    return out
+
+
+def pressure_park(event: str) -> dict:
+    """Under memory pressure (session_park.pressure_reason: under the allocator's free-RAM floor, swap paging, PSI)
+    park the lowest-priority idle sessions first with `session_park.py auto`, which measures and tunes itself."""
+    try:
+        import session_park
+        why = session_park.pressure_reason()
+    except Exception as e:  # noqa: BLE001 - an unreadable reading parks nothing
+        return {"skipped": type(e).__name__}
+    if not why:
+        return {}
+    try:
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("session_park.py")), "auto"],
+                           capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
+        return {"pressure": why, "auto": [line for line in r.stdout.splitlines() if line.strip()][-12:]}
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"pressure": why, "auto": ["failed: %s" % type(e).__name__]}
 
 
 def supervise(event: str) -> None:
@@ -2013,6 +2207,8 @@ def main(argv=None) -> int:
     r.add_argument("--pr", default="")
     t = sub.add_parser("tick")
     t.add_argument("--event", default="Timer")
+    f = sub.add_parser("fleet")
+    f.add_argument("--event", default="Wake")
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
@@ -2047,6 +2243,9 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "tick":
         tick(a.event)
+        return 0
+    if a.cmd == "fleet":
+        print(json.dumps(fleet(a.event), indent=2))
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

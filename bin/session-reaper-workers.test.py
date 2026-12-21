@@ -344,5 +344,167 @@ class Workers(unittest.TestCase):
         self.assertEqual(kill.call_args.args, (12001, r.signal.SIGTERM))
 
 
+
+class StackHandoff(unittest.TestCase):
+    """A done worker beside a quiet preview stack (2026-12-21: two Reviewer children idle 90 h kept by a stack lease
+    quiet 95 h, the stack kept because its owner's terminal lived): it no longer protects the worker forever. Its own
+    stack is stopped with it after a hand-off check with its parent; a stack in use, a keep marker or a simulator
+    claim still keeps it."""
+    SID = "a" * 36
+
+    def setUp(self):
+        Workers.setUp(self)
+        self.ws = self.root + "/wt"
+        session_park.capacity_holds.return_value = (set(), {self.ws})
+        self.stacks = {self.ws: {"owner": self.SID, "kept": False, "quiet_min": 5700, "quiet_line_min": 120}}
+        p = patch.object(session_park, "stack_holds", side_effect=lambda now=None: self.stacks)
+        self.addCleanup(p.stop)
+        p.start()
+        self.info["parent"] = "t14j"
+
+    verdict = Workers.verdict
+
+    def test_a_walk_owner_never_gets_a_hand_off_label(self):
+        self.info["labels"] = {"queue.role": "walk"}
+        self.assertEqual(self.verdict(), "walk owner")
+
+    def test_a_stack_in_use_a_keep_marker_or_a_simulator_claim_keeps_the_worker(self):
+        self.stacks[self.ws]["quiet_min"] = 30
+        self.assertIn("in use", self.verdict())
+        self.stacks[self.ws].update(quiet_min=5700, kept=True)
+        self.assertIn("kept", self.verdict())
+        self.stacks.clear()
+        self.assertIn("simulator claim", self.verdict())
+
+    def test_another_sessions_quiet_stack_does_not_hold_the_worker(self):
+        self.stacks[self.ws]["owner"] = "b" * 36
+        self.assertEqual(self.verdict(), "")
+
+    def test_own_quiet_stack_opens_the_hand_off_then_waits_then_stops_with_the_worker(self):
+        self.assertTrue(self.verdict().startswith(r.HANDOFF))
+        self.info["labels"] = {"cleanup.handoff": "90000"}
+        self.assertIn("waiting for the fleet pass", self.verdict())
+        self.info["labels"]["cleanup.notified"] = str(100000 - 60)
+        self.assertIn("open until", self.verdict())
+        self.info["labels"]["cleanup.keep"] = "1"
+        self.assertIn("kept its stack", self.verdict())
+        del self.info["labels"]["cleanup.keep"]
+        self.info["labels"]["cleanup.notified"] = str(100000 - r.HANDOFF_WAIT_S - 1)
+        term = dict(self.term)
+        self.assertEqual(r.worker_verdict(term, self.root, self.prs, [self.ws], "acme/repo", 100000), "")
+        self.assertEqual(term["_stacks"], {self.ws: self.SID})
+
+    def test_no_parent_counts_the_wait_from_the_hand_off_label(self):
+        del self.info["parent"]
+        self.info["labels"] = {"cleanup.handoff": str(100000 - r.HANDOFF_WAIT_S - 1)}
+        self.assertEqual(self.verdict(), "")
+
+    def run_pass(self, verdict, stacks=None):
+        calls = []
+        def fake_verdict(term, *a):
+            if stacks:
+                term["_stacks"] = stacks
+            if verdict.startswith(r.HANDOFF):
+                term["_handoff"] = [self.ws]
+            return verdict
+        def hc(*args, **kwargs):
+            calls.append(args)
+            return (0, {"terminals": [self.term]}) if args[0] == "ls" else (0, self.info)
+        self.term.update(_proof_status_ms=1000, _proof_pid=987654)
+        with patch.object(r, "hc", side_effect=hc), patch.object(r, "pr_list", return_value=[]), \
+                patch.object(r, "origin_slug", return_value="acme/repo"), patch.object(r, "child_receipts", return_value={}), \
+                patch.object(r, "worktrees", return_value=[]), patch.object(r, "worker_verdict", side_effect=fake_verdict), \
+                patch.object(r, "stop_worker_stacks", return_value=["stopped stack wt"]) as stop, \
+                patch.object(session_park, "record_pass"):
+            out = r.finished_workers(self.root, False)
+        return out, calls, stop
+
+    def test_the_pass_labels_the_hand_off_and_kills_nothing(self):
+        out, calls, stop = self.run_pass(r.HANDOFF + "stack hand-off check opened with its parent: x")
+        labels = [a for a in calls if a[0] == "label"]
+        self.assertEqual(len(labels), 1)
+        self.assertTrue(labels[0][2].startswith("cleanup.handoff="))
+        self.assertFalse(any(a[0] == "kill" for a in calls))
+        stop.assert_not_called()
+        self.assertIn("hand-off", out["kept"]["t2 pr-123"])
+
+    def test_an_ended_worker_stops_its_own_stack_after_the_kill(self):
+        out, calls, stop = self.run_pass("", {self.ws: self.SID})
+        self.assertEqual(out["ended"], ["t2 pr-123"])
+        self.assertTrue(any(a[0] == "kill" for a in calls))
+        self.assertEqual(out["stacks"], {"t2": ["stopped stack wt"]})
+
+    def test_a_login_helper_tab_idle_past_the_line_ends_without_a_transcript(self):
+        r.worker_transcripts.return_value = []
+        self.term["name"] = self.info["name"] = "claude-login-mac"
+        self.assertEqual(self.verdict(), "")
+        self.term["name"] = self.info["name"] = "pr-123"
+        self.assertIn("transcript", self.verdict())
+
+
+class Fleet(unittest.TestCase):
+    """The wake cadence: one detached tick per registry machine at most every FLEET_DEBOUNCE_S, and the stack
+    hand-off relayed to the worker's parent exactly once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for obj, name, value in [(r, "STATE", Path(self.tmp.name)), (r, "log", None)]:
+            p = patch.object(obj, name, value) if name == "STATE" else patch.object(obj, name)
+            self.addCleanup(p.stop)
+            p.start()
+        import machine_allocator
+        reg = {"machines": [{"name": "mac", "local": True}, {"name": "box", "herdr": "box-h", "local": False}]}
+        p = patch.object(machine_allocator, "read_registry", return_value=reg)
+        self.addCleanup(p.stop)
+        p.start()
+
+    def test_each_machine_gets_one_detached_tick_per_window(self):
+        started = []
+        popen = lambda argv, **kw: started.append((argv, kw.get("start_new_session")))
+        with patch.object(r, "relay_handoffs", return_value={}):
+            out = r.fleet("Wake", now=1_000_000, popen=popen)
+            self.assertEqual(out["kicked"], ["mac", "box"])
+            self.assertEqual(started[0][0][-3:], ["tick", "--event", "Wake"])
+            self.assertEqual(started[1][0][:4], ["hc", "exec", "--on", "box-h"])
+            self.assertIn("session-reaper.py\" tick --event Wake", started[1][0][-1])
+            self.assertTrue(all(detached for _, detached in started))
+            again = r.fleet("Wake", popen=popen)
+        self.assertEqual(again["kicked"], [])
+        self.assertEqual(sorted(again["skipped"]), ["box", "mac"])
+
+    def test_the_hand_off_reaches_the_parent_once(self):
+        info = {"address": "box/t11w", "name": "preview-worker", "parent": "t14j", "status": {"state": "done"},
+                "status_ms": 1000, "labels": {"cleanup.handoff": "5000", "cleanup.stack": "/w/preview"}}
+        calls = []
+        def hc(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "ls":
+                return 0, {"terminals": [{"address": "box/t11w", "agent": "claude-code", "state": "live"}]}
+            return 0, info
+        with patch.object(r, "hc", side_effect=hc):
+            out = r.relay_handoffs(9000)
+            self.assertEqual(out["sent"], ["box/t11w -> t14j"])
+            send = next(a for a in calls if a[0] == "send")
+            self.assertEqual(send[1], "t14j")
+            self.assertIn("hc label box/t11w cleanup.keep=1", send[2])
+            self.assertIn(("label", "box/t11w", "cleanup.notified=9000"), calls)
+            info["labels"]["cleanup.notified"] = "9000"
+            calls.clear()
+            self.assertEqual(r.relay_handoffs(9500)["sent"], [])
+            self.assertFalse(any(a[0] == "send" for a in calls))
+
+    def test_pressure_parks_through_session_park_auto_and_no_pressure_does_nothing(self):
+        with patch.object(session_park, "pressure_reason", return_value=""):
+            self.assertEqual(r.pressure_park("Wake"), {})
+        done = type("R", (), {"stdout": "parked t2 (x), idle 90 min; resume: ...\n", "returncode": 0})()
+        with patch.object(session_park, "pressure_reason", return_value="available RAM 0.6 GiB under 1"), \
+                patch.object(r.subprocess, "run", return_value=done) as run:
+            out = r.pressure_park("Wake")
+        self.assertEqual(run.call_args.args[0][-1], "auto")
+        self.assertIn("0.6 GiB", out["pressure"])
+        self.assertTrue(out["auto"][0].startswith("parked t2"))
+
+
 if __name__ == "__main__":
     unittest.main()

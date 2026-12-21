@@ -2005,6 +2005,25 @@ def stack_keep(root, workspace, hours):
         write_stack_leases(root, leases)
 
 
+def stack_stop_owned(root, workspace, owner):
+    """The owner's stop, run on its behalf once it is parked or ended (bin/session-reaper.py): refuse unless `owner`
+    holds the workspace's lease with no future keep marker, stop the running stack (data volumes kept, as
+    stop_stack), then drop the lease. Returns the line to log. (the fix for a preview stack quiet 95 h whose idle
+    owner was kept because it held the stack, while the stack was kept because its owner lived, 2026-12-21)"""
+    workspace = canonical_workspace(workspace)
+    lease = read_stack_leases(root).get(workspace)
+    if not lease or lease.get("owner") != owner:
+        raise GateError("%s is not the stack lease owner of %s; nothing stopped" % (owner, workspace))
+    if lease.get("keep_until", 0) > time.time():
+        raise GateError("stack in %s is kept until %s; nothing stopped" % (workspace, int(lease["keep_until"])))
+    stack = observe_stacks().get(workspace)
+    if stack:
+        stop_stack(stack["project"])
+    stack_release(root, workspace)
+    return ("stopped stack %s (%s) and released its lease" % (stack["project"], workspace) if stack
+            else "no running stack in %s; released its lease" % workspace)
+
+
 def stack_release(root, workspace):
     with locked(root):
         leases = read_stack_leases(root)
@@ -3093,6 +3112,9 @@ def main(argv=None):
     keep_parser.add_argument("--hours", required=True, type=float)
     unstack_parser = sub.add_parser("stack-release", help="drop this workspace's stack lease after stopping it")
     unstack_parser.add_argument("--workspace", required=True)
+    stop_parser = sub.add_parser("stack-stop", help="stop a leased stack and drop its lease, only for its lease owner")
+    stop_parser.add_argument("--workspace", required=True)
+    stop_parser.add_argument("--owner", required=True, help="the session id the lease names")
     sweep_parser = sub.add_parser("stack-sweep", help="list idle stacks; --apply stops them, keeping data volumes")
     sweep_parser.add_argument("--apply", action="store_true")
     acquire_parser = sub.add_parser("acquire")
@@ -3236,6 +3258,8 @@ def main(argv=None):
         elif args.action == "stack-release":
             stack_release(root, args.workspace)
             print("stack lease released")
+        elif args.action == "stack-stop":
+            print(stack_stop_owned(root, args.workspace, args.owner))
         elif args.action == "stack-sweep":
             for line in stack_sweep(args.apply, leases=read_stack_leases(root)) or ["no idle stacks"]:
                 print(line)

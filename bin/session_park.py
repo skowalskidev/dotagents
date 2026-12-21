@@ -13,8 +13,11 @@ swap used 13.3 -> 11.1 GB and claude processes 32 -> 20 within 20 s. So parking 
   session_park.py resume <terminal>     print the resume command (cd <cwd> && claude --resume <id>) and mark it
 
 A candidate is a LOCAL `hc` terminal running claude-code or codex whose status is done or idle and unchanged for
-park_idle_min, that is not the Orchestrator or Reviewer, not this session's own terminal, and holds no
-local-capacity heavy lease, simulator claim or dev stack lease in its workspace. Any unknown fails closed (kept).
+park_idle_min, that is not the Orchestrator or Reviewer (protected_reason: its role label, name or pin, or a
+top-level terminal in a space of that name; a child launched into their tab is a worker, not the role), not this
+session's own terminal, and holds no local-capacity heavy lease, simulator claim or dev stack lease in its workspace.
+Candidates go lowest queue priority first (its `running` row in parked.json; none counts as normal), then longest
+idle. Any unknown fails closed (kept).
 Parking is `hc kill`: the transcript stays on disk and `claude --resume <session id>` brings it back.
 Thresholds live in bin/machine_allocator.py THRESHOLDS and are tuned by evidence (orchestrator_log.py
 set-threshold). Wired on events only: a local-capacity pressure deferral and SessionStart call `auto`. No daemon.
@@ -114,13 +117,49 @@ def capacity_holds():
     return pids, {w for w in workspaces if w}
 
 
+def stack_holds(now=None):
+    """{workspace: {'owner', 'kept', 'quiet_min'}} for every stack lease of this machine, quiet from local-capacity's
+    workspace_activity (the watchdog's own measure); raises when unreadable, so callers keep all."""
+    spec = importlib.util.spec_from_file_location('local_capacity', HERE / 'local-capacity.py')
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
+    if not root.exists():
+        return {}
+    now = time.time() if now is None else now
+    out = {}
+    for workspace, lease in gate.read_stack_leases(root).items():
+        out[workspace] = {'owner': lease.get('owner'), 'kept': lease.get('keep_until', 0) > now,
+                          'quiet_min': int((now - gate.workspace_activity(workspace)) / 60),
+                          'quiet_line_min': gate.STACK_HELD_QUIET_MIN}
+    return out
+
+
 def inside(path, roots):
     return any(path == r or path.startswith(r.rstrip('/') + '/') for r in roots)
 
 
-def candidates(terminals, details, holds, own_pids, now_ms, idle_min):
-    """Pure decision: (parkable rows oldest idle first, {address: why kept})."""
+def protected_reason(info, where=''):
+    """Why a terminal is a protected role that is never parked or ended, '' when it is not. The one owner of this
+    rule (bin/session-reaper.py worker_owner_reason uses it): the role label, the name or a pin, or a TOP-LEVEL
+    terminal in a space or tab of that name. A child inherits its parent's `where`, so `where` alone protected
+    every worker the Reviewer launched (2026-12-21: two Reviewer children idle 90 h on a swapping server)."""
+    labels = info.get('labels') or {}
+    if labels.get('herdr.pinned') == '1':
+        return 'pinned terminal'
+    roles = ' '.join(str(x) for x in (labels.get('role'), labels.get('queue.role')) if x).lower()
+    name = str(info.get('name') or '').lower()
+    for role in PROTECTED_ROLES:
+        if role.lower() in roles or name.startswith(role.lower()) or \
+                (not info.get('parent') and role.lower() in str(where).lower()):
+            return 'role %s is never parked' % role
+    return ''
+
+
+def candidates(terminals, details, holds, own_pids, now_ms, idle_min, priorities=None):
+    """Pure decision: (parkable rows, lowest queue priority first then longest idle, {address: why kept})."""
     lease_pids, held = holds
+    priorities = priorities or {}
     park, kept = [], {}
     for term in terminals:
         address = term['address']
@@ -135,9 +174,9 @@ def candidates(terminals, details, holds, own_pids, now_ms, idle_min):
         idle_s = (now_ms - info['status_ms']) / 1000.0 if info.get('status_ms') else None
         tree = ([pid] + descendants(pid)) if pid else []
         labels = info.get('labels') or {}
-        roles = ' '.join(str(x) for x in (where, info.get('name'), labels.get('role'), labels.get('queue.role')))
-        if any(role.lower() in roles.lower() for role in PROTECTED_ROLES) or labels.get('herdr.pinned') == '1':
-            kept[address] = 'role %s is never parked' % where
+        protected = protected_reason(info, where)
+        if protected:
+            kept[address] = protected
         elif 'walk' in str(labels.get('role') or labels.get('queue.role') or '').lower():
             kept[address] = 'walk owner'
         elif status not in PARKABLE:
@@ -152,9 +191,18 @@ def candidates(terminals, details, holds, own_pids, now_ms, idle_min):
             kept[address] = 'holds a heavy lease, simulator claim or stack'
         else:
             park.append({'address': address, 'where': where, 'cwd': cwd, 'idle_s': int(idle_s),
-                         'agent': term.get('agent'), 'tree': tree})
-    park.sort(key=lambda row: -row['idle_s'])
+                         'agent': term.get('agent'), 'tree': tree, 'priority': priorities.get(address, 'normal')})
+    park.sort(key=lambda row: (-machine_allocator.LEVEL_ORDER.get(row['priority'], 1), -row['idle_s']))
     return park, kept
+
+
+def running_priorities():
+    """{worker address: priority} from the queue's `running` rows; {} when the queue is unreadable."""
+    try:
+        return {str(r['worker']): r.get('priority') or 'normal' for r in machine_allocator.read_parked()
+                if r.get('state') == 'running' and r.get('worker')}
+    except Exception:  # noqa: BLE001 - no priority is read as normal, never as a reason to park first
+        return {}
 
 
 def gather():
@@ -172,7 +220,8 @@ def gather():
     except Exception as exc:  # noqa: BLE001 - any unreadable capacity state keeps every session
         raise RuntimeError('capacity state unreadable (%s); nothing parked' % type(exc).__name__)
     own = [os.getpid()] + ancestors(os.getpid())
-    return candidates(terminals, details, holds, own, time.time() * 1000, machine_allocator.thresholds()['park_idle_min'])
+    return candidates(terminals, details, holds, own, time.time() * 1000, machine_allocator.thresholds()['park_idle_min'],
+                      running_priorities())
 
 
 def mac_free_gib():
@@ -298,7 +347,7 @@ def queue_row(row, resume, note, remove=False):
             if remove:
                 machine_allocator._write_rows(machine_allocator.parked_path(), rows)
                 return True
-            rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': 'normal',
+            rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': row.get('priority') or 'normal',
                          'machine': None, 'worker': None, 'kind': 'resume', 'at': time.time(),
                          'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': '', 'where': row.get('where') or '',
                          'brief': 'Resume from %s: %s' % (note or 'the transcript', resume)})

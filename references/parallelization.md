@@ -533,9 +533,12 @@ regressions replay a worker at five times its core count beside a cool capable w
   TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
   at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
 - **Park idle sessions under memory pressure, automatically:** `session_park.py auto` (run by every
-  `local-capacity.py` memory deferral; the Orchestrator also runs it when `place` reports a local memory
-  reason) parks up to `park_batch` done or idle sessions idle at least `park_idle_min`, oldest first, never
-  the Orchestrator, Reviewer or a session holding a lease, simulator or stack, and records each resume
+  `local-capacity.py` memory deferral, and by every reaper `tick` on a machine under the allocator's free-RAM floor,
+  swap paging or PSI line, so each machine of the fleet parks its own within 30 min of a wake; the Orchestrator also
+  runs it when `place` reports a local memory reason) parks up to `park_batch` done or idle sessions idle at least
+  `park_idle_min`, lowest queue priority first, then oldest, never the Orchestrator, Reviewer (their role label,
+  name, pin or top-level space: a child launched into their tab is a worker) or a session holding a lease,
+  simulator or stack, and records each resume
   command (`session_park.py list`). Resume one on demand (the belt reaching its item, Simon opening it) with
   `session_park.py resume <terminal>` and run what it prints. It measures memory after `park_settle_s`: kept
   when it freed `park_min_gain_gib` per session or halved paging, else it doubles `park_idle_min`.
@@ -1232,6 +1235,19 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
+  - **The cadence:** every `machine_allocator.py rebalance --event wake` and `work_queue.py check --apply` starts one
+    detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or `hc exec
+    --on` a remote), plus the hand-off relay below. No daemon; the nightly job and hourly Linux timer stay. Simon,
+    21 Dec 2026: "are the herdr stale processes etc being cleaned up regularly? we should fix the config if not" (the
+    Mac swept once a night). TEST: `bin/session-reaper-workers.test.py` `Fleet`.
+  - **A preview stack is no hold once nobody uses it:** a worker's stack lease keeps it only while the stack is in use
+    (a change within local-capacity's `STACK_HELD_QUIET_MIN`, or a `stack-keep` marker). Its own quiet stack opens a
+    hand-off check: the worker's machine labels it `cleanup.handoff`, `fleet` sends its parent (the Reviewer or
+    Orchestrator that launched it) one line and labels `cleanup.notified`, and a pass an hour later parks or ends
+    the worker and runs `local-capacity.py stack-stop` (volumes kept, lease dropped), unless the parent ran
+    `hc label <worker> cleanup.keep=1` or `stack-keep`. A `claude-login*` tab idle past the line ends. TEST: same
+    file, `StackHandoff` (the fix for two Reviewer children idle 90 h beside a preview stack quiet 95 h on a server
+    at 8/8 GiB swap: the lease kept the worker and the worker's live terminal kept the lease).
   - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open
     (an open PR it is the resume point for, an open obligation, dirty or unmerged work, no PR yet) is parked
     by the same reaper pass: `bin/session_park.py park` writes `~/.agents/state/resume-notes/<address>-<session>.md` (what it

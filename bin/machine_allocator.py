@@ -3647,6 +3647,23 @@ def migration_decision(data, loads, task, inputs, rows):
     return balance_decision(data['machines'], loads, task, history=rows, **inputs)
 
 
+def kick_cleanup(event='Wake'):
+    """Start one detached `session-reaper.py fleet` (it sweeps each registry machine at most every 30 min and relays
+    stack hand-off checks); never waits, never raises. Every orchestrator wake and `work_queue.py check --apply` call
+    it, so cleanup follows the orchestrator's own cadence with no daemon. A test or fixture run (a registry, home or
+    load override in the environment) and AGENT_SESSION_REAPER_FLEET=off start nothing. Returns the pid or None."""
+    if os.environ.get('AGENT_SESSION_REAPER_FLEET') == 'off' or any(
+            os.environ.get(k) for k in ('AGENT_MACHINE_REGISTRY', 'AGENT_HOME', 'AGENT_ALLOCATOR_PROBE_FIXTURE',
+                                        'AGENT_HOST_LOAD_FIXTURE')):
+        return None
+    try:
+        return subprocess.Popen([sys.executable, str(Path(__file__).resolve().with_name('session-reaper.py')), 'fleet',
+                                 '--event', event], start_new_session=True, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
+    except OSError:
+        return None
+
+
 def cmd_should_move(args):
     data = read_registry()
     loads, _ = live_loads(data)
@@ -3657,6 +3674,8 @@ def cmd_should_move(args):
             raise SystemExit('task-specific rebalance needs --label and --boundary')
         row = dict(t='rebalance-snapshot', decision_id=uuid.uuid4().hex, at=now(), event=args.event,
                    load_before=before, load_with_reservations=load_snapshot(loads))
+        if args.event == 'wake':
+            row['cleanup_pid'] = kick_cleanup('Wake')
         with migration_log() as (rows, append):
             row['migration_admission'] = migration_gate(rows) or 'available only after costed checkpoint admission'
             append(row)

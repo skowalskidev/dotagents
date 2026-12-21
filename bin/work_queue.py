@@ -2092,6 +2092,7 @@ def cmd_check(args):
     if args.apply:
         write(rows, workers)
         ask_watch.run_actions(launches, reclaims)
+        alloc.kick_cleanup('Wake')  # the fleet cleanup pass rides the same cadence, detached and debounced
     if args.json:
         print(json.dumps({'findings': found, 'summary': summary(rows)}, indent=2))
     else:

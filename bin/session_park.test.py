@@ -195,6 +195,29 @@ class ParkWithItem(unittest.TestCase):
         self.assertIn('role', kept['t1'])
         self.assertEqual(kept['t2'], 'walk owner')
 
+    def test_a_child_in_the_reviewer_tab_is_a_worker_and_the_top_level_role_stays_protected(self):
+        """A child inherits its parent's `where`; only the role label, name, pin or a top-level terminal protects
+        (2026-12-21: two Reviewer children idle 90 h were never pressure-parked)."""
+        self.assertEqual(park.protected_reason({'parent': 't14j'}, 'project / Reviewer'), '')
+        self.assertIn('Reviewer', park.protected_reason({}, 'project / Reviewer'))
+        self.assertIn('Orchestrator', park.protected_reason({}, 'Orchestrator / 1'))
+        self.assertIn('Reviewer', park.protected_reason({'parent': 't1', 'labels': {'role': 'reviewer'}}, 'x / 1'))
+        self.assertEqual(park.protected_reason({'labels': {'herdr.pinned': '1'}}), 'pinned terminal')
+        terms = [term('t2', where='project / Reviewer')]
+        details = {'t2': dict(detail('t2', 300, 20), parent='t14j')}
+        with mock.patch.object(park, 'descendants', return_value=[]):
+            rows, kept = park.candidates(terms, details, (set(), set()), [], NOW, 30)
+        self.assertEqual([r['address'] for r in rows], ['t2'])
+
+    def test_lowest_queue_priority_is_parked_first_then_longest_idle(self):
+        terms = [term('t2'), term('t3'), term('t4')]
+        details = {'t2': detail('t2', 300, 20), 't3': detail('t3', 60, 30), 't4': detail('t4', 90, 40)}
+        with mock.patch.object(park, 'descendants', return_value=[]):
+            rows, _ = park.candidates(terms, details, (set(), set()), [], NOW, 30,
+                                      {'t2': 'high', 't3': 'low'})
+        self.assertEqual([(r['address'], r['priority']) for r in rows],
+                         [('t3', 'low'), ('t4', 'normal'), ('t2', 'high')])
+
     def test_pass_telemetry_counts_failed_parks_and_never_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / 'orch.jsonl'

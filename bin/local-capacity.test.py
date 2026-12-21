@@ -3251,6 +3251,26 @@ class StackTests(unittest.TestCase):
         self.assertEqual(gate.read_stack_leases(self.root),
                          {str(real): {"owner": "newer", "created": now, "keep_until": now + 3600}})
 
+    def test_stack_stop_runs_only_for_its_lease_owner_and_never_a_kept_stack(self):
+        """stack-stop is the owner's stop, run for a parked or ended owner by the reaper: a wrong owner or a keep
+        marker stops nothing; the owner's stop stops the stack (volumes kept) and drops the lease."""
+        self.running("/w/a")
+        gate.stack_acquire(self.root, "alpha", "/w/a")
+        with mock.patch.object(gate, "stop_stack") as stop:
+            with self.assertRaises(gate.GateError):
+                gate.stack_stop_owned(self.root, "/w/a", "beta")
+            gate.stack_keep(self.root, "/w/a", 2)
+            with self.assertRaises(gate.GateError):
+                gate.stack_stop_owned(self.root, "/w/a", "alpha")
+            stop.assert_not_called()
+            leases = gate.read_stack_leases(self.root)
+            leases["/w/a"].pop("keep_until")
+            gate.write_stack_leases(self.root, leases)
+            line = gate.stack_stop_owned(self.root, "/w/a", "alpha")
+        stop.assert_called_once_with("a")
+        self.assertIn("stopped stack a", line)
+        self.assertEqual(gate.read_stack_leases(self.root), {})
+
     def test_stack_keep_sets_the_marker_and_acquire_can_set_it(self):
         gate.stack_acquire(self.root, "alpha", "/w/a")
         gate.stack_keep(self.root, "/w/a", 2)
