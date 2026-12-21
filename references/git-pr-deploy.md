@@ -1418,6 +1418,37 @@ TEST: every merged PR has an intended-outcome row; every failed row has a fix PR
 turn the failure was seen (the fix for a bot whose self-merge ability merged, then a CI permission error
 no test met blocked every self-merge in production until Simon noticed and fixed it himself).
 
+### Ship live by default
+
+Owned by `rules/engineering-standards.md` § Legacy support policy (the lock-in and ship-live lines);
+this is the how. Simon, 2026-12-21, on PRs shipping a feature at 0%: "fix the config not to do that".
+
+**DO build and ship every new feature or offer LIVE on merge.** Pick the shape in this order:
+1. **No switch.** The merged code is the feature; the guarded rollout below is the safety net.
+2. **A kill switch that defaults ON**, when a fast off path without a deploy is worth one row (a paid
+   provider call, a pay path, a message send). Its default and its Deploy TLDR value are ON.
+3. **An A/B split at the share Simon asked for** ("merge 50 50"), only when he asked for a test. The
+   Deploy TLDR step sets that share on his merge word (§ A merge word runs the Deploy TLDR).
+A migration that seeds a switch row at 0 is allowed only when the same Deploy TLDR sets the live share
+as a numbered step of the merge. A switch left at 0%, a dark launch, or "turn it on later" ships only
+on Simon's quoted ask, written on that step as `Keep-off: Simon, <date>: "<his words>"`. A teammate's
+PR keeps the rollout its author wrote.
+**DO carry the risk with checks, never by shipping dark:** the tests at the change's tier, § Prod check
+after every production deploy, the live request path read (§ Shipping is not done until the deploy is
+verified) and the § Guarded rollout watcher with its scoped auto-rollback (§ Guarded rollback authority).
+**DON'T offer Simon "merge, shipping switched off", "merge now, decide later when to turn it on" or any
+dark-ship option, as an option or as a recommendation.** A feature PR's merge option reads "Merge #N:
+ships live, watcher on". The only off choice is one he raised.
+**Lock-in counts every selector:** a toggle, flag, persisted setting, two live paths or mockup options.
+Its removal deletes each one in the same change as the kept variant ships, never a later pass: the
+toggle, its branch, dead CSS and storage, the persisted setting plus its strip-migration, and every
+loser-only test.
+TEST: `python3 bin/ship_on.py check <file>` exits 1 on a brief, Deploy TLDR or reply that defaults a new
+feature off without Simon's quoted ask; `bin/worker_launch.py` refuses that brief,
+`bin/pr-landing-gate.py` fails that Deploy TLDR, and the `bin/obligations.py` Stop check refuses that
+offer (the fix for feature PRs shipped at 0% and an orchestrator recommending "merge switched off,
+decide later", 2026-12-21).
+
 ### A merge word runs the Deploy TLDR
 
 **DO treat Simon's merge or deploy word for a PR as the order to make its behaviour live: merge, then
@@ -1450,7 +1481,8 @@ Simon's word", so the feature sat off for an hour until he asked twice).
 
 ### Guarded rollout
 
-**DO attach a named watcher to every user-facing deploy behind a switch or experiment arm.** Record
+**DO attach a named watcher to every user-facing feature deploy: switched, split, or live with no
+switch (control = the same-hour baseline before the deploy, plus any unchanged platform).** Record
 its task owner, PR and deployed SHA, switch, control, exposure time, read templates, rollback route and
 Simon's exact rollback authority. Schedule durable checkpoints at +15 min, +1 h, +2 h, +4 h and +8 h
 from exposure; keep the task open through the last verdict. Schedule reads outside the SRE quiet

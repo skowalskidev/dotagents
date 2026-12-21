@@ -128,6 +128,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from outbound_message import rendered_table_problems
+import ship_on  # references/git-pr-deploy.md § Ship live by default
 import importlib.util as _ilu
 
 _spec = _ilu.spec_from_file_location("mainstream_first_guard", HERE.parent / "hooks" / "mainstream-first-guard.py")
@@ -681,6 +682,13 @@ def long_run_files(changed):
     return [f for f in changed if LONG_RUN_PATH.search(f) and not NOT_SERVED.search(f)]
 
 
+def check_ship_live(deploy_tldr):
+    """references/git-pr-deploy.md § Ship live by default: a Deploy TLDR never leaves a new feature switched off
+    unless a step quotes Simon's keep-off."""
+    found = ship_on.problems(deploy_tldr)
+    return [ship_on.message(found, "Deploy TLDR")] if found else []
+
+
 def check_platform_limit(body, changed):
     """Missing-row strings for check 5: a long-running route states how it fits the platform's request limit."""
     routes = long_run_files(changed)
@@ -1180,6 +1188,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     second = SECOND_APPROVAL.search(found.get("Deploy TLDR") or "")
     if second:
         missing.append(SECOND_APPROVAL_MSG.format(second.group(0)))
+    missing.extend(check_ship_live(found.get("Deploy TLDR") or ""))
     for row in ("User journey", "System journey"):
         if row not in found:
             missing.append(no_heading(row))

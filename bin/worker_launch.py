@@ -44,6 +44,7 @@ import agent_setup  # noqa: E402
 import machine_allocator  # noqa: E402
 import boundaries  # noqa: E402
 import connector_fallback  # noqa: E402
+import ship_on  # noqa: E402  references/git-pr-deploy.md § Ship live by default
 
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
@@ -864,8 +865,24 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
                     machine_allocator._write_rows(path,kept)
 
 
+def ship_off_problem(brief):
+    """A brief, or a brief file it names, that ships a new feature switched off without Simon asking for it."""
+    head = task_brief(brief or '').split(INLINE_MARK)[0]
+    for where, text in [('the brief', head)] + [(f'brief file {w}', t) for w, t in brief_files(head)]:
+        found = ship_on.problems(text)
+        if found:
+            return ship_on.message(found, where)
+    return None
+
+
 def launch_worker(args, run, sleep, placement, before_start):
     args.placement_needs = platform_need(args)
+    try:
+        dark = ship_off_problem(args.brief)
+    except ValueError as exc:
+        return 2, {'name': args.name, 'error': str(exc)}
+    if dark:
+        return 2, {'name': args.name, 'error': dark}
     args.brief = filesystem_brief(args.brief)
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())

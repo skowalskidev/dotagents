@@ -245,6 +245,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("merge-word-runs-deploy-tldr",
      "Simon's merge or deploy word runs the merged PR's whole Deploy TLDR, switch turn-ons included, unless he "
      "says keep it off; ship-pr never writes a step as waiting on a second approval and the landing gate fails one."),
+    ("ship-live-by-default",
+     "A new feature or offer ships live on merge: the rule and its reference section hold, and a brief, Deploy TLDR "
+     "or merge offer that ships it switched off without Simon's quoted ask is refused by worker launch, the "
+     "landing gate and the Stop check, while Simon's Keep-off line, a rollback and a same-merge turn-on pass."),
     ("monitoring-only-class-holds",
      "A monitoring-only PR merges with no merge word only at its bar and only inside the overlay's bot paths: "
      "the class tests pass, and the merge policy, the bar and the rule pointer keep their one home each."),
@@ -4386,6 +4390,37 @@ def check_merge_word_runs_deploy_tldr() -> None:
     gate_src = (ROOT / "bin" / "pr-landing-gate.py").read_text()
     check("SECOND_APPROVAL" in gate_src and "not part of" in gate_src,
           "The landing gate no longer fails a Deploy TLDR step held for a second approval")
+
+
+def check_ship_live_by_default() -> None:
+    rule = " ".join((ROOT / "rules/engineering-standards.md").read_text().split())
+    check("ship every new feature or offer LIVE on merge" in rule and "§ Ship live by default" in rule,
+          "rules/engineering-standards.md lost the ship-live-on-merge line")
+    deploy = " ".join((ROOT / "references/git-pr-deploy.md").read_text().split())
+    for required in ("### Ship live by default", "A kill switch that defaults ON", "Keep-off: Simon",
+                     "DON'T offer Simon \"merge, shipping switched off\"", "Lock-in counts every selector",
+                     "never a later pass", "every user-facing feature deploy: switched, split, or live with no switch"):
+        check(required in deploy, "references/git-pr-deploy.md § Ship live by default lost: " + required)
+    for path in ("skills/sk/skills/ship-pr/SKILL.md", "skills/sk/skills/orchestrator-status/SKILL.md",
+                 "skills/sk/skills/work-full-detailed-workflow/SKILL.md"):
+        check("§ Ship live by default" in " ".join((ROOT / path).read_text().split()),
+              f"{path} does not point at § Ship live by default")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_ship_on_probe", ROOT / "bin" / "ship_on.py")
+    ship_on = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ship_on)
+    for text in ("Build the quiz skip arm behind a switch at 0%; Simon decides later.",
+                 "Merge #2407 now, shipping switched off; decide later when to turn it on (recommended).",
+                 "1. Merge #2410. The new paywall ships switched off."):
+        check(bool(ship_on.problems(text)), "bin/ship_on.py let a switched-off default through: " + text)
+    for text in ('2. Leave the switch at 0. Keep-off: Simon, 2026-12-21: "merge but keep it off".',
+                 "Rollback: set the switch to 0%.",
+                 "It ships at 0 in the migration; merge it and set it live at 33%."):
+        check(not ship_on.problems(text), "bin/ship_on.py refused an allowed line: " + text)
+    for path, marker in (("bin/worker_launch.py", "ship_off_problem(args.brief)"),
+                         ("bin/pr-landing-gate.py", "check_ship_live(found.get(\"Deploy TLDR\")"),
+                         ("bin/obligations.py", "ship_off_offer_reason(said, payload)")):
+        check(marker in (ROOT / path).read_text(), f"{path} no longer calls bin/ship_on.py ({marker})")
 
 
 def check_regression_check_runs_on_every_pr() -> None:

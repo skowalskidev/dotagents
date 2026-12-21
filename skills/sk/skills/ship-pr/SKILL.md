@@ -30,10 +30,13 @@ then the deployment TLDR, before any template sections.
   turn-on, a config edit) as a normal numbered step that runs on Simon's merge word**
   (`~/.agents/references/git-pr-deploy.md` § A merge word runs the Deploy TLDR). A step that must
   wait states its trigger condition (e.g. "once the new app build runs on 50% of active installs").
-  Leave a switch off only when Simon said to keep it off, and quote him on that step.
+  A new feature or offer goes live on merge: its switch step sets the live share (ON, or the split Simon
+  asked for), never 0% (`~/.agents/references/git-pr-deploy.md` § Ship live by default). Leave a switch
+  off only when Simon said to keep it off, quoted on that step as `Keep-off: Simon, <date>: "<words>"`.
   DON'T write "only on Simon's word", "not part of this merge" or "separate approval" on a step: the
   merge then ships the feature switched off. TEST: `bin/pr-landing-gate.py` fails a Deploy TLDR
-  holding a second-approval phrase (the fix for a 50/50 test whose turn-on step waited on a second yes).
+  holding a second-approval phrase or a ship-off default (`bin/ship_on.py`) (the fix for a 50/50 test
+  whose turn-on step waited on a second yes, and for features shipped at 0%).
 - Cover, in this order, only the items the diff actually needs:
   1. Cross-repo merges/deploys and their order, linking companion PRs
      (e.g. "Merge and deploy your-work-org/some-service#NN first").

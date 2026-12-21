@@ -3350,6 +3350,24 @@ def bare_option_reason(said, payload):
             "the recommendation and the reply words (references/tldr-report-formats.md § Human-facing messages).")
 
 
+def ship_off_offer_reason(said, payload):
+    """One Stop block when a reply to Simon offers to merge a feature switched off (once per turn).
+
+    references/git-pr-deploy.md § Ship live by default: a merge option ships the feature live with the watcher on.
+    """
+    if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
+        return ""
+    plain = _strip_quoted(said)
+    if not re.search(r"\bmerg", plain, re.I):
+        return ""
+    import ship_on
+    found = ship_on.problems(plain)
+    if not found:
+        return ""
+    return ship_on.message(found, "Your last message") + (". Send the reply again with the merge option shipping "
+                                                          "the feature live, watcher on.")
+
+
 STATUS_ROW = re.compile(r'^\s*\|\s*\[?#\d+', re.M)
 
 
@@ -3444,6 +3462,9 @@ def hook(payload):
         bare = bare_option_reason(said, payload)
         if bare:
             return json.dumps({'decision': 'block', 'reason': bare})
+        dark = ship_off_offer_reason(said, payload)
+        if dark:
+            return json.dumps({'decision': 'block', 'reason': dark})
         repeated = repeated_ask_reason(said, payload)
         if repeated:
             return json.dumps({'decision': 'block', 'reason': repeated})

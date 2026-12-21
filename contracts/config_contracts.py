@@ -400,6 +400,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Refuses to launch a brief, or a brief file it names, that ships a new feature switched off without Simon's quoted ask (bin/ship_on.py), before placement.",
             "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A remote placement appends the full text of each .md/.txt file under the dispatcher's $HOME that the brief names, once, marked as inlined; a local placement sends the brief unchanged; a file over 48 KiB refuses the launch before any start; platform inference reads those files' text too (bin/worker_launch.test.py).",
             "A queue claim supplies its freshly scored, constrained reservation through the internal launch call; CLI launches still place themselves. Preserve project/provider boundary checks, native liveness and original constraints in recovery receipts (queue and launcher tests).",
@@ -886,6 +887,16 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/health-pulse.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/ship_on.py": {
+        "mission": "No brief, Deploy TLDR or reply to Simon ships a new feature switched off unless Simon asked for it.",
+        "purpose": "Owns the one detector for ship-off defaults (a switch at 0%, a dark launch, merge switched off, turn it on later) that worker_launch.py, pr-landing-gate.py and obligations.py call.",
+        "criteria": [
+            "problems() judges each sentence or line alone; a chunk quoting Simon's ask or a Keep-off: line, a negated, rollback, failure, lock-in or removal chunk, and text inside quotes yield nothing.",
+            "A 0% starting value passes only when the same text sets a live share (a percent above 0 or a named split); switched off, dark launch and decide-later phrases never pass on that ground.",
+            "bin/ship_on.test.py pins the must-fire and must-not-fire sets drawn from real briefs and Stop replies, and each of the three callers.",
+            "Python 3.9 standard library only.",
+        ],
+    },
     "bin/monitoring_only.py": {
         "mission": "A monitoring-bot fix that touches nothing else lands without Simon's merge word, and nothing outside the bot ever does.",
         "purpose": "Owns the monitoring-only change class: overlay validation, path globs, the PR file check and the per-session pending list; also the strict project-entry read and glob rules pr-landing-gate.py shares.",
@@ -903,6 +914,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
             "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is hooks/mainstream-first-guard.py reuse_errors (bin/pr-landing-gate.test.py).",
@@ -1137,6 +1149,7 @@ CONTRACTS: dict[str, dict] = {
             "Harden-fully: never trade protection for a working app; narrow the guard instead.",
             "Non-essential side work runs in the background with zero awaited user-path dependencies; every failure degrades quietly. Base/head load and step timing stays unchanged and an injected failure preserves progression. Required payment, access and data checks retain their guarantees.",
             "Variant indecision never ships: locking in an A/B removes the loser and its toggle in the same change.",
+            "Every new feature or offer ships live on merge: no switch at 0% and no later turn-on; a kill switch defaults on; off only on Simon's quoted ask, pointing to references/git-pr-deploy.md Ship live by default.",
             "Each live experiment arm ships with a tester access path, pointing to testing-strategy.md Live variants without restating its guarantees.",
             "Research-first naming: before the first new artifact name, tally the term each major vendor's own page uses, name from the majority and record term, tally and links in the plan.",
             "Payment paths: a refusal names one of four reasons (double charge, wrong price, wrong payer, already holds); offer-picking rules and our own failed reads fail open; transient failures retry quietly in one layer through one shared owner with a whole-request idempotency key.",
@@ -1425,6 +1438,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Ship live by default owns the shape order (no switch, kill switch on, Simon-asked split), the Keep-off line quoting Simon, the ban on offering a switched-off merge, the lock-in selector list, and the watcher on every user-facing feature deploy, switched or not.",
             "Create local temporary refs with exact owner/OID receipts and reflogs through bin/task_refs.py. Retire only successfully created unchanged refs; namespace discovery and tip equality alone never establish ownership.",
             "Guarded rollout owns five durable checkpoints, read-only observations outside the SRE quiet window, hard/soft regression evidence, SRM failure, false-positive checks, scoped switch-first rollback and the morning per-arm summary.",
             "After one completed migration-batch remerge pass, hand back merge in order now; another main migration never relaunches the batch without Simon merging or explicitly requesting a pass. Report changed mergeability honestly.",
@@ -2198,6 +2212,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked waits for him to repeat it: a delegated or deferred ask resurfaces by itself when its trigger fires, when it has no owner, or when it is overdue.",
         "purpose": "Replays ledger clauses, merge orders, scheduled runs and worker handoffs into one open view; reconciles source facts at input and checks the current human turn for a final reply.",
         "criteria": [
+            "The Stop check refuses, once per turn, a reply to Simon that mentions a merge and offers to ship a feature switched off (bin/ship_on.py); delegated workers and quoted text are exempt.",
             "Keep one existing-ledger observation obligation per merged original PR. Merged status alone cannot close its smoke and real-use checks. Join independent inventory to actual source-offset observations, preserving missing and unknown entries.",
             "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
             "Changed-view presentation fingerprints include the empty state and acknowledge delivery only after a native human turn; a footer shown in an uncorrected final before a wake is recorded as shown and stays quiet on later wakes until it changes or Simon writes. The Stop handler blocks a final that repeats the last shown Questions, Your call or Needs you block unchanged with no human message since (bin/obligations.test.py repeated_ask_contract, the 40-wake replay). Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",

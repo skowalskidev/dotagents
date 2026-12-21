@@ -108,12 +108,12 @@ extraction that leaves each call site re-wiring its own state has not done the j
   new code be the ONLY path. A transitional read: `references/git-pr-deploy.md` § Deploy safety.
 - **Installed app builds are deployed code: keep the backend compatible until the new build is live,
   then contract** (same section).
-- **Lock in ONE variant the moment it's picked; never ship the A/B toggle.** A toggle, flag, persisted
-  setting, two live paths, or mockup options all count. Build the chosen one (undecided → STOP and ask
-  me). The instant it ships — chosen, defaulted, or dev-panel-picked and merged — hardcode it and delete
-  every loser AND the selection mechanism (toggle, branch, dead CSS/storage, persisted setting + its
-  strip-migration, loser-only test) in THAT change, never a later pass. TEST: a grep for the switch or
-  any dropped variant returns only the kept value.
+- **Lock in ONE variant the moment it's picked; never ship the A/B toggle.** Build the chosen one
+  (undecided → STOP and ask me). The instant it ships (chosen, defaulted, or dev-panel-picked and
+  merged), hardcode it and delete every loser AND its selection mechanism in THAT change. TEST: a grep
+  for the switch or any dropped variant returns only the kept value.
+- **DO ship every new feature or offer LIVE on merge:** no switch at 0%, no "turn it on later", a kill
+  switch ON; off only on Simon's quoted ask. Both: `references/git-pr-deploy.md` § Ship live by default.
 - **DO ship each live experiment arm with a tester access path:** `references/testing-strategy.md` § Live variants.
 
 ## Data deletion — soft-archive, never hard-delete (default for user-facing deletes)
