@@ -148,6 +148,29 @@ def claude_windows() -> dict:
     return {k: v for k, v in (reading.get('windows') or {}).items() if isinstance(v, dict)}
 
 
+def account_readings(old: dict, windows: dict) -> dict:
+    """Each Claude account's last windows, keyed by its weekly reset epoch: sessions on two accounts write the same
+    status-line file in turn, and without the key the balancer read whichever wrote last as both accounts
+    (38% and 69% alternating, the worker order flipping every few minutes, 2026-12-20/21). Ended weeks drop."""
+    kept = {k: v for k, v in (old.get('accounts') or {}).items()
+            if isinstance(v, dict) and int(k) > now()}
+    weekly = windows.get('seven_day') or {}
+    if weekly.get('resets_at'):
+        kept[str(int(weekly['resets_at']))] = {'windows': windows, 'read_at': int(now())}
+    return kept
+
+
+def claude_account_windows(weekly_reset_at: float, tolerance: float = 3 * 3600) -> dict:
+    """The windows of the Claude account whose weekly reset is weekly_reset_at, or {} when no session on that
+    account has reported one yet."""
+    accounts = (read_json(state() / 'reading.json', {}) or {}).get('accounts') or {}
+    best = min(((abs(int(k) - weekly_reset_at), v) for k, v in accounts.items() if isinstance(v, dict)),
+               key=lambda kv: kv[0], default=None)
+    if best is None or best[0] > tolerance:
+        return {}
+    return {k: v for k, v in (best[1].get('windows') or {}).items() if isinstance(v, dict)}
+
+
 def codex_windows() -> dict:
     meter = read_json(state() / 'codex-reading.json', {}) or {}
     if meter.get('windows') and meter.get('read_at', 0) > now() - 6 * 3600:
@@ -349,8 +372,9 @@ def cmd_statusline(_args) -> int:
             windows[key] = {'pct': float(win['used_percentage']), 'resets_at': int(win['resets_at'])}
     if windows:
         old = read_json(state() / 'reading.json', {}) or {}
-        if old.get('windows') != windows:
-            write_json(state() / 'reading.json', {'windows': windows, 'read_at': int(now()),
+        accounts = account_readings(old, windows)
+        if old.get('windows') != windows or old.get('accounts') != accounts:
+            write_json(state() / 'reading.json', {'windows': windows, 'read_at': int(now()), 'accounts': accounts,
                                                   'session': payload.get('session_id')})
             rebalance()
     parts = ['%s %d%%' % (WINDOW_NAMES[k], round(v['pct'])) for k, v in windows.items()]
