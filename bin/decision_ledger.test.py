@@ -1391,6 +1391,25 @@ def standing_relay_cases(dl):
             check(False, "a standing order forwarded to a PR outside its scope")
         except SystemExit as exc:
             check("does not cover #2620" in str(exc), "out-of-scope refusal unclear: %s" % exc)
+        # An uncaptured tail in the source transcript is captured, then decided once: merge when the tail holds no
+        # new directive, still refused when it does (bot-only #2623, 2026-12-21).
+        sourced = dict(standing, session="sess-1", transcript="/tmp/sess-1.jsonl")
+        for captured_hold, want in ((False, True), (True, False)):
+            calls = []
+            def backfill(root, number, data, repo=None, head=None, state=None, hold=captured_hold):
+                if not calls:
+                    return dict(sourced, action="hold", reason="source backfill incomplete")
+                return dict(sourced, action="hold" if hold else "merge", standard_change=True, pr=str(number), head=head)
+            with patch.object(dl, "replay", return_value={sourced["id"]: sourced}), \
+                    patch.object(dl, "class_order_for", side_effect=backfill), \
+                    patch.object(dl, "capture_standing", side_effect=lambda root, payload: calls.append(payload) or []):
+                try:
+                    got = dl.forward(PROJECT, sourced["id"], "o/r", pr="2623", facts=dict(facts, number=2623)) is not None
+                except SystemExit:
+                    got = False
+            check(calls == [{"session_id": "sess-1", "transcript_path": "/tmp/sess-1.jsonl"}],
+                  "forward did not capture the source tail once: %s" % calls)
+            check(got is want, "after capture, hold=%s forwarded=%s" % (captured_hold, got))
     dl.receive(dict(token))
     check(dl.relayed_for("2619", "o/r", head) is not None, "the received standing relay does not order #2619 at its head")
     check(dl.relayed_for("2619", "o/r", "f" * 40) is None, "a standing relay survived a new push")
