@@ -1549,7 +1549,9 @@ def check_existing_stack_phone_preview_is_immediate() -> None:
 
 
 def check_ready_machine_hands_queued_work_out() -> None:
-    for test, case in (("work_queue.test.py", "ReadyMachine"), ("machine_allocator.test.py", "Cli")):
+    # NoDuplicateLaunch: work handed out goes to one worker; a row a live terminal already works is bound, never relaunched.
+    for test, case in (("work_queue.test.py", "ReadyMachine"), ("work_queue.test.py", "NoDuplicateLaunch"),
+                       ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
         check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
 

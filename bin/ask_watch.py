@@ -96,6 +96,15 @@ def pr_facts(prs, number):
     return ('open', pr) if pr else ('gone', {})
 
 
+def merge_terminal(pr, name, labels):
+    """True when a terminal named merge-<N> or labelled queue.pr=<N> works PR <N>'s merge (merge-<N>0 never
+    matches). The one PR-ownership test for asks here and queue rows in work_queue.terminal_for_row."""
+    pr = str(pr or '')
+    labels = labels if isinstance(labels, dict) else {}
+    return bool(pr) and (str(labels.get('queue.pr') or '') == pr
+                         or bool(re.search(r'(?:^|[^0-9])merge[-_ ]?%s(?![0-9])' % pr, str(name or ''))))
+
+
 def terminal_owner(item, terms):
     """A live agent terminal working this ask though no queue row is bound to it: named merge-<N> / labelled
     queue.pr=<N> for a merge order, or carrying the ask id in its name (2026-12-21: #2561 relaunched by hand as
@@ -105,8 +114,7 @@ def terminal_owner(item, terms):
         if t.get('state', 'live') in ('finished', 'exited', 'ended', 'dead'):
             continue
         name = str(t.get('name') or '')
-        labels = t.get('labels') if isinstance(t.get('labels'), dict) else {}
-        if pr and (str(labels.get('queue.pr') or '') == pr or re.search(r'(?:^|[^0-9])merge[-_ ]?%s(?![0-9])' % pr, name)):
+        if merge_terminal(pr, name, t.get('labels')):
             return t.get('address') or name
         if item['id'] in name:
             return t.get('address') or name

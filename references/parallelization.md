@@ -812,6 +812,13 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
+- **DO launch queued work once: one live worker per row.** A `worker_launch.py --name <n>` hand launch
+  claims the open row whose name, label or brief it matches and binds its address; it refuses with the
+  owner (`already running as <addr>`) or `already queued as <row>; use work_queue.py launch --claim <id>`,
+  and you act on that line, never a second launch. `launch --claim`, `check` and `reconcile` print
+  `BOUND: "<row>" to live worker <addr>` for a row a live terminal already works (its name or
+  `<name>-<claim>`, `queue.label`, merge PR, brief text or brief file). TEST: the queue never starts a
+  second worker for a row (the fix for one parked change built twice, #2624 by hand and #2625 from the queue).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
   lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
