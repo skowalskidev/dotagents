@@ -155,6 +155,9 @@ CRITERIA: list[tuple[str, str]] = [
      "Before a final verdict and before any fix after one, the rule and planning-and-tracking.md § Fix the "
      "class of failure require the written audit: every sink of the invariant, gated path and earlier report, "
      "each with a verdict at file:line, the audit preceding the first edit."),
+    ("qa-build-hand-off-merges-into-integration-branch",
+     "git-pr-deploy.md § Release preflight merges a QA or tester build's app PRs into the integration branch "
+     "at the hand-off, or carries one merge ask in it; only production merges wait."),
     ("unattended-release-checks-the-lock-and-splits-export",
      "git-pr-deploy.md § Release preflight checks the Mac's screen lock (or a provisioned App Store Connect key) "
      "before a long native release build ending in an upload, asks once at the start, and keeps archive and "
@@ -1066,6 +1069,14 @@ def check_unattended_release_checks_the_lock_and_splits_export() -> None:
                  "xcodebuild -exportArchive", "reruns the export alone", "no new archive"):
         check(need in ref, f"git-pr-deploy.md § Release preflight lost: {need}")
     check("§ Release preflight" in read("references/skill-stack.md"), "skill-stack.md lost the release preflight route")
+
+
+def check_qa_build_hand_off_merges_into_integration_branch() -> None:
+    ref = read("references/git-pr-deploy.md").split("## Release preflight before building or uploading", 1)[-1]
+    ref = ref.split("\n## ", 1)[0]
+    for need in ("QA or tester build's app PRs into the integration branch", "ask Simon once for that merge word",
+                 "holds production merges", "§ Stated merges", "TEST: every QA hand-off"):
+        check(need in ref, f"git-pr-deploy.md § Release preflight lost the QA merge rule: {need}")
 
 
 def check_runtime_asks_met_only_in_production() -> None:

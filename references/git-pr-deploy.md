@@ -1370,6 +1370,14 @@ TEST: every unattended release run records the lock check or the key route befor
 failed upload's retry starts at `-exportArchive` with no new archive (the fix for an overnight export
 that failed on a locked screen after a 20-minute archive).
 
+**DO merge a QA or tester build's app PRs into the integration branch (e.g. `dev`) in the same step
+as the hand-off, or ask Simon once for that merge word inside the hand-off message.** A "don't merge
+without my word" holds production merges; it never leaves a build testers already run sitting on an
+unmerged PR branch. Merge under § Stated merges, then name the merged PR beside the build number.
+TEST: every QA hand-off names each app PR as merged into the integration branch or carries one
+merge ask for it (the fix for a tester build shipped from a draft PR branch that Simon then had to
+ask about).
+
 TEST: each release attempt has live-state evidence predating its first release-only build/archive
 and an artifact/identifier-strategy match before upload; unknown version eligibility causes zero
 release archives or uploads. Closed trains and wrong app/team are resolved before expensive work;
