@@ -14,7 +14,8 @@ class Health(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.env = patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=self.tmp.name, AGENT_MACHINE_HEALTH='on')
+        self.env = patch.dict(os.environ, AGENT_MACHINE_HEALTH_STATE=self.tmp.name, AGENT_MACHINE_HEALTH='on',
+                              AGENT_MACHINE_REGISTRY=str(Path(self.tmp.name) / 'machines.json'))
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -137,6 +138,26 @@ class Health(unittest.TestCase):
         self.assertIn('session-reaper.py', ' '.join(run.call_args_list[1].args[0]))
         self.assertEqual(results['offline'], 'skipped: machine not measured')
         self.assertFalse(any('kill' == arg for call in run.call_args_list for arg in call.args[0]))
+
+    def test_setup_machine_beside_queued_work_is_a_loud_finding_with_the_resume_line(self):
+        now = 1797850000.0
+        machines = [{'name': 'box', 'state': 'setup', 'setup_reason': 'docker cap', 'setup_since': now - 3 * 3600},
+                    {'name': 'fresh', 'state': 'setup', 'setup_since': now - 600},
+                    {'name': 'legacy', 'state': 'setup'},
+                    {'name': 'ok', 'state': 'ready'}]
+        Path(self.tmp.name, 'machines.json').write_text(json.dumps({'machines': machines}))
+        Path(self.tmp.name, 'parked.json').write_text(json.dumps([{'label': 'a', 'state': 'queued'}]))
+        found = {f['machine']: f for f in h.admission_findings(now)}
+        self.assertEqual(sorted(found), ['box', 'legacy'])
+        self.assertIn('SETUP HOLDS IDLE MACHINE: box in setup 3.0 h (docker cap) beside 1 queued', found['box']['evidence'])
+        self.assertIn('--on box --setup', found['box']['evidence'])
+        self.assertIn('set-state --name legacy --state ready', found['legacy']['evidence'])
+        Path(self.tmp.name, 'parked.json').write_text(json.dumps([{'label': 'a', 'state': 'done'}]))
+        self.assertEqual(h.admission_findings(now), [])
+        import obligations
+        with patch.object(obligations, 'store_state', return_value=({}, {})), patch.object(obligations, 'store_add') as add:
+            h.obligation(self.tmp.name, 't2', [{'machine': 'box', 'kind': 'setup-stalled', 'evidence': 'SETUP HOLDS X'}])
+        self.assertTrue(add.call_args.args[1]['next'].startswith('SETUP HOLDS X'))
 
     def test_read_only_pass_never_calls_cleanup(self):
         with patch.object(h.status, 'fleet', return_value={'box': {'unknown': 'offline'}}), \

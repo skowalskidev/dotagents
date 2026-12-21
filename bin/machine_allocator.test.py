@@ -2838,6 +2838,17 @@ class Cli(unittest.TestCase):
             table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | PASS | b |\n')
             self.assertEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
             self.assertEqual(run('place', '--boundary', 'work', '--dry-run').returncode, 0)
+            box = json.loads(registry.read_text())['machines'][0]
+            self.assertEqual(box['ready_evidence']['pass_table'], str(table.resolve()))
+            self.assertEqual(len(box['ready_evidence']['sha256']), 64)
+            # A pause is sleep-order: setup on a ready machine needs the setup change named (the asus hold, 2026-12-17).
+            hold = run('set-state', '--name', 'box', '--state', 'setup')
+            self.assertNotEqual(hold.returncode, 0)
+            self.assertIn('sleep-order', hold.stderr)
+            self.assertEqual(run('set-state', '--name', 'box', '--state', 'setup', '--reason', 'docker cap').returncode, 0)
+            box = json.loads(registry.read_text())['machines'][0]
+            self.assertEqual((box['state'], box['setup_reason'], box.get('ready_evidence')), ('setup', 'docker cap', None))
+            self.assertTrue(box['setup_since'])
 
     def test_place_refuses_ios_on_linux_fleet_with_exit_3(self):
         with tempfile.TemporaryDirectory() as tmp:

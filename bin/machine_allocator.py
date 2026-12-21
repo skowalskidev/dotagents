@@ -80,6 +80,7 @@ import argparse
 import datetime
 import json
 import fcntl
+import hashlib
 import time
 import uuid
 from contextlib import contextmanager
@@ -1119,6 +1120,29 @@ def state_reason(machine, task):
             '(machine_allocator.py set-state --name %s --state ready --pass-table FILE)' % machine['name'])
 
 
+SETUP_STALL_S = 2 * 3600
+
+
+def setup_stall(machine, queued, at=None):
+    """The loud line for a machine held out of regular work while work waits, or None. A machine sits in setup only
+    while its setup runs; past SETUP_STALL_S beside queued work it is idle capacity (asus sat in setup four days
+    after a sleep hold reused setup state, 2026-12-17..21). The orchestrator resumes the setup run, which ends in
+    `set-state ready`; only a human-only row in that run is Simon's."""
+    if (machine.get('state') or 'setup') == 'ready' or not queued or quiet_active(machine.get('_quiet_order')):
+        return None
+    at = time.time() if at is None else at
+    since = machine.get('setup_since')
+    if since is not None and at - since < SETUP_STALL_S:
+        return None
+    age = '%.1f h' % ((at - since) / 3600) if since is not None else 'since before setup_since was recorded'
+    name = machine['name']
+    return ('SETUP HOLDS IDLE MACHINE: %s in setup %s (%s) beside %d queued item(s); resume its setup now: '
+            'python3 ~/.agents/bin/worker_launch.py --on %s --setup with /sk:setup-remote-machine-copilot '
+            '(rerun the § 7 verify rows), then machine_allocator.py set-state --name %s --state ready '
+            '--pass-table <table>; report only a human-only row to Simon'
+            % (name, age, machine.get('setup_reason') or 'no reason recorded', queued, name, name))
+
+
 def failing_rows(table_text):
     """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines."""
     bad = []
@@ -1675,7 +1699,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
         return result
     # A temporary setup/auth/reachability refusal must not erase the orchestrator's load cap.
     # A native stage still belongs on its required platform and uses that platform's heavy lease.
-    native = task.get('stage') == 'native' or (task.get('stage') != 'code' and KINDS[task['kind']] == 'ios-simulator')
+    native = task.get('stage') == 'native' or (task.get('stage') != 'code' and KINDS[task.get('kind') or 'general'] == 'ios-simulator')
     wait_workers = [m for m in machines if not is_orchestrator(m, machines)
                     and hard_filter(dict(m, state='ready'), task) is None
                     and needs_filter(m, task, machines, loads)[0] is None]
@@ -2803,6 +2827,7 @@ def observation_readings(root, publish=None):
 
 def cmd_register(args):
     data = read_registry()
+    prior = find(data, args.name) or {}
     data['machines'] = [m for m in data['machines'] if m['name'] != args.name]
     subs = []
     for item in args.sub or []:
@@ -2813,7 +2838,14 @@ def cmd_register(args):
     machine = {'name': args.name, 'local': args.local, 'ssh': args.ssh, 'herdr': args.herdr,
                'boundary': args.boundary, 'subscriptions': subs,
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
-               'state': 'setup'}
+               'state': 'setup', 'setup_reason': 'new machine', 'setup_since': time.time()}
+    # Re-registering refreshes metadata; it never silently drops a verified machine back into setup.
+    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since'):
+        if key in prior:
+            machine[key] = prior[key]
+    if machine['state'] == 'ready':
+        machine.pop('setup_reason', None)
+        machine.pop('setup_since', None)
     if args.cpu_budget:
         machine['cpu_budget'] = args.cpu_budget
     if args.dedicated:
@@ -2993,6 +3025,21 @@ def cmd_set_state(args):
             raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
                              % (args.name, args.name))
     was_ready = machine.get('state') == 'ready'
+    if args.state == 'ready':
+        # The saved table lets the fleet reconciler (machine_health.admission_findings) prove a later hold is stale.
+        machine['ready_evidence'] = {'pass_table': str(Path(args.pass_table).resolve()), 'at': now(),
+                                     'sha256': hashlib.sha256(text.encode()).hexdigest()}
+        machine.pop('setup_reason', None)
+        machine.pop('setup_since', None)
+    else:
+        reason = (getattr(args, 'reason', None) or '').strip()
+        if was_ready and not reason:
+            raise SystemExit('set-state setup on a ready machine needs --reason "<the setup change>"; a pause '
+                             '(Simon asleep, a quiet hold) is machine_allocator.py sleep-order, never setup')
+        machine['setup_reason'] = reason or 'new machine'
+        machine['setup_since'] = machine.get('setup_since') or time.time()
+        # A real setup change invalidates the last pass table: the reconciler must resume setup, not restore it.
+        machine.pop('ready_evidence', None)
     machine['state'] = args.state
     write_registry(data)
     print('%s is now %s' % (args.name, args.state))
@@ -4110,6 +4157,8 @@ def main(argv=None):
     p.add_argument('--name', required=True)
     p.add_argument('--state', required=True, choices=MACHINE_STATES)
     p.add_argument('--pass-table', help='the machine\'s verify pass table (markdown); any FAIL or PARTIAL row refuses')
+    p.add_argument('--reason', help='setup only: the setup change that reopens verification (required on a ready '
+                   'machine); a pause is sleep-order, never setup')
     p.set_defaults(fn=cmd_set_state)
     p = sub.add_parser('status')
     p.add_argument('--json', action='store_true')

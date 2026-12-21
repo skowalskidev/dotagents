@@ -90,6 +90,23 @@ def findings(rows):
     return out
 
 
+def admission_findings(at=None):
+    """Allocator state against queued work: a machine held in setup beside queued items is idle capacity the
+    resource checks above never see (machine_allocator.setup_stall owns the rule and its resume line)."""
+    try:
+        import machine_allocator as alloc
+        machines = alloc.read_registry().get('machines', [])
+        queued = sum(1 for r in alloc.read_parked() if r.get('state', 'queued') in alloc.FILLABLE)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        return [{'machine': 'fleet', 'kind': 'unknown-admission', 'evidence': 'registry or queue unreadable: %s' % exc}]
+    out = []
+    for machine in machines:
+        line = alloc.setup_stall(machine, queued, at)
+        if line:
+            out.append({'machine': machine['name'], 'kind': 'setup-stalled', 'evidence': line})
+    return out
+
+
 # Only reviewed owner-retention diagnostics can be silenced. Incidents and unknown
 # probes always reach the obligation, even if a hand-edited state file names them.
 REVIEW_KINDS = ('idle-candidates', 'zombies')
@@ -185,9 +202,11 @@ def obligation(root, owner, issues):
     item = 'Machine health: ' + summary
     if previous and previous.get('state') != 'closed' and previous.get('item') == item:
         return OBLIGATION_ID
+    stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',
                                 'owner': owner or owner_terminal(), 'item': item, 'pr': '',
-                                'next': 'Inspect private state/machine-health/latest.json and events.json; '
+                                'next': ' '.join(stalls) + (' ' if stalls else '') +
+                                        'Inspect private state/machine-health/latest.json and events.json; '
                                         'triage unknowns and recurring causes, then config-update/config-sync.'})
     return OBLIGATION_ID
 
@@ -241,7 +260,7 @@ def run_check(root, owner='', cleanup=False):
         previous = read_json(store / 'latest.json', {})
         rows = status.fleet(previous)
         status.save(rows)
-        observed = findings(rows)
+        observed = findings(rows) + admission_findings()
         record_docker_firewall(rows)
         issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'
