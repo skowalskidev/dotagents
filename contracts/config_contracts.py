@@ -2227,6 +2227,17 @@ CONTRACTS: dict[str, dict] = {
             "A conditional promise (add --after merged:#N or deployed:#N, or conditional wording naming a PR) waits until every named PR merged or a matching merged/deployed event, then is OVERDUE until closed with evidence; its PRs merging never drop it. event accepts --pr, --sha and --root. Every message Simon typed that Claude Code routed into a running subagent becomes a t1 obligation of the parent session once, with its trigger; relayed records a relayed ask as confirmed from his typed words in the session, its subagents or sibling sessions of the last 48 h, else marked to confirm (bin/obligations.test.py conditional_promise_contract, the 17 Dec replay).",
         ],
     },
+    "bin/ask_watch.py": {
+        "mission": "Every open ask of Simon's keeps moving without his asking: an ask with no live owner and no progress past its interval is relaunched and surfaced to the orchestrator, and it closes only on delivered evidence.",
+        "purpose": "Run by work_queue.py check --apply at every orchestrator wake: fingerprints each open Simon-ask obligation (merge orders, typed requests, asks, scheduled checks), finds its live owner (a running queue row on a live worker, or an armed auto-merge), and repairs the ownerless stalled ones.",
+        "criteria": [
+            "A merge order whose claim was handed out and never launched for 10+ minutes, with no movement for 30 minutes, is relaunched (work_queue.py launch --claim) and printed first as ORDER NOT MOVING #N (age) -> action; an uncertain launch gets a verified-absence reclaim (bin/ask_watch.test.py MergeOrder, the 21 Dec #2561 replay).",
+            "An open ask whose queue row vanished, finished or was marked done without the obligation closing on evidence is re-opened or recreated at high priority in the merge lane; a held queued row is promoted and its hold cleared (bin/ask_watch.test.py MergeOrder, NonPrAsk).",
+            "A typed non-PR ask with no live owner past 60 minutes (2x its ETA when set) is queued as ob <id> and printed as ASK NOT MOVING; a chat question or a 4-word ask is surfaced for the orchestrator's reply, never handed to a worker; human-only (simon/blocked) asks are never relaunched (bin/ask_watch.test.py NonPrAsk).",
+            "A live worker, an armed auto-merge or merge-queue entry, a merged PR, or any change in the ask's fingerprint means no line; at most 3 repairs per check, newest first, 8 lines shown, and asks over 24 h old are counted for triage instead of relaunched (bin/ask_watch.test.py).",
+            "An unreadable terminal inventory never reads as a dead owner, and a held subscription quota repairs nothing (work_queue.py cmd_check).",
+        ],
+    },
     "bin/work_queue.py": {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Every open ask of Simon's keeps moving: the ask, not a queue row or a worker's exit, is the source of truth.
+
+At each `work_queue.py check --apply` (and so at every orchestrator wake that runs it), for each open Simon-ask
+obligation (bin/obligations.py collect: merge orders, typed requests, asks, scheduled checks):
+  1. find its owner: a queue row for the ask (merge-N, ob <id>) bound to a live worker, or for a merge order an
+     armed auto-merge / merge-queue entry on the open PR;
+  2. fingerprint its progress (obligation next/owner/status, queue row state/worker, PR head) and remember when
+     the fingerprint last changed;
+  3. with no live owner and no movement past its interval (merge order 30 min, other asks 2x their ETA, default
+     60 min), repair it: re-open or create its queue row at high priority in the merge lane, launch a claim that
+     was handed out but never launched, and print one line the orchestrator acts on:
+       ORDER NOT MOVING #2561 (124 min, no live owner) -> relaunched claim 056f1abe
+       ASK NOT MOVING: send the weekly data (75 min, no live owner) -> queued "ob work-ask-..." at high priority
+The ask closes only when obligations.py closes it on delivered evidence; a queue row marked done or removed while
+the ask is still open is re-opened here (2026-12-21: Simon's merge order for #2561 was claimed by the merge lane at
+11:15, never launched, then skipped as `running` for two hours; its OVERDUE line was 426th of 428).
+"""
+# mainstream: {"capability":"ask-progress-watch","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/subprocess.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
+# Closest checked: Temporal activity heartbeat timeouts (temporalio/temporal, 25.2k stars) and Celery's visibility
+# timeout redelivery (celery/celery, 29.4k stars) both re-dispatch a silent task, but each replaces the whole
+# Herdr-backed queue; this extends work_queue.py with the same heartbeat-timeout rule keyed on the ask.
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+ASK_SOURCES = ('decision', 'request', 'ask', 'scheduled')
+HUMAN_ONLY = ('simon', 'blocked')       # a named human-only step or a recorded block: Simon's, not a relaunch
+ORDER_INTERVAL_S = 30 * 60
+DEFAULT_INTERVAL_S = 60 * 60            # 2x the 30-minute default worker ETA
+WINDOW_S = 24 * 3600                    # older asks are counted, not relaunched: a day-old backlog is a triage job
+LAUNCH_GRACE_S = 10 * 60                # a handed-out claim gets this long to launch before the watch launches it
+MAX_REPAIRS = 3                         # repairs per check, newest asks first; the next check takes the next ones
+SHOW_MAX = 8
+PR_RE = re.compile(r'(?<!\d)(\d{3,5})(?!\d)')
+
+
+def state_path():
+    import machine_allocator as alloc
+    return alloc.parked_path().with_name('ask-watch.json')
+
+
+def read_state(path=None):
+    try:
+        return json.loads(Path(path or state_path()).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(state, path=None):
+    path = Path(path or state_path())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+    os.replace(tmp, path)
+
+
+def conversational(item):
+    """A chat question or a few-word ask ("tldr", "is it safe?") the orchestrator answers in its reply: surfaced,
+    never handed to a worker."""
+    text = re.sub(r'https?://\S+', '', str(item.get('item') or '')).strip()
+    return not item.get('merge_order') and (text.endswith('?') or len(text.split()) <= 4)
+
+
+def is_ask(item):
+    return (item.get('source') in ASK_SOURCES and item.get('status') not in HUMAN_ONLY
+            and item.get('kind') != 'simon')
+
+
+def ask_rows(item, rows):
+    """The queue rows carrying this ask: `ob <id>` rows, and for a merge order every merge row naming its PR."""
+    pr = str(item.get('pr') or '')
+    out = []
+    for r in rows:
+        label = r.get('label') or ''
+        if (label == 'ob %s' % item['id'] or r.get('ask_id') == item['id']
+                or str(r.get('source_id') or '').endswith('/ob/' + item['id'])):
+            out.append(r)
+        elif item.get('merge_order') and pr and label.startswith('merge') and pr in PR_RE.findall(label):
+            out.append(r)
+    return out
+
+
+def pr_facts(prs, number):
+    """(state, pr): 'open' with its rollup, 'gone' when a readable inventory lacks it, 'unknown' without one."""
+    if not prs:
+        return 'unknown', {}
+    pr = next((p for p in prs if str(p.get('number')) == str(number)), None)
+    return ('open', pr) if pr else ('gone', {})
+
+
+def live_owner(rows, pr, alive):
+    """A short owner description, or None: an armed PR merge, or a running row bound to a live worker."""
+    if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'):
+        return 'auto-merge armed'
+    for r in rows:
+        if r.get('state') == 'running' and r.get('worker') and alive(r['worker']) is not False:
+            return 'worker %s' % r['worker']
+    return None
+
+
+def fingerprint(item, rows, pr):
+    return json.dumps([item.get('status'), item.get('next'), item.get('owner'), item.get('since'),
+                       sorted((r.get('label') or '', r.get('state') or '', r.get('worker') or '',
+                               bool(r.get('launch_attempted'))) for r in rows),
+                       pr.get('headRefOid'), bool(pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'))],
+                      default=str)
+
+
+def interval(item):
+    if item.get('merge_order'):
+        return ORDER_INTERVAL_S
+    eta = item.get('eta_min')
+    return 2 * float(eta) * 60 if isinstance(eta, (int, float)) and eta > 0 else DEFAULT_INTERVAL_S
+
+
+def merge_brief(item):
+    pr = item['pr']
+    return ('Simon\'s merge order for #%s (%s): %s\nDo: fetch the branch (fast-forward first), merge origin/main in '
+            '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; run '
+            '/sk:ship-full-detailed-workflow at its tier on the head, push, out of draft, CI once, then '
+            '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
+            'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls; message nobody but your parent.\n'
+            'Report to t1 with hc send: merge sha, deploy run, smoke. Never address Simon.'
+            % (pr, item['id'], item.get('item', ''), pr))
+
+
+def ask_brief(item):
+    return ('Open obligation %s: %s. Next: %s. Close it only on delivered evidence (merged sha, sent permalink, '
+            'landed sha or a verdict report). Report to your parent with hc send; never address Simon.'
+            % (item['id'], item.get('item', ''), item.get('next', '')))
+
+
+def repair(item, rows, matched, ts, ctx):
+    """Apply the one repair this ask needs; returns (action text, claim to launch, claim to reclaim)."""
+    for r in matched:   # a claim handed out but never launched: the 2026-12-21 #2561 shape
+        if (r.get('state') == 'running' and not r.get('worker') and r.get('decision_id')
+                and ts - r.get('started_at', ts) >= LAUNCH_GRACE_S):
+            if r.get('launch_attempted'):
+                return 'verified-absence reclaim of claim %s' % r['decision_id'][:8], None, r['decision_id']
+            return 'relaunched claim %s' % r['decision_id'][:8], r['decision_id'], None
+    fillable = [r for r in matched if r.get('state', 'queued') in ('queued', 'paused')]
+    if fillable:
+        r = fillable[0]
+        r['priority'] = 'high'
+        r['merge_lane'] = True
+        held = r.pop('discovery_hold', None)
+        return ('promoted queue row "%s" to the merge lane' % r['label']
+                + (' (cleared hold: %s)' % held if held else '')), None, None
+    if any(r.get('state') == 'running' for r in matched):
+        return 'claim inside its %d-min launch grace' % (LAUNCH_GRACE_S // 60), None, None
+    # No row, or only done/waiting rows while the ask is open: re-open it (a worker's exit never closes an ask).
+    label = 'merge-%s' % item['pr'] if item.get('merge_order') and item.get('pr') else 'ob %s' % item['id']
+    old = next((r for r in rows if r.get('label') == label), None)
+    if old is not None:
+        for k in ('decision_id', 'started_at', 'to', 'launch_attempted', 'worker', 'on'):
+            old.pop(k, None)
+        old.update(state='queued', priority='high', merge_lane=True, reopened_at=ts, ask_id=item['id'])
+        return 're-opened queue row "%s" (ask open without delivered evidence)' % label, None, None
+    rows.append({'label': label, 'state': 'queued', 'priority': 'high', 'merge_lane': True, 'machine': None,
+                 'worker': None, 'at': ts, 'owner': None, 'where': 'any', 'boundary': ctx.get('boundary'),
+                 'cwd': ctx.get('cwd'), 'project_root': ctx.get('cwd'), 'agent': 'claude', 'ask_id': item['id'],
+                 'brief': merge_brief(item) if item.get('merge_order') else ask_brief(item)})
+    return 'queued "%s" at high priority' % label, None, None
+
+
+def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None):
+    """(lines, launches, reclaims, rows, state). The lines lead the check output; launches and reclaims run after
+    the queue is written so they never race its write."""
+    ctx = ctx or {}
+    asks = sorted((i for i in items if is_ask(i)), key=lambda i: -(i.get('since') or 0))
+    seen, lines, launches, reclaims, older, repairs = set(), [], [], [], 0, 0
+    for item in asks:
+        pr = {}
+        if item.get('merge_order') and item.get('pr'):
+            pr_state, pr = pr_facts(prs, item['pr'])
+            if pr_state == 'gone':
+                continue    # merged or closed: obligations.py closes the order on its evidence
+        matched = ask_rows(item, rows)
+        fp = fingerprint(item, matched, pr)
+        key = item['id']
+        seen.add(key)
+        prior = state.get(key)
+        if not prior or prior.get('fp') != fp:
+            moved = min(item.get('since') or ts, ts) if not prior else ts
+            state[key] = {'fp': fp, 'moved_at': moved}
+        age = ts - state[key]['moved_at']
+        if live_owner(matched, pr, alive) or age < interval(item):
+            continue
+        if ts - (item.get('since') or ts) > WINDOW_S and not item.get('merge_order'):
+            older += 1
+            continue
+        if conversational(item):
+            action = 'answer it in your next reply, then close it with its evidence'
+        elif apply and repairs < MAX_REPAIRS:
+            action, launch, reclaim = repair(item, rows, matched, ts, ctx)
+            repairs += 1
+            launches += [launch] if launch else []
+            reclaims += [reclaim] if reclaim else []
+            # The repair is movement: the relaunched owner gets a fresh interval before the next line.
+            state[key] = {'fp': fingerprint(item, ask_rows(item, rows), pr), 'moved_at': ts}
+        else:
+            action = ('next check repairs it (%d per check)' % MAX_REPAIRS if apply
+                      else 'fix: work_queue.py check --apply')
+        if item.get('merge_order') and item.get('pr'):
+            lines.append('ORDER NOT MOVING #%s (%d min, no live owner) -> %s' % (item['pr'], age // 60, action))
+        else:
+            lines.append('ASK NOT MOVING: %s (%d min, no live owner) -> %s' % (
+                (item.get('item') or item['id'])[:90].replace('\n', ' '), age // 60, action))
+    for key in [k for k in state if k not in seen]:
+        state.pop(key)      # the ask closed on its evidence
+    shown = lines[:SHOW_MAX]
+    if len(lines) > SHOW_MAX:
+        shown.append('ASK NOT MOVING: %d more; obligations.py open --root <project> lists them' % (len(lines) - SHOW_MAX))
+    if older:
+        shown.append('ASK NOT MOVING: %d ask(s) over %d h old without an owner; triage them in obligations.py open'
+                     % (older, WINDOW_S // 3600))
+    return shown, launches, reclaims, rows, state
+
+
+def start_detached(argv, log):
+    """Fire-and-forget: the launch serializes itself on its claim lock; the next check reads the outcome."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, 'a') as out:
+        subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+
+
+def run_actions(launches, reclaims, start=start_detached):
+    log = state_path().with_name('ask-watch.log')
+    queue = str(HERE / 'work_queue.py')
+    for claim in launches:
+        start([sys.executable, queue, 'launch', '--claim', claim], log)
+    for claim in reclaims:
+        start([sys.executable, queue, 'reclaim', '--claim', claim, '--confirmed-absent'], log)
+
+
+def now_ts():
+    return time.time()

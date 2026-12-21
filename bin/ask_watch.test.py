@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""ask_watch.py: an open ask of Simon's with no live owner and no movement is relaunched and surfaced.
+Replays 2026-12-21: the merge order for #2561 was claimed by the merge lane at 11:15, never launched, and sat
+two hours as `running` with no worker; and a typed data request left with no owner."""
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+_T = Path(tempfile.mkdtemp())
+os.environ['AGENT_MACHINE_REGISTRY'] = str(_T / 'machines.json')
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location('ask_watch', HERE / 'ask_watch.py')
+aw = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(aw)
+
+T0 = 1797851381.0                      # 11:09 UTC, the order's ledger time
+NOW = T0 + 124 * 60
+ORDER = {'id': 'o-af8a8b08', 'source': 'decision', 'owner': 't1', 'pr': '2561', 'since': T0, 'merge_order': True,
+         'item': 'Simon\'s merge order #2561: "merge https://github.com/org/app/pull/2561"',
+         'next': 'queue #2561', 'status': 'overdue', 'kind': 'self'}
+PR = {'number': 2561, 'state': 'OPEN', 'headRefOid': 'c5b5ceb4'}
+CLAIMED = {'label': 'merge-2561', 'state': 'running', 'priority': 'high', 'worker': None, 'to': 'server',
+           'decision_id': '056f1abeef664a4db9568a92b4d8402d', 'started_at': T0 + 6 * 60}
+REQUEST = {'id': 'work-ask-c942bbed4856', 'source': 'request', 'owner': 'orchestrator', 'pr': '', 'since': T0,
+           'item': 'pull the last 30 days of redemptions per tier', 'next': 'Complete the requested action',
+           'status': 'overdue', 'kind': 'self'}
+DEAD = lambda worker: False             # noqa: E731
+LIVE = lambda worker: True              # noqa: E731
+
+
+def run(items, rows, prs=(PR,), state=None, ts=NOW, alive=DEAD, apply=True):
+    return aw.watch(items, rows, list(prs), ts, alive, {} if state is None else state, apply=apply,
+                    ctx={'boundary': 'work', 'cwd': '/repo'})
+
+
+class MergeOrder(unittest.TestCase):
+    def test_claimed_never_launched_is_relaunched_and_surfaced(self):
+        lines, launches, reclaims, rows, _ = run([ORDER], [dict(CLAIMED)])
+        self.assertEqual(launches, [CLAIMED['decision_id']])
+        self.assertEqual(reclaims, [])
+        self.assertTrue(lines[0].startswith('ORDER NOT MOVING #2561 (124 min'), lines)
+        self.assertIn('relaunched claim 056f1abe', lines[0])
+
+    def test_vanished_row_is_recreated(self):
+        lines, launches, _, rows, _ = run([ORDER], [])
+        row = next(r for r in rows if r['label'] == 'merge-2561')
+        self.assertEqual((row['state'], row['priority'], row['merge_lane'], row['ask_id']),
+                         ('queued', 'high', True, 'o-af8a8b08'))
+        self.assertIn('gh pr merge 2561 --auto --match-head-commit', row['brief'])
+        self.assertIn('ORDER NOT MOVING #2561', lines[0])
+
+    def test_done_row_reopened_while_order_open(self):
+        _, _, _, rows, _ = run([ORDER], [dict(CLAIMED, state='done', worker='t9')])
+        row = rows[0]
+        self.assertEqual(row['state'], 'queued')
+        self.assertNotIn('decision_id', row)
+        self.assertNotIn('worker', row)
+
+    def test_held_queue_row_is_promoted(self):
+        lines, _, _, rows, _ = run([ORDER], [{'label': 'ob o-af8a8b08', 'state': 'queued', 'priority': 'normal',
+                                              'discovery_hold': 'fresh project PR read unavailable'}])
+        self.assertEqual((rows[0]['priority'], rows[0]['merge_lane']), ('high', True))
+        self.assertNotIn('discovery_hold', rows[0])
+        self.assertIn('promoted', lines[0])
+
+    def test_live_worker_or_armed_merge_is_left_alone(self):
+        live = dict(CLAIMED, worker='server/t5')
+        self.assertEqual(run([ORDER], [live], alive=LIVE)[0], [])
+        self.assertEqual(run([ORDER], [], prs=[dict(PR, autoMergeRequest={'enabledAt': 'x'})])[0], [])
+
+    def test_merged_pr_is_skipped(self):
+        self.assertEqual(run([ORDER], [], prs=[{'number': 9999}])[0], [])
+
+    def test_inside_interval_waits_then_fires(self):
+        fresh = dict(ORDER, since=NOW - 10 * 60)
+        state = {}
+        self.assertEqual(run([fresh], [], state=state)[0], [])
+        self.assertEqual(run([fresh], [], state=state, ts=NOW + 21 * 60)[0][0][:23], 'ORDER NOT MOVING #2561 ')
+
+    def test_movement_resets_the_clock(self):
+        state = {}
+        run([ORDER], [dict(CLAIMED)], state=state, apply=False)
+        moved = dict(ORDER, next='CI running on new head')
+        self.assertEqual(run([moved], [dict(CLAIMED)], state=state, ts=NOW + 60)[0], [])
+
+    def test_repair_gives_the_owner_a_fresh_interval(self):
+        state = {}
+        run([ORDER], [dict(CLAIMED)], state=state)
+        self.assertEqual(run([ORDER], [dict(CLAIMED)], state=state, ts=NOW + 5 * 60)[0], [])
+
+    def test_report_only_without_apply(self):
+        lines, launches, _, rows, _ = run([ORDER], [dict(CLAIMED)], apply=False)
+        self.assertEqual(launches, [])
+        self.assertIn('fix: work_queue.py check --apply', lines[0])
+
+
+class NonPrAsk(unittest.TestCase):
+    def test_unanswered_data_request_is_queued_and_surfaced(self):
+        lines, _, _, rows, _ = run([REQUEST], [])
+        self.assertTrue(lines[0].startswith('ASK NOT MOVING: pull the last 30 days'), lines)
+        row = rows[0]
+        self.assertEqual((row['label'], row['state'], row['priority']), ('ob work-ask-c942bbed4856', 'queued', 'high'))
+        self.assertIn('delivered evidence', row['brief'])
+
+    def test_chat_question_is_surfaced_not_relaunched(self):
+        for text in ('tldr', 'so will this be safe against the store review gap?'):
+            lines, _, _, rows, _ = run([dict(REQUEST, item=text)], [])
+            self.assertEqual(rows, [])
+            self.assertIn('answer it in your next reply', lines[0])
+
+    def test_human_only_and_old_asks_are_not_relaunched(self):
+        lines, _, _, rows, _ = run([dict(REQUEST, status='simon')], [])
+        self.assertEqual((lines, rows), ([], []))
+        old = dict(REQUEST, since=NOW - 3 * 86400)
+        lines, _, _, rows, _ = run([old], [], state={})
+        self.assertEqual(rows, [])
+        self.assertIn('over 24 h old', lines[0])
+
+    def test_repairs_are_capped_newest_first(self):
+        asks = [dict(REQUEST, id='work-ask-%d' % i, since=T0 + i) for i in range(5)]
+        lines, _, _, rows, _ = run(asks, [])
+        self.assertEqual([r['label'] for r in rows], ['ob work-ask-4', 'ob work-ask-3', 'ob work-ask-2'])
+        self.assertEqual(sum('next check repairs it' in ln for ln in lines), 2)
+
+    def test_closed_ask_leaves_the_state(self):
+        state = {}
+        run([REQUEST], [], state=state)
+        self.assertIn(REQUEST['id'], state)
+        run([], [], state=state)
+        self.assertEqual(state, {})
+
+
+class Actions(unittest.TestCase):
+    def test_launch_and_reclaim_commands(self):
+        calls = []
+        aw.run_actions(['c1'], ['c2'], start=lambda argv, log: calls.append(argv[2:]))
+        self.assertEqual(calls, [['launch', '--claim', 'c1'], ['reclaim', '--claim', 'c2', '--confirmed-absent']])
+
+    def test_uncertain_launch_is_reclaimed(self):
+        _, launches, reclaims, _, _ = run([ORDER], [dict(CLAIMED, launch_attempted=True)])
+        self.assertEqual((launches, reclaims), ([], [CLAIMED['decision_id']]))
+
+
+if __name__ == '__main__':
+    unittest.main()

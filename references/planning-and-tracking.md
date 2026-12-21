@@ -273,6 +273,13 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. The next-input digest uses the per-item evidence below.
+- **DO keep every open ask of Simon's moving without his asking:** `work_queue.py check --apply` (every
+  wake, every check) runs `bin/ask_watch.py`. An ask with no live owner (a running row on a live worker, or an
+  armed auto-merge) and no progress past its interval (merge order 30 min, other asks 2x ETA, default 60 min)
+  is relaunched or re-queued, and its `ORDER NOT MOVING #N` / `ASK NOT MOVING:` line leads the output. Act on
+  each line first; send only a true human-only blocker to Simon. An ask closes on delivered evidence (merged
+  sha, sent permalink, landed sha, verdict report), never on a worker's exit or a queue row's removal.
+  TEST: `bin/ask_watch.test.py` (the 21 Dec #2561 replay: claimed 11:15, never launched, unnoticed 2 h).
 - DO register a promised later check the moment you promise it: CronCreate for a time ("13:00 UTC",
   "tomorrow"), `obligations.py add "<item>" --next "<action>"` for an event ("after deploy"). The next input reports an unregistered promise.
 - DO register a conditional ask ("tell X once #N is live", "after #N merges, do Y") the moment it is seen, Simon's

@@ -1042,7 +1042,10 @@ def hook(payload):
             # A wake is a fresh scheduling event. Never hide the same unfinished queue behind quiet_context.
             wake = ['Run python3 ~/.agents/bin/machine_allocator.py rebalance --event wake now.']
             if uses_queue(payload):
-                wake.append(queue_reminder(rows))
+                # check --apply runs bin/ask_watch.py: every open ask of Simon's gets a live owner or a relaunch,
+                # even with an empty queue (2026-12-21: a merge order sat ownerless for two hours between wakes).
+                wake.append(queue_reminder(rows) or 'Run python3 ~/.agents/bin/work_queue.py check --apply now: '
+                            'it relaunches every open ask with no live owner (ORDER/ASK NOT MOVING lines).')
             text = '\n'.join(x for x in wake + [text] if x)
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': text}}) if text else ''
     return ''
@@ -1874,14 +1877,25 @@ def cmd_check(args):
         boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
     except ValueError:
         boundary = None
-    found = stalled(agent_terminals(), prs, now_ts(), apply=args.apply, hold=hold,
+    terms = agent_terminals()
+    found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=alloc.merge_order_prs(root))
     found += queue_findings
+    # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
+    # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
+    import ask_watch
+    watch_state = ask_watch.read_state()
+    ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
+        items, rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
+        apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)})
+    found = ask_lines + found
+    ask_watch.write_state(watch_state)
     if args.apply:
         write(rows, workers)
+        ask_watch.run_actions(launches, reclaims)
     if args.json:
         print(json.dumps({'findings': found, 'summary': summary(rows)}, indent=2))
     else:
