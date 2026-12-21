@@ -11,7 +11,8 @@ import sys
 import tempfile
 import time
 
-from agent_runtime import ensure_native_python, project, trust_own_claude_project, worker_environment
+from agent_runtime import (ensure_native_python, lower_worker_priority, project, trust_own_claude_project,
+                           worker_environment)
 
 ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
@@ -255,6 +256,7 @@ def launch():
         trust_own_claude_project(cwd, manifest_path)
         args = sys.argv[1:]
         os.environ.update(worker_environment(args, provider='anthropic'))
+        lower_worker_priority()
         binary = executable()
         # This machine's untracked settings (tool-written keys such as autoMode, moved out of the tracked
         # settings.json by bin/settings_split.py): the one untracked user-level layer Claude Code reads.

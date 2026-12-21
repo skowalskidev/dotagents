@@ -442,6 +442,7 @@ CONTRACTS: dict[str, dict] = {
             "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
             "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
+            "Run the newest stable Claude Code of Conductor's bundle and the native install (~/.local/share/claude/versions); a delegated worker launches at agent_runtime.WORKER_NICE, a role agent at its own priority (bin/claude-launch.test.py).",
         ],
     },
     "references/agent-hosts.md": {
