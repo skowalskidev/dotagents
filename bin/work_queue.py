@@ -1509,8 +1509,12 @@ def reclaim_all_absent():
             elif claim_present(row, row['decision_id'], terms):
                 counts['present'] += 1
             else:
-                with redirect_stdout(io.StringIO()):
-                    release_claim(rows, row, 'confirmed absent in native target inventory (bulk)')
+                try:
+                    with launch_lock(row['decision_id']), redirect_stdout(io.StringIO()):
+                        release_claim(rows, row, 'confirmed absent in native target inventory (bulk)')
+                except BlockingIOError:   # a launch of this claim is running right now
+                    counts['present'] += 1
+                    continue
                 counts['reclaimed'] += 1
     unread = sorted(n or 'unknown' for n, t in inventories.items() if t is None)
     print('reclaimed %(reclaimed)d absent claim(s); kept %(present)d live, %(unverified)d unverified' % counts
@@ -1938,6 +1942,10 @@ def main(argv=None):
         try:
             if args.cmd == 'launch':
                 return cmd_launch(args)
+            if args.all_absent:   # takes the queue lock and each claim's launch lock itself
+                return cmd_reclaim(args)
+            if not args.claim:
+                ap.error('reclaim needs --claim C --confirmed-absent, or --all-absent')
             with launch_lock(args.claim), queue_lock():
                 return cmd_reclaim(args)
         except BlockingIOError:

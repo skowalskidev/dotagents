@@ -421,6 +421,11 @@ class ClaimedLaunch(unittest.TestCase):
                                  '#2466 never started': 'queued', 'dead terminal': 'queued',
                                  'unreadable box': 'running', 'not attempted': 'running'})
         self.assertEqual(wq.cmd_reclaim(argparse.Namespace(claim=None, confirmed_absent=False, all_absent=False)), 2)
+        # The CLI path: no per-claim lock wraps the bulk mode, so it never needs --claim and never self-deadlocks.
+        out = io.StringIO()
+        with patch.object(wq, 'target_inventory', side_effect=inventory), contextlib.redirect_stdout(out):
+            self.assertEqual(wq.main(['reclaim', '--all-absent']), 1)
+        self.assertIn('reclaimed 0 absent claim(s); kept 2 live, 1 unverified', out.getvalue())
 
     def test_a_brief_guard_refusal_steps_aside_so_the_next_item_takes_the_slot(self):
         refusal = 'Connector-first: supabase: API routes lack current recorded failures. Rule: rules/connectors.md.'
