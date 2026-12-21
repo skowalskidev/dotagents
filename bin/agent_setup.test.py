@@ -589,6 +589,10 @@ class CommandTests(unittest.TestCase):
         runtime_source = (SOURCE / 'agent_runtime.py').read_text()
         worker_environment = next(n for n in ast.parse(runtime_source).body
                                   if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment')
+        # The launcher also lowers a delegated worker's priority: carry the real helper, not a copy of it.
+        priority = [n for n in ast.parse(runtime_source).body
+                    if (isinstance(n, ast.FunctionDef) and n.name == 'lower_worker_priority')
+                    or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'WORKER_NICE' for t in n.targets))]
         (self.bin / 'agent_runtime.py').write_text('''import os, sys
 from pathlib import Path
 def ensure_native_python():
@@ -600,7 +604,8 @@ def trust_own_claude_project(cwd, manifest_path, path=None):
 def launch():
     binary = str(Path(__file__).with_name('codex-native'))
     os.execv(binary, [binary, *sys.argv[1:]])
-''' + '\n' + ast.get_source_segment(runtime_source, worker_environment) + '\n')
+''' + '\n' + ast.get_source_segment(runtime_source, worker_environment) + '\n'
+            + ''.join(ast.get_source_segment(runtime_source, n) + '\n' for n in priority))
         subscription = self.home / '.codex'
         subscription.mkdir()
         (subscription / 'auth.json').write_text(json.dumps({
