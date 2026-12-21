@@ -90,7 +90,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -1245,23 +1244,9 @@ def _floor_line(path: str, before: float, repos: list) -> dict:
     return {"line": line, "alerted": True}
 
 
-def fixture_repo(root: str) -> bool:
-    """A repo under the system temp dir is a test fixture: a real checkout never lives there. Unless the run isolates
-    its own reaper state (AGENT_SESSION_REAPER_STATE, as bin/session-reaper.test.py does with a shim `hc`), it never
-    judges this machine's live terminals or processes (2026-12-21: a config-suite test's PRDone kick on a temp repo
-    ended a real terminal, and the nightly tick swept leftover suite repos from the log)."""
-    if os.environ.get("AGENT_SESSION_REAPER_STATE"):
-        return False
-    real = os.path.realpath(root)
-    temps = {os.path.realpath(tempfile.gettempdir()), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
-    return any(inside(real, t) for t in temps)
-
-
 def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> None:
     """The detached body of the hook: simulator lifecycle every time, the repo sweep at most hourly, except
     right after a PR merge/close command and at the hand-back of a session that worked in a task worktree."""
-    if repo and fixture_repo(repo):
-        repo = ""  # a test fixture: simulators only, never this machine's terminals
     report = {"event": event, "sims": sim_lifecycle(event, sid) if event not in PR_EVENTS else {}}
     if repo:
         real = os.path.realpath(repo)
@@ -1698,9 +1683,6 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     if not status_ms or now - status_ms / 1000 < DONE_IDLE_HOURS * 3600:
         return f"finished less than {DONE_IDLE_HOURS:g} h ago"
     if LOGIN_HELPER.match(str(term.get("name") or info.get("name") or "")):
-        home = os.path.realpath(str((info.get("foreground") or {}).get("cwd") or term.get("cwd") or "/"))
-        if not (inside(home, os.path.realpath(root)) or any(inside(home, w) for w in listed)):
-            return "not this repo's worker"
         # bin/claude_login.py's visible login tab: no conversation to learn from or resume, so idle past the line it
         # ends (one sat 121 h kept as "transcript not on disk", 2026-12-21).
         term["_proof_status_ms"] = info.get("status_ms")
@@ -2112,8 +2094,7 @@ def machine_repos() -> list:
             r = repo_root(str(wt))
             if r:
                 roots.add(r)
-    return sorted(r for r in {os.path.realpath(x) for x in roots}
-                  if os.path.isdir(os.path.join(r, ".git")) and not fixture_repo(r))
+    return sorted(r for r in {os.path.realpath(x) for x in roots} if os.path.isdir(os.path.join(r, ".git")))
 
 
 def tick(event: str = "Timer") -> list:
@@ -2149,9 +2130,6 @@ def tick(event: str = "Timer") -> list:
     parked = pressure_park(event)
     if parked:
         reports.append({"event": event, "repo": "", "pressure_park": parked})
-    abandoned = abandoned_stacks()
-    if abandoned:
-        reports.append({"event": event, "repo": "", "stack_sweep": abandoned})
     if low:
         reports.append({"event": event, "repo": "", "disk_floor": floor_alert(low, machine_repos())})
     for report in reports or [{"event": event, "repo": ""}]:
@@ -2269,21 +2247,6 @@ def pressure_park(event: str) -> dict:
         return {"pressure": why, "auto": ["failed: %s" % type(e).__name__]}
 
 
-def abandoned_stacks() -> list:
-    """Stop the dev stacks local-capacity proves abandoned (`stack-sweep --apply`: its lease holder ended, no live
-    session in the workspace, quiet STACK_IDLE_MIN, no keep marker), on every tick instead of only at a session start
-    or a heavy-step deferral (2026-12-21: a preview stack whose owner was killed outside the reaper kept running).
-    A run with its own reaper state (a test) never touches the machine's stacks."""
-    if os.environ.get("AGENT_SESSION_REAPER_STATE"):
-        return []
-    try:
-        r = subprocess.run([sys.executable, str(Path(__file__).resolve().with_name("local-capacity.py")), "stack-sweep",
-                            "--apply"], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-        return [line for line in r.stdout.splitlines() if line.strip() and line.strip() != "no idle stacks"]
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return ["stack sweep failed: %s" % type(e).__name__]
-
-
 def supervise(event: str) -> None:
     """The sessionless supervisor pass (bin/supervisor.py) on every tick: it signals nothing and proposes nothing;
     it logs stale tasks, reports orphans and refreshes the KPI record. It never fails the tick."""
@@ -2302,7 +2265,7 @@ def kick(repo: str, pr: str) -> None:
     if os.environ.get("AGENT_SESSION_REAPER") == "off" or not repo:
         return
     root = repo_root(repo) if os.path.isdir(repo) else ""
-    if not root or fixture_repo(root):
+    if not root:
         return
     STATE.mkdir(parents=True, exist_ok=True)
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
