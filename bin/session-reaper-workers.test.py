@@ -467,7 +467,12 @@ class Fleet(unittest.TestCase):
             self.assertEqual(out["kicked"], ["mac", "box"])
             self.assertEqual(started[0][0][-3:], ["tick", "--event", "Wake"])
             self.assertEqual(started[1][0][:4], ["hc", "exec", "--on", "box-h"])
-            self.assertIn("session-reaper.py\" tick --event Wake", started[1][0][-1])
+            remote = started[1][0][-1]
+            # hc exec ends a nohup child on return; the box's own installed reaper unit outlives it, nohup only
+            # where that unit is absent (the fix for a first fleet kick that started no remote tick).
+            self.assertTrue(remote.startswith("systemctl --user start --no-block agents-session-reaper.service"))
+            self.assertIn("|| nohup python3", remote)
+            self.assertIn("session-reaper.py\" tick --event Wake", remote)
             self.assertTrue(all(detached for _, detached in started))
             again = r.fleet("Wake", popen=popen)
         self.assertEqual(again["kicked"], [])

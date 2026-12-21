@@ -2162,6 +2162,11 @@ def tick(event: str = "Timer") -> list:
 
 
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
+# `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
+# started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
+# one instance at a time, the unit's PATH; nothing new is installed); a host without it (macOS) falls back to nohup.
+REMOTE_TICK = ('systemctl --user start --no-block %(unit)s.service 2>/dev/null || '
+               'nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %(event)s >/dev/null 2>&1 &')
 
 
 def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
@@ -2195,8 +2200,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
             argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
         else:
             argv = ["hc", "exec", "--on", str(m.get("herdr") or name), "sh", "-c",
-                    'nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %s >/dev/null 2>&1 &'
-                    % shlex.quote(event)]
+                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)}]
         try:
             popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL)

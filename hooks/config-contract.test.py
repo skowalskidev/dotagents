@@ -245,6 +245,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("merge-word-runs-deploy-tldr",
      "Simon's merge or deploy word runs the merged PR's whole Deploy TLDR, switch turn-ons included, unless he "
      "says keep it off; ship-pr never writes a step as waiting on a second approval and the landing gate fails one."),
+    ("lean-long-running-sessions",
+     "A long-lived shell-hosted agent restarts in place on its own session id after a checkpoint ack, compaction "
+     "and clean exit, confirmed by pickup; the allocator fill starts it detached by age or memory; delegated "
+     "workers launch below the interactive role agents; the launcher runs the newest installed Claude Code."),
     ("ship-live-by-default",
      "A new feature or offer ships live on merge: the rule and its reference section hold, and a brief, Deploy TLDR "
      "or merge offer that ships it switched off without Simon's quoted ask is refused by worker launch, the "
@@ -4392,6 +4396,22 @@ def check_merge_word_runs_deploy_tldr() -> None:
     gate_src = (ROOT / "bin" / "pr-landing-gate.py").read_text()
     check("SECOND_APPROVAL" in gate_src and "not part of" in gate_src,
           "The landing gate no longer fails a Deploy TLDR step held for a second approval")
+
+
+def check_lean_long_running_sessions() -> None:
+    out = run([sys.executable, str(ROOT / 'bin/session_rotate.test.py')])
+    check(out.returncode == 0, "bin/session_rotate.test.py failed: " + (out.stdout + out.stderr)[-600:])
+    alloc = (ROOT / "bin" / "machine_allocator.py").read_text()
+    check("session_rotate.start_due()" in alloc, "machine_allocator.py fill no longer starts due rotations")
+    launch = (ROOT / "bin" / "claude-launch.py").read_text()
+    check("lower_worker_priority()" in launch and "'.local' / 'bin' / 'claude'" in launch,
+          "claude-launch.py lost the worker priority or the newest-build selection")
+    check("lower_worker_priority(env)" in (ROOT / "bin" / "agent_runtime.py").read_text(),
+          "the Codex launcher no longer lowers a delegated worker's priority")
+    ref = " ".join((ROOT / "references/agent-hosts.md").read_text().split())
+    for required in ("## Lean long-running sessions", "session_rotate.py rotate <address>", "ROTATION DEFERRED",
+                     "Nothing is killed", "nice 5", "SAME session id", "<note>.<nonce>.picked-up"):
+        check(required in ref, "references/agent-hosts.md § Lean long-running sessions lost: " + required)
 
 
 def check_ship_live_by_default() -> None:

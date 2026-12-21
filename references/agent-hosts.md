@@ -277,6 +277,49 @@ owns the list, read from `profiles` in the identity overlay.
 - **DO run `boundaries.py doctor <p>`** after adding a profile; it exits 1 naming each login still missing.
 TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.py`.
 
+## Lean long-running sessions
+
+A long-lived agent process slows its own terminal: the orchestrator's Claude Code process reached 15.7 days,
+1.8 GB and 40 compactions, and scrolling it stalled at load 79-106 on 8 cores (2026-12-21). Four levers, all
+automatic:
+
+1. **Newest Claude Code.** `bin/claude-launch.py` runs the newer of Conductor's bundle and the native install's
+   active build (the `~/.local/bin/claude` symlink, so a channel pin or rollback holds). A stale bundle had kept
+   every session on 2.1.331 without the 2.1.336 compaction-memory and 2.1.352 transcript-bloat fixes.
+   `AGENT_CLAUDE_BIN` still wins. TEST: `executable()` resolves to the higher of the two.
+2. **Rotate in place.** `bin/session_rotate.py` restarts a shell-hosted agent (Orchestrator, Reviewer) as a fresh
+   process on the SAME session id, in the same Herdr terminal: nonce-bound checkpoint ack from the ack file (never
+   the screen), `/compact`, `/exit` (Codex `/quit`), then `clear && <launcher> <its flags> --resume <id>` (Codex
+   `resume <id>`), then a `[from session-rotate]` pickup brief the successor confirms by touching
+   `<note>.<nonce>.picked-up` after reading the note. Same address, same session-keyed obligations, scheduled tasks,
+   reply watches and ask watch; nothing to re-own, no push. `machine_allocator.py fill` spawns its detached
+   discovery at most every 10 minutes; it rotates one agent whose process is 72 h old or holds 1536 MB (the agent
+   process itself, never a dev server under it); 6 h cooldown after any outcome; an attempt abandoned 2 h ago is
+   resumed.
+   - Trigger by hand: `python3 ~/.agents/bin/session_rotate.py rotate <address>` from ANOTHER terminal (a session
+     never rotates itself from its own turn); `due` lists candidates; `--dry-run` prints the plan.
+   - The agent answers `ROTATION DEFERRED` during a live walk, preview or pairing with Simon, within 10 minutes
+     of his last typed message, or while it owns a background job a restart would lose. `/exit` is also held
+     while Simon typed in the last 10 minutes (read from the transcript), new input reached the agent after
+     compaction, or a subscription migration holds `switch.lock`.
+   - A missing ack, a missing note, a hung compaction or exit stops it, records `stopped` in
+     `state/quota/rotations.jsonl` and prints the resume command while the agent is down. Nothing is killed.
+   - An `hc run` worker ends with its program, so it is skipped: workers are short-lived and hand off through their
+     checkpoint (`subscription_switch.py`) instead. Claude Code's `/restart` is documented only as applying an
+     installed update (https://code.claude.com/docs/en/commands), so the rotation exits and resumes explicitly.
+3. **Workers yield the CPU.** A delegated worker (`AGENT_DELEGATED_WORKER=1`) and every process it starts run at
+   nice 5 (`agent_runtime.lower_worker_priority`, both launchers; never raised from a higher value); the role
+   agents Simon types into stay at 0; a leased heavy step's relative `nice -n 10` lands it at 15.
+   `AGENT_WORKER_NICE` overrides it.
+4. **Resume cost.** A resume reads the whole transcript (anthropics/claude-code#111197): 31 s and 437 MB peak for
+   550 MB at load ~100. The rotation keeps the session id at any size and prints the transcript size from 1 GB.
+
+Why fresh processes: Claude Code's troubleshooting page says to restart and `claude --continue` for high CPU or
+memory (https://code.claude.com/docs/en/troubleshooting#high-cpu-or-memory-usage); its fullscreen renderer never
+trims its message list at compaction (anthropics/claude-code#111647); Anthropic's long-running-harness guidance,
+OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp all start a fresh context from a
+progress note.
+
 ## Verification
 
 Run `python3 bin/agent_runtime.test.py` and `python3 hooks/config-contract.test.py` from the config root.
