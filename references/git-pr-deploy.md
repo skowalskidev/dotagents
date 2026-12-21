@@ -411,6 +411,32 @@ session had to undo the parking and the held-until comment.
 TEST: a "hold on, take your time" message in a finish-line task leaves the work running with a one-line
 reading, and no hold label or parked state is written.
 
+### After Simon's merge order: the merge lane
+
+Simon, 2026-12-21: "the PRs, I've already greenlit and told you to merge. I think they're getting merged
+like quite slowly". Eight orders given 10:00-11:10 UTC; at 11:30 four had merged (40-70 min each), one
+was on its fourth push with CI restarting after every main merge, and three had never started.
+**DO launch every merge-ordered PR at once, one worker each, ahead of normal queue work, on any machine
+with a slot:** `work_queue.py check --apply` puts each queued row naming a live merge order
+(`machine_allocator.merge_order_prs`) in the merge lane (priority `high`) and dispatches each one that
+places (`MERGE LANE:` lines), idle slot or not; a `held:` reason names the machine refusal.
+**DO right-size the post-order work.** The worker merges main once, runs the local gate list, the tests
+the merge touched and CI, then checks `python3 ~/.agents/bin/pr-landing-gate.py --repo <o/r> --pr <N>
+--rerun-plan <head of the last recorded PASS>`: `CARRY` re-runs no harness stage (evidence carries,
+`references/screenshot-review.md` § Evidence carries once Simon ordered the merge); `RERUN` names the
+first commit changing product files, and only the stages reading those files re-run. A pure catch-up
+never re-runs the Deep tier.
+**DO enable auto-merge (or enqueue) right after that one main merge's head passes, and stop merging
+main again:** the merge queue builds and tests the PR against the current main itself
+([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)).
+A later main move is no reason to remerge; a queue ejection for a real conflict or failing check is.
+The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
+(`obligations.product_plan_waiver`), so no supervisor capture holds it.
+NUMBER: one main merge and one CI run per merge-ordered PR, unless the queue ejects it.
+TEST: `bin/work_queue.test.py` merge-lane case launches both ordered rows while unrelated rows wait;
+`bin/pr-landing-gate.test.py` gives CARRY for a pure main merge and RERUN naming the file for a product
+change; `bin/obligations.test.py` product_plan_waiver_contract.
+
 ### Stated merges: say which PR you are merging and merge it
 
 Simon, 2026-12-02: "maybe instead of asking me, just state which ones you're merging and merge them, so

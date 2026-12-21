@@ -1137,6 +1137,22 @@ def _set_prev(root: Path, merge: bool) -> None:
     (root / PREV).write_text(json.dumps({"merge": merge}))
 
 
+def void_merge_words(quote: str) -> bool:
+    """True when the quote holds merge-family words and every one is void as an order: negated in its clause
+    ("No main merge, no merge.") or part of a slash command or path token ("/sk:ship-full-detailed-workflow <url>").
+    The extractor's quote then orders nothing, whatever the previous exchange was about (2026-12-19 and
+    2026-12-21: both logged as merge orders on #2415)."""
+    flat = str(quote or "").translate(_typed().APOSTROPHES)
+    words = list(MERGE_VERB.finditer(flat))
+    if not words:
+        return False
+
+    def void(m):
+        token = flat[:m.start()].rsplit(None, 1)[-1] if flat[:m.start()].strip() and not flat[m.start() - 1].isspace() else ""
+        return "/" in token or ":" in token or _typed()._negated_before(flat, m.start())
+    return all(void(m) for m in words)
+
+
 def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -> bool:
     """A decision stands only when it is an order: never from a question. A merge or approve needs a merge-family
     verb in its quote, unless the exchange is about merging: the previous message logged a merge (a clarifying
@@ -1146,6 +1162,8 @@ def keep(prompt: str, item: dict, prev_merge: bool, asked_merge: bool = False) -
     if is_question(prompt, quote):
         return False
     if item.get("action") in ("merge", "approve") and third_party_merge(quote):
+        return False
+    if item.get("action") in ("merge", "approve") and void_merge_words(quote):
         return False
     if item.get("action") in ("merge", "approve") and not MERGE_VERB.search(quote) and not (prev_merge or asked_merge):
         return False

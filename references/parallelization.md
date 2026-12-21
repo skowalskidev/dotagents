@@ -390,7 +390,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     <p> --label <task>` (the class `place` used); when Simon names a priority later ("prioritise those PRs first")
     or a PR gets a live merge order, run `machine_allocator.py set-priority --worker <hc address> --machine <m>
     --priority high [--cwd <checkout>]` for each worker on it (a `--label` naming `#N` with a live merge order
-    classifies high). `fill` runs `hold-sync` every turn boundary: on each machine over its CPU budget,
+    classifies high; queued merge-ordered rows take the merge lane, `references/git-pr-deploy.md` § After
+    Simon's merge order: the merge lane). `fill` runs `hold-sync` every turn boundary: on each machine over its CPU budget,
     overloaded or thrashing it writes a hold (`~/.local/state/agents/heavy-hold.json`, over the orchestrator's
     ssh route for a remote box) whose floor is the top priority in flight. Every `local-capacity.py run --owner <id>`
     (builds, e2e, screenshots, the full matrix) below the floor waits at admission with a wait beacon, so Herdr

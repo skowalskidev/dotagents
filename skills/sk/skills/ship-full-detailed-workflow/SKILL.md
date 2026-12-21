@@ -44,6 +44,9 @@ word and the whole queue is built.
    landing-gate row the tier skips records its skip line instead of running. A Hotfix PR runs that
    file's § Hotfix tier in place of stages 1-7.
    TEST: each PR's plan entry names its tier and trigger before stage 2 starts.
+   **DO run a PR Simon ordered merged on `references/git-pr-deploy.md` § After Simon's merge order:
+   the merge lane:** one main merge, local gates, affected tests and CI, then `--rerun-plan` decides
+   which stages re-run (none on `CARRY`), then auto-merge.
 1. **`/sk:plan-stable-persistent-dynamic-complete-full-plan`** — fold every ticket and criterion into
    the living plan; reconcile against it at stage 9.
 2. **`/sk:ship-check-merge-readiness`** — trial-merge onto CURRENT master (nothing written) until merge
