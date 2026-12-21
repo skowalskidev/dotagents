@@ -928,6 +928,9 @@ def product_plan_waiver(body, created_at, ordered, epoch=None):
     `epoch` is product_rollout_epoch() (passed in tests); an unreadable epoch leaves only the merge-order path."""
     if re.search(r'^Acceptance plan:', body or '', re.M):
         return None
+    if isinstance(ordered, dict) and ordered.get('standard_change'):
+        return (f"Simon's standing order {ordered.get('id')} accepts every PR in its scope as built; "
+                "no frozen product plan was cited")
     if ordered:
         return "Simon's logged merge order accepts the PR as built; no frozen product plan was cited"
     try:

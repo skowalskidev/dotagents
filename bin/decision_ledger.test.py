@@ -1355,6 +1355,51 @@ def hold_binding_cases(dl):
     check(dl.hold_scope(root,'hold off merging for now','hold off merging')==('',''), 'global hold narrowed')
 
 
+def standing_relay_cases(dl):
+    """A standing merge order binds to each PR its scope covers and reaches a worker machine as a head-pinned token
+    (s-a19d9477dd79 "all sre bot fixes are automerge"; bot-only #2619/#2620 stuck on the VPS, 2026-12-21)."""
+    from unittest.mock import patch
+    import obligations
+    head = "0b09563e4c77a0feb8b5cfea8bf4d550c4005a0d"
+    files = [".claude/skills/sre-synthetic/SKILL.md", "ops/sre-agent/synthetic.py", "ops/sre-agent/synthetic_test.py"]
+    facts = dict(number=2619, url="https://github.com/o/r/pull/2619", headRefOid=head, changedFiles=3,
+                 author={"login": "skowalskidev"}, headRefName="skowalskidev/sre-walk-dup-verdicts",
+                 isCrossRepository=False, files=[dict(path=p, changeType="MODIFIED") for p in files])
+    standing = dict(id="s-relay-fixture", kind="standing", action="merge", status="active", verified=True,
+                    source_complete=True, pr="", quote="remember that all sre bot fixes are automerge",
+                    scope={"class": "sre-bot-fixes"})
+    seen = []
+    def lookup(root, number, data, repo=None, head=None, state=None):
+        seen.append(sorted(f["path"] for f in data["files"]))
+        bot_only = all(p.startswith(("ops/sre-agent/", ".claude/skills/sre-")) for p in seen[-1])
+        return dict(standing, action="merge" if bot_only else "hold", standard_change=True, pr=str(number), head=head)
+    with patch.object(dl, "replay", return_value={standing["id"]: standing}), \
+            patch.object(dl, "class_order_for", side_effect=lookup):
+        try:
+            dl.forward(PROJECT, standing["id"], "o/r")
+            check(False, "a standing order forwarded with no PR")
+        except SystemExit as exc:
+            check("--pr" in str(exc), "standing forward without a PR did not name --pr: %s" % exc)
+        token = dl.forward(PROJECT, standing["id"], "o/r", pr="2619", facts=facts)
+        check(seen[-1] == sorted(files), "the scope check did not read #2619's file list")
+        check(token["standing"] is True and token["pr"] == "2619" and token["consolidation_head"] == head,
+              "standing token is not bound to #2619 at its head: %s" % token)
+        mixed = dict(facts, number=2620, files=facts["files"] + [dict(path="site/web/app.tsx", changeType="MODIFIED")],
+                     changedFiles=4)
+        try:
+            dl.forward(PROJECT, standing["id"], "o/r", pr="2620", facts=mixed)
+            check(False, "a standing order forwarded to a PR outside its scope")
+        except SystemExit as exc:
+            check("does not cover #2620" in str(exc), "out-of-scope refusal unclear: %s" % exc)
+    dl.receive(dict(token))
+    check(dl.relayed_for("2619", "o/r", head) is not None, "the received standing relay does not order #2619 at its head")
+    check(dl.relayed_for("2619", "o/r", "f" * 40) is None, "a standing relay survived a new push")
+    check(dl.relayed_for("2619", "o/r") is None, "a standing relay matched with no head to pin")
+    waiver = obligations.product_plan_waiver("body", "2026-12-21T00:00:00Z",
+                                             dict(id=standing["id"], standard_change=True), epoch=0)
+    check(waiver and standing["id"] in waiver, "the plan-ID waiver did not accept the standing order: %s" % waiver)
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -1615,6 +1660,7 @@ def main() -> int:
           "his own 'merge #1830' after the paste was not logged")
     hold_binding_cases(dl)
     standing_cases(dl)
+    standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
     return 1 if FAILURES else 0
 
