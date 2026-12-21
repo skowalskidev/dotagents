@@ -98,6 +98,19 @@ class FinishPullsNext(unittest.TestCase):
         lines, rows, workers = wq.apply_report(rows, workers, 'box/t5', 'done', ts=1100, machines=MACHINES)
         self.assertTrue(lines[0].startswith('launch: pip tests (normal) on box'), lines)
 
+    def test_merge_ordered_rows_all_launch_at_once_ahead_of_normal_work(self):
+        # 2026-12-21: #2561, #2072 and #2607 had Simon's merge order and never started behind unrelated queue work.
+        rows = [row('pip tests', 'normal', at=1), row('#2561 merge prep', 'normal', at=5),
+                row('#2072 merge prep', 'low', at=6), row('#2600 unrelated', 'normal', at=2)]
+        out, rows, _ = wq.findings(rows, {}, ts=1000, machines=MACHINES, apply=True, active={},
+                                   merge_prs={'2561', '2072'})
+        states = {r['label']: (r['state'], r['priority']) for r in rows}
+        self.assertEqual(states['#2561 merge prep'], ('running', 'high'), out)
+        self.assertEqual(states['#2072 merge prep'], ('running', 'high'), out)
+        self.assertEqual(states['#2600 unrelated'][1], 'normal')
+        self.assertEqual(wq.merge_lane([row('#2600 unrelated')], {'2561'}), [])
+        self.assertEqual(len(wq.merge_lane([row('merge-2607')], {'2607'})), 1)  # the live queue's label shape
+
     def test_priority_precedes_owner_affinity(self):
         rows = [row('#2040 other', 'high', at=1), row('#2036 fix round', 'normal', at=2, owner='box/t3')]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t3', ts=10, machines=MACHINES)

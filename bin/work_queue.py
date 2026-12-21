@@ -810,8 +810,27 @@ def quota_hold():
         return False
 
 
+def merge_lane(rows, merge_prs):
+    """Promote every waiting row that names a PR with Simon's live merge order (machine_allocator.merge_order_prs)
+    to the merge lane: priority 'high' and merge_lane set, so it sorts ahead of normal queue work and findings
+    dispatches each one on any machine with a slot. Returns the promoted rows (2026-12-21: three merge-ordered PRs
+    never started while unrelated queue items held the machines)."""
+    lane = []
+    for r in rows:
+        if r.get('state', 'queued') not in alloc.FILLABLE:
+            continue
+        text = '%s %s' % (r.get('label') or '', (r.get('brief') or '')[:400])
+        named = set(PR_IN_NAME.findall(r.get('label') or ''))  # queue labels read "merge-2072"
+        if (named & set(merge_prs or ())) or alloc.classify_priority(text, merge_prs or ())[1].startswith('live merge order'):
+            if alloc.LEVEL_ORDER.get(r.get('priority'), 1) > alloc.LEVEL_ORDER['high']:
+                r['priority'] = 'high'
+            r['merge_lane'] = True
+            lane.append(r)
+    return lane
+
+
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
-             boundary=None, cwd=None):
+             boundary=None, cwd=None, merge_prs=None):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
@@ -830,6 +849,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                 for r in rows:
                     if r['label'] in added:
                         r['cwd'] = cwd
+    lane = merge_lane(rows, merge_prs)
     slots = [(addr, w['machine']) for addr, w in sorted(workers.items())
              if ts - w.get('idle_since', ts) >= IDLE_MIN * 60]
     slots += [(None, name) for name, count in sorted((active or {}).items()) if count == 0
@@ -859,6 +879,16 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         head = (f'CAPACITY: {target}' if capacity_only else
                 f'IDLE: {addr} on {name}' if addr else f'IDLE MACHINE: {name}')
         out.append(f'{head}; "{row["label"]}" fits {target}' + action)
+    for r in lane:
+        # The merge lane: every merge-ordered row launches now on any machine with headroom, idle slot or not.
+        if hold or r.get('state', 'queued') not in alloc.FILLABLE:
+            continue
+        if apply:
+            taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r])
+            out.append(f'MERGE LANE: "{r["label"]}" ' + (f'handed out, act on it now: {line}' if taken else
+                                                         'held: ' + line.removeprefix('held: ')))
+        else:
+            out.append(f'MERGE LANE: "{r["label"]}" waits; fix: work_queue.py check --apply')
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
             if r.get('decision_id'):
@@ -1745,7 +1775,8 @@ def cmd_check(args):
     found = stalled(agent_terminals(), prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
-                                            active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root))
+                                            active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
+                                            merge_prs=alloc.merge_order_prs(root))
     found += queue_findings
     if args.apply:
         write(rows, workers)
