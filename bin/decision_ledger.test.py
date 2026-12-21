@@ -1545,6 +1545,15 @@ def main() -> int:
           "'go ahead' answering a merge question was dropped")
     check(dl.keep("ok when you're done auto merge", {"action": "merge", "quote": "ok when you're done auto merge"}, False),
           "'auto merge' order was dropped")
+    # 2026-12-19 and 2026-12-21: both logged as merge orders on #2415 though neither orders a merge.
+    skill_ask = ("I want to see an example of this running on prod and include screenshots ie "
+                 "/sk:ship-full-detailed-workflow https://github.com/o/r/pull/2415")
+    for text in ("No main merge, no merge.", skill_ask):
+        check(not dl.keep(text, {"action": "merge", "quote": text}, True, True),
+              f"void merge words logged as an order: {text[:40]!r}")
+    for text in ("merge https://github.com/o/r/pull/2402", "merge 2443 now", "go ahead with the merge",
+                 "no regressions then merge #12", "ok ship it"):
+        check(dl.keep(text, {"action": "merge", "quote": text}, False), f"real merge order dropped: {text!r}")
     check(bool(dl.MERGE_QUESTION.search("All checks green. Merge #1712 now?"))
           and not dl.MERGE_QUESTION.search("No merges. The stack is freed; ping me when free?"),
           "MERGE_QUESTION misread a merge question or a status line")
