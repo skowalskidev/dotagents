@@ -853,13 +853,48 @@ def _relay_sig(token: dict) -> str:
     return hmac.new(_relay_key(), body.encode(), hashlib.sha256).hexdigest()
 
 
-def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H) -> dict:
+def _pr_facts(root: Path, pr: str, repo: str) -> dict:
+    result = _run(["gh", "pr", "view", str(pr), "--repo", repo, "--json",
+                   "number,url,headRefOid,files,changedFiles,author,headRefName,isCrossRepository"],
+                  cwd=root, capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        raise SystemExit(f"cannot read #{pr} on {repo}: {result.stderr.strip()[:200]}")
+    return json.loads(result.stdout[result.stdout.index("{"):])
+
+
+def forward_standing(root: Path, d: dict, repo: str, pr, ttl_h: float, facts=None) -> dict:
+    """A standing merge order binds to each PR its scope covers: this ledger resolves it against #pr's live file
+    list and head (class_order_for, the same check the landing gate runs here), and the token is pinned to that
+    head, so a new push needs a new forward. A worker machine holds no copy of this ledger, so without the token
+    the order never reached the PR (s-a19d9477dd79 and bot-only #2619/#2620 on the VPS, 2026-12-21)."""
+    if d.get("action") != "merge":
+        raise SystemExit(f"standing order {d['id']} is a {d.get('action')}; only a standing merge forwards per PR")
+    if not pr or not re.fullmatch(r"[1-9]\d*", str(pr)):
+        raise SystemExit(f"standing order {d['id']} forwards per PR: pass --pr N")
+    facts = _pr_facts(root, str(pr), repo) if facts is None else facts
+    head = facts.get("headRefOid", "")
+    order = class_order_for(root, str(pr), facts, repo=repo, head=head)
+    if not order or order.get("id") != d["id"] or order.get("action") != "merge" or not order.get("verified"):
+        why = (order or {}).get("reason") or ("another order wins" if order else "its scope does not cover the PR")
+        raise SystemExit(f"standing order {d['id']} does not cover #{pr} at {head[:12]}: {why}")
+    stamp = dt.datetime.now(dt.timezone.utc)
+    token = {"t": "relay", "id": d["id"], "action": "merge", "pr": str(pr), "repo": repo, "quote": d.get("quote", ""),
+             "standing": True, "scope": d.get("scope", {}), "consolidation_head": head,
+             "ts": stamp.isoformat(timespec="seconds"),
+             "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
+    token["sig"] = _relay_sig(token)
+    return token
+
+
+def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H, pr=None, facts=None) -> dict:
     """A signed token carrying one decision from this ledger to a worker session. Only a decision the hook logged
     from a typed prompt (HMAC-valid in this ledger) and bound to a PR can be forwarded: a merge still pending, or a
-    hold or cancel."""
+    hold or cancel. A standing merge order binds to the PR named with `pr` when its scope covers it."""
     d = replay(root).get(decision_id)
     if not d:
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
+    if d.get("kind") == "standing":
+        return forward_standing(root, d, repo, pr, ttl_h, facts)
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
     if d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
@@ -909,7 +944,10 @@ def relayed_for(number: str, repo: str, head=None) -> dict | None:
             continue
         if newest is None or t["ts"] >= newest["ts"]:
             newest = t
-    return newest if newest and order_at_head(newest, head) and newest["action"] == "merge" and not class_merge_quote(newest.get('quote','')) else None
+    # A standing order's quote is a class grant by design; its token is pinned to the head the scope was checked at.
+    granted = (newest.get("standing") is True and bool(newest.get("consolidation_head"))) if newest else False
+    return newest if newest and order_at_head(newest, head) and newest["action"] == "merge" and (
+        granted or not class_merge_quote(newest.get('quote',''))) else None
 
 
 def relay_key_sync() -> list:
@@ -2721,7 +2759,8 @@ def main(argv: list) -> int:
         append(root, {"t": "cancel", "id": argv[1], "reason": "cli"})
         return 0
     if argv[0] == "forward" and len(argv) > 1 and "--repo" in argv:
-        print(json.dumps(forward(root, argv[1], argv[argv.index("--repo") + 1]), ensure_ascii=False))
+        pr = argv[argv.index("--pr") + 1] if "--pr" in argv else None
+        print(json.dumps(forward(root, argv[1], argv[argv.index("--repo") + 1], pr=pr), ensure_ascii=False))
         return 0
     if argv[0] == "receive":
         t = receive(json.loads(sys.stdin.read() or "{}"))

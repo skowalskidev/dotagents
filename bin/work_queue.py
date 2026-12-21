@@ -1434,17 +1434,13 @@ def brief_hold(row, ts):
     return None
 
 
-def cmd_reclaim(args):
-    rows = alloc.read_parked()
-    row = next((r for r in rows if r.get('decision_id') == args.claim and
-                r.get('state') == 'running' and not r.get('worker') and r.get('launch_attempted')), None)
-    if not row:
-        print('no unbound attempted launch for this claim')
-        return 1
-    target = machines_by_name().get(row.get('to'))
+DEAD_TERMINAL = ('exited', 'ended', 'dead')
+
+
+def target_inventory(target):
+    """The live Herdr terminal list on a claim's target machine, or None when it cannot be read completely."""
     if not target or not (target.get('local') or target.get('herdr')):
-        print('cannot verify target Herdr inventory; claim retained')
-        return 1
+        return None
     cmd = ['hc', 'ls', '--json']
     if not target.get('local'):
         cmd = ['hc', 'exec', '--on', target['herdr'], *cmd]
@@ -1454,14 +1450,76 @@ def cmd_reclaim(args):
         if not isinstance(terms, list) or not all(isinstance(t, dict) and t.get('name') for t in terms):
             raise ValueError('incomplete terminal inventory')
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return None
+    return terms
+
+
+def claim_present(row, claim, terms):
+    """True while a live terminal carries this claim's name, the current one or the pre-2026-12-21 slug name."""
+    names = {worker_name(row['label'], claim), slug(row['label']) + '-' + claim[:10]}
+    return any(t['name'] in names and t.get('state') not in DEAD_TERMINAL for t in terms)
+
+
+def unbound_attempts(rows):
+    return [r for r in rows if r.get('state') == 'running' and not r.get('worker') and r.get('launch_attempted')
+            and r.get('decision_id')]
+
+
+def cmd_reclaim(args):
+    if getattr(args, 'all_absent', False):
+        return reclaim_all_absent()
+    if not getattr(args, 'claim', None) or not getattr(args, 'confirmed_absent', True):
+        print('reclaim needs --claim C --confirmed-absent, or --all-absent')
+        return 2
+    rows = alloc.read_parked()
+    row = next((r for r in unbound_attempts(rows) if r['decision_id'] == args.claim), None)
+    if not row:
+        print('no unbound attempted launch for this claim')
+        return 1
+    target = machines_by_name().get(row.get('to'))
+    if not target or not (target.get('local') or target.get('herdr')):
+        print('cannot verify target Herdr inventory; claim retained')
+        return 1
+    terms = target_inventory(target)
+    if terms is None:
         print('native inventory unavailable; claim retained')
         return 1
-    name = worker_name(row['label'], args.claim)
-    if any(t['name'] == name and t.get('state') not in ('exited', 'ended', 'dead') for t in terms):
-        print(f'{name} is present; verify its address and bind it with work_queue.py started')
+    if claim_present(row, args.claim, terms):
+        print(f'{worker_name(row["label"], args.claim)} is present; verify its address and bind it with work_queue.py started')
         return 1
     release_claim(rows, row, 'confirmed absent in native target inventory')
     return 0
+
+
+def reclaim_all_absent():
+    """Requeue every unbound attempted launch whose terminal is absent from its target's live Herdr inventory. Each
+    machine's inventory is read once; a claim whose machine cannot be read, or whose terminal is live, is kept."""
+    machines = machines_by_name()
+    inventories = {}
+    counts = {'reclaimed': 0, 'present': 0, 'unverified': 0}
+    with queue_lock():
+        rows = alloc.read_parked()
+        for row in unbound_attempts(rows):
+            name = row.get('to')
+            if name not in inventories:
+                inventories[name] = target_inventory(machines.get(name))
+            terms = inventories[name]
+            if terms is None:
+                counts['unverified'] += 1
+            elif claim_present(row, row['decision_id'], terms):
+                counts['present'] += 1
+            else:
+                try:
+                    with launch_lock(row['decision_id']), redirect_stdout(io.StringIO()):
+                        release_claim(rows, row, 'confirmed absent in native target inventory (bulk)')
+                except BlockingIOError:   # a launch of this claim is running right now
+                    counts['present'] += 1
+                    continue
+                counts['reclaimed'] += 1
+    unread = sorted(n or 'unknown' for n, t in inventories.items() if t is None)
+    print('reclaimed %(reclaimed)d absent claim(s); kept %(present)d live, %(unverified)d unverified' % counts
+          + (' (inventory unreadable: %s)' % ', '.join(unread) if unread else ''))
+    return 0 if not counts['unverified'] else 1
 
 
 def project_key(root):
@@ -1851,8 +1909,11 @@ def main(argv=None):
     p.add_argument('--claim', required=True)
     p.set_defaults(fn=cmd_launch)
     p = sub.add_parser('reclaim', help='requeue an uncertain launch after verifying terminal absence')
-    p.add_argument('--claim', required=True)
-    p.add_argument('--confirmed-absent', action='store_true', required=True)
+    p.add_argument('--claim')
+    p.add_argument('--confirmed-absent', action='store_true')
+    p.add_argument('--all-absent', action='store_true',
+                   help='every unbound attempted launch: read each target machine\'s live Herdr inventory once and '
+                        'requeue each claim whose terminal is absent; live or unreadable ones are kept')
     p.set_defaults(fn=cmd_reclaim)
     p = sub.add_parser('started', help='bind the worker a launch: line started')
     p.add_argument('--label', required=True)
@@ -1881,6 +1942,10 @@ def main(argv=None):
         try:
             if args.cmd == 'launch':
                 return cmd_launch(args)
+            if args.all_absent:   # takes the queue lock and each claim's launch lock itself
+                return cmd_reclaim(args)
+            if not args.claim:
+                ap.error('reclaim needs --claim C --confirmed-absent, or --all-absent')
             with launch_lock(args.claim), queue_lock():
                 return cmd_reclaim(args)
         except BlockingIOError:

@@ -394,6 +394,39 @@ class ClaimedLaunch(unittest.TestCase):
         self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
         self.assertEqual(wq.alloc._reserved(wq.now_ts()), [])
 
+    def test_all_absent_reclaims_only_claims_missing_from_a_readable_inventory(self):
+        import argparse
+        live_old = dict(self.row, label='#2464 live old name', decision_id='claimlive01', launch_attempted=True)
+        live_new = dict(self.row, label='#2465 live new name', decision_id='claimlive02', launch_attempted=True)
+        gone = dict(self.row, label='#2466 never started', decision_id='claimgone01', launch_attempted=True)
+        dead = dict(self.row, label='dead terminal', decision_id='claimdead01', launch_attempted=True)
+        elsewhere = dict(self.row, label='unreadable box', decision_id='claimelse01', launch_attempted=True, to='mac')
+        unattempted = dict(self.row, label='not attempted', decision_id='claimnone01')
+        wq.write([live_old, live_new, gone, dead, elsewhere, unattempted])
+        terms = [{'name': wq.slug(live_old['label']) + '-claimlive0', 'state': 'live'},
+                 {'name': wq.worker_name(live_new['label'], 'claimlive02'), 'state': 'live'},
+                 {'name': wq.worker_name(dead['label'], 'claimdead01'), 'state': 'exited'}]
+        def inventory(target):
+            return terms if target and target['name'] == 'box' else None
+        import contextlib
+        import io
+        out = io.StringIO()
+        with patch.object(wq, 'target_inventory', side_effect=inventory) as read, contextlib.redirect_stdout(out):
+            rc = wq.cmd_reclaim(argparse.Namespace(claim=None, confirmed_absent=False, all_absent=True))
+        self.assertEqual(rc, 1)   # one claim's machine was unreadable
+        self.assertEqual(read.call_count, 2)   # one inventory read per machine
+        self.assertIn('reclaimed 2 absent claim(s); kept 2 live, 1 unverified (inventory unreadable: mac)', out.getvalue())
+        state = {r['label']: r['state'] for r in wq.alloc.read_parked()}
+        self.assertEqual(state, {'#2464 live old name': 'running', '#2465 live new name': 'running',
+                                 '#2466 never started': 'queued', 'dead terminal': 'queued',
+                                 'unreadable box': 'running', 'not attempted': 'running'})
+        self.assertEqual(wq.cmd_reclaim(argparse.Namespace(claim=None, confirmed_absent=False, all_absent=False)), 2)
+        # The CLI path: no per-claim lock wraps the bulk mode, so it never needs --claim and never self-deadlocks.
+        out = io.StringIO()
+        with patch.object(wq, 'target_inventory', side_effect=inventory), contextlib.redirect_stdout(out):
+            self.assertEqual(wq.main(['reclaim', '--all-absent']), 1)
+        self.assertIn('reclaimed 0 absent claim(s); kept 2 live, 1 unverified', out.getvalue())
+
     def test_a_brief_guard_refusal_steps_aside_so_the_next_item_takes_the_slot(self):
         refusal = 'Connector-first: supabase: API routes lack current recorded failures. Rule: rules/connectors.md.'
         with patch('worker_launch.launch', return_value=(2, {'error': refusal})):

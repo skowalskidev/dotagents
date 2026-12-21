@@ -1758,7 +1758,7 @@ def main():
             if not not_applicable and not re.search(r'^Acceptance plan:', body, re.M):
                 not_applicable = obligations.product_plan_waiver(
                     body, gh_out("api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".created_at").strip(),
-                    merge_ordered(args.repo, args.pr, head=head, classes=False))
+                    merge_ordered(args.repo, args.pr, head=head))
             if not_applicable:
                 print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
             else:

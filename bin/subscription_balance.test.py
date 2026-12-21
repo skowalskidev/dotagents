@@ -105,9 +105,37 @@ def test_sub_needing_simon():
     check('needs Simon: openai: sign in to the second ChatGPT account' in out, 'a sub needing a login is named:\n' + out)
 
 
+def test_two_claude_accounts_read_their_own_meter():
+    # Sessions on two Claude accounts write one status-line file in turn (2026-12-21: 38% and 69%). Each sub reads
+    # the account whose weekly reset matches, so the order holds still and never lists a provider twice.
+    second = {'provider': 'anthropic', 'plan': 'second', 'floor_pct_left': 50, 'reserve_role': 'orchestrator',
+              'weekly_reset': {'weekday': 'Wed', 'time': '06:00', 'tz': 'Asia/Bangkok'}}
+    tmp = setup(codex_used=12, extra_sub=second)
+    engine = Path(__file__).resolve().parent / 'quota_resume.py'
+    env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(NOW), AGENT_HOME=str(tmp / 'agents'),
+               AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
+               AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'), AGENT_QUOTA_NO_SCHEDULER='1')
+    sat = 1797073200   # Sat 12 Dec 2026 18:00 +07, first account
+    wed = 1797375600   # Wed 16 Dec 2026 06:00 +07, second account
+    orders = []
+    for step, (pct, reset) in enumerate(((38, sat), (69, wed), (38, sat), (69, wed))):
+        payload = {'rate_limits': {'seven_day': {'used_percentage': pct, 'resets_at': reset}}}
+        subprocess.run([sys.executable, str(engine), 'statusline'], input=json.dumps(payload), text=True,
+                       capture_output=True, env=env, timeout=30)
+        decision = json.loads(run(tmp, 'status', '--json'))
+        used = {r['plan']: r['used'] for r in decision['rows']}
+        if step == 0:   # only the first account has reported: the second reads nothing, never the first's meter
+            check(used.get('Max') == 38 and used.get('second') is None, 'unreported account reads nothing: %s' % used)
+            continue
+        check(used.get('Max') == 38 and used.get('second') == 69, 'each account keeps its own reading: %s' % used)
+        orders.append(decision['order'])
+    check(all(o == orders[0] for o in orders), 'worker order holds still: %s' % orders)
+    check(len(orders[0]) == len(set(orders[0])), 'no provider listed twice: %s' % orders[0])
+
+
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
-               test_sub_needing_simon):
+               test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

@@ -93,7 +93,14 @@ def next_weekly(spec: dict, after: float | None = None) -> float | None:
 def reading(sub: dict) -> dict:
     """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
     runtime = RUNTIME[sub['provider']]
-    windows = quota_resume.codex_windows() if runtime == 'codex' else quota_resume.claude_windows()
+    if runtime == 'codex':
+        windows = quota_resume.codex_windows()
+    elif sum(1 for s in load_subs() if s['provider'] == sub['provider']) > 1:
+        # Several Claude accounts share one status-line file: read only the account whose weekly reset matches.
+        weekly = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
+        windows = quota_resume.claude_account_windows(weekly) if weekly else {}
+    else:
+        windows = quota_resume.claude_windows()
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     if live:
         fullest = max(live, key=lambda w: w['pct'])
@@ -123,7 +130,7 @@ def decide() -> dict:
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift})
     usable = [r for r in rows if r['headroom'] and not r['needs']]
-    order = [r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])]
+    order = list(dict.fromkeys(r['provider'] for r in sorted(usable, key=lambda r: -r['urgency'])))
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
     if not order and rows:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
