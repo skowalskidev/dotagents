@@ -43,7 +43,7 @@ Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process in
 (bin/transcript_index.py): a session idle a day has its typed-message stream copied to
 state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
 idle SCRATCH_IDLE_D days, its rebuildable index files (fold state, assistant-text corpus) are deleted, the typed
-stream kept.
+stream kept, and the PR question index (pr-turns*) kept while its transcript exists.
 Also machine-wide: Node's compile cache capped by age (7 days) and size (512 MiB), and temp entries our own tools
 and tests create (Python's default tmp* name or a prefix read from the test sources) idle 2 days with no process
 inside. For the reaper: prune_evidence (PR evidence media of one worktree), archive_context (a removed
@@ -982,6 +982,10 @@ def overrides_kept(overrides: dict, t: float) -> set:
 
 # ------------------------------------------------------------------ transcript indexes
 TYPED_IDLE_D = 1
+# bin/pr_status.py reads this fold from every transcript of the last 45 days for each status answer. Deleting it after
+# a week made each answer rebuild about 500 of them inside its 120 s and report them unread (t=pr-status-qa,
+# 21-22 Dec 2026). All of them together hold under 4 MiB.
+KEPT_FOLD = "pr-turns"
 
 
 def index_dirs() -> list:
@@ -996,7 +1000,8 @@ def index_dirs() -> list:
 
 def compact_transcript_indexes(dry: bool = False) -> dict:
     """Archive each idle session's typed-message stream (gzip, replaced when the stream grew) and delete the
-    rebuildable files of sessions idle SCRATCH_IDLE_D days. The typed stream itself is never deleted here."""
+    rebuildable files of sessions idle SCRATCH_IDLE_D days. The typed stream itself is never deleted here, nor the
+    KEPT_FOLD files of a transcript that still exists."""
     out = {"typed_archived": 0, "caches_removed": 0, "bytes": 0}
     dest_root = ARCHIVE / "typed"
     for d in index_dirs():
@@ -1020,7 +1025,7 @@ def compact_transcript_indexes(dry: bool = False) -> dict:
             for f in d.iterdir():
                 if f.name == "typed.typed" or not f.is_file():
                     continue
-                if f.name.endswith(".lock"):
+                if f.name.endswith(".lock") or f.name.startswith(KEPT_FOLD + ".") and transcript.exists():
                     continue
                 out["caches_removed"] += 1
                 out["bytes"] += f.stat().st_size
