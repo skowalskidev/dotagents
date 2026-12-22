@@ -655,11 +655,11 @@ HOOK_ROUTING: list[dict] = [
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "session-reaper.py"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
     # Infrastructure wake wording retains the same prompt hook route as worker reports.
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",
                 "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
     # Only current-turn human-answer and unexhausted native connector-ladder checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
