@@ -1157,43 +1157,61 @@ DELIVERY_READS = 6         # GitHub deploy reads per tick; the rest wait for the
 def tldr_smokes(body):
     """The Smoke lines of a PR's Deploy TLDR, in order; [] when it has none."""
     section=_sibling('pr_landing_gate','pr-landing-gate.py').sections(body or '')[0].get('Deploy TLDR','')
-    lines=(re.sub(r'^[\s>*\-\d.)]+','',line).replace('**','').strip() for line in section.splitlines())
+    lines=(re.sub(r'^(?:[\s>*+\-\d.)]|\[[ xX]\])+','',line.replace('`','')).replace('**','').strip() for line in section.splitlines())
     return [line[:300] for line in lines if re.match(r'smoke\b',line,re.I)]
 
 
-def merge_deploy(route,repo,sha,merged_at):
-    """The production deploy that carried a merge: its own push run, else the first later one containing it (a merge
-    queue pushes a batch once). {'state': success|failure|pending|none, 'run', 'sha', 'at'}."""
+def merge_deploy(route,repo,sha,merged_at,branch):
+    """The deploy of `branch` that carried a merge: its own push, else the first later push that contains it and whose
+    deploy runs all succeeded (a merge queue pushes a batch once; a fix-forward replaces a failed deploy).
+    {'state': success|failure|pending|none, 'run', 'sha', 'at'}."""
+    from urllib.parse import quote
+    base=quote(branch,safe='')
     def deploys(query):
-        runs=route(['api',f'repos/{repo}/actions/runs?event=push&{query}&per_page=50']).get('workflow_runs',[])
+        runs=route(['api',f'repos/{repo}/actions/runs?event=push&branch={base}&{query}&per_page=100']).get('workflow_runs',[])
         return [r for r in runs if 'deploy' in (str(r.get('name'))+' '+str(r.get('path'))).lower()]
     def fact(state,run):
         return dict(state=state,run=run['id'],sha=run['head_sha'],at=_local(run.get('updated_at')))
-    own=deploys('head_sha='+sha)
-    bad=next((r for r in own if r.get('conclusion') in ('failure','timed_out','startup_failure','action_required')),None)
-    if bad:
-        return fact('failure',bad)
-    if any(r.get('status')!='completed' for r in own):
-        return dict(state='pending')
-    if own and all(r.get('conclusion')=='success' for r in own):
-        return fact('success',own[0])
+    def verdict(runs):
+        bad=next((r for r in runs if r.get('conclusion') in ('failure','timed_out','startup_failure','action_required')),None)
+        if bad:
+            return fact('failure',bad)
+        if any(r.get('status')!='completed' for r in runs):
+            return dict(state='pending')
+        good=[r for r in runs if r.get('conclusion')=='success']
+        return fact('success',good[0]) if good and all(r.get('conclusion') in ('success','skipped','neutral') for r in runs) else dict(state='none')
+    own=verdict(deploys('head_sha='+sha))
+    if own['state'] in ('success','pending'):
+        return own
     since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(merged_at))
-    later=sorted((r for r in deploys('created=%3E%3D'+since) if r.get('conclusion')=='success' and r['head_sha']!=sha),
-                 key=lambda r:r['created_at'])
-    for run in later[:3]:
-        if route(['api',f"repos/{repo}/compare/{sha}...{run['head_sha']}?per_page=1"]).get('status')=='ahead':
-            return fact('success',run)
-    return dict(state='none')
+    later={}
+    for run in sorted(deploys('created=%3E%3D'+since),key=lambda r:r['created_at']):
+        if run['head_sha']!=sha:
+            later.setdefault(run['head_sha'],[]).append(run)
+    # Prefer pushes that look complete; at most three are confirmed, each against every deploy run of its own commit.
+    order=sorted(later,key=lambda head:verdict(later[head])['state']!='success')
+    carried=None
+    for head in order[:3]:
+        if route(['api',f"repos/{repo}/compare/{sha}...{head}?per_page=1"]).get('status')!='ahead':
+            continue
+        found=verdict(deploys('head_sha='+head))
+        if found['state']=='success':
+            return found
+        carried=carried or (found if found['state']!='none' else None)
+    return own if own['state']=='failure' else carried or own
 
 
 def observe_delivery(root,item,route,now,read):
     """(state, incident) of one merged PR without a frozen plan, from its deploy and its recorded smoke.
     States: observed, waiting, open. Only a successful deploy plus a passing smoke is observed."""
     delivery=item.get('delivery') or {}
-    if (delivery.get('deploy') or {}).get('state') not in ('success','failure') and read:
+    if read and not delivery_settled(item):
         repo=item['repo']
-        found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'])
-        fresh=dict(deploy=found,smokes=tldr_smokes(route(['api',f"repos/{repo}/pulls/{item['pr']}"]).get('body')))
+        pull=route(['api',f"repos/{repo}/pulls/{item['pr']}"])
+        found=delivery.get('deploy') or {}
+        if found.get('state')!='success':
+            found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+        fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')))
         if fresh!={k:delivery.get(k) for k in fresh}:
             with store_lock(root,blocking=False,attempts=1):
                 append_locked(root,dict(t='product-delivery',id=item['id'],**fresh))
@@ -1217,6 +1235,13 @@ def observe_delivery(root,item,route,now,read):
     return 'waiting',None
 
 
+def delivery_settled(item):
+    """Nothing left to read on GitHub: the deploy succeeded and the PR names its smoke. A failure is read again, since a
+    re-run or a fix-forward replaces it, and so is a body with no Smoke line, since the owner can add one."""
+    delivery=item.get('delivery') or {}
+    return (delivery.get('deploy') or {}).get('state')=='success' and bool(delivery.get('smokes'))
+
+
 def delivered(item):
     """A merged PR is done only when its deploy succeeded and its latest recorded smoke passed."""
     delivery=item.get('delivery') or {}
@@ -1238,7 +1263,7 @@ def product_smoke(root,number,result,evidence,now=None):
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
         if result=='pass' and not item['delivery'].get('smokes'):
-            raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, then record what it showed')
+            raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, wait for the next five-minute reading, then record what it showed')
         append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now))
     return f"#{number} smoke {result} recorded"
 
@@ -1490,11 +1515,13 @@ def observe_due_products(root, deadline):
                 continue
             if now >= min(item['landed_at']+c['deadline_seconds'],max((r['at'] for r in history),default=item['landed_at'])+c['cadence_seconds']):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
-    reads=0
-    settled=lambda i:((i.get('delivery') or {}).get('deploy') or {}).get('state') in ('success','failure')  # noqa: E731
-    for item in sorted(deliveries,key=lambda i:(settled(i),(i.get('delivery') or {}).get('ts') or '',i['landed_at'])):
-        read=bool(item.get('merge_sha')) and not settled(item) and reads<DELIVERY_READS and time.monotonic()<deadline-1
-        reads+=read
+    # Unread merges first, then the rest in turn by tick, so merges that never get a result cannot hold every read.
+    unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
+    again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and not delivery_settled(i)),key=lambda i:i['landed_at'])
+    start=int(now//300)*DELIVERY_READS%len(again) if again else 0
+    turn={i['id'] for i in (unread+again[start:]+again[:start])[:DELIVERY_READS]}
+    for item in sorted(deliveries,key=lambda i:(i['id'] not in turn,i['landed_at'])):
+        read=item['id'] in turn and time.monotonic()<deadline-1
         try:
             if read and route is None:
                 route=guarded_rollback.github(root,'github.read',deadline=deadline)

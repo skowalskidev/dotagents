@@ -455,7 +455,12 @@ def fleet_incident(row, previous, now):
         state["last_good"] = now
         return state, None
     state['reason'] = reason
-    if previous.get('reason') == reason:
+    if row['part'] == 'deploys' and row.get('incidents'):
+        # The text names six PRs at most, so compare every open one: a new one alerts, a repaired one stays quiet.
+        state['open'] = sorted(i['id'] for i in row['incidents'])
+        if set(state['open']) <= set(previous.get('open') or ()):
+            return state, None
+    elif previous.get('reason') == reason:
         return state, None
     return state, dict(incident=uuid.uuid4().hex, source_incidents=row.get("incidents",[]), failed_at=failure, last_good_at=previous.get("last_good"), first_bad_at=now,
                        message=f"{row['part']} reported {reason}. Readings {json.dumps(values,sort_keys=True)}")
@@ -526,12 +531,14 @@ def deployed_reading():
                     obligations.note_product_merges(root,missing[:16],blocking=False)
             obligations.product_inventory_gap(root,latest.get(root),time.time())
             readings.append(obligations.observe_due_products(root,limit))
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             readings.append(dict(result='unknown',values={'missing':1}))
     values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
-    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')})
+    # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
+    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
+                  key=lambda why: (not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))

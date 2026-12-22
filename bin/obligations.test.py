@@ -2244,22 +2244,27 @@ def delivery_contract():
           '2. Smoke, the next day from 17:08 UTC: the logs show each step twice.\n3. Rollback: revert.\n\n## Summary\n\nSmoke text outside the steps.\n')
     check(ob.tldr_smokes(body)==['Smoke, the next day from 17:08 UTC: the logs show each step twice.'],'the Smoke step was not read from the Deploy TLDR alone')
     check(ob.tldr_smokes('## Deploy TLDR\n\n- **Smoke:** open the screen\n')==['Smoke: open the screen'],'a bold Smoke line was missed')
+    check(ob.tldr_smokes('## Deploy TLDR\n\n- [ ] Smoke: open it\n- [x] `Smoke:` tap it\n')==['Smoke: open it','Smoke: tap it'],'a checkbox or code Smoke line was missed')
     check(ob.tldr_smokes('Smoke: no deploy section')==[] and ob.tldr_smokes(None)==[],'a body without a Deploy TLDR produced a smoke')
     run=lambda n,at,result='success',status='completed': dict(id=n*10,name='deploy',path='.github/workflows/deploy.yml',  # noqa: E731
         head_sha=sha(n),status=status,conclusion=result,created_at=iso(at),updated_at=iso(at+300))
     merged=day+17*3600
     runs={1:[run(1,merged)],2:[run(2,merged,'failure')],3:[],4:[run(4,merged,None,'in_progress')],5:[run(5,merged)],6:[]}
     bodies={5:'no deploy section'}
+    reads,contains,later=[],{(3,14)},[run(14,merged+60)]
+    runs[14]=[run(14,merged+60)]
     def route(args):
         path=args[1]
         if '/pulls/' in path:
-            return dict(body=bodies.get(int(path.rsplit('/',1)[1]),body))
+            return dict(body=bodies.get(int(path.rsplit('/',1)[1]),body),base=dict(ref='main'))
+        check('&branch=main&' in path or '/compare/' in path,f'deploys of another branch were read: {path}')
         if 'head_sha=' in path:
-            return dict(workflow_runs=runs[int(path.split('head_sha=')[1][:40],16)])
+            reads.append(int(path.split('head_sha=')[1][:40],16))
+            return dict(workflow_runs=runs.get(reads[-1],[]))
         if '/compare/' in path:
             base,head=path.split('/compare/')[1].split('?')[0].split('...')
-            return dict(status='ahead' if (int(base,16),int(head,16))==(3,4) else 'diverged')
-        return dict(workflow_runs=[run(4,merged+60),dict(run(9,merged+60),name='tests',path='tests.yml')])
+            return dict(status='ahead' if (int(base,16),int(head,16)) in contains else 'diverged')
+        return dict(workflow_runs=[dict(run(9,merged+60),name='tests',path='tests.yml')]+later)
     with tempfile.TemporaryDirectory() as raw:
         root=Path(raw).resolve()
         for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
@@ -2272,17 +2277,26 @@ def delivery_contract():
             with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=at):
                 return ob.observe_due_products(root,time.monotonic()+30)
         states=lambda: {r['pr']:r['state'] for r in ob.store_state(root)[0].values()}  # noqa: E731
+        saved_deploy=lambda n: next(r for r in ob.store_state(root)[0].values() if r['pr']==n)['delivery']['deploy']['state']  # noqa: E731
         ids=lambda reading: sorted(i['why'] for i in reading['incidents'])  # noqa: E731
         first=tick(merged+1800)
         check(ids(first)==['#2 deploy failed'] and first['result']=='fail','a failed deploy was not reported at once')
         check(first['values']['not_observed']==1 and states()['8']=='not-observed','an older merge was backfilled or still counts as work')
         check(first['values']['observed']==0,'a merge with no recorded smoke was counted as observed')
         saved={r['pr']:r.get('delivery') for r in ob.store_state(root)[0].values()}
-        check(saved['3']['deploy']==dict(state='success',run=40,sha=sha(4),at=merged+360),'a merge batched into a later push lost its deploy')
+        check(saved['3']['deploy']==dict(state='success',run=140,sha=sha(14),at=merged+360),'a merge batched into a later push lost its deploy')
         check(saved['4']['deploy']['state']=='pending','a running deploy was not pending')
         runs[4]=[run(4,merged)]
-        later=tick(merged+3*3600)
-        check(ids(later)==['#2 deploy failed','#6 has no deploy result'],f'missing deploy result: {ids(later)}')
+        # A batch whose own commit has one failed deploy run carries nothing, whatever its other run says.
+        contains.add((6,15))
+        later.append(run(15,merged+120))
+        runs[15]=[run(15,merged+120),dict(run(15,merged+120,'failure'),id=151)]
+        late=tick(merged+3*3600)
+        check(ids(late)==['#2 deploy failed','#6 deploy failed'],f'a half-failed batch: {ids(late)}')
+        later.pop()
+        contains.discard((6,15))
+        late=tick(merged+3*3600+300)
+        check(ids(late)==['#2 deploy failed','#6 has no deploy result'],f'missing deploy result: {ids(late)}')
         try:
             ob.product_smoke(root,6,'pass','the logs show each step twice',merged+4*3600)
             check(False,'a smoke passed before any successful deploy')
@@ -2297,6 +2311,11 @@ def delivery_contract():
         ob.product_smoke(root,1,'pass','edge logs 17:08 UTC show each of the five steps twice',merged+8*3600)
         check(states()['1']=='closed','a recorded passing smoke left the merge open')
         ob.product_smoke(root,3,'fail','edge logs 17:08 UTC show no deal step',merged+8*3600)
+        # A merge that joins an open one, a re-run that repairs a deploy, and a Smoke line added later are all read.
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[pr(7,merged+36*3600)])
+        runs[7]=[run(7,merged+36*3600)]
+        check(tick(merged+36*3600+600)['result']=='fail' and saved_deploy('7')=='success','a merge joining an open one was not read')
         end=tick(merged+37*3600)
         check(ids(end)==['#2 deploy failed','#3 smoke failed','#4 smoke not recorded','#5 has no Smoke line','#6 has no deploy result'],f'overdue merges: {ids(end)}')
         check(end['values']['observed']==1 and end['values']['missing']==5,f"open merges were not counted: {end['values']}")
@@ -2305,6 +2324,18 @@ def delivery_contract():
         quiet=[r for r in ob.store_rows(root) if r['t']=='product-delivery']
         tick(merged+39*3600)
         check([r for r in ob.store_rows(root) if r['t']=='product-delivery']==quiet,'an unchanged reading was written again')
+        runs[2]=[run(2,merged)]
+        bodies[5]=body
+        tick(merged+40*3600)
+        for number in (2,5):
+            ob.product_smoke(root,number,'pass','edge logs 17:08 UTC show each step twice',merged+40*3600)
+            check(states()[str(number)]=='closed',f'#{number}: a repaired deploy or an added Smoke line could not close')
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[pr(n,merged+41*3600+n) for n in range(20,30)])
+        reads.clear()
+        for step in range(8):
+            tick(merged+42*3600+300*step)
+        check(set(range(20,30))<=set(reads),f'merges without a result kept others from being read: {sorted(set(reads))}')
 
 
 delivery_contract()

@@ -182,6 +182,14 @@ def test_missing_capacity_breaks_continuous_idle_evidence():
                 fields['eligible_ids']=[str(i)]
             prior,alert=wake_engine.fleet_incident(dict(row,values=fields),prior,100+i*300)
             check(alert is None,'busy hosts, existing assignments and unrelated task IDs cannot qualify as idle')
+    deploys=lambda *ids: dict(part='deploys',result='fail',failed_at=1,reason='; '.join(ids[:6]),values={},incidents=[dict(id=i) for i in ids])
+    seen,first=wake_engine.fleet_incident(deploys('#1 failed','#2 failed'),{},100)
+    seen,repaired=wake_engine.fleet_incident(deploys('#2 failed'),seen,400)
+    seen,added=wake_engine.fleet_incident(deploys('#2 failed','#3 failed'),seen,700)
+    assert first and not repaired and added, 'a new open PR alerts and a repaired one stays quiet'
+    six=['#%d failed'%n for n in range(1,7)]
+    seen,_=wake_engine.fleet_incident(deploys(*six),{},100)
+    assert wake_engine.fleet_incident(deploys(*six,'#7 failed'),seen,400)[1], 'a seventh open PR raised no alert'
     _,alert=wake_engine.fleet_incident(dict(row,values={'load_per_vcpu':1.50001}),state,1650)
     check(alert and alert['failed_at'] is None,'overload alerts without inventing an onset')
 
