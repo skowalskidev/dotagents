@@ -160,6 +160,19 @@ for needle in ("Config only", "Never touch", "production", "Hold, do not land", 
                "Never claim an item just to silence it"):
     check(needle in nl.PROMPT, f"prompt has {needle}")
 
+# A hook repair lands unattended only on mechanical evidence (Simon, 22 Dec 2026).
+def hook_rule_cases():
+    rule = " ".join(nl.PROMPT.split())
+    for needle in ("Land a hook or guard REPAIR only when all three hold", "a transcript, digest or lesson alone never counts",
+                   "a test fails on that recorded case before the change and passes after it",
+                   "every refusal, approval and permission stays exactly as it was",
+                   "Hold, do not land, every other change to a hook",
+                   "anything that changes what is refused, approved or spent"):
+        check(needle in rule, f"the hook rule keeps: {needle}")
+
+
+hook_rule_cases()
+
 # OK needs an owner on every open repair item (22 Dec 2026: the run said OK with parts down for a week).
 def closure_cases():
     check(nl.headline(True, [], []) == "OK", "a clean night is OK")
