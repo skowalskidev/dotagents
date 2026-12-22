@@ -1323,7 +1323,7 @@ def prepare_launch(args):
         print('BOUND: "%s" to live worker %s (%s); no second launch' % (row['label'], address, why))
         return 0
     pr = PR_ROW.match(row['label'])
-    held = writer_conflict([pr.group(1)] if pr else [], name, row.get('brief'), getattr(args, 'terms', None), row.get('cwd'),
+    held = writer_conflict([pr.group(1)] if pr else named_prs(name), name, row.get('brief'), getattr(args, 'terms', None), row.get('cwd'),
                            (parent, os.environ.get('HC_TERMINAL_ID')))
     if held and not row.get('launch_attempted'):
         # Back to the queue until that worker ends; binding a busy worker to a second row would complete both rows.
@@ -1655,19 +1655,24 @@ def pr_holder(numbers, terms, cwd=None, skip=()):
 
 
 CHECKOUT = re.compile(r'/\.claude/worktrees/([\w.-]+)|/conductor/workspaces/([\w.-]+/[\w.-]+)')
-WORKS_IN = re.compile(r'^\W*(?:work(?:s|ing)? in|worktree|branch)\b(?: is)?:?\s+`?([^\s`,;]+)', re.I | re.M)
+ITS = r'(?:(?:the|your|this)\s+)?'
+WORKS_IN = re.compile(r'^\W*(?:work(?:s|ing)?(?: only)? in|' + ITS + r'(?:worktree|checkout|repo))\b(?: is| at)?\s*:?\s*' + ITS
+                      + r'(?:(?:worktree|checkout|repo)\b\s*:?\s*)?`?([^\s`,;]+)', re.I | re.M)
+ON_BRANCH = re.compile(r'^\W*(?:work(?:s|ing)?(?: only)? on\s+)?' + ITS + r'branch\b(?: is)?\s*(:?)\s*`?([^\s`,;()]+)', re.I | re.M)
 
 
 def checkouts(brief, cwd=None) -> set:
-    """The worktree or branch a launch says it works in: its directory, and an explicit "Work in", "Worktree:" or
-    "Branch:" line of the brief's own text. A path the brief only mentions ("do not edit ...") is not its checkout."""
+    """The worktree or branch a launch says it works in: its directory, and an explicit "Work in", "Worktree:",
+    "Repo:" or "Branch:" line of the brief's own text. A path the brief only mentions ("do not edit ...") is not its checkout."""
     import worker_launch
-    names = set()
-    for text in WORKS_IN.findall(worker_launch.task_brief(brief)) if brief else ():
-        path = CHECKOUT.search(text)
-        branch = re.fullmatch(r'[\w.-]{2,}/[\w./-]{2,}', text.rstrip('.'))
-        if path or branch and text.lower() != 'and/or':
-            names.add(next(filter(None, path.groups())) if path else text)
+    names, own = set(), worker_launch.task_brief(brief) if brief else ''
+    for path in filter(None, map(CHECKOUT.search, WORKS_IN.findall(own))):
+        names.add(next(filter(None, path.groups())))
+    for colon, text in ON_BRANCH.findall(own):
+        # A name with a slash, or after "Branch:" one with a hyphen; "n/a", "w/o" and "none" are no branch.
+        if (re.fullmatch(r'[\w.-]{2,}/[\w./-]{2,}', text) or colon and re.fullmatch(r'\w[\w.]*(?:-[\w.]+)+', text)) \
+                and text.lower().rstrip('.') not in ('and/or', 'read-only'):
+            names.add(text)
     path = CHECKOUT.search(str(cwd or ''))
     if path:
         names.add(next(filter(None, path.groups())))
