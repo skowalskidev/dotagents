@@ -1196,6 +1196,15 @@ class QueueLock(unittest.TestCase):
         last = [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
         self.assertEqual([(x['rows'], x['reasons']) for x in last if x['t'] == 'queue-held'][-1], (50, {'look first': 50}))
 
+    def test_the_prompt_line_never_offers_a_row_that_waits_for_a_look(self):
+        held = [dict(row('held %d' % i), discovery_hold=hold) for i, hold in enumerate(wq.LOOK_HOLDS)]
+        self.assertEqual(wq.queue_reminder(held), '')
+        line = wq.queue_reminder(held + [dict(row('pr unread', at=1), discovery_hold=wq.PR_UNREAD), row('real', at=2)])
+        self.assertLess(line.index('real'), line.index('pr unread'))    # what can run now is named first
+        self.assertIn('real', line)
+        self.assertIn('pr unread', line)    # it launches by itself once GitHub answers, so it stays listed
+        self.assertNotIn('held', line)
+
     def test_a_busy_lock_is_said_and_changes_nothing(self):
         out = io.StringIO()
         with wq.queue_lock(), patch.object(wq, 'LOCK_WAIT_S', .3), patch('sys.stderr', out):

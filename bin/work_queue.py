@@ -1041,8 +1041,10 @@ def uses_queue(payload):
 
 def queue_reminder(rows):
     """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
-    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)),
-                     key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
+    # A row held for a look is not next: `check` refuses to launch it and names it on its WAITS FOR A LOOK line.
+    pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)
+                      and r.get('discovery_hold') not in LOOK_HOLDS),
+                     key=lambda r: (bool(r.get('discovery_hold')), alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     if not pending:
         return ''
     labels = '; '.join('%s (%s, %s)' % (r['label'], r.get('priority', 'normal'),
