@@ -25,6 +25,7 @@ ob = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ob)
 FAILS = []
 CHECKS = 0
+HANG_S = 60  # only stops a hung child; how long a live hook takes is measured on the event log, not here
 
 
 def check(cond, msg):
@@ -104,11 +105,21 @@ def product_observation_contract(*, unread_rotation=False):
             facts=dict(headRefOid=head,first_parent=advanced,proofs=proofs)
             check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(facts,proofs={}))), 'missing test evidence passed')
             with ob.store_lock(root):
-                begin=time.monotonic()
-                try: ob.product_gate(root,'o/r',7,head,body,lambda _:facts)
-                except ob.StoreContention: pass
-                else: check(False,'contended prearm claimed success')
-                check(time.monotonic()-begin<1,'required product prearm blocked waiting for telemetry storage')
+                # Count the waits, not the wall clock: a loaded machine alone broke a 1 s limit here (22 Dec 2026).
+                import fcntl
+                flock,ops,denied=fcntl.flock,[],[]
+                def counted(handle,op):
+                    ops.append(op)
+                    try: return flock(handle,op|fcntl.LOCK_NB)  # a blocking call fails below instead of hanging the suite
+                    except BlockingIOError:
+                        denied.append(op)
+                        raise
+                with patch('fcntl.flock',counted):
+                    try: ob.product_gate(root,'o/r',7,head,body,lambda _:facts)
+                    except ob.StoreContention: pass
+                    else: check(False,'contended prearm claimed success')
+                check(denied and all(op&fcntl.LOCK_NB for op in ops) and len(denied)*ob.STORE_LOCK_BACKOFF_S<1,
+                      f'required product prearm blocked waiting for telemetry storage: {ops} denied {denied}')
             check(not ob.product_gate(root,'o/r',7,head,body,lambda _:facts),'legitimate default branch advance rejected')
             now=time.time()
             at=lambda v: dt.datetime.fromtimestamp(v,dt.timezone.utc).isoformat()
@@ -926,7 +937,7 @@ with tempfile.TemporaryDirectory() as case:
                             ("bin/work_queue.py","hook"), ("bin/supervisor.py","hook"))
             for program, *args in old_commands:
                 result = subprocess.run([str(conf/program), *args], input=payload, cwd=repo, env=env,
-                                        capture_output=True, text=True, timeout=10)
+                                        capture_output=True, text=True, timeout=HANG_S)
                 check((result.returncode, result.stdout, result.stderr)==(0, "", ""),
                       f"cached Stop registration {program} on a completed native turn: {result}")
         if complete:
@@ -1275,6 +1286,13 @@ with tempfile.TemporaryDirectory() as case:
 # Fast durable ledger append on the native dispatcher path, with the same privacy and authority boundaries.
 with tempfile.TemporaryDirectory() as tmp:
     import intent_intake as intake
+
+    def patient_git(root, *args):
+        # The live 3 s limit hands a slow prompt to the shell path, which is right there and not what these cases test.
+        return subprocess.run(["git", "-C", str(root), *args], text=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=HANG_S)
+
+    intake.git = patient_git
     home = Path(tmp) / "home"
     repo = home / "project"
     home.mkdir()
@@ -1376,11 +1394,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 job.stdin.write(json.dumps(dict(payload,prompt=f'<hc from="{who}">report {who}</hc>')))
                 job.stdin.close()
                 jobs.append(job)
-        check(all(job.wait(timeout=10)==0 for job in jobs) and spill.read_text().count(" · peer · session fast")==2,
+        check(all(job.wait(timeout=HANG_S)==0 for job in jobs) and spill.read_text().count(" · peer · session fast")==2,
               "concurrent legacy writers retain both peer records in the same spill")
         lock.rmdir()
         ret = subprocess.run(["bash",str(intake.SCRIPT),"context"],input=json.dumps(payload),
-                             capture_output=True,text=True,timeout=10)
+                             capture_output=True,text=True,timeout=HANG_S)
         check(ret.returncode==0 and not spill.exists() and ledger.read_bytes()==original
               and all(json.loads(line).get("hookSpecificOutput") for line in ret.stdout.splitlines()),
               "real context entry archives a peer-only spill and emits only native context")
