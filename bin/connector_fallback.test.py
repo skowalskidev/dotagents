@@ -608,6 +608,32 @@ class LadderOutcomeTests(unittest.TestCase):
         self.assertEqual(state['attempts']['slack.send']['slack/claude-ai'], 'fail')
         self.assertNotIn('private-message-not-for-cache', json.dumps(fallback.session_receipts(str(path))))
 
+    def test_long_transcript_catches_up_across_stops_instead_of_restarting(self):
+        path = self.base / 'long.jsonl'
+        use = {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'late-denied',
+               'name': 'mcp__slack__send_message', 'input': {}}]}}
+        result = {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'late-denied',
+                  'is_error': True, 'content': 'PreToolUse denied: route quiet window'}]}}
+        filler = json.dumps({'type': 'user', 'message': {'content': 'x' * 1000}}) + '\n'
+        path.write_text(filler * 13000 + json.dumps(use) + '\n' + json.dumps(result) + '\n')  # 13 MB, four chunks
+        stop = self.payload(hook_event_name='Stop', transcript_path=str(path), last_assistant_message='Slack send blocked.')
+        with patch.object(fallback, 'RECEIPT_BUDGET_S', 0):
+            self.assertIsNone(fallback.session_receipts(str(path)))
+            self.assertEqual(fallback.auth_problems(str(path)), [])
+            answers = [fallback.blocked_problems(stop) for _ in range(3)]
+        self.assertTrue(answers[-1], 'the check runs once the index has caught up')
+
+    def test_old_outcomes_are_not_replayed_as_fresh_route_failures(self):
+        path = self.base / 'old.jsonl'
+        rows = [{'type': 'assistant', 'timestamp': '2026-01-01T00:00:00Z', 'message': {'content': [{'type': 'tool_use',
+                 'id': 'old-denied', 'name': 'mcp__slack__send_message', 'input': {}}]}},
+                {'type': 'user', 'timestamp': '2026-01-01T00:00:01Z', 'message': {'content': [{'type': 'tool_result',
+                 'tool_use_id': 'old-denied', 'is_error': True, 'content': 'PreToolUse denied: route quiet window'}]}}]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        fallback.blocked_problems(self.payload(hook_event_name='Stop', transcript_path=str(path),
+                                               last_assistant_message='Slack send blocked.'))
+        self.assertEqual(fallback.ladder_state(self.payload())['events'], {})
+
     def test_registry_run_401_records_outcome_and_advises_next_cli_route(self):
         (self.root / 'cloud.json').write_text(json.dumps({'provider': 'cloud', 'scope': 'shared-account',
             'capabilities': ['cloud.read'], 'routes': [

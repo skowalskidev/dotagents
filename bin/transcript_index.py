@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -147,14 +148,22 @@ def _entries(f, offset: int, max_bytes=None, chunk=None):
     return out, offset + end + 1
 
 
-def fold(path: str, name: str, version, init, step, streams=(), *, max_bytes=None, checkpoint_bytes=None):
-    """Advance a complete fold. Background maintenance commits progress a chunk at a time."""
+def fold(path: str, name: str, version, init, step, streams=(), *, max_bytes=None, checkpoint_bytes=None,
+         budget_s=None):
+    """Advance a complete fold. Background maintenance commits progress a chunk at a time. With budget_s it saves each
+    chunk and raises Deferred once the time is spent, so a caller under a hook timeout resumes there next call
+    instead of being killed and starting over from byte 0."""
+    stop = None if budget_s is None else time.monotonic() + budget_s
+    if stop is not None and checkpoint_bytes is None:
+        checkpoint_bytes = 4 * CHUNK
     if checkpoint_bytes is None and os.environ.get("AGENT_PROMPT_BACKGROUND") == "1":
         checkpoint_bytes = 4 * CHUNK
     while True:
         state, out, more = _fold_chunk(path, name, version, init, step, streams, max_bytes, checkpoint_bytes)
         if not more:
             return state, out
+        if stop is not None and time.monotonic() >= stop:
+            raise Deferred("transcript index is catching up")
 
 
 def _fold_chunk(path, name, version, init, step, streams, max_bytes, chunk):

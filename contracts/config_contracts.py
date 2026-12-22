@@ -3540,6 +3540,7 @@ CONTRACTS: dict[str, dict] = {
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
             "Human login/dashboard asks require completed session resolver output for that provider and outcomes for every listed local route, independently of skill signals; a successful route, an unrelated lookup or a command without a result does not clear the ask; empty lookups and local app sign-in controls pass (bin/connector_fallback.test.py, bin/skill_match.test.py, bin/routing_check.test.py).",
             "Exclude catalog-only home metadata from mandatory local outcome receipts and Stop blockers; human sign-in checks retain broker or home-host capability diagnosis. Preserve native-route enforcement without manufacturing providers or credentials; agent claims never clear home metadata (bin/connector_fallback.test.py).",
+            "Inside its 10 s hook limit, a Stop on a transcript of any size saves its reading progress and defers its checks until the index has caught up; it replays no outcome older than 6 h as a fresh route result (bin/connector_fallback.test.py LadderOutcomeTests).",
             "Share checks between worker_launch.py, connector-first-guard.py and the Stop routing check; never open a key or connect to a vendor service.",
         ],
     },
@@ -4602,6 +4603,7 @@ CONTRACTS: dict[str, dict] = {
                    "guards read through it.",
         "criteria": [
             "A fold reads only bytes appended since its last call, up to the last complete line; after any sequence of appends (a partial last line included) its result equals a full parse (bin/transcript_index.test.py incremental).",
+            "A fold given budget_s saves each chunk and raises Deferred when the time is spent, so the next call continues from that offset and reads every record once (bin/transcript_index.test.py budget).",
             "A shorter file, a new inode, or a changed first or last-read block rebuilds the fold from byte 0, and a code change to the typed fold (the guard file's hash) rebuilds it (bin/transcript_index.test.py rewrite).",
             "Each hook reader of a 150 MB transcript answers in under 1 s once the index exists, and four processes folding at once agree (bin/transcript_index.test.py big, concurrent).",
             "The typed-message stream is the one copy of Simon's words that outlives the transcript: bin/state_retention.py archives it to gzip once the session idles a day and never deletes it; the fold state and assistant-text corpus are rebuildable and go after 7 idle days.",

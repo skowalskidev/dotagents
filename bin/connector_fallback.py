@@ -5,10 +5,13 @@ This is an advisory workflow gate, never authorization for a production write or
 Registry health is the evidence; a sentence in a brief cannot manufacture route failures.
 """
 import ast
+import datetime
 import json
+import os
 import re
 import shlex
 import shutil
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +29,11 @@ URL = re.compile(r'https?://[^\s\'"<>`)]+', re.I)
 BROWSER_TOOL = re.compile(r'(?:chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl)', re.I)
 LOGIN = re.compile(r'\b(?:sign[ -]?in|log[ -]?in|reconnect|re-?auth(?:enticate)?)\b|/(?:login|mcp)\b', re.I)
 ASK = re.compile(r'^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*\*)?(?:Action needed:|Please\b|You (?:need|must|can)\b|(?:run|open|visit|sign[ -]?in|log[ -]?in|reconnect)\b)', re.I)
+# The hooks have 10 s; both budgets together leave room for startup on a loaded machine.
+RECEIPT_BUDGET_S = 4.0
+REPLAY_BUDGET_S = 6.0
+MEMORY_FOLD_MAX = 32 << 20  # a larger transcript is never read whole inside a hook
+OUTCOME_MAX_AGE_S = 6 * 3600
 SERVICE_NAMES = {'github', 'slack', 'stripe', 'supabase', 'linear', 'hostinger', 'firebase', 'revenuecat'}
 
 
@@ -108,7 +116,7 @@ def _receipt_step(state, entry, _streams):
             pending = state['toolPending'].pop(block.get('tool_use_id'), None)
             if pending:
                 code = failure_code(block.get('content'), bool(block.get('is_error')))
-                state['toolEvents'][block.get('tool_use_id')] = dict(pending,
+                state['toolEvents'][block.get('tool_use_id')] = dict(pending, at=entry.get('timestamp') or '',
                     tool_use_id=block.get('tool_use_id'), tool_response={'isError': bool(code), 'error': code})
             # exec_command returns JSON on some native hosts and plain output on others.
             try:
@@ -155,18 +163,39 @@ def _receipt_step(state, entry, _streams):
 
 
 def session_receipts(path):
+    """This session's receipts, or None while the index is still catching up on a long transcript. A 397 MB one takes
+    19 s to read against the hook's 10 s limit; read whole, the Stop hook was killed 1,627 times in a week
+    (15-22 Dec 2026) and never got past byte 0. Each call now saves its progress and the next one continues."""
     import transcript_index
     if not path:
         return _receipt_init()
     try:
-        return transcript_index.fold(path, 'connector-receipts', 4, _receipt_init, _receipt_step)[0]
+        return transcript_index.fold(path, 'connector-receipts', 5, _receipt_init, _receipt_step,
+                                     budget_s=RECEIPT_BUDGET_S)[0]
+    except transcript_index.Deferred:
+        return None
     except Exception:
+        try:
+            if os.path.getsize(path) > MEMORY_FOLD_MAX:
+                return None
+        except OSError:
+            pass
         return transcript_index.fold_memory(path, _receipt_init, _receipt_step)[0]
+
+
+def _recent(recorded):
+    """False for an outcome older than OUTCOME_MAX_AGE_S: replaying it would record a stale failure as today's."""
+    try:
+        at = datetime.datetime.fromisoformat(str(recorded.get('at') or '').replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return True
+    return time.time() - at <= OUTCOME_MAX_AGE_S
 
 
 def auth_problems(path):
     """Check actual human login/dashboard requests regardless of the prompt's skill match."""
-    return auth_state_problems(session_receipts(path))
+    receipts = session_receipts(path)
+    return [] if receipts is None else auth_state_problems(receipts)
 
 
 def auth_state_problems(state):
@@ -372,7 +401,7 @@ def observe_outcome(payload):
     if not attempt:
         return ''
     if attempt['capability'] == attempt['provider']:
-        receipts = session_receipts(payload.get('transcript_path'))
+        receipts = session_receipts(payload.get('transcript_path')) or {}
         active = [cap for cap in receipts.get('resolved', {}) if cap.split('.')[0] == attempt['provider']]
         if active:
             attempt['capability'] = active[-1]
@@ -421,12 +450,17 @@ def observe_outcome(payload):
 def blocked_problems(payload):
     cwd = payload.get('cwd') or str(Path.cwd())
     text = str(payload.get('last_assistant_message') or '')
+    started = time.monotonic()
     receipts = session_receipts(payload.get('transcript_path'))
+    if receipts is None:
+        return []
     # Pre-tool hook rejections fire no PostToolUseFailure. Fold their actual transcript results too.
     known = ladder_state(payload)['events']
     for uid, recorded in receipts.get('toolEvents', {}).items():
-        if uid in known:
+        if uid in known or not _recent(recorded):
             continue
+        if time.monotonic() - started > REPLAY_BUDGET_S:
+            break  # each replayed outcome is saved, so the next Stop continues from here
         observe_outcome(dict(recorded, cwd=cwd, session_id=payload.get('session_id'),
                              transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'))
     if not text:
@@ -471,7 +505,7 @@ def browser_advice(tool, data, cwd, transcript=None):
     if any(host_matches(url, ['github.com', 'api.github.com', 'private-user-images.githubusercontent.com']) for url in urls) and shutil.which('gh'):
         matched.add('github')
     state = session_receipts(transcript)
-    if not matched and (state['browserSeen'] or not known):
+    if not matched and (state is None or state['browserSeen'] or not known):
         return None
     target = ', '.join(sorted(matched)) or 'the service capability'
     return (f'Connector-first: resolve {target} first; use API/CLI/MCP routes before browser service reads, '
