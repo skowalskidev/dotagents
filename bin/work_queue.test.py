@@ -1859,8 +1859,10 @@ class NoDuplicateLaunch(unittest.TestCase):
         # second worker, which edited the first one's worktree.
         claim = dict(self.parked, label='#2630 [ABC-12] Demo copy', refilled=True, brief='Continue PR #2630',
                      state='running', decision_id='c559aedc7800', to='mac', started_at=900)
-        for holder, held in (('finish-2630', True), ('plan-2630-pricing', False), ('verify-2630', False)):
-            wq.write([claim])
+        cases = [(claim['label'], h, held) for h, held in (('finish-2630', True), ('plan-2630-pricing', False), ('verify-2630', False))]
+        cases += [(label, 'finish-2630', True) for label in ('merge-2630', 'Merge #2630', 'Resume pr-2630 build')]
+        for label, holder, held in cases:
+            wq.write([dict(claim, label=label)])
             args = self.argparse.Namespace(claim='c559aedc7800', terms=[self.term('box/t19h', holder)])
             with patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', io.StringIO()):
                 self.assertEqual(wq.cmd_launch(args), 1)
@@ -1905,6 +1907,13 @@ class NoDuplicateLaunch(unittest.TestCase):
         self.starts('other', 'Branch: n/a', [live])
         self.receipts['t60'] = 'x\n\nCONNECTOR CATALOG (x)\nroutes'
         self.refused('live worker t60 works in demo', 'other', 'x', [dict(live, cwd=tree)], cwd=tree)
+        for line in ('Work in the worktree %s', 'Work only in %s', 'Your worktree: %s', 'Repo: %s', 'Checkout %s', '- Worktree is `%s`.'):
+            self.assertEqual(wq.checkouts('Fix it.\n' + line % tree), {'demo'}, line)
+        self.assertEqual(wq.checkouts('Branch: hotfix-pay'), {'hotfix-pay'})
+        self.assertEqual(wq.checkouts('Work on branch abc-12/demo-page.'), {'abc-12/demo-page'})
+        for line in ('Repo: some-org/some-app', 'Do not work in ' + tree, "Don't touch the worktree " + tree, 'Branch: none',
+                     'Branch: w/o', 'Branch off origin/main', 'Checkout the PR', 'Branch: read-only', 'Work in src/pages'):
+            self.assertEqual(wq.checkouts(line), set(), line)
         self.assertEqual(wq.checkouts('Branch: origin/master\nWorktree: ~/x/.claude/worktrees/...'), set())
 
     def test_launch_paths_read_labels_of_working_terminals(self):

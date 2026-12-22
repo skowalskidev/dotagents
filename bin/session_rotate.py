@@ -466,11 +466,9 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
     if address == os.environ.get('HC_TERMINAL_ID'):
         print('rotate %s: a session cannot rotate itself from inside its own turn; use start-due' % address)
         return 1
-    fg = (info.get('foreground') or {}).get('argv') or []
-    at = next((i for i, a in enumerate(fg) if a.endswith('-launch.py')), len(fg))
-    if split_flags(fg[at + 1:], agent)[1]:
-        return stop(address, 'started with %s, which a relaunch would drop; agent left running'
-                    % ', '.join(split_flags(fg[at + 1:], agent)[1]))
+    unknown = split_flags(launch_parts(info, latest().get(address) or {})[2], agent)[1]
+    if unknown:
+        return stop(address, 'started with %s, which a relaunch would drop; agent left running' % ', '.join(unknown))
     if dry:
         print('rotate %s: would ask for a checkpoint, %s%s, then type `%s` and send the pickup brief' % (
             address, '/compact, ' if compact else '', EXIT[agent], relaunch_command(info, agent, '<session id>')))
@@ -614,7 +612,7 @@ def run_due() -> int:
 
 # ---------- restart-all: the whole fleet onto the installed Claude, the configured model and effort ----------
 GRACE_S = 180              # a working agent's time to finish its atomic step and write a note
-SHELL_WAIT_S = 25          # the agent's exit to its shell being back
+SHELL_WAIT_S = float(os.environ.get('SESSION_ROTATE_SHELL_WAIT_S') or 25)          # the agent's exit to its shell being back
 SETTLE_S = 1.5             # a revived shell reads its rc files before it takes a line
 RELAUNCH_WAIT_S = 45       # typing the relaunch to the resumed process being the foreground
 VERIFY_S = int(os.environ.get('SESSION_ROTATE_VERIFY_S') or 300)  # resume plus one reply; a 550 MB transcript took 31 s to resume at load 100
@@ -834,7 +832,7 @@ def launch_parts(info: dict, last: dict) -> tuple:
     if at is None and last.get('birth') == info.get('created_ms'):
         env = last.get('env') or []
     start = next((i for i, a in enumerate(fg) if a.endswith('-launch.py') or '/claude/versions/' in a
-                  or Path(a).name == 'claude'), None)
+                  or Path(a).name in ('claude', 'codex')), None)
     launcher = next((a for a in [*fg, *argv] if a.endswith('-launch.py')), '')
     return env, launcher, fg[start + 1:] if start is not None else []
 
@@ -969,12 +967,12 @@ def readable(address: str) -> dict:
 
 def back_to_work(address: str, why: str, unkeep: bool, disturbed: bool) -> bool:
     """The restart did not happen: undo hc keep and tell an agent that was asked to stop to carry on. True when an
-    agent, not a shell, still holds the terminal."""
+    agent, not a shell, is seen in the terminal; an unreadable one keeps its mark, since its agent may be gone."""
     try:
-        if unkeep:
-            hc('keep', address, '--off')
         now = readable(address)
         running = bool(now) and not foreground_is_shell(now)
+        if running and unkeep:
+            hc('keep', address, '--off')
         if running and disturbed and state_of(now) != 'blocked':
             hc('send', address, '[from session-rotate] The restart did not happen (%s). You are the same process as '
                'before: start what you held back and continue where you were.' % why)
@@ -1019,16 +1017,23 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
                 return dict(row, verdict='FAILED', why='hc keep refused; the agent was left running')
             kept = facts['unkeep']
             record(address=address, step='stopping', **facts)  # before the signal: a lost answer must stay recoverable
-            for _ in range(2):  # a dropped connection is tried once more while Claude still holds the terminal
+            for tries in range(2):  # a dropped connection is tried once more while Claude still holds the terminal
                 stopped = probe(machine, mode='stop', root=root, session=session, kill=worker, pid=target['pid'])
-                if 'now' in stopped or stopped.get('refused') or wait_until(
-                        lambda: foreground_is_shell(detail(address)), SHELL_WAIT_S, address):
+                if 'now' in stopped or stopped.get('refused') and not tries:
                     break
-            if stopped.get('refused') or 'now' not in stopped and not foreground_is_shell(readable(address)):
+                # The first try may have stopped it and lost the answer; the second is then refused. The screen decides.
+                if wait_until(lambda: foreground_is_shell(detail(address)), SHELL_WAIT_S, address):
+                    break
+            here = readable(address)
+            if here and not foreground_is_shell(here) and 'now' not in stopped:
                 back_to_work(address, stopped['error'], kept, disturbed)
                 record(address=address, step='refused', reason=stopped['error'], **facts)
                 return dict(row, verdict='FAILED', why=stopped['error'] + '; left running')
             down = True
+            if not here and not readable(address):
+                stop(address, 'hc cannot read it since the stop was sent', **facts)
+                return dict(row, verdict='FAILED', command=command, why='hc cannot read it since the stop was sent, so it may '
+                            'be stopped; run restart-all --only %s once its machine answers' % address)
             if not wait_until(lambda: foreground_is_shell(detail(address)), SHELL_WAIT_S, address):
                 stop(address, 'its shell did not come back', **facts)
                 return dict(row, verdict='FAILED', command=command,
@@ -1043,8 +1048,9 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
         if not type_relaunch(address, command, session, wait, facts['birth']):
             stop(address, 'the relaunch did not start', **facts)
             return dict(row, verdict='FAILED', why='the relaunch did not start', command=command)
-        down = False
-        if facts.get('unkeep'):
+        down = disturbed = False  # it restarted: an error from here on never tells it otherwise
+        kept = bool(facts.get('unkeep'))
+        if kept:
             hc('keep', address, '--off')
         deadline = time.time() + VERIFY_S
         while True:

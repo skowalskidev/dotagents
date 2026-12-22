@@ -45,6 +45,8 @@ elif cmd == 'machine':
     print(json.dumps({'machines': d.get('machines', [])}))
 elif cmd == 'get':
     t = term(args[1])
+    if time.time() < t.get('blind_until', 0):
+        sys.exit(1)
     ledger = os.path.join(os.environ['AGENT_HOME'], 'state', 'quota', 'rotations.jsonl')
     recorded = os.path.exists(ledger) and '"compacted"' in open(ledger).read()
     if t.get('interject') and recorded and not t.get('interjected'):
@@ -141,6 +143,11 @@ elif q['mode'] == 'stop':
         t['stopped'], t['at_stop'] = q['kill'], dict(status=t['status'], keep=t.get('keep', False))
     if t.get('gone'):
         out = {'refused': True, 'error': 'the terminal no longer runs session'}
+    elif t.get('cut') and not q.get('again') and t['fg'] == ['/bin/zsh']:
+        out = {'refused': True, 'error': 'the terminal no longer runs session'}   # the first stop did reach it
+    elif t.get('cut') and not q.get('again'):
+        import time
+        t['fg'], t['blind_until'], out = ['/bin/zsh'], time.time() + t['cut'], {'error': 'connection lost'}
     elif t.get('unreached'):
         out = {'error': 'connection lost'}
     elif t.get('lost') and not q.get('again'):
@@ -543,6 +550,49 @@ def test_a_restart_that_does_not_happen_sends_the_agent_back_to_work():
               '%s: no keep mark and no shell command for a running agent: %s' % (case, r.stdout))
 
 
+def test_a_stop_whose_answer_is_lost_is_never_called_left_running():
+    os.environ['SESSION_ROTATE_SHELL_WAIT_S'] = '3'
+    try:
+        tmp, _ = setup()
+        fleet_state(tmp, cut=4)     # the link is back while the second try waits
+        r, state, by = restart(tmp, '--foreground', '--only', 't17n')
+        check(r.returncode == 0 and '| OK |' in r.stdout and not by['t17n'].get('keep') and by['t17n']['fg'] != ['/bin/zsh'],
+              'a stopped worker is relaunched although the second stop is refused: ' + r.stdout)
+        tmp, _ = setup()
+        fleet_state(tmp, cut=9999)  # the link stays down
+        r, state, by = restart(tmp, '--foreground', '--only', 't17n')
+        check(r.returncode == 1 and 'left running' not in r.stdout and 'type in its shell' in r.stdout and by['t17n'].get('keep')
+              and rows(tmp)[-1]['step'] == 'stopped', 'unreadable: kept, recoverable and its command named: ' + r.stdout)
+        by['t17n'].update(blind_until=0, cut=0)
+        (tmp / 'state.json').write_text(json.dumps(state))
+        r, state, by = restart(tmp, '--foreground', '--only', 't17n')
+        check(r.returncode == 0 and '| finish |' in r.stdout and not by['t17n'].get('keep'), 'a rerun finishes it: ' + r.stdout)
+    finally:
+        del os.environ['SESSION_ROTATE_SHELL_WAIT_S']
+
+
+def test_an_error_after_the_relaunch_never_says_it_did_not_happen():
+    import session_rotate as s
+    calls = []
+
+    def fake_hc(*args, **kw):
+        calls.append(args)
+        if args[:1] == ('keep',) and '--off' in args and len([c for c in calls if '--off' in c]) == 1:
+            raise OSError('link lost')
+        return subprocess.CompletedProcess(args, 0, '', '')
+    info = dict(address='t5', state='live', created_ms=3, pid=9, foreground={'argv': ['claude']}, argv=[], status={'state': 'working'})
+    shell = dict(info, foreground={'argv': ['/bin/zsh']})
+    seen = iter([info, info, shell, shell])
+    target = dict(address='t5', name='w', machine=None, last={}, role='', method='worker', session='s1', busy=False, pid=7,
+                  keep=False, installed='')
+    with patch.multiple(s, hc=fake_hc, detail=lambda a: next(seen, info), quiesce=lambda *a: '', record=lambda **k: None,
+                        type_relaunch=lambda *a: True, probe=lambda *a, **k: {'now': 1.0, 'size': 1}):
+        row = s.restart_one(target)
+    check(row['verdict'] == 'FAILED' and 'link lost' in row['why'] and 'command' not in row, 'named as an error: %s' % row)
+    check(not [c for c in calls if c[0] == 'send'] and calls[-1] == ('keep', 't5', '--off'),
+          'the restarted session is told nothing and its keep mark is retried: %s' % calls)
+
+
 def test_a_restart_never_loosens_a_restricted_session():
     import session_rotate as s
     args = ['--tools', 'Read', 'Grep', '--disallowedTools', 'Bash(git push:*)', '--settings', '{"a": 1}', '--mcp-config', 'x.json',
@@ -556,6 +606,10 @@ def test_a_restart_never_loosens_a_restricted_session():
           'an unknown option refuses the restart by name: ' + r.stdout)
     r, state = run(tmp, 'rotate', 't1', *fast())
     check(r.returncode == 1 and '--new-limit' in r.stdout and not sent(state, 't1'), 'and the rotation: ' + r.stdout)
+    for fg in (['/x/claude/versions/2.1.355', '--new-limit', 'x'], ['claude', '--new-limit', 'x']):
+        tmp, _ = setup(fg=fg)
+        r, state = run(tmp, 'rotate', 't1', *fast())
+        check(r.returncode == 1 and '--new-limit' in r.stdout and not sent(state, 't1'), 'without the launcher too: ' + r.stdout)
 
 
 def test_a_rotation_left_at_its_shell_is_finished_on_the_right_home():
@@ -720,7 +774,9 @@ def test_machine_probe_reads_only_lines_written_after_the_restart():
 
 
 def main() -> int:
-    tests = [test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
+    tests = [test_a_stop_whose_answer_is_lost_is_never_called_left_running,
+             test_an_error_after_the_relaunch_never_says_it_did_not_happen,
+             test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
              test_a_restart_never_loosens_a_restricted_session,
              test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
              test_orchestrator_rotates_in_place_on_the_same_session, test_codex_agent_resumes_its_thread,
@@ -738,7 +794,9 @@ def main() -> int:
              test_restart_all_dry_run_touches_nothing_and_a_restart_holds_launches,
              test_machine_probe_reads_only_lines_written_after_the_restart]
     check({fn.__name__ for fn in tests} == {name for name in globals() if name.startswith('test_')}, 'main() runs every test')
-    alone = [test_observer_counts_as_live_only_after_a_new_reading,
+    alone = [test_a_stop_whose_answer_is_lost_is_never_called_left_running,
+             test_an_error_after_the_relaunch_never_says_it_did_not_happen,
+             test_observer_counts_as_live_only_after_a_new_reading,
              test_restart_all_keeps_its_results_when_the_second_scan_fails]  # these patch shared modules
     for fn in alone:
         fn()
