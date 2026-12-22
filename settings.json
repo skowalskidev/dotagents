@@ -64,6 +64,10 @@
           },
           {
             "type": "command",
+            "command": "$HOME/.agents/hooks/view-focus-guard.py"
+          },
+          {
+            "type": "command",
             "command": "$HOME/.agents/hooks/detached-job-guard.py",
             "timeout": 10
           },

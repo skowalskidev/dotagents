@@ -79,6 +79,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
         "criteria": [
+            "Moves Simon's view only with --show, which hooks/view-focus-guard.py passes for his own login ask; every other space, tab and retry opens with focus false.",
             "When subscriptions carry billing labels only, offer recorded work login addresses. Choose an already trusted config checkout or matching current or registered project that permits ordinary instruction loading. Missing evidence holds the host.",
             "Report one account verdict per host. Close a verified login space only with its native creation ID, unchanged contents, and an idle or finished login-only terminal receipt.",
             "Each key requires an exact reported native auth picker, unchanged foreground and birth, both accounts in one declared work profile, and a fresh target-account probe in the worker checkout and home. Uncertain outcomes remain pending.",
@@ -2170,7 +2171,7 @@ CONTRACTS: dict[str, dict] = {
             "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
-            "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one.",
+            "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
             "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",
         ],
     },
@@ -3724,6 +3725,16 @@ CONTRACTS: dict[str, dict] = {
             "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
             "The deny reason names the needed timeout in ms or the detached launch, and references/dev-server-hygiene.md § Waiting on a background job; fails open on a malformed payload.",
             "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
+        ],
+    },
+    "hooks/view-focus-guard.py": {
+        "mission": "Simon's view stays where he put it, so nothing jumps while he types; Herdr's own sound and toast tell him who needs him.",
+        "purpose": "PreToolUse Bash: denies a command that selects a Herdr space, tab, pane or agent, opens a new one in front, or brings an app or file forward, unless the newest message he typed asks for that one.",
+        "criteria": [
+            "Denies space.select, tab.select, agent.focus and the other view commands, space.new and tab.new without focus false, claude_login.py open --show, macOS open without -g or -j, and an osascript that activates an app; inside sh -c, substitutions, ssh, hc exec, inline code, a heredoc program and a script the command runs too.",
+            "Passes the same command when his newest typed message, at most 10 minutes old, names the thing after a show word or says show it; a negated ask, a relay, a supervisor's brief and any typed prefix pass nothing.",
+            "Text that only names a command (a grep, an echo, a commit message), a window with its own HERDR_APP_HOME and a malformed payload pass.",
+            "No program in bin/ or hooks/ selects a space, tab or agent (hooks/view-focus-guard.test.py scans them).",
         ],
     },
     "hooks/foreground-wait-guard.py": {

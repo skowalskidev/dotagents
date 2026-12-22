@@ -31,10 +31,10 @@ answer you on that topic. Bind a relayed or bare send ("reply to X where i told 
 hand the item and his words (PR link, head sha, what to check, how to reach the preview) with
 `python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> "<message>"`, never a preview you or a
 subagent stand up and never `hc run` (`references/parallelization.md` § Agent roles); it starts the Reviewer
-top-level in its own tab when none is live and exits 3, typing nothing, when it is blocked. It also shows the Reviewer's space; reply with one line, "Over to the Reviewer: <item>". Never list test steps yourself. A walk, preview or test-copilot ask on an open PR goes the same way: the
+top-level in its own tab when none is live and exits 3, typing nothing, when it is blocked. His view stays where it is: reply with one line, "Over to the Reviewer (<space> / Reviewer tab): <item>", and switch him there only when his message asks to go ("put me through to the Reviewer"). Never list test steps yourself. A walk, preview or test-copilot ask on an open PR goes the same way: the
 Reviewer owns setup, the window, pacing and teardown; spawn nothing for it unless the Reviewer asks. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
-answering a test or review question holds no test steps and issues the hand-off and the focus switch; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
+answering a test or review question holds no test steps and issues the hand-off, names the tab and leaves his view alone; handle everything else, including what the Reviewer and workers pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
 
 ## Every turn
@@ -181,7 +181,7 @@ stands until the PR merges). DON'T hand him the command to run (2026-12-09: "if 
 you cannot ignore me like with this merge and backfill").
 
 DO surface a blocked worker at once: on a `blocked (permission)` note or a `blocked` space, `hc read` it and
-focus its existing tab with `herdr-app do agent.focus --terminal <address>`, then tell Simon the prompt and tab name. Permission choices are his. For a requested Claude fleet login, use `bin/claude_login.py` (references/agent-hosts.md § Fleet Claude login). Launch workers
+tell Simon the prompt and its space and tab name, without switching his view (Herdr has notified him). Permission choices are his. For a requested Claude fleet login, use `bin/claude_login.py` (references/agent-hosts.md § Fleet Claude login). Launch workers
 with `--cwd <worktree>` and `--add-dir` for other directories they need (`references/parallelization.md`
 § Herdr spaces).
 
