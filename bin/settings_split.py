@@ -96,25 +96,29 @@ def _leaves(value, path=()):
     return {p: v for k, child in value.items() for p, v in _leaves(child, path + (k,)).items()}
 
 
-def restore_landed(repo=REPO):
-    """True when the working settings.json was put back because upstream already holds every edit made to it.
+def landed_edit(repo=REPO):
+    """The text of an edited settings.json when a fast-forward brings every one of its edits, else None. Reads only.
 
     A model or effort pick writes tracked keys, so the landing that carries the pick was itself refused activation
-    (2026-12-22). An edit upstream does not hold, a removal included, keeps the file and the blocker."""
+    (2026-12-22). None when upstream lacks an edit (a removal included), when another tracked file is changed or
+    anything is staged, and when main has an unpushed commit: then no fast-forward would bring the edit back."""
     path = Path(repo) / "settings.json"
-    if git(repo, "diff", "--cached", "--quiet", "--", "settings.json").returncode:
-        return False
+    if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.rstrip("\n") != " M settings.json":
+        return None
+    if git(repo, "rev-list", "--left-right", "--count", "HEAD...@{upstream}").stdout.split()[:1] != ["0"]:
+        return None
     try:
         head, landed = (_leaves(json.loads(git(repo, "show", f"{rev}:settings.json").stdout))
                         for rev in ("HEAD", "@{upstream}"))
-        live = _leaves(json.loads(path.read_text()))
+        text = path.read_text()
+        live = _leaves(json.loads(text))
     except (OSError, ValueError):
-        return False
+        return None
     absent = object()
     edits = [p for p in {**head, **live} if live.get(p, absent) != head.get(p, absent)]
     if not edits or any(live.get(p, absent) != landed.get(p, absent) for p in edits):
-        return False
-    return git(repo, "checkout", "--", "settings.json").returncode == 0
+        return None
+    return text
 
 
 def activate(repo=REPO):
@@ -122,7 +126,9 @@ def activate(repo=REPO):
     repo = Path(repo)
     if git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip() != "main":
         return f"{repo} is not on main; fix: git -C {repo} switch main"
-    restore_landed(repo)
+    head, saved = git(repo, "rev-parse", "HEAD").stdout, landed_edit(repo)
+    if saved is not None and git(repo, "checkout", "--", "settings.json").returncode:
+        saved = None
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         return (f"{repo} has uncommitted tracked changes; fix: settings_split.py session-start, or "
                 f"git -C {repo} diff to see them")
@@ -130,6 +136,8 @@ def activate(repo=REPO):
     if behind != "0":
         ff = git(repo, "merge", "--ff-only", "--quiet", "@{upstream}")
         if ff.returncode:
+            if saved is not None and git(repo, "rev-parse", "HEAD").stdout == head:
+                (repo / "settings.json").write_text(saved)  # nothing landed, so the live pick stays in force
             return f"fast-forward of {repo} failed: {ff.stderr.strip()}"
     link = repo / "bin" / "agents-link.sh"
     if link.exists():
@@ -229,8 +237,8 @@ def main(argv):
     before = version(a.repo)
     if not a.no_fetch:
         fetch_if_due(a.repo)
-    restore_landed(a.repo)  # before split, which reports a changed committed key as a blocker
-    moved, blockers = split(a.repo)
+    # split reports a changed committed key as a blocker; activate brings one that already landed.
+    moved, blockers = ([], []) if landed_edit(a.repo) is not None else split(a.repo)
     if moved:
         print(f"settings: moved tool-written key(s) {', '.join(moved)} from the tracked settings.json to "
               f"{MACHINE} (untracked; claude-launch.py passes it with --settings)")

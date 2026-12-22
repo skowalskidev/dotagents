@@ -84,7 +84,25 @@ def test_landed_pick_does_not_block_activation():
                           ("a removal upstream lacks", {"model": "new"})):
             write(live, edit)
             check(ss.activate(live) != "" and read() == edit, f"activation dropped {why}")
-        write(live, {**base, "model": "new", "modelSettings": {"a": {"effortLevel": "high"}}})
+        pick = {**base, "model": "new", "modelSettings": {"a": {"effortLevel": "high"}}}
+        write(live, pick)
+        # The pick stays live while activation cannot finish: another dirty file, a refused fast-forward, a local commit.
+        note = live / "note.txt"
+        note.write_text("a\n"); sh(live, "git", "add", "note.txt")
+        check(ss.activate(live) != "" and read() == pick, "a second changed file cost the live pick")
+        sh(live, "git", "rm", "-qf", "note.txt")
+        real_git = ss.git
+        ss.git = lambda repo, *a: subprocess.CompletedProcess(a, 1, "", "refused") if a[0] == "merge" else real_git(repo, *a)
+        problem = ss.activate(live)
+        ss.git = real_git
+        check("refused" in problem and read() == pick, f"a refused fast-forward cost the live pick: {problem!r}")
+        ahead = d / "ahead"
+        sh(d, "git", "clone", "-q", str(origin), str(ahead))
+        write(ahead, {**landed, "model": "unpushed"})
+        sh(ahead, *name, "commit", "-qam", "unpushed")
+        write(ahead, landed)
+        check(ss.activate(ahead) != "" and json.loads((ahead / "settings.json").read_text()) == landed,
+              "an unpushed commit cost the live pick")
         problem = ss.activate(live)
         check(problem == "" and read() == landed, f"a pick that already landed still blocks activation: {problem!r}")
 
