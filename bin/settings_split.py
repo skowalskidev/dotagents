@@ -89,11 +89,40 @@ def split(repo=REPO, machine=MACHINE):
     return sorted(added), []
 
 
+def _leaves(value, path=()):
+    """{key path: value} of a settings object; a list or an empty object is one value."""
+    if not isinstance(value, dict) or not value:
+        return {path: value}
+    return {p: v for k, child in value.items() for p, v in _leaves(child, path + (k,)).items()}
+
+
+def restore_landed(repo=REPO):
+    """True when the working settings.json was put back because upstream already holds every edit made to it.
+
+    A model or effort pick writes tracked keys, so the landing that carries the pick was itself refused activation
+    (2026-12-22). An edit upstream does not hold, a removal included, keeps the file and the blocker."""
+    path = Path(repo) / "settings.json"
+    if git(repo, "diff", "--cached", "--quiet", "--", "settings.json").returncode:
+        return False
+    try:
+        head, landed = (_leaves(json.loads(git(repo, "show", f"{rev}:settings.json").stdout))
+                        for rev in ("HEAD", "@{upstream}"))
+        live = _leaves(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return False
+    absent = object()
+    edits = [p for p in {**head, **live} if live.get(p, absent) != head.get(p, absent)]
+    if not edits or any(live.get(p, absent) != landed.get(p, absent) for p in edits):
+        return False
+    return git(repo, "checkout", "--", "settings.json").returncode == 0
+
+
 def activate(repo=REPO):
     """'' when live main equals its upstream after a fast-forward and the link repair, else the blocker."""
     repo = Path(repo)
     if git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip() != "main":
         return f"{repo} is not on main; fix: git -C {repo} switch main"
+    restore_landed(repo)
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         return (f"{repo} has uncommitted tracked changes; fix: settings_split.py session-start, or "
                 f"git -C {repo} diff to see them")
@@ -200,6 +229,7 @@ def main(argv):
     before = version(a.repo)
     if not a.no_fetch:
         fetch_if_due(a.repo)
+    restore_landed(a.repo)  # before split, which reports a changed committed key as a blocker
     moved, blockers = split(a.repo)
     if moved:
         print(f"settings: moved tool-written key(s) {', '.join(moved)} from the tracked settings.json to "

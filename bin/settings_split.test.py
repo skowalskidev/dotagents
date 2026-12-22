@@ -61,6 +61,36 @@ with tempfile.TemporaryDirectory() as d:
           f"a changed committed key: moved={moved} blockers={blockers}")
     check(ss.activate(live).startswith(f"{live} has uncommitted"), "activate ran over a dirty tracked file")
 
+def test_landed_pick_does_not_block_activation():
+    """A tool-written pick that upstream already holds gives way to the landed file; any other edit is kept."""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        origin, live, other = d / "origin.git", d / "live", d / "other"
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+        sh(d, "git", "clone", "-q", str(origin), str(live))
+        write = lambda repo, value: (repo / "settings.json").write_text(json.dumps(value, indent=2) + "\n")  # noqa: E731
+        read = lambda: json.loads((live / "settings.json").read_text())  # noqa: E731
+        base = {"hooks": {}, "model": "old"}
+        write(live, base)
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        sh(live, "git", "add", "-A"); sh(live, *name, "commit", "-qm", "seed"); sh(live, "git", "push", "-q", "origin", "HEAD:main")
+        sh(live, "git", "branch", "-q", "--set-upstream-to=origin/main")
+        sh(d, "git", "clone", "-q", str(origin), str(other))
+        landed = {"hooks": {}, "model": "new", "modelSettings": {"a": {"effortLevel": "high"}, "b": {"effortLevel": "high"}}}
+        write(other, landed)
+        sh(other, *name, "commit", "-qam", "land the pick"); sh(other, "git", "push", "-q", "origin", "HEAD:main")
+        sh(live, "git", "fetch", "-q")
+        for why, edit in (("a value upstream lacks", {**base, "model": "third"}),
+                          ("a removal upstream lacks", {"model": "new"})):
+            write(live, edit)
+            check(ss.activate(live) != "" and read() == edit, f"activation dropped {why}")
+        write(live, {**base, "model": "new", "modelSettings": {"a": {"effortLevel": "high"}}})
+        problem = ss.activate(live)
+        check(problem == "" and read() == landed, f"a pick that already landed still blocks activation: {problem!r}")
+
+
+test_landed_pick_does_not_block_activation()
+
 # The fetch runs at most once per FETCH_EVERY_S per machine; the version line names sha and lag;
 # remotes fast-forwards each registered remote over ssh and reports one that failed.
 with tempfile.TemporaryDirectory() as d:

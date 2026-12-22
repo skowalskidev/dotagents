@@ -236,6 +236,7 @@ CONTRACTS: dict[str, dict] = {
             "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",
+            "activate and session-start restore a working settings.json only when upstream already holds every edit made to it, removals included; any other edit stays and is reported (bin/settings_split.test.py).",
             "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
