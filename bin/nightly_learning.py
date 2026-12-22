@@ -739,6 +739,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    later turns; asking again for a merge word already given; heavy checks re-run per edit instead of once at
    convergence; the same command repeated 3+ times; a question whose answer the config or transcript held.
    Each confirmed class gets a fix at its owning source, through the same gates.
+   With 2 or more survivors, write them as one plan in landing order and run
+   `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
+   once; take each finding or write why not.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
    commit, a `KPI:` line, an `Evidence:` block and a `Practice:` line in each, and a `Reuse:` table for any
    bin/ or hooks/ code), then record each landed lesson:

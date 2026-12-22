@@ -343,6 +343,9 @@ automatically through `/sk:agent-config-sync` and the normal config landing queu
 private information, another owner's files, spending, or credentials) or a missing value/access that
 Simon must supply; show the concrete diff and exact blocker.
 
+DO run the auditor on a change with a new part or several units before drafting, and once at the end
+(`references/parallelization.md` § The auditor): `bin/auditor.py ask --caller config --moment before ...`.
+
 DO draft tracked changes in an isolated `config-update/<slug>` worktree off current `origin/main`:
 
 ```bash

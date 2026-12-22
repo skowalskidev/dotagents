@@ -52,7 +52,9 @@ check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62"
       "a failed send must be reported, not dropped")
 ar._run = _live_run
 check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
-check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
+check(set(roles) == {"orchestrator", "reviewer", "worker", "auditor"}, f"roles: {sorted(roles)}")
+check(ar.ROLE_NAMES == ["orchestrator", "reviewer"], f"only a role with a space is started as an agent: {ar.ROLE_NAMES}")
+check(not roles["auditor"]["talks_to_simon"] and not roles["auditor"]["space"], "the auditor holds no chat and never talks to Simon")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
 check(ar.route(roles, "reviewer", "load balancing on the server") == "up orchestrator", "load balancing goes up")

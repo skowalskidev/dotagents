@@ -2182,6 +2182,18 @@ CONTRACTS: dict[str, dict] = {
             "Every tracked *.test.py and *.test.mjs runs on the head in a throwaway detached worktree; a failing or timed-out file is a hold naming it, and the live checkout's HEAD and worktree list are unchanged after (bin/public_repo_scan.test.py).",
         ],
     },
+    "bin/auditor.py": {
+        "mission": "A plan's wrong order or missing step is caught before the work starts, so Simon does not have to point it out.",
+        "purpose": "Runs the auditor role of contracts/agent_roles.json once on a plan: a strong model with a fresh context and no tools reads Simon's words, the plan, the evidence and KPIS.md, and prints findings and advice.",
+        "criteria": [
+            "One definition: the instructions, the two moments and the four callers live in contracts/agent_roles.json only.",
+            "Prints findings of five kinds (premature, missing, wrong-order, misses-ask, misses-kpi); a view that a part is not worth building is printed as advice and holds nothing.",
+            "An unreadable or missing answer exits 3 and says to go on without it; it is never shown as zero findings.",
+            "Refuses a text over 60,000 characters, so it reads a plan and never a transcript.",
+            "Keeps every run, verdict and miss in state/auditor, outside the public repo; a miss is saved as a case that `cases` replays, and `report` counts runs, right, wrong, misses, time and tokens per caller. A record that cannot be written is named and the findings are still shown.",
+            "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
+        ],
+    },
     "bin/agent_roles.py": {
         "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",

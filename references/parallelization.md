@@ -1118,6 +1118,29 @@ TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrato
 belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded to the Orchestrator:`
 line.
 
+### The auditor: one look at a plan before it starts, one at the end
+
+One role in `contracts/agent_roles.json`, run by `bin/auditor.py`: a strong model with a fresh context that sees only
+Simon's words, the plan in order, the evidence and `KPIS.md`. It holds no chat, never talks to Simon and approves
+nothing. WHY: on 2026-12-22 the Orchestrator started a repair while the work it should learn from was still running, so
+an Orchestrator checking only its workers could not have caught it.
+**DO run it twice, at most, on a plan with 3 or more dependent steps, or one that changes running work, a hook or a check:**
+`auditor.py ask --caller <you> --moment before --words <file> --plan <file> --evidence <file>` before the first step starts,
+and `--moment end` once, with what was built and checked as the evidence.
+| Caller | Its plan |
+|---|---|
+| `orchestrator` | a dispatch plan over several workers, its own order included |
+| `reviewer` | a walk batch whose stacks, builds or accounts depend on each other |
+| `config` | a change with a new part or several units (`/sk:agent-config-update` step 5) |
+| `nightly` | the night's repairs, in landing order |
+**DO keep every judge** (`references/research.md` § Independent judges, both of them on a config design too), every approval
+and every guard: the auditor is an extra look and replaces none of them.
+**DO take each finding or write why not, then `mark` it right or wrong once known.** Its advice (a part is not worth
+building) holds nothing. **DO record what it failed to say with `miss`** when Simon or an agent finds it: the case is saved,
+and `cases` replays them after a change to its instructions. `report` gives runs, right, wrong, misses, time and tokens.
+Status: promising, not proven. It passed one blind case and one plan of our own, so nothing refuses work without it.
+TEST: a plan has at most 2 runs; no text of Simon's leaves `state/auditor`.
+
 ### Reports from a worker on another machine
 
 DO recover unanswered worker asks at every session wake with `obligations.py prompt-context`.
