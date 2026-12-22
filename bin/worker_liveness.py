@@ -467,6 +467,18 @@ ZONE = re.compile(r"\s*(Z\b|UTC\b|GMT\b|[+-]\d{2}(?::?\d{2})?\b|[A-Za-z_]+/[A-Za
 WAIT_CLAIM = re.compile(r"\b(waiting|pending|not ready|rebuilding|due|ETA)\b", re.I)
 
 
+UNTAGGED = 'UNTAGGED_SENDER'
+
+
+def untagged_sender(text):
+    """hc tags a send with its sender only when it knows the terminal it runs in. Without that, the receiver reads
+    the message as typed by Simon (22 Dec 2026: a worker's "#2706 accepted ..." became his merge order)."""
+    if os.environ.get('HC_TERMINAL_ID') or re.match(r'\s*(?:\[from [\w.:/ -]+\]|/)', text):
+        return []
+    return [UNTAGGED + ': this session has no Herdr terminal id, so the receiver would read this as typed by Simon. '
+            'Start the text with "[from <your session name>] " and send it again.']
+
+
 def report_flags(text, timezone=None):
     """Audit each clock independently; another timestamp's zone cannot qualify a bare clock."""
     flags = []
@@ -571,7 +583,7 @@ def send_hook(payload):
     if payload.get('hook_event_name') == 'PreToolUse':
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
-        return '\n'.join(report_flags(text))
+        return '\n'.join(untagged_sender(text) + report_flags(text))
     try:
         before = json.loads(path.read_text()).get('before')
         path.unlink()
@@ -698,7 +710,10 @@ def main(argv: list) -> int:
             payload = json.loads(sys.stdin.read() or "{}")
             out = send_hook(payload)
             if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse'):
-                print(json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'], 'additionalContext': out}}))
+                body = {'additionalContext': out}
+                if out.startswith(UNTAGGED):
+                    body = {'permissionDecision': 'deny', 'permissionDecisionReason': out}
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'], **body}}))
             elif out:
                 print(out)
         except (ValueError, OSError):

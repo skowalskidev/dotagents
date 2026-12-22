@@ -1300,6 +1300,118 @@ def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(d
         check(t.holds(hold, "2704"), "a hold was lost: " + hold)
 
 
+def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
+    """22 Dec 2026: Simon's "don't merge before i tell you" lost its PR and three agent messages became his orders."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/owner/repo/pull/"
+    typed = f"in fact /sk:ship so that i see the video for {link}2706 and don't merge before i tell you"
+    agent = ("simcheck-2661: #2706 accepted. Order is #2661, #2706, #2703. Its web part starts now on its own local "
+             "stack. The iPhone part waits for the same 10 quiet minutes, which #2661 is still waiting for too.")
+    timer = "t1 backstop. HARD: >=5 errors or pay_tap <50% -> launch a worker to revert bc13cec85 through the merge queue"
+    def extracted(quote, action, target=""):
+        return {"data": {"decisions": [dict(action=action, target=target, quote=quote, condition="now")]}}, False
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"):
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        (root / ".context" / "scheduled-tasks.json").write_text(json.dumps({"tasks": [{"id": "a", "status": "done", "prompt": timer}]}))
+        prs = [dict(number=n, title="t", branch="b", head="h") for n in ("2661", "2706", "2708")]
+        def say(text, got=({"data": {"decisions": []}}, False), session="s1"):
+            with patch.object(dl, "_extract", return_value=got):
+                dl.record(root, {"prompt": text, "session_id": session, "prior_reply": ""}, prs, captured=True)
+            return dl.replay(root)
+        def pending():
+            return sorted(d["pr"] for d in dl.replay(root).values() if d["status"] == "pending")
+        say(f"merge when ready {link}2706")
+        say(f"merge when ready {link}2708")
+        check(pending() == ["2706", "2708"], "his two orders were not logged")
+        state = say(typed, extracted("don't merge before i tell you", "hold"))
+        holds = [d for d in state.values() if d["action"] == "hold"]
+        check(pending() == ["2708"] and [d["pr"] for d in holds] == ["2706"], "the hold did not take its message's PR")
+        before = (root / dl.STORE).read_text()
+        say(agent, extracted("#2706 accepted. Order is #2661, #2706, #2703.", "merge", "2706"))
+        say(timer, extracted("HARD: >=5 errors or pay_tap <50%", "merge"))
+        check((root / dl.STORE).read_text() == before, "an agent's or a timer's text wrote a decision")
+        say(f"merge {link}2706")
+        check(pending() == ["2706", "2708"], "his later order did not lift the hold")
+        # the model step down: the hold is logged all the same
+        say(f"wait dont merge {link}2706", ({}, True))
+        check(pending() == ["2708"], "a hold was lost with the model step down")
+        say("but don't merge before i tell you", session="s2")
+        check(pending() == ["2708"], "a bare hold ended another session's order")
+        say("ok but don't merge before i tell you")
+        check(pending() == [], "a bare hold left this session's order open")
+        for text, want in ((f"merge #2661 but don't merge #2706 yet", ["2706"]), ("don't merge David's PRs, #2706 is mine", []),
+                           (f"why don't you merge #2706", []), ("don't merge anything except #2706", []),
+                           ("don't merge https://github.com/other/repo/pull/2706", []), ("you didn't message neema after merging #2706", []),
+                           ("don't merge yet, " + "x" * dl.TYPED_HOLD_CHARS + " #2706", [])):
+            check([n for n, _ in dl.typed_holds(root, text)] == want, "wrong typed hold: " + text[:60])
+    t = dl._typed()
+    for text in ("follow-up: merge #12", "pr-2706: merge when ready", "ok: merge #12", "merge #12", "#2706: merge it"):
+        check(t.own_text(text) == text, "his own words were read as an agent's: " + text)
+    for text in (agent, "t17y: merge #12", "Orchestrator: hold #12", "fix-1938: priority cleared, merge #12"):
+        check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
+
+
+def test_each_order_and_hold_reaches_the_worker_machines_once(dl):
+    """Each order and hold reaches the worker machines once; a hold drafts the PR and a new order readies it."""
+    from unittest.mock import patch
+    import monitoring_only
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "relay_machines", return_value=["one", "two"]), \
+            patch.object(dl, "_owner", return_value="one/t5"), patch.object(dl, "_set_draft") as draft, \
+            patch.object(dl, "_deliver") as deliver, patch("lost_machine.tell") as tell:
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        def add(ident, action, target, **more):
+            dl.append(root, dict(t="decision", id=ident, action=action, target=target, quote=f"{action} #{target}",
+                                 ts=dl.now(), session="s", **more))
+        draft.return_value = True
+        deliver.side_effect = lambda machine, token: machine == "one"
+        add("m1", "merge", "7")
+        check("one: merge #7" in dl.sync(root), "an order did not reach the machine")
+        check([c.args[0] for c in deliver.call_args_list] == ["one", "two"], "a machine was skipped")
+        deliver.reset_mock(); deliver.side_effect = None; deliver.return_value = True
+        dl.sync(root)
+        check([c.args[0] for c in deliver.call_args_list] == ["two"], "the unreachable machine was not retried alone")
+        check(tell.call_count == 1 and not draft.called, "the owner was not told once")
+        add("h1", "hold", "7")
+        deliver.reset_mock(); dl.sync(root)
+        check({(c.args[0], c.args[1]["action"]) for c in deliver.call_args_list} == {("one", "hold"), ("two", "hold")},
+              "a later hold did not reach the machines")
+        check(draft.call_args.args[1:] == ("7", "owner/repo", True) and tell.call_count == 2, "a held PR was not drafted")
+        deliver.reset_mock(); draft.reset_mock(); dl.sync(root)
+        check(not deliver.called and not draft.called and tell.call_count == 2, "an unchanged hold was sent again")
+        add("m2", "merge", "7")
+        dl.sync(root)
+        check(draft.call_args.args[1:] == ("7", "owner/repo", False), "a released PR stayed a draft")
+        deliver.reset_mock()
+        dl.append(root, {"t": "cancel", "id": "m2", "reason": "cli"})
+        dl.sync(root)
+        check({c.args[1]["action"] for c in deliver.call_args_list} == {"hold"}, "a cancelled order stayed armed")
+        # A real token: the worker's machine reads order, then hold.
+        add("m3", "merge", "8"); order = dl.forward(root, "m3", "owner/repo"); dl.receive(order)
+        check(dl.relayed_for("8", "owner/repo"), "the relayed order was not readable")
+        add("h3", "hold", "8"); dl.receive(dl.forward(root, "h3", "owner/repo"))
+        check(not dl.relayed_for("8", "owner/repo"), "a relayed hold did not end the order")
+        try:
+            dl.forward(root, "m3", "owner/repo"); check(False, "an ended order was forwarded as a merge")
+        except SystemExit:
+            pass
+
+
+def test_a_failed_sync_never_reaches_the_prompt(dl):
+    """The sync starts apart from the prompt; when it cannot start, or runs under a test's home, nothing is raised or sent."""
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": ""}), patch.object(dl.subprocess, "Popen", side_effect=OSError) as start:
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": "/nowhere"}):
+            dl.sync_in_background(PROJECT)
+            check(not start.called, "a test home started a real sync")
+        os.environ.pop("DECISION_LEDGER_HOME", None)
+        dl.sync_in_background(PROJECT)
+        check(start.called, "the sync was not started")
+
+
 def test_an_unreadable_history_grants_nothing(dl):
     """The landing gate reads a standing order as merge only when no newer hold exists AND the history was readable."""
     import datetime
@@ -1622,10 +1734,13 @@ def main() -> int:
     check(got == {"1848": "now", "1649": "now", "1857": "now", "1595": "when_ready", "1656": "when_ready"},
           f"explicit orders were not logged one per PR with their condition: {got}")
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
-    for text in ("can you merge #1712?", "make #1712 merge ready", "don't merge #1712", "merge main into #1712"):
+    for text in ("can you merge #1712?", "make #1712 merge ready", "merge main into #1712"):
         prompt(env, text)
     check(decision_lines() == decision_lines(text=before),
-          "a question, a non-order or a negation was logged as an explicit order")
+          "a question or a non-order was logged as an explicit order")
+    prompt(env, "don't merge #1712")  # the model step is down: the hold is logged, never an order
+    check([(d["action"], d.get("kind")) for d in dl.replay(PROJECT).values() if d["pr"] == "1712"] == [("hold", "typed-hold")],
+          "a negation was logged as an explicit order, or its hold was lost")
 
     # 8. a question and a verb-less fragment are never orders; plain orders still are (2026-12-03: #1712 got a
     # merge logged from "does it match the other 2 tabs or should we go harder? ... ie the spacing")
@@ -1731,6 +1846,9 @@ def main() -> int:
     test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl)
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
+    test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
+    test_each_order_and_hold_reaches_the_worker_machines_once(dl)
+    test_a_failed_sync_never_reaches_the_prompt(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

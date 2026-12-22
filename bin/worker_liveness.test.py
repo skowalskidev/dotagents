@@ -197,6 +197,12 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(wl_mod := __import__("wo
 import worker_liveness as wl
 check(any('BARE_HOST_TIME' in f for f in wl.report_flags('Waiting on preview rebuild, due about 20:50')),
       'bare host ETA was not flagged')
+with patch.dict(os.environ):
+    os.environ.pop('HC_TERMINAL_ID', None)
+    check(wl.untagged_sender('w-1: #7 accepted')[0].startswith(wl.UNTAGGED), 'a send with no sender was let through')
+    check(not wl.untagged_sender('[from w-1] #7 accepted') and not wl.untagged_sender('/compact'), 'a named sender was refused')
+    os.environ['HC_TERMINAL_ID'] = 't1'
+    check(not wl.untagged_sender('#7 accepted'), 'a tagged send was refused')
 check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
 check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
 check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')

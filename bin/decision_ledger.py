@@ -898,10 +898,11 @@ def forward_standing(root: Path, d: dict, repo: str, pr, ttl_h: float, facts=Non
     return token
 
 
-def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H, pr=None, facts=None) -> dict:
+def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H, pr=None, facts=None,
+            ending=False) -> dict:
     """A signed token carrying one decision from this ledger to a worker session. Only a decision the hook logged
     from a typed prompt (HMAC-valid in this ledger) and bound to a PR can be forwarded: a merge still pending, or a
-    hold or cancel. A standing merge order binds to the PR named with `pr` when its scope covers it."""
+    hold or cancel. `ending` sends an order that a hold or cancel ended as a hold. A standing merge order binds to the PR named with `pr` when its scope covers it."""
     d = replay(root).get(decision_id)
     if not d:
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
@@ -909,13 +910,15 @@ def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H,
         return forward_standing(root, d, repo, pr, ttl_h, facts)
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
-    if d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
+    if ending and d["status"] not in ("superseded", "cancelled", "recorded"):
+        raise SystemExit(f"decision {decision_id} is {d['status']}, not ended")
+    if not ending and d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
     stamp = dt.datetime.now(dt.timezone.utc)
-    token = {"t": "relay", "id": decision_id, "action": "hold" if d["action"] in ("hold", "cancel") else "merge",
+    token = {"t": "relay", "id": decision_id, "action": "hold" if ending or d["action"] in ("hold", "cancel") else "merge",
              "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "ts": stamp.isoformat(timespec="seconds"),
              "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
-    if d.get("carried_from") and d["action"] in ("merge", "approve"):
+    if not ending and d.get("carried_from") and d["action"] in ("merge", "approve"):
         if not current_order(root, d):
             raise SystemExit("carried order needs its verified current head")
         token["consolidation_head"] = d["consolidation_head"]
@@ -934,6 +937,147 @@ def receive(token: dict) -> dict:
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(token, ensure_ascii=False) + "\n")
     return token
+
+
+def relay_wants(state: dict, stamp=None) -> dict:
+    """{pr: (action, decision)} each worker machine must know: a pending order as merge; else, when nothing newer
+    carried it out, the newest hold, or the order a hold or a cancel ended."""
+    stamp = stamp or dt.datetime.now()
+    rows: dict = {}
+    for d in state.values():
+        if d.get("pr") and d.get("kind") != "standing" and d["action"] in ACTIONS:
+            rows.setdefault(str(d["pr"]), []).append(d)
+    wants = {}
+    for pr, all_ in rows.items():
+        orders = [d for d in all_ if d["action"] in ("merge", "approve")]
+        live = [d for d in orders if d["status"] == "pending" and d["action"] == "merge"]
+        last = all_[-1]
+        if live:
+            wants[pr] = ("merge", live[-1])
+        elif not any(d["status"] in ("queued", "executed") for d in orders) or last["action"] in ("hold", "cancel"):
+            at = _instant(str(last.get("ts") or ""))
+            if at and (stamp.astimezone() - at.astimezone()).total_seconds() < RELAY_TTL_H * 3600:
+                wants[pr] = ("hold", last)
+    return wants
+
+
+def relay_machines(root: Path) -> list:
+    """Names of the registered remote machines of this repo's boundary (its own or shared)."""
+    import connector_registry
+    try:
+        registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
+        mine = connector_registry.session_boundary(connector_registry.origin(str(root)),
+                                                   connector_registry.read_identity(), str(root))
+    except Exception:
+        return []
+    return [m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
+            and m.get("boundary") in (mine, "shared")]
+
+
+def _deliver(machine: str, token: dict) -> bool:
+    try:
+        r = subprocess.run(["hc", "exec", "--on", machine, "--timeout", "20", "-i", "python3",
+                            ".agents/bin/decision_ledger.py", "receive"], input=json.dumps(token), text=True,
+                           capture_output=True, timeout=30)
+        return r.returncode == 0 and "received " + token["action"] in r.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _owner(root: Path, pr: str) -> str:
+    """The live worker terminal whose branch is this PR's, else ""; never the calling session."""
+    import work_queue
+    import worker_liveness
+    terms = worker_liveness.hc_json(["ls"], timeout=5)
+    terms = terms if isinstance(terms, list) else (terms or {}).get("terminals", [])
+    held = work_queue.pr_holder([pr], terms, str(root))
+    return held[0] if held and held[0] != os.environ.get("HC_TERMINAL_ID") else ""
+
+
+def _set_draft(root: Path, pr: str, repo: str, draft: bool) -> bool:
+    """Put Simon's own open PR in draft while he holds it (GitHub never merges a draft), or back. True when changed."""
+    def gh(*args):
+        return subprocess.run(["gh", *args], cwd=root, capture_output=True, text=True, timeout=20)
+    try:
+        seen = json.loads(gh("pr", "view", pr, "--repo", repo, "--json", "state,isDraft,author").stdout or "{}")
+        if seen.get("state") != "OPEN" or seen.get("isDraft") is draft or _login(seen) != gh(
+                "api", "user", "--jq", ".login").stdout.strip().lower():
+            return False
+        return gh("pr", "ready", pr, "--repo", repo, *(["--undo"] if draft else [])).returncode == 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def sync(root: Path, dry: bool = False) -> list:
+    """Carry each order and hold to where it acts, once per change: every worker machine gets the signed token (an
+    unreachable one is retried on the next run), a held PR becomes a draft and its release makes it ready again, and
+    the live worker of the PR is told. Returns the lines of what it did."""
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not repo or not (root / STORE).exists():
+        return []
+    path, out = root / ".context" / "decision-relays-sent.json", []
+    with open(root / ".context" / "decision-relays-sent.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []
+        try:
+            saved = json.loads(path.read_text())
+        except (OSError, ValueError):
+            saved = {}
+        sent, drafts, told = (saved.setdefault(k, {}) for k in ("sent", "drafts", "told"))
+        state, now_s = replay(root), time.time()
+        wants, machines = relay_wants(state), relay_machines(root)
+        for pr, (action, d) in wants.items():
+            typed_hold = action == "hold" and d["action"] == "hold"
+            for m in machines:
+                was = sent.setdefault(m, {}).get(pr) or ["", "", 0]
+                fresh = was[:2] == [action, d["id"]] and now_s - was[2] < RELAY_TTL_H * 1800
+                if fresh or (action == "hold" and not typed_hold and was[0] != "merge"):
+                    continue
+                try:
+                    token = forward(root, d["id"], repo, ending=action == "hold")
+                except SystemExit:
+                    continue
+                if dry or _deliver(m, token):
+                    out.append(f"{m}: {action} #{pr}")
+                    sent[m][pr] = [action, d["id"], now_s]
+            was_draft = drafts.get(pr)
+            if typed_hold and was_draft is None:
+                changed = not dry and _set_draft(root, pr, repo, True)
+                drafts[pr] = changed
+                out += [f"draft #{pr}"] if changed or dry else []
+            elif action == "merge" and was_draft is not None:
+                if was_draft and not dry and not _set_draft(root, pr, repo, False):
+                    continue  # retried on the next run
+                drafts.pop(pr)
+                out += [f"ready #{pr}"] if was_draft else []
+            if told.get(pr) != d["id"] and (typed_hold or action == "merge"):
+                owner = _owner(root, pr)
+                if owner and not dry:
+                    import lost_machine
+                    lost_machine.tell(owner, f"[from decision ledger] Simon holds #{pr}: do not merge it until his new order."
+                                      if typed_hold else
+                                      f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your "
+                                      "machine: merge it yourself once bin/pr-landing-gate.py passes, with no further ask.")
+                out += [f"told {owner} {action} #{pr}"] if owner else []
+                told[pr] = d["id"]
+        if not dry:
+            atomic_file.write_text(path, json.dumps(saved), mode=0o600)
+    return out
+
+
+def sync_in_background(root: Path) -> None:
+    """Start sync apart from the prompt; a failure there never reaches it. Off with a test's own DECISION_LEDGER_HOME."""
+    if os.environ.get("DECISION_LEDGER_HOME") or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        return
+    try:
+        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "sync", "--root", str(root)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 def relayed_for(number: str, repo: str, head=None) -> dict | None:
@@ -1238,6 +1382,54 @@ def typed_only(prompt: str) -> str:
     """Only what Simon typed: bin/typed_messages.py own_text, the one home of that rule (system blocks, Herdr
     relays, pasted content and quotes removed; a relayed peer note is "")."""
     return _typed().own_text(prompt)
+
+
+def scheduled_text(root: Path, prompt: str) -> bool:
+    """True when the prompt is a scheduled task's own text (bin/scheduled_tasks.py store). An agent wrote it, and
+    Claude Code delivers it like a typed prompt (22 Dec 2026: "HARD: >=5 errors ..." became a merge order)."""
+    try:
+        saved = json.loads((root / ".context" / "scheduled-tasks.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    flat = " ".join(str(prompt or "").split())
+    return bool(flat) and any(isinstance(row, dict) and " ".join(str(row.get("prompt") or "").split()) == flat
+                              for row in (saved.get("tasks") if isinstance(saved, dict) else saved) or [])
+
+
+TYPED_HOLD_CHARS = 600  # his typed holds are short; a longer text (a pasted brief) keeps the model step alone
+_HOLD_EXCEPT = re.compile(r"\b(?:except|excluding|other than|apart from|besides|instead of)\b|\b(?!it)\w+'s prs?\b", re.I)
+_NOT_A_HOLD = re.compile(r"\b(?:why|how come|(?:don't|didn't|do not|did not) you)\b", re.I)
+_BARE_HOLD = re.compile(r"(?:(?:but|and|so|ok|okay|also|please)[, ]+)*(?:don't|dont|do not|never) (?:merge|land)"
+                        r"(?: (?:it|this|that|them|anything|yet|now))*(?: (?:before|until|till|unless|without) [^#]*)?[.!]*", re.I)
+
+
+def typed_holds(root: Path, prompt: str) -> list:
+    """[(PR, sentence)] for every merge hold he typed, with no model step. A hold that names no PR takes the PRs its
+    own message names (22 Dec 2026: "... so that i see the video for <#2706 link> and don't merge before i tell you"
+    was logged without 2706, so the order stayed open); "" when a plain "don't merge before i tell you" names none."""
+    import monitoring_only
+    typed, found = _typed(), []
+    if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
+        return []
+    slug = monitoring_only.origin_slug(root).lower()
+    def named(text):
+        return [n for n in dict.fromkeys(_HOLD_PR.findall(text))
+                if slug in {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} or
+                not re.search(r"/pull/" + n + r"\b", text)]
+    ordered = {n for n, _, _ in explicit_orders(prompt)}
+    for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
+        if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
+                or _HOLD_EXCEPT.search(clause) or _NOT_A_HOLD.search(clause)):
+            continue
+        sentence = next((s for s in re.split(r",\s+(?:and|but|so)\s+|\s+(?:and|but|so)\s+", clause)
+                         if typed.HOLD_MERGE_RE.search(s)), clause)
+        everywhere = named(prompt)
+        numbers = named(sentence) or [n for n in everywhere if n not in ordered] or everywhere
+        if numbers:
+            found += [(n, sentence) for n in numbers]
+        elif _BARE_HOLD.fullmatch(sentence.strip()):
+            found.append(("", sentence))
+    return list(dict.fromkeys(found))
 
 
 def explicit_orders(prompt: str) -> list:
@@ -1932,6 +2124,8 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     # A reply he pasted back to ask about it is not his order: only his own new words count (bin/typed_messages.py
     # strip_echoes, 2026-12-08: five merge orders logged from a pasted reply).
     # The corpus comes from the session's transcript index, so a multi-day transcript costs only its new bytes.
+    if scheduled_text(root, payload.get("prompt")):
+        return
     prompt = _typed().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
                                    _typed().said_corpus(str(payload.get("transcript_path") or "")))
     if not captured:
@@ -1961,6 +2155,14 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                           "condition": "when_ready" if conditional else "now", "quote": sentence[:300],
                           "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
+    held = typed_holds(root, prompt)  # after the orders of the same message: a hold always wins
+    for n, sentence in held:
+        mine = [d["id"] for d in replay(root).values() if d["status"] in ("pending", "queued") and d["action"] == "merge"
+                and d.get("kind") != "standing" and d.get("session") == payload.get("session_id", "")]
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "action": "hold", "kind": "typed-hold", "target": n, "target_text": "" if n else sentence[:300],
+                      "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
+                      "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
     state = replay(root)
     unbound = any(d["status"] == "pending" and d["action"] == "merge" and not d["pr"] for d in state.values())
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
@@ -1980,7 +2182,8 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
                       "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge})
     logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
-                                  {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload)
+                                  {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload,
+                                  held={n for n, _ in held})
     _set_prev(root, logged_merge or bool(explicit))
 
 
@@ -2183,7 +2386,7 @@ def correction_requests(lines, key):
 
 
 def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, logged: set, prev_merge: bool,
-                   asked_merge: bool, receipt=None) -> bool:
+                   asked_merge: bool, receipt=None, held=frozenset()) -> bool:
     """Append each decision an extract verdict holds whose quote is in the typed prompt and that keep() accepts; True
     when one is a merge or approve."""
     heads, logged_merge = {p["number"]: p.get("head", "") for p in prs}, False
@@ -2206,6 +2409,8 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
             target, description = hold_scope(root,prompt,quote,source,proposed=target)
             supersedes = []  # replay derives covered orders from the grounded scope
+            if held and (target in held or not target and description):
+                continue  # typed_holds already logged it, with its PR
         logged_merge = logged_merge or item["action"] in ("merge", "approve")
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": session,
                       "action": item["action"], "target": target, "target_text": description,
@@ -2476,7 +2681,7 @@ def capture_intake(root, payload):
     if not isinstance(prompt,str) or not prompt.strip():
         return
     sid = str(payload.get("session_id") or "")
-    if not sid:
+    if not sid or scheduled_text(root, prompt):
         return
     directory = root/".context"/"decision-intake"
     # Non-decision follow-ups can clarify an earlier unbound order. A fresh project
@@ -2711,6 +2916,7 @@ def main(argv: list) -> int:
                     if surface_text([d],root=root,heads=heads) in out:
                         append(root,dict(t="standing-surfaced",id=d["id"],pr=d["pr"],head=d["head"]))
                 finish_class_page(root,cursor)
+                sync_in_background(root)
             elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
                 m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):
@@ -2777,6 +2983,9 @@ def main(argv: list) -> int:
     if argv[0] == "receive":
         t = receive(json.loads(sys.stdin.read() or "{}"))
         print(f"received {t['action']} #{t['pr']} on {t['repo']} (decision {t['id']}, until {t['expires']})")
+        return 0
+    if argv[0] == "sync":
+        print("\n".join(sync(root, dry="--dry-run" in argv)))
         return 0
     if argv[0] == "relay-key-sync":
         print("\n".join(relay_key_sync()))

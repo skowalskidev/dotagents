@@ -43,6 +43,13 @@ WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKE
                               r"|\[from [\w.:/-]+\])")
 
 
+# An agent's message whose `<hc from=...>` tag is missing opens with the sender's own name ("simcheck-2661: ...",
+# "t17y: ...", "Orchestrator: ..."). 22 Dec 2026: "simcheck-2661: #2706 accepted. Order is ..." became a merge order.
+# A replay of 14,334 messages from three weeks: 65 distinct openers of this shape, none typed by Simon.
+# "pr-2706: merge" stays his own shorthand.
+AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator)\s*:\s", re.I)
+
+
 STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your ok|in progress|deferred / blocked"
                             r"|pr status|your call|questions)\b[*_ \t]*(?::|$)", re.I | re.M)
 
@@ -121,7 +128,7 @@ def own_text(text: str) -> str:
     text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text)))).strip()
     if order:
         return f"{order}. {text}".strip()
-    return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) else text
+    return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) or AGENT_NAME_RE.match(text) else text
 
 
 ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
