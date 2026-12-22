@@ -113,7 +113,10 @@ WAITS_ON_CHOICE = re.compile(r"\b(?:needs? your (?:decision|choice|call|pick|ans
                              r"(?:\w+\s+)?(?:choice|decision|call|pick|answer)|your (?:decision|choice|call) is pending|"
                              r"awaiting your (?:decision|choice|call|pick))\b", re.I)
 # "a list of anything that needs your call" or "nothing needs your decision" waits on nobody (22 Dec 2026).
-NOT_WAITING = re.compile(r"\b(?:anything|nothing|none|no one|if (?:one|any|it|something)|whatever|whether|no longer)\b[^.!?;]{0,40}$", re.I)
+# The words must run straight into the wait: a comma or colon starts a new claim, and a line naming a PR or ticket is
+# always a real item ("Nothing else is ready, but #12 needs your decision").
+NOT_WAITING = re.compile(r"\b(?:anything|nothing|none|no one|if (?:one|any|it|something)|whatever|no longer)\b[^.,:;!?]{0,40}$", re.I)
+NAMED_ITEM = re.compile(r"#\d+|\b[A-Z]{2,6}-\d+\b")
 REPLY_WORD = re.compile(r"[‘'\"“`]([^‘’'\"“”`\n]{1,60})[’'\"”`]")
 QUESTION_MIN_WORDS = 8
 
@@ -145,7 +148,9 @@ def decision_question_problems(text: str) -> list[str]:
     for i, line in enumerate(lines, 1):
         bare = re.sub(r"^[\s>*_-]+", "", line)
         hit = WAITS_ON_CHOICE.search(line)
-        if not hit or bare.lower().startswith("ready to merge") or NOT_WAITING.search(line[:hit.start()]):
+        if not hit or bare.lower().startswith("ready to merge"):
+            continue
+        if NOT_WAITING.search(line[:hit.start()]) and not NAMED_ITEM.search(line):
             continue
         waiting = True
         if end is not None and i - 1 > end:

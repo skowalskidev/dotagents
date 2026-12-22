@@ -24,7 +24,7 @@ before publishing?", this is the whole reply:
 
 > **Test the real Google build on your phone, with a test card, before it goes to Google.**
 >
-> **Your part now:** nothing. Leave PointsGPT open on the phone.
+> **Your part now:** nothing. Leave the app open on the phone.
 >
 > **Your part later, about 15 minutes:** install from the link I send, buy yearly with the test card,
 > then cancel. I watch the logs.

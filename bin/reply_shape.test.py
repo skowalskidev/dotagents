@@ -160,6 +160,11 @@ listing = "When it finishes I remove what's proven done and give you one list of
 check(om.decision_question_problems(listing) == [], "a list of anything that needs your call waits on nobody")
 check(om.decision_question_problems("Nothing needs your decision here.") == [], "nothing needs your decision waits on nobody")
 check(om.decision_question_problems("#12 needs your decision.") != [], "a real wait with no question still fails")
+for real in ("Whether to ship #12 yearly or monthly needs your decision.",
+             "Nothing else is ready, but #12 needs your decision on the price.", "If it helps: #12 needs your call.",
+             "Whether to ship it yearly or monthly needs your decision.", "Nothing else is ready, but the price needs your decision.",
+             "If it helps: the price needs your call.", "Nothing on APP-12 needs your decision."):
+    check(om.decision_question_problems(real) != [], "still an ask: " + real[:44])
 check(om.bare_option_problems("Still waiting on your answer: uninstall the app? `yes` or `no`") == [], "a short reminder passes")
 check(om.bare_option_problems("Ready, waiting on your 'a/b/c' and spend answer.") != [], "bare letters still fail")
 question = ("Should the paywall show a 24-hour countdown for each new visitor? Reply 'countdown 12' (timer shown) or "
