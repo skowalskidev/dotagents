@@ -2437,6 +2437,17 @@ CONTRACTS: dict[str, dict] = {
             "pass, the index file, a non-memory path and a bad payload with the judge off.",
         ],
     },
+    "bin/nightly_landing.py": {
+        "mission": "The nightly run repairs the config without ever making a guard weaker while Simon sleeps.",
+        "purpose": "The check the land queue and the land check run before a landing: how the asking run was started, and, for a nightly one, whether each change keeps every refusal.",
+        "criteria": [
+            "The origin is read from the process tree. An environment variable, a file or a label the run writes decides nothing, and a start that cannot be read, or a detached one, is refused.",
+            "At night the check itself, the land queue, the land check, the nightly run, their tests, settings.json, the git hooks, the approval engines and the security, spend, connector and self-repair rules are sealed, and so is a contract-suite line that names one of them.",
+            "At night a hook change lands only with a recorded failure and a changed test. Adding or removing a hook waits.",
+            "At night a guard's change waits when a test on main fails on the new code, when a call it refused in the last 60 days gets a weaker answer on replay, or when no refusal could be replayed. The replay runs both versions in throwaway homes.",
+            "Each refused nightly landing is appended once to state/nightly-learning/proposals.md with its branch, commit and reasons. An attended landing is never asked.",
+        ],
+    },
     "bin/nightly_learning.py": {
         "mission": "No learning from a past session is lost: every transcript and log is learned from within a "
                    "night of the Mac being awake, missed nights and weeks included, and the config changes only "

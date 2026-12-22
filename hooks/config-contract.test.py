@@ -4156,7 +4156,7 @@ def check_mockup_shell_passes_its_own_test() -> None:
 
 
 def check_config_parts_prove_their_outcome() -> None:
-    for name in ("config_health.test.py", "config_events.test.py", "nightly_learning.test.py"):
+    for name in ("config_health.test.py", "config_events.test.py", "nightly_learning.test.py", "nightly_landing.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
         check(result.returncode == 0, f"bin/{name} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 

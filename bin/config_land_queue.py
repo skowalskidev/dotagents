@@ -49,6 +49,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import atomic_file  # noqa: E402
 import config_branches as cb  # noqa: E402
+import nightly_landing  # noqa: E402
 
 QUEUE = "agent-config-land-queue"
 HISTORY = "agent-config-land-history.jsonl"
@@ -272,12 +273,15 @@ def enqueue(root, reviewed, by=""):
         raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
                          "Add them in a commit body (references/session-performance.md § Local evidence for a config "
                          "change), run --diff again, then enqueue")
+    started_by, reasons = nightly_landing.gate(root)
+    if reasons:
+        raise ValueError(f"landing refused (started by: {started_by}): " + "; ".join(reasons))
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
     write_json(entry_path(root, branch), {
         "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
         "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0, **derive_priority(root)})
+        "attempts": 0, "not_before": 0, "started_by": started_by, **derive_priority(root)})
     data = cb.load(root, branch)
     cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
                                note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
@@ -344,6 +348,9 @@ def land_one(repo, entry):
     if git(entry["root"], "rev-parse", "HEAD") != entry["head"]:
         path.unlink(missing_ok=True)
         return block(repo, entry, "new commits after the review", out_log)
+    if not entry.get("started_by"):
+        path.unlink(missing_ok=True)
+        return block(repo, entry, "no record of how the run that queued it was started", out_log)
     note(f"landing {branch} at {entry['head'][:12]} (attempt {entry['attempts'] + 1})")
     with open(out_log, "a", encoding="utf-8") as log:
         log.write(f"\n=== {now_iso()} attempt {entry['attempts'] + 1}\n")

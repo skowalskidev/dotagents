@@ -1742,6 +1742,10 @@ def main():
     home, why = config_home.is_home()
     if not home:
         fail(f"{config_home.REFUSAL} ({why}); this machine's session learning is queued there")
+    import nightly_landing
+    started_by, reasons = nightly_landing.gate(root)  # the queue's own process passed it when it took the entry
+    if reasons:
+        fail(f"landing refused (started by: {started_by}): " + "; ".join(reasons))
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}

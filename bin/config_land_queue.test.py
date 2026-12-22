@@ -239,6 +239,31 @@ def test_branch_landed_by_another_lander_is_recorded_not_blocked(tmp):
     check(cb.load(config, "config-update/elsewhere").get("status") != "blocked", "a landed branch got a blocker")
 
 
+def test_the_nightly_check_decides_who_enters_the_queue(tmp):
+    """A refused run never gets an entry, and an entry nobody checked never lands."""
+    config = make_repo(tmp)
+    wt = draft(config, "night")
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp)
+    import fcntl
+    lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with patch.object(q.nightly_landing, "gate", return_value=("nightly", ["hooks/x.py: refuses less"])):
+        try:
+            q.enqueue(wt, HASH, "s1")
+            check(False, "a refused nightly run entered the queue")
+        except ValueError as error:
+            check("refuses less" in str(error) and "nightly" in str(error), f"the refusal hides its reason: {error}")
+    check(not q.entries(config), "a refused run left an entry behind")
+    q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    check(entry.get("started_by"), f"the entry does not say how its run was started: {entry}")
+    q.write_json(q.entry_path(config, entry["branch"]), {k: v for k, v in entry.items() if k != "started_by"})
+    os.close(lock)
+    q.marshal(config)
+    last = q.history(config)[-1]
+    check(last["result"] == "blocked" and "how the run that queued it was started" in last["reason"], f"an unchecked entry landed: {last}")
+
+
 def test_enqueue_refuses_bad_input(tmp):
     config = make_repo(tmp)
     wt = draft(config, "dirty")
@@ -492,6 +517,7 @@ if __name__ == "__main__":
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
+                 test_the_nightly_check_decides_who_enters_the_queue,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,

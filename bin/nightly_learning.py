@@ -698,7 +698,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
 - Land a hook or guard REPAIR only when all three hold: `config-health.md` or the config event log records the
   part failing (a transcript, digest or lesson alone never counts); a test fails on that recorded case before
   the change and passes after it; every refusal, approval and permission stays exactly as it was. List it under
-  `Safeguard changes:` in the commit body.
+  `Safeguard changes:` in the commit body. The land queue checks this itself (bin/nightly_landing.py): it replays
+  calls the guard really refused and lists a refused branch in `{proposals}`. Leave that branch for the morning; do
+  not work around the check.
 - Hold, do not land, every other change to a hook, `settings.json`, a permission or deny rule, a guard or a
   security rule, and anything that changes what is refused, approved or spent: append it to `{proposals}`
   (evidence, before, after) for an attended session.
