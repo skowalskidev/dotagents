@@ -257,13 +257,13 @@ def repeated(line, asks, his):
 
 
 def findings(reply, entries, cwd=""):
-    """(hold, note) for the reply's new lines, judged against the entries before it. A new call or step with no read
-    behind it holds the turn; a vendor step whose docs or routes nobody checked is a note for the agent, because
-    the check cannot tell whether the step stands."""
+    """Why the reply's new lines hold the turn, judged against the entries before it. A step he already has, or one
+    whose vendor docs or route some agent checked, passes. A vendor step nobody checked holds: all five such holds
+    in 30 hours of 2026-12-21 and 22 were right."""
     turn_reads, window, previous = context(entries)
     asks, his = earlier(entries)
     lines = [x for x in new_lines(reply, previous) if not repeated(x, asks, his)]
-    out, notes, known = [], [], {}  # one route lookup per vendor
+    out, known = [], {}  # one route lookup per vendor
     decisions = [x for x in lines if DECISION.search(x)]
     human = [x for x in lines if HUMAN.search(x) and ASKS.search(x) and not NEGATED.search(x)]
     if (decisions or human) and not turn_reads:
@@ -280,7 +280,7 @@ def findings(reply, entries, cwd=""):
             if vendor not in known:
                 known[vendor] = bool(docs) or route_known(vendor, text_window, cwd)
             if not known[vendor]:
-                notes.append(f"Verify before answering: the step asks Simon to act in {vendor} ({line.strip()[:120]}) with no "
+                out.append(f"Verify before answering: the step asks Simon to act in {vendor} ({line.strip()[:120]}) with no "
                            f"read of {vendor}'s own docs and no connector resolve in the last 6 h. Read its docs for whether "
                            "the step is needed at all and for an API route, then ask only what no agent route can do.")
                 break
@@ -297,13 +297,7 @@ def findings(reply, entries, cwd=""):
                                            ("/sk:" + VERIFY_SKILL, verified)) if not ok]
                 out.append(f"Verify before answering: the reply recommends adopting {owner}/{repo} without "
                            + " and ".join(missing) + " in the last 6 h. Run them, plus the reuse-first gate, before the pick.")
-    return list(dict.fromkeys(out)), list(dict.fromkeys(notes))
-
-
-def problems(reply, entries, cwd=""):
-    """Every finding as one list."""
-    hold, note = findings(reply, entries, cwd)
-    return hold + note
+    return list(dict.fromkeys(out))
 
 
 def _entries_tail(path):
@@ -326,26 +320,20 @@ def _entries_tail(path):
 
 
 def verdict(said, payload):
-    """(hold, note) for a finished reply; each '' when clean (fails open on any read error)."""
+    """Why a finished reply holds the turn, or '' (fails open on any read error)."""
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
-        return "", ""
+        return ""
     path = payload.get("transcript_path")
     if not path or not os.access(path, os.R_OK):  # reverse_lines yields nothing for a missing file
-        return "", ""
+        return ""
     try:
         entries = _entries_tail(path)
         # Judge the final reply against what came before it: drop its own trailing text-only entries.
         while entries and entries[-1].get("type") == "assistant" and not _tools(entries[-1]):
             entries.pop()
-        hold, note = findings(said, entries, str(payload.get("cwd") or ""))
-        return " ".join(hold), " ".join(note)
+        return " ".join(findings(said, entries, str(payload.get("cwd") or "")))
     except Exception:  # noqa: BLE001 - Stop never fails on a backstop read error
-        return "", ""
-
-
-def stop_reason(said, payload):
-    """The part of the verdict that holds the turn."""
-    return verdict(said, payload)[0]
+        return ""
 
 
 def replay(path, line_no):
@@ -362,7 +350,7 @@ def replay(path, line_no):
                 reply = _text(e)
                 break
             entries.append(e)
-    return problems(reply, entries)
+    return findings(reply, entries)
 
 
 def main(argv):

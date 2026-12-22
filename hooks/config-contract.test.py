@@ -520,6 +520,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
      "blocks the rest at Stop through bin/obligations.py, and bin/kpi.py measures corrected answers and unneeded steps."),
+    ("stop-blocks-are-scored-and-repaired",
+     "A Stop check that keeps holding good replies is found and queued for repair without Simon pasting it"),
     ("replies-put-simons-part-first",
      "Every reply Simon reads is shaped before he sees it by the output style and the per-prompt line, on Claude and "
      "Codex, and bin/reply_shape.py backs both at Stop, workers he types into included."),
@@ -5062,6 +5064,12 @@ def check_answers_are_verified_before_they_reach_simon():
           and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
     check('quality.correctedAnswerRate' in read('KPIS.md') and '"quality.correctedAnswerRate"' in read('bin/kpi.py'),
           'the accuracy SLI is no longer measured against its KPIS.md target')
+
+
+def check_stop_blocks_are_scored_and_repaired():
+    result = run([sys.executable, str(ROOT / 'bin/stop_blocks.test.py')])
+    check(result.returncode == 0, 'stop block scoring regression: ' + result.stdout[-1500:] + result.stderr[-500:])
+    check('bin/stop_blocks.py hook' in read('contracts/prompt_hooks.json'), 'nothing scores the Stop blocks in the background')
 
 
 def check_replies_put_simons_part_first():

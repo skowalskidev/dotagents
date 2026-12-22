@@ -3760,8 +3760,8 @@ def hook(payload):
         shape, too_long = reply_shape.verdict(said, payload)
         # He has read the reply: a second message helps only when he is missing something. The rest goes to the
         # agent with its next prompt (references/tldr-report-formats.md § Reply shape).
-        unverified, unchecked = answer_verification.verdict(said, payload)
-        quiet_note([too_long, repeated_ask_reason(said, payload), unchecked], payload)
+        unverified = answer_verification.verdict(said, payload)
+        quiet_note([too_long, repeated_ask_reason(said, payload)], payload)
         root = _root(payload.get('cwd'))
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')

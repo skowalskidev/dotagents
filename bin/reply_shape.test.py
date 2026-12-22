@@ -262,7 +262,7 @@ def test_no_stop_shows_an_error_and_quiet_notes_reach_only_the_agent():
         out, left = run("Your part: read it.\n" + REJECTED, [ASK, read])
         check(out == "" and "too long" in left, "a long reply shows him nothing and tells the agent")
         out, left = run("Your part: sign in to Stripe in the open tab.", [ASK, read])
-        check(out == "" and "Verify before answering" in left, "a vendor step nobody looked up shows him nothing and tells the agent")
+        check("act in stripe" in out and "decision" not in json.loads(out) and left == "", "a vendor step nobody looked up holds the turn, with no error label")
         out, left = run("Your part: rotate the production key.", [ASK])
         check("decision" not in json.loads(out) and "Verify before answering" in out, "a new step with no read at all is held, with no error label")
         check(prompt_hook.take_ready("reply-notes", payload) == "", "a note is given once")
@@ -277,9 +277,9 @@ def test_no_stop_shows_an_error_and_quiet_notes_reach_only_the_agent():
 test_no_stop_shows_an_error_and_quiet_notes_reach_only_the_agent()
 
 # "Your part" is held to the same proof as "Action needed".
-check(av.problems("Your part: approve the migration.", [typed("go")]) != [], "an unverified `Your part` step is caught")
-check(av.problems("Your part: nothing.", [typed("go")]) == [], "`Your part: nothing` needs no proof")
-check(av.problems(ACCEPTED, [ASK]) == [], "the accepted reply passes the verify check with no read that turn")
+check(av.findings("Your part: approve the migration.", [typed("go")]) != [], "an unverified `Your part` step is caught")
+check(av.findings("Your part: nothing.", [typed("go")]) == [], "`Your part: nothing` needs no proof")
+check(av.findings(ACCEPTED, [ASK]) == [], "the accepted reply passes the verify check with no read that turn")
 check(ob.ACTION_RE.search("**Your part now:** tap Install") and not ob.ACTION_RE.search("**Your part now:** nothing."),
       "obligations reads `Your part` as an action line")
 

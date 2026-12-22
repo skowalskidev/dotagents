@@ -100,10 +100,11 @@ recommendation that depends on a trial waits for the trial's result.
 
 The Stop backstop `bin/answer_verification.py` (called from `bin/obligations.py`'s Stop handler) holds a
 reply whose NEW recommendation, Yay/Nay or `Action needed:` line comes from a turn with no read, or which
-recommends adopting a GitHub repo with no refutation read and verify-skill run. A step asking Simon to act
-in a vendor with no read of its docs, no resolve and no route outcome any agent recorded in 6 h is a note
-to the agent with its next prompt. A step he already has, in full or as a pointer ("same as before"), one he
+recommends adopting a GitHub repo with no refutation read and verify-skill run, or which asks Simon to act
+in a vendor with no read of its docs, no resolve and no route outcome any agent recorded in 6 h. A step he already has, in full or as a pointer ("same as before"), one he
 said he does himself, a fenced brief and a `guess:` line pass; Stop retries and delegated workers pass.
+`bin/stop_blocks.py` scores every Stop hold by what the agent did next and queues a repair for a check that held
+two good replies in a day, or one Simon pasted back; a pasted one needs one line from you and no repair here.
 `bin/kpi.py` measures the outcome: `quality.correctedAnswerRate` and `quality.unneededHumanSteps` (`KPIS.md`).
 TEST: a replay of a session through `answer_verification.py replay <transcript> <line>` catches each
 answer later corrected (the fix for four first answers in one session: a worker's "nobody is dealt in"

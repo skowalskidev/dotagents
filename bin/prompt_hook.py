@@ -396,6 +396,12 @@ def dispatch(payload):
                              budget=30, after_save_argv=receipt)
     if ready:
         contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
+    try:
+        if 'stop hook' in (payload.get('prompt') or '').lower():
+            import stop_blocks  # a pasted Stop block is a report on its own; the background pass queues its repair
+            contexts.extend(filter(None, [stop_blocks.report(payload)]))
+    except Exception:  # an advisory line never costs the other contexts
+        pass
     for producer in ('reply-notes', 'status-links'):
         staged = take_ready(producer, payload)
         if staged:

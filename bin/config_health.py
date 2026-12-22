@@ -434,6 +434,18 @@ def effort_findings() -> list[dict]:
                     "land `agent_setup.py effort --settings <worktree>/settings.json --apply`"} for name in gaps]
 
 
+def stop_block_findings() -> list[dict]:
+    """A Stop check that holds good replies and whose repair nobody queued (bin/stop_blocks.py queues it itself)."""
+    try:
+        import stop_blocks
+        late = stop_blocks.check(dry=True, state=EVENTS, projects=PROJECTS)
+    except Exception as exc:  # noqa: BLE001 - a broken scorer is a finding, never a silent gap
+        return [{"part": "bin/stop_blocks.py", "kind": "stop checks", "why": f"{type(exc).__name__}: {str(exc)[:120]}", "owner": "config"}]
+    return [{"part": f"Stop check {rule}", "kind": "false stop", "why": f"held {len(bad)} replies for nothing in 24 h",
+             "owner": "config", "count": len(bad), "fix": "python3 ~/.agents/bin/stop_blocks.py check (home machine)"}
+            for rule, bad in late.items()]
+
+
 def job_findings() -> list[dict]:
     out = []
     fake = os.environ.get("CONFIG_HEALTH_LAUNCHCTL")  # tests: a file holding `launchctl list` output
@@ -457,7 +469,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
     found = {f["part"]: f for f in _quick_findings() + transcript_findings(hours, budget_s)}
     probed = {}
     if deep:
-        for f in observation_findings() + command_findings():
+        for f in observation_findings() + command_findings() + stop_block_findings():
             found[f["part"]] = f
         for key, f in found.items():
             if key.startswith("mcp:") and f.get("count"):

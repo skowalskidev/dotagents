@@ -3887,12 +3887,23 @@ CONTRACTS: dict[str, dict] = {
             "Every other Stop reason in bin/obligations.py asks for the changed line alone, and one held turn carries both reasons. In a Claude chat a held turn carries no error label, and a note reaches the next prompt once (bin/reply_shape.test.py drives the real Stop handler).",
         ],
     },
+    "bin/stop_blocks.py": {
+        "mission": "Simon never has to paste a Stop check that held a reply for nothing: the config finds it and repairs it.",
+        "purpose": "Score every logged Stop block by what the agent did next and queue one repair per rule that keeps holding good replies.",
+        "criteria": [
+            "Reads blocks from bin/config_events.py's log and the transcript they point to; it writes no second log of raw events. state/stop-blocks/blocks.json keeps the rule, reply hash and outcome (bin/stop_blocks.test.py).",
+            "False only when sure: no tool ran and the next reply makes the same step again with no guess: mark, or says it was checked before; or every line of the next reply already stood in one line of the held one. Pasted: his own message quotes the block, in any chat; an agent's message, a harness event and a summary never count.",
+            "Queues one row, fix-stop-rule-<rule>, at 2 false blocks in 24 h or 1 pasted; blocks older than the rule file's last change on main, or from a repair still in the queue, never open a second.",
+            "The brief carries the held replies as cases, keeps a control that must still be held, and sends any fix that would remove a check to the Orchestrator first. Every rule named here has a control case its real check must still hold (test_controls_still_stop), so a repair cannot switch one off.",
+            "Runs in the background at most every 10 minutes, at once on a paste, on the home machine only, never in a delegated worker; a failure holds no prompt or reply and bin/config_health.py lists a due rule nobody queued.",
+        ],
+    },
     "bin/answer_verification.py": {
         "mission": "The first answer Simon gets is verified, so he never acts on a wrong call or does a step an agent route or the vendor's docs made unnecessary.",
         "purpose": "The Stop backstop for references/research.md § Verify before answering, called from bin/obligations.py's Stop handler; replay judges a past reply for acceptance.",
         "criteria": [
             "Holds the turn, with no error label, on a reply whose new recommendation, Yay/Nay or Action needed line comes from a turn with no read; a pasted worker report is no read (answer_verification.test.py item 1+2).",
-            "Notes to the agent, with its next prompt and never on Simon's screen, a new step asking Simon to act in a named vendor with no read of that vendor's docs, no connector resolve and no outcome any agent recorded for that vendor's routes in the last 6 h (item 3); a PR link names no vendor.",
+            "Holds, with no error label, a new step asking Simon to act in a named vendor with no read of that vendor's docs, no connector resolve and no outcome any agent recorded for that vendor's routes in the last 6 h (item 3); a PR link names no vendor.",
             "Holds a new recommendation to adopt a GitHub repo without a refutation read of it and a verify-skill run in the last 6 h; a descriptive 'issue tracker' search is no refutation (item 4).",
             "A step he already has is not new: an earlier ask in the session holds 60% of its content words and every PR or ticket number in it, a bare pointer names an open ask (still Q3 to Q7, two merges still need a yes), or he said he does it himself; a new act after such words is held (test_a_repeated_step_passes_and_a_new_one_is_held).",
             "A repeated pending ask, a fenced brief, a guess: line, a report that a step was dropped, Stop retries, delegated workers and an unreadable transcript all pass (answer_verification.test.py controls).",

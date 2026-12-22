@@ -23,7 +23,7 @@ import transcript_index
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
     "machine_allocator.py", "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
-    "obligations.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
+    "obligations.py", "stop_blocks.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
     "foreground-wait-guard.py", "orchestrator-walk-guard.py", "quota_resume.py",
     "scenario-handoff-guard.py", "ready-claim-guard.py", "config-branch-gate.py",
     "worker_liveness.py", "routing_check.py",
