@@ -62,6 +62,9 @@ MAX_TEST_BROWSERS = 1  # watchdog: more Chrome for Testing instances than this i
 STACK_GIB_EACH = 3  # Docker VM memory budgeted per local dev stack when no running stack can be measured
 STACK_CEILING = 2  # most local dev stacks at once on that unmeasured budget
 STACK_MIN_GIB = 1  # smallest per-stack memory a measurement may claim (a stack still booting reads low)
+HOST_STACK_GIB = 4.5  # one stack in use on a Linux box, where Docker shares the host's memory: its server process
+# grew to 3.0 GiB and its web server to 1.3 before the kernel killed them (22 Dec 2026, a 7.1 GiB box that was allowed
+# 6 stacks because one at rest read 0.6 GiB)
 STACK_RESERVE = 1  # stacks' worth of Docker VM memory kept free beyond the measured use
 STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long is idle
 STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
@@ -1559,6 +1562,13 @@ def docker_vm_gib():
         return None
 
 
+def docker_shares_host():
+    """True on Linux, where containers use the host's own memory beside agents, dev servers and tests; Docker on
+    macOS runs in a VM of its own."""
+    shared = host_fixture("docker_shares_host", None)
+    return bool(shared) if shared is not None or HOST_FIXTURE is not None else sys.platform.startswith("linux")
+
+
 MEM_UNITS = {"B": 1, "KIB": 2 ** 10, "MIB": 2 ** 20, "GIB": 2 ** 30, "TIB": 2 ** 40,
              "KB": 10 ** 3, "MB": 10 ** 6, "GB": 10 ** 9, "TB": 10 ** 12}
 
@@ -1621,7 +1631,11 @@ def stack_ceiling(running, use):
     vm_gib = docker_vm_gib()
     usage = stack_usage(running)
     starting = len([ws for ws in use if ws not in running])
-    return max_stacks(vm_gib, usage, starting), vm_gib, usage
+    import machine_allocator
+    ceiling = max_stacks(vm_gib, usage, starting)
+    if vm_gib and docker_shares_host():
+        ceiling = min(ceiling, max(1, int((vm_gib - machine_allocator.dedicated_reserve_gib(vm_gib)) // HOST_STACK_GIB)))
+    return ceiling, vm_gib, usage
 
 
 def live_session_cwds():

@@ -1783,13 +1783,13 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertFalse(alloc.audit_stale(fresh, ts))
         self.assertTrue(alloc.audit_stale(fresh, ts + 2 * 86400))
 
-    def test_a_big_task_takes_an_idle_weaker_worker_before_a_strong_orchestrator(self):
+    def test_a_big_task_never_lands_on_a_weak_worker_while_a_strong_machine_exists(self):
+        # 22 Dec 2026: stacks and browser runs on the weakest box ended in 7 kernel OOM kills.
         mac = machine('mac', 'macos', MAC_CAPS, 16, 64, 'personal', [WORK_CLAUDE, PERSONAL_CLAUDE], local=True)
         result = alloc.place([mac, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=90),
                                             'box': dict(IDLE_LINUX, cpu_idle_percent=99)}, task(size='big'))
-        self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertTrue(result['fallback'])
-        self.assertFalse(result['spill'])
+        self.assertEqual(result['placements'][0]['name'], 'mac')
+        self.assertIn('small jobs only', result['busy']['box'])
 
     def test_past_every_line_the_machine_with_cpu_left_wins_and_an_offline_mac_brokers_nothing(self):
         # Codex judge 2026-12-03: worker at 100%, Mac at 86% -> the Mac's remaining CPU takes the next task
@@ -1876,11 +1876,13 @@ class LoadAndCapacity(unittest.TestCase):
         small = machine('small', 'linux', LINUX_CAPS, 4, 16, 'work', [WORK_CLAUDE])
         result = alloc.place([big, small], {'big': dict(IDLE_LINUX, mem_available_gib=60),
                                             'small': dict(IDLE_LINUX)}, task(), count=5)
-        names = [p['name'] for p in result['placements']]
-        self.assertGreater(names.count('big'), names.count('small'))
-        self.assertGreaterEqual(names.count('small'), 1)
+        self.assertEqual([p['name'] for p in result['placements']], ['big'] * 5, 'the weakest fills last')
+        big['role'] = small['role'] = 'worker'
+        crowded = alloc.place([big, small], {'big': dict(IDLE_LINUX, mem_available_gib=60, active_workers=16),
+                                             'small': dict(IDLE_LINUX)}, task(), count=1)
+        self.assertEqual(crowded['placements'][0]['name'], 'small', 'and takes small jobs once the strong one is full')
 
-    def test_big_task_prefers_strong_machine_and_falls_back_only_when_strong_busy(self):
+    def test_big_task_waits_for_a_strong_machine_and_falls_back_only_without_one(self):
         big = machine('big', 'linux', LINUX_CAPS, 16, 64, 'work', [WORK_CLAUDE])
         weak = machine('weak', 'linux', LINUX_CAPS, 2, 4, 'work', [WORK_CLAUDE])
         idle_weak = dict(IDLE_LINUX, load_per_core=0.0, mem_available_gib=4)
@@ -1890,8 +1892,9 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertFalse(ok['fallback'])
         fb = alloc.place([big, weak], {'big': dict(IDLE_LINUX, load_per_core=1.2), 'weak': idle_weak},
                          task(size='big'))
-        self.assertEqual(fb['placements'][0]['name'], 'weak')
-        self.assertTrue(fb['fallback'])
+        self.assertEqual(fb['placements'][0]['name'], 'big')
+        alone = alloc.place([big, weak], {'big': None, 'weak': idle_weak}, task(size='big'))
+        self.assertEqual(alone['placements'][0]['name'], 'weak')
 
     def test_low_free_ram_share_lowers_the_score(self):
         a = machine('a', 'linux', LINUX_CAPS, 8, 32, 'work', [WORK_CLAUDE])
@@ -3020,6 +3023,80 @@ class Cli(unittest.TestCase):
                                   '--load-per-core', '3', '--os', 'macos'], capture_output=True, text=True, env=env)
             self.assertIn('busy: excluded', out.stdout)
 
+
+
+class AgentCap(unittest.TestCase):
+    """22 Dec 2026: 7 agents on a 2-core, 7.1 GiB box, load 22, 7 kernel OOM kills. Each was placed while it looked calm."""
+
+    def setUp(self):
+        self.weak = dict(machine('asus', 'linux', LINUX_CAPS, 4, 7.1, 'shared', [WORK_CLAUDE]), dedicated=True, role='worker')
+        self.weak['audit']['hardware']['physical_cores'] = 2
+        self.strong = dict(machine('vps', 'linux', LINUX_CAPS, 4, 15.6, 'work', [WORK_CLAUDE]), role='worker')
+        self.mac = dict(MAC, role='orchestrator')
+        self.fleet = [self.weak, self.strong, self.mac]
+        self.calm = dict(IDLE_LINUX, cpu_idle_percent=95, mem_available_gib=6, ram_gib=7.1)
+
+    def loads(self, weak=0, strong=0, mac=1, **extra):
+        return {'asus': dict(self.calm, active_workers=weak, **extra),
+                'vps': dict(IDLE_LINUX, cpu_idle_percent=95, active_workers=strong),
+                'mac': dict(IDLE_MAC, cpu_idle_percent=90, active_workers=mac)}
+
+    def names(self, result):
+        return [p['name'] for p in result['placements']]
+
+    def test_caps_come_from_cores_and_ram(self):
+        self.assertEqual([alloc.agent_cap(m) for m in self.fleet], [2, 4, 6])
+
+    def test_a_calm_machine_at_its_cap_takes_nothing_at_any_priority(self):
+        for level in ('live', 'high', 'normal', 'low'):
+            result = alloc.place([self.weak], self.loads(weak=2), dict(task(), priority=level))
+            self.assertEqual(self.names(result), [], level)
+            self.assertIn('agent cap: 2 of 2', result['busy']['asus'])
+        self.assertEqual(self.names(alloc.place([self.weak], self.loads(weak=1), task())), ['asus'], 'control: a free place')
+
+    def test_launched_and_idle_agents_hold_their_place_on_the_weak_box(self):
+        launched = alloc.place([self.weak], self.loads(weak=1, reserved_workers=1), task())
+        idle = alloc.place([self.weak], self.loads(weak=1, idle_workers=1), task())
+        self.assertEqual((self.names(launched), self.names(idle)), ([], []))
+        loads = self.loads(strong=3)
+        loads['vps']['idle_workers'] = 5
+        self.assertEqual(self.names(alloc.place([self.strong], loads, task())), ['vps'],
+                         'finished agents never fill a larger machine')
+        self.assertEqual(len(alloc.place([self.weak], dict(self.loads(), asus=dict(self.calm, mem_available_gib=60)),
+                                         task(), count=5)['placements']), 2, 'one call never passes the cap either')
+
+    def test_a_worker_that_replaces_one_keeps_its_place(self):
+        result = alloc.place([self.weak], self.loads(weak=2), dict(task(), succeeds_on='asus'))
+        self.assertEqual(self.names(result), ['asus'])
+        self.assertEqual(self.names(alloc.place([self.weak], self.loads(weak=2), dict(task(), succeeds_on='vps'))), [])
+
+    def test_weakest_fills_last_and_takes_small_jobs_only(self):
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(), task())), ['vps'])
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4), task())), ['asus'])
+        big = alloc.place(self.fleet, self.loads(strong=4), task(size='big'))
+        self.assertEqual(self.names(big), ['mac'], 'a big job skips the weak box for the next strong machine with room')
+        self.assertIn('small jobs only', big['busy']['asus'])
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))), [],
+                         'and waits when that one is full too')
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(weak=2, strong=4, mac=6),
+                                                dict(task(), priority='high'))), [])
+
+    def test_the_queue_reads_the_size_from_the_brief(self):
+        row = {'boundary': 'work', 'agent': 'claude', 'priority': 'normal', 'brief': 'Walk the flow on a local stack.'}
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4))), ['mac'])
+        row['brief'] = 'Answer the open question on PR 12.'
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4))), ['asus'])
+        self.assertIn('agent cap', alloc.fill_reason(self.weak, self.loads(weak=2)['asus'], self.fleet))
+
+    def test_job_size(self):
+        for brief in ('run the Playwright e2e', '/sk:ship-finish-line-merge-or-close 12', 'record screenshots', 'npm run local'):
+            self.assertEqual(alloc.job_size(brief), 'big', brief)
+        for brief in ('', None, 'close the obligation', 'fix the copy\n<!-- connector-catalog -->\ndocker.compose: preview e2e'):
+            self.assertEqual(alloc.job_size(brief), 'small', brief)
+
+    def test_the_log_row_shows_agents_against_the_cap(self):
+        row = alloc.capacity_rows([self.weak], self.loads(weak=3), [])[0]
+        self.assertEqual((row['agents'], row['agent_cap'], row['free']), (3, 2, False))
 
 
 class DedicatedProfile(unittest.TestCase):

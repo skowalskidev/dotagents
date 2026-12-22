@@ -170,9 +170,14 @@ def place_worker_once(args, boundary, remote_wait=False):
         machine_allocator.apply_reservations(data, loads, now_ts)
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
-        task = {'boundary': boundary, 'kind': 'general', 'size': 'small',
+        task = {'boundary': boundary, 'kind': 'general', 'size': machine_allocator.job_size(args.brief),
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name}
+        replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
+        if replaced:
+            source = (machine_allocator.machine_alias(data, replaced.split('/')[0]) if '/' in replaced
+                      else next((m for m in data['machines'] if m.get('local')), None))
+            task['succeeds_on'] = source and source['name']
         constraints = getattr(args, 'queue_constraints', None)
         if constraints:
             for key in ('kind','size','stage','needs','priority'):

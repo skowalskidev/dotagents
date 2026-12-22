@@ -282,7 +282,7 @@ def summary(hours: float, path: str = LOG) -> dict:
                     continue
                 if not isinstance(r, dict) or _iso_at(r.get("at", "")) < cutoff:
                     continue
-                m = per.setdefault(r.get("machine", "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
+                m = per.setdefault(str(r.get("machine") or "?"), {"working": 0, "idle": 0, "other": 0, "waits": []})
                 if r.get("t") == "snap":
                     key = r.get("status") if r.get("status") in ("working", "idle") else "other"
                     m[key] += 1

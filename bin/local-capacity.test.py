@@ -2992,6 +2992,12 @@ class StackTests(unittest.TestCase):
 
     def test_cap_derives_from_the_docker_vm(self):
         self.assertEqual(gate.max_stacks(7.75), 2)
+        rest = {"total": 0.6, "stacks": {"/w/a": 0.6}}
+        for ram, shared, want in ((7.1, True, 1), (15.6, True, 3), (7.1, False, 6)):
+            with mock.patch.object(gate, "docker_vm_gib", return_value=ram), \
+                    mock.patch.object(gate, "stack_usage", return_value=rest), \
+                    mock.patch.object(gate, "docker_shares_host", return_value=shared):
+                self.assertEqual(gate.stack_ceiling({"/w/a": {}}, {"/w/a": "x"})[0], want, (ram, shared))
         self.assertEqual(gate.max_stacks(4), 1)
         self.assertEqual(gate.max_stacks(64), gate.STACK_CEILING)
         self.assertEqual(gate.max_stacks(None), 1)
