@@ -694,6 +694,10 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   other learning. A hook fix goes to `{proposals}` like any hook change; name each
   `outside` part and its fix in the summary line.
 
+- Role settings: `python3 ~/.agents/bin/kpi.py models` (references/parallelization.md § Role settings). Land each
+  `revert`, then each `step-down` or `step-up`, as its own unit with `--apply <worktree>/contracts/model_policy.json`.
+  That table is not `settings.json`, so it is yours to land; quote the verdict's evidence and its limits.
+
 ## Steps
 1. Fan out: one subagent (mid tier) per chunk. Each returns, for its sessions, candidate learnings per
    `references/session-performance.md` § End-of-session learning steps 1-2 (correction, preference,
@@ -876,6 +880,20 @@ def reuse_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def models_kpi() -> str:
+    """Record how each worker role's model and effort did once a night (KPIS.md; bin/kpi.py models --record)."""
+    try:
+        p = subprocess.run([sys.executable, str(CODE / "bin" / "kpi.py"), "models", "--record"],
+                           capture_output=True, text=True, timeout=600, env={**os.environ, "PATH": PATH})
+        if p.returncode:
+            return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+        got = json.loads(p.stdout)
+        due = [f"{role} {v['action']}" for role, v in got["verdicts"].items() if v["action"] not in ("keep", "insufficient")]
+        return f"{got['runsJoined']} runs, {got['settingDrift']} off their role's setting, due: {', '.join(due) or 'none'}"
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def quota_soft_stop() -> str:
     """A reason to skip while the plan sits past the quota soft stop (references/usage-limits.md); the bookmark
     keeps the backlog, so the next start after the reset catches it up."""
@@ -919,6 +937,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
     if trigger == "launchd" and not dry_run:
         print(f"nightly cleanup: {cleanup()}")
         print(f"reuse kpi: {reuse_kpi()}")
+        print(f"models kpi: {models_kpi()}")
     return code
 
 

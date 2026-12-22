@@ -126,6 +126,37 @@ def effort_gaps(settings, catalog=None):
     return gaps
 
 
+POLICY_FILE = Path(__file__).resolve().parent.parent / 'contracts' / 'model_policy.json'
+EFFORTS = ('low', 'medium', 'high', 'xhigh')
+
+
+def model_policy(path=None):
+    """Role -> tier + effort, the one source every launcher and `kpi.py models` reads."""
+    return json.loads(Path(path or POLICY_FILE).read_text())
+
+
+def infer_role(name, brief='', policy=None):
+    """The role of a launch that named none: the first `infer` row matching its name or brief, else the default."""
+    policy = policy or model_policy()
+    for row in policy['infer']:
+        if (row.get('name') and re.search(row['name'], name or '')
+                or row.get('brief') and re.search(row['brief'], (brief or '')[:4000])):
+            return row['role']
+    return policy['defaultRole']
+
+
+def launch_flags(provider, role, policy=None):
+    """CLI flags that start a worker at its role's model and effort.
+
+    Claude only: a Codex worker keeps its native config, which check_models holds at the mid tier and
+    dotfiles/codex/config.toml at high effort.
+    """
+    if provider != 'anthropic':
+        return []
+    setting = (policy or model_policy())['roles'][role]
+    return ['--model', resolve_tier('anthropic', setting['tier']), '--effort', setting['effort']]
+
+
 def tracked_settings():
     return json.loads((Path(__file__).resolve().parent.parent / 'settings.json').read_text())
 

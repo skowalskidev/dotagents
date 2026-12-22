@@ -401,6 +401,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's standing choice of which provider's subscription runs workers holds for every worker, with the work still starting when that provider cannot.",
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
+            "Starts every Claude worker with the --model and --effort of its role in contracts/model_policy.json (--role, else inferred from name and brief) and stores role, setting and change tier in the launch receipt; a Codex worker keeps its native config.",
             "Refuses to launch a brief, or a brief file it names, that ships a new feature switched off without Simon's quoted ask (bin/ship_on.py), before placement.",
             "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A remote placement appends the full text of each .md/.txt file under the dispatcher's $HOME that the brief names, once, marked as inlined; a local placement sends the brief unchanged; a file over 48 KiB refuses the launch before any start; platform inference reads those files' text too (bin/worker_launch.test.py).",
@@ -3800,6 +3801,8 @@ CONTRACTS: dict[str, dict] = {
             "Streams each transcript line by line, so a multi-day orchestrator transcript over 64 MB is measured, not skipped; re-asks include 'I already told you' and 'i told you' (bin/kpi.test.py).",
             "Prints and stores counts only, never command, prompt or tool-input text.",
             "reuse counts the viewer's non-draft Standard and Deep PRs of the window with no valid Reuse table and the custom-over-upstream findings recorded by reuse-finding, per PR, against KPIS.md targets; an unread repo leaves the SLO unknown; --record appends counts only as t=reuse-kpi (bin/kpi.test.py).",
+            "models joins each Claude launch receipt to its transcript by the brief's hash, reads the model and effort the run used, and keeps counts in state/model-runs.jsonl without brief text; a run counts in a verdict once it is 48 h old.",
+            "models returns revert when a role's setting has more rework or incomplete runs than the one it replaced inside one stratum (10 runs a side and one-sided Fisher p at most 0.05, or 20 a side and 10 points worse); a cheaper step needs 20 runs with both rates at most 5% and stops at the role's floor; --apply keeps before, after and evidence in history (bin/kpi.test.py).",
             "Reports wall minutes; SLO verdicts use counts only.",
             "Measures answer accuracy: quality.correctedAnswerRate counts requests whose answer Simon challenged or the agent corrected, quality.unneededHumanSteps counts steps later found unnecessary, each against its KPIS.md target (bin/kpi.test.py test_answer_accuracy_slis).",
             "bin/kpi.test.py drives it on a synthetic transcript.",
