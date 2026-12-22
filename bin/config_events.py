@@ -342,6 +342,10 @@ class FileReader:
                     slot = f"{key}\0{event}"
                     if ts > self.ok.get(slot, ""):
                         self.ok[slot] = ts
+            if t == "hook_additional_context" and event == "Stop":  # a held turn without the error label
+                text = "\n".join(str(c) for c in att.get("content") or [])
+                self._emit(rec, offset, 0, "hook_block", self.ctx.attribute(text), "blocked", None, event,
+                           scrub(text, self.ctx.home))
             if t == "hook_blocking_error":
                 be = att.get("blockingError")
                 text = str(be.get("blockingError") if isinstance(be, dict) else be or "")

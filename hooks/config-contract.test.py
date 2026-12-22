@@ -5055,7 +5055,7 @@ def check_reuse_table_from_plan_through_review_and_kpi():
 def check_answers_are_verified_before_they_reach_simon():
     result = run([sys.executable, str(ROOT / 'bin/answer_verification.test.py')])
     check(result.returncode == 0, 'answer verification regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('answer_verification.stop_reason(said, payload)' in read('bin/obligations.py'),
+    check('answer_verification.verdict(said, payload)' in read('bin/obligations.py'),
           'the Stop handler no longer runs the verify-before-answer check')
     check('## Verify before answering' in read('references/research.md')
           and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
@@ -5066,7 +5066,7 @@ def check_answers_are_verified_before_they_reach_simon():
 def check_replies_put_simons_part_first():
     result = run([sys.executable, str(ROOT / 'bin/reply_shape.test.py')])
     check(result.returncode == 0, 'reply shape regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('reply_shape.stop_reason(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
+    check('reply_shape.verdict(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
     check('from reply_shape import CONTEXT' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
     check('"$A/output-styles" "$C/output-styles"' in read('bin/agents-link.sh'), 'agents-link.sh no longer links the output style')
     check('## Reply shape' in read('references/tldr-report-formats.md') and '§ Reply shape' in read('rules/communication.md'),

@@ -38,6 +38,8 @@ lines = [
     {"type": "user", "isMeta": True, "timestamp": "2026-11-27T10:01:00Z",  # as the harness writes it
      "message": {"content": "Stop hook feedback:\nreconcile"}},
     {"type": "attachment", "timestamp": "2026-11-27T10:01:00Z", "attachment": {"type": "hook_blocking_error"}},
+    {"type": "attachment", "timestamp": "2026-11-27T10:01:00Z", "attachment": {"type": "hook_additional_context", "hookEvent": "PostToolUse"}},
+    {"type": "attachment", "timestamp": "2026-11-27T10:01:05Z", "attachment": {"type": "hook_additional_context", "hookEvent": "Stop"}},
     {"type": "attachment", "timestamp": "2026-11-27T10:02:00Z",
      "attachment": {"type": "queued_command", "prompt": "no, you didn't add the footer"}},
     tool("m4", "Agent", "2026-11-27T10:02:30Z", prompt="x"),
@@ -59,7 +61,7 @@ with tempfile.TemporaryDirectory() as tmp:
     first, second = reqs[0], reqs[1]
     check(first["turns"] == 3 and first["tools"] == 4, f"turns count distinct message ids, tools every call: {first}")
     check(first["repeats"] == 1, "a check rerun with no edit in between counts once")
-    check(first["polls"] == 1 and first["stops"] == 1, "a poll loop on task output and a Stop block count")
+    check(first["polls"] == 1 and first["stops"] == 2, "a poll loop on task output, a Stop block and a turn held with no error label count")
     check(not first["correction"] and second["correction"], "a correcting reply marks rework on its own request")
     check(not first["reask"] and second["reask"], "a reply saying an ask was missed marks a re-ask (coverage)")
     check(second["agents"] == 1, "a subagent launch counts")

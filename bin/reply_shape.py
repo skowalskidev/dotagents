@@ -5,8 +5,9 @@
 rules/communication.md § Answer first owns the rule. Three layers carry it, in this order:
   1. output-styles/tldr.md, the Claude Code output style, sent with every request (before he sees anything);
   2. CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex (before he sees anything);
-  3. stop_reason below, called from bin/obligations.py's Stop handler, the backstop once a long reply got out.
-A Stop block cannot unshow a reply, so its reason asks for the short version or the one missing line only.
+  3. verdict below, called from bin/obligations.py's Stop handler, the backstop once such a reply got out.
+A Stop check cannot unshow a reply, so a second message is worth it only for a line he is missing: his part.
+Length alone goes to the agent as a note with its next prompt, and any doubt about his part stays silent.
 
 Who is covered: every main chat; and a delegated worker's reply when Simon typed the prompt it answers (its
 first prompt is its supervisor's brief, and an <hc> relay is another agent's words).
@@ -35,19 +36,41 @@ MAX_BYTES = 32 * 1024 * 1024
 CONTEXT = ("REPLY SHAPE (any reply Simon reads): line 1 answers him or states his part (`Your part: <exact step>` or "
            "`Nothing needed from you.`); if line 1 is the answer, line 2 is his part. Then only what he needs to act or "
            "decide: at most 5 bullets, 5 steps, 120 words. Keep every failure, risk, cost and decision, one line each. An "
-           "ask already written in full is one short line now. A long answer opens with this short version; detail goes in a file.")
+           "ask already written in full is one short line now. A long answer opens with this short version; detail goes in a file. "
+           "Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its route.")
 
 PART = re.compile(
     r"\baction needed\b|\bno action\b|\byour (?:part|move|turn|call|next step|only step|step)\b|"
-    r"\bnothing (?:else |more |here |is |now )*(?:needed|required|for you|to do|needs you|waits? on you|you need)|"
-    r"\b(?:needs?|need) (?:nothing|you\b|your\b)|\byou (?:don'?t|do not|won'?t) (?:need|have) to\b|"
-    r"^\W*you can\b|\bstep \d+ of \d+\b|\bready (?:for you )?to (?:re)?test\b|\b(?:reply|type|say)\s+[`'\"‘“]", re.I)
+    r"\bnothing (?:else |more |new |further |here |is |now )*(?:needed|required|for you|to do|needs you|waits? on you|you need)|\bnothing\b[^.]{0,30}\b(?:you\b|your (?:end|side)|else\b)|\byou(?:'re| are) all set\b|"
+    r"\b(?:needs?|need) (?:nothing|you\b|your\b)|\byou(?:'ll| will)? (?:(?:don'?t|do not|won'?t) )?(?:need|have) to\b|\byou (?:should|must)\b|"
+    r"^\W*you can\b|\bso you can\b|(?:^|[.;:!]\W+)\W*please (?!note)\w+|\bready (?:for you )?to (?:re)?test\b|\b(?:reply|type|say)\s+[`'\"‘“]", re.I)
+# His part under its own label counts wherever it stands: he can see it, so no second message.
+LABELLED = re.compile(r"^\W*(?:(?:your (?:part|call|move|turn|next step|decision|review|ok)|action (?:needed|required)|"
+                      r"(?:next (?:step )?)?for you|over to you|what you do|you)\b[^:\n]{0,30}:|(?:questions|your call|over to you)\W*$)", re.I)
+WAITS_ON_HIM = re.compile(r"\b(?:wait(?:s|ing)?|blocked) (?:on|for) (?:you\b|your\b)|\bneeds? your (?:ok|yes|answer|reply|decision|go)\b|"
+                          r"\b(?:from|until) you\b", re.I)
+YES_NO = re.compile(r"^\W*(?:short answer\W+)?(?:yes|yep|yeah|no|nope|nay|yay|not yet|agreed|correct|right|you're right)(?=\s*(?:[,.:;!*]|$))", re.I)
+# A yes/no question; on a phone it often has no question mark.
+QUESTION = re.compile(r"^\W*(?:so |and |ok |but |also )*(?:should|shall|do|does|did|can|could|is|are|was|were|will|would|have|has|safe to)\b", re.I)
+ANSWER_WORDS = 8  # a first line this short under his question is the answer ("Live since 10:02.")
+# A numbered step in words only a person at a screen acts on. Agent work ("Rerun the suite") has none of them first.
+HIS_STEP = re.compile(r"^\d{1,2}[.)] \W*(?:(?:then|now|next|please|first|(?:on|in) (?:the |your )?[\w ]{1,20},) )*\W*"
+                      r"(?:tap|press|click|swipe|scroll|scan|type|reply|say|tell me|send me|sign (?:in|up|out|on)|log (?:in|out|on)|"
+                      r"open|install|uninstall|reinstall|download|buy|subscribe|choose|pick|select|plug|unplug|unlock|enter|paste|"
+                      r"allow|approve|accept|go to|visit|turn (?:on|off)|switch (?:on|off)|restart|archive|quit)\b", re.I)
+# The same with no number, kept to an act on a thing ("Paste this"), never a status that opens alike ("Scan finished").
+TELLS_HIM = re.compile(r"^\W*(?:just |please )?(?:tap|press|click|swipe|scan|paste|reply|sign in|log in|go to|bring|plug|unplug|drag|merge|"
+                       r"restart|open|say|approve)\W+(?:the|this|that|these|it|in|to|on|with|your|yes|no|forward|#\d+|\d+)\b", re.I)
+IS_STATUS = re.compile(r"\b(?:is|are|was|were|now|fixed|finished|merged)\b", re.I)
+SPOKEN_TO = re.compile(r"\b(?:you|your|yours|yourself)\b|\?", re.I)
+STEP_BY = 4  # the lines he sees first
+MATCH_CHARS = 400  # each line is judged on its start, so a pasted wall of text costs nothing
 ASK_BLOCK = re.compile(r"^[#*\s]*(?:questions|your call|needs you|needs your ok|pr status)\b", re.I)
 PRIORITY = re.compile(r"^\W*priority:", re.I)
 # One line per pending PR or ticket is an inventory he asked for, not prose.
 INVENTORY = re.compile(r"^(?:[-*•]|\d{1,2}[.)])\s+\**\[(?:#\d+|[A-Z]{2,6}-\d+)")
 INVENTORY_WORDS = 30
-LINK = re.compile(r"\]\([^)\s]*\)")
+LINK = re.compile(r"\]\([^)\s\]]*\)")
 # His own words asking for the long text in the chat itself.
 FULL_ASK = re.compile(r"\b(?:paste|print|show|write|give|explain|tell)\b.{0,60}\b(?:in full|in chat|full (?:text|detail|version)|in detail)\b|"
                       r"\bverbose\b|\bfull detail\b", re.I | re.S)
@@ -57,9 +80,25 @@ BRIEF = re.compile(r"^(?:read and do the brief\b|worker file operations:|this se
 CODEX_CONTEXT = re.compile(r"\s*(?:# AGENTS\.md instructions|<(?:environment_context|INSTRUCTIONS|user_instructions|turn_aborted|hook_prompt)\b)")
 
 
+def names_his_part(lines, brief=True):
+    """Whether these lines say, or might say, what he does. Doubt counts as yes: a false stop costs him a message.
+    No phrase list holds every way to say it, so a BRIEF reply that speaks to him at all near its top passes."""
+    lines = [ln[:MATCH_CHARS] for ln in lines]
+    if any(PART.search(ln) for ln in lines[:2]) or any(LABELLED.match(ln) or WAITS_ON_HIM.search(ln) for ln in lines):
+        return True
+    if any(TELLS_HIM.match(ln) for ln in lines[:2]):
+        return True
+    if any(re.match(r"\W*step \d+ of \d+\b", ln, re.I) for ln in lines[:STEP_BY]):
+        return True
+    if brief and any(SPOKEN_TO.search(ln) for ln in lines[:STEP_BY]):
+        return True
+    first = next((ln for ln in lines[:STEP_BY] if re.match(r"\d{1,2}[.)]\s", ln)), "")
+    return bool(HIS_STEP.match(first) and not IS_STATUS.search(first[:60]))
+
+
 def measure(text):
     """Counts over what he reads: fenced blocks, quotes, tables, link URLs and one-line PR inventory left out."""
-    lines = [LINK.sub("]", ln) for ln in human_lines(text or "") if ln and not ln.startswith((">", "|"))]
+    lines = [" ".join(LINK.sub("]", ln).split()) for ln in human_lines(text or "") if ln and not ln.startswith((">", "|"))]
     lines = [ln for ln in lines if re.search(r"\w", ln)]
     if lines and PRIORITY.match(lines[0]):
         lines = lines[1:]
@@ -71,7 +110,8 @@ def measure(text):
     return {"words": sum(len(ln.split()) for ln in prose), "bullets": len(items) - steps, "steps": steps,
             "ask_words": sum(len(ln.split()) for ln in ask),
             "ask_steps": sum(bool(re.match(r"\d", ln)) for ln in ask),
-            "part": any(PART.search(ln) for ln in lines[:2])}
+            "part": names_his_part(lines, sum(len(ln.split()) for ln in prose) <= BODY_WORDS * SLACK),
+            "yes_no": any(YES_NO.match(ln) for ln in lines[:2]), "first": len(lines[0].split()) if lines else 0}
 
 
 def problems(text, prompt=""):
@@ -88,7 +128,9 @@ def problems(text, prompt=""):
         over.append(f"an ask block of {m['ask_words']} words and {m['ask_steps']} steps (cap {room} and {ITEMS})")
     if over and not FULL_ASK.search(prompt or ""):
         out["long"] = "; ".join(over)
-    if not m["part"] and m["words"] + m["ask_words"] > SHORT:
+    # His own prompt, answered: "should I buy it?" "Yes, buy it now."; "is it live?" "Live since 10:02."
+    answered = (prompt or "").strip() and (m["yes_no"] or m["first"] <= ANSWER_WORDS and QUESTION.search(prompt))
+    if not m["part"] and not answered and m["words"] + m["ask_words"] > SHORT:
         out["part"] = "neither of the first two lines says what Simon has to do, or that nothing is needed"
     return out
 
@@ -134,31 +176,33 @@ def latest_prompt(path):
     return (found or ("", False)) + (True,)
 
 
-def stop_reason(said, payload):
-    """One Stop reason for a reply over the cap or without his part, or '' (fails open: a backstop)."""
+def verdict(said, payload):
+    """(stop, note): his part is missing, so hold the turn for that one line; the reply was too long, so tell the
+    agent quietly. Either is '' when it does not apply (fails open: a backstop)."""
     if payload.get("stop_hook_active") or not (said or "").strip():
-        return ""
+        return "", ""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") or said.lstrip().startswith("{"):
-        return ""  # a headless judge's or reviewer's structured answer
+        return "", ""  # a headless judge's or reviewer's structured answer
     try:
         if not problems(said):
-            return ""  # the common path reads no transcript
+            return "", ""  # the common path reads no transcript
         path = payload.get("transcript_path") or ""
         text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his):
-            return ""  # a report to its supervisor
+            return "", ""  # a report to its supervisor
         found = problems(said, text if his else "")
     except Exception:  # noqa: BLE001 - a read error never holds a reply
-        return ""
-    if "long" in found:
-        return ("Reply too long for Simon: " + found["long"] + ". He has already seen it, so do not send it again. Send "
-                "only its short version, at most 5 lines: line 1 answers him or says `Your part: <exact step>` or `Nothing "
-                "needed from you.`; then every failure, risk, cost and decision he must make, one line each "
-                "(rules/communication.md § Answer first).")
-    if "part" in found:
-        return ("Simon's part is missing: " + found["part"] + ". Send one line only, `Your part: <exact step>` or `Nothing "
-                "needed from you.`, and do not repeat the reply (rules/communication.md § Answer first).")
-    return ""
+        return "", ""
+    stop = ("Missing: what you need to do. Send that one line only, `Your part: <exact step>` or `Nothing needed from "
+            "you.` He has read the rest; repeat none of it." if "part" in found else "")
+    note = ("It was too long: " + found["long"] + ". Put your next reply inside the cap and keep every failure, risk, "
+            "cost and decision, one line each (rules/communication.md § Answer first)." if "long" in found else "")
+    return stop, note
+
+
+def stop_reason(said, payload):
+    """The part of the verdict that holds the turn."""
+    return verdict(said, payload)[0]
 
 
 def finals(path, since):

@@ -760,7 +760,7 @@ from unittest.mock import patch
 _stop = dict(hook_event_name="Stop", session_id="bare-ask", cwd=_T, stop_hook_active=False)
 with patch("outcome_verification.completion_problem", return_value=""):
     blocked = ob.hook(dict(_stop, last_assistant_message=BARE_ASK))
-    check('"block"' in blocked and "a/b/c" in blocked, f"a letter-only repeated ask blocks Stop once: {blocked}")
+    check("a/b/c" in blocked, f"a letter-only repeated ask holds the turn once: {blocked}")
     check(ob.hook(dict(_stop, last_assistant_message=RESTATED_ASK)) == "", "a restated ask with every option passes")
     check(ob.hook(dict(_stop, stop_hook_active=True, last_assistant_message=BARE_ASK)) == "",
           "the follow-up turn after the block is never blocked again")
@@ -948,7 +948,7 @@ with tempfile.TemporaryDirectory() as case:
         if complete:
             check(outputs == ["", ""], "complete final permits stopping with open bookkeeping")
         else:
-            check(outputs[0] == "" and json.loads(outputs[1])["decision"] == "block",
+            check(outputs[0] == "" and "Reply to Simon" in json.loads(outputs[1])["hookSpecificOutput"]["additionalContext"],
                   "only one hook blocks a genuine typed input with an empty final")
             check(native_stops() == ["", ""], "a repeated callback cannot loop on this input")
 
@@ -1102,7 +1102,7 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
         trace.write_text(''.join(json.dumps(dict(frame,sessionId='proof'))+'\n' for frame in rows))
     payload = dict(cwd=directory, session_id='proof', transcript_path=str(trace))
     write_native(frames[:2])
-    check('block' in ob.hook(dict(payload,hook_event_name='Stop')), 'unverified recovery claim blocks hand-back until live proof')
+    check('Keep the reported symptom open' in ob.hook(dict(payload,hook_event_name='Stop')), 'unverified recovery claim holds hand-back until live proof')
     write_native(frames)
     prompt = dict(payload,hook_event_name='UserPromptSubmit',prompt='status?')
     guidance = ob.prompt_context(prompt)
@@ -1998,6 +1998,10 @@ def needs_you_contract():
         native.write_text('\n'.join(map(json.dumps,(final,correction,user)))+'\n')
         ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
         check(bool(ob.needs_footer(root,sid,rendered)), 'a rejected final preceding native hook correction cannot acknowledge delivery')
+        held=dict(type='attachment',sessionId=sid,attachment=dict(type='hook_additional_context',hookEvent='Stop',content=['x']))
+        native.write_text('\n'.join(map(json.dumps,(final,held,user)))+'\n')
+        ob.receipt_after_input(root,sid,evt,ob.latest_final(native,sid))
+        check(bool(ob.needs_footer(root,sid,rendered)), 'nor can a final whose turn a Stop check held without the error label')
         native.write_text('\n'.join(map(json.dumps,(final,user)))+'\n')
         ob.receipt_after_input(root,sid,dict(evt,prompt='SESSION WAKE [timer]'),ob.latest_final(native,sid))
         check(bool(ob.needs_footer(root,sid,rendered)), 'wake or unmatched synthetic prompt cannot receipt a footer')

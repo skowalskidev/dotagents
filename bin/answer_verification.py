@@ -55,6 +55,51 @@ VENDORS = {"github", "slack", "stripe", "supabase", "linear", "hostinger", "fire
            "notion", "figma", "openai", "anthropic", "gmail", "tailscale", "docker", "netlify", "heroku"}
 
 
+# "Your part: still Q3 to Q7", "same as before: ...", "two merges still need a yes or no": words that point back.
+POINTS_BACK = re.compile(r"^\W*(?:action needed|your part)\b.*?\b(?:still|unchanged|(?:the )?same as|as before|above|earlier|again|remains?|left|open (?:questions?|asks?|items?))\b|"
+                         r"\bQ\d+(?:\s*(?:to|-|–|,|and)\s*Q?\d+)+", re.I)
+HIS = 0.5  # the same for his own words, which name the act loosely ("i can just send ...")
+STEP = re.compile(r"^\W*(?:Action needed|Your part)\b", re.I)
+HE_DOES = re.compile(r"\b(?:i(?:['’]?ll| will)(?! not)|i(?:['’]?m| am) going to|i can(?!['’]?t|not| not)|let me(?! know))\b", re.I)
+FILLER = frozenset("the a an to and or of for in on at is are be it its this that these those your you part action needed "
+                   "then now with from as before same still when once after reply say yes no need needs my i me so".split())
+# A pointer back may hold these and words of earlier asks, nothing else: anything more is a new act.
+POINTER = re.compile(r"q\d+|\d|one|two|three|four|five|six|both|all|merges?|questions?|answers?|asks?|decisions?|items?|calls?|approvals?|"
+                     r"open|wait(?:s|ing)?|left|quick|unchanged|above|earlier|works?|same|here|pending|just|only|see|since|today|remains?|morning")
+SAME = 0.6  # share of a line's content words an earlier ask must hold to be the same step
+LINK_URL = re.compile(r"\]\([^)\s\]]*\)|https?://\S+")
+ITEM_URL = re.compile(r"https?://github\.com/[^)\s\]]+/(?:pull|issues|commit|blob|actions)/[^)\s\]]*")  # names an item, not a site to act on
+AGENT_ACT = re.compile(r"^\W*(?:\d+[.)]\s*)?\W*I(?:['’](?:ll|m)| will| am)\b")
+
+
+def _squash(name):
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def route_known(vendor, commands, cwd="", now=None):
+    """Whether any agent looked for a route to VENDOR in the window: this session resolved it, or a worker recorded an
+    outcome in the registry's shared health file (connector_registry.py record)."""
+    want = _squash(vendor)
+    if any(_squash(cap.split(".")[0]) == want for cap in re.findall(r"connector_registry\.py resolve ([\w.-]+)", commands)):
+        return True
+    try:
+        import time
+        import connector_registry as registry
+        boundary = registry.session_boundary(registry.origin(cwd or os.getcwd()), registry.read_identity(), cwd or os.getcwd())
+        for kind, root in registry.configured_roots():
+            if not registry.in_session({"boundary": kind}, boundary):
+                continue
+            health = json.loads((root / registry.HEALTH).read_text())
+            for route, seen in health.items():
+                if _squash(route.split("/")[0]) == want and any(
+                        (now or time.time()) - (_ts({"timestamp": (seen.get(k) or {}).get("at", "")}) or 0) < WINDOW_S
+                        for k in ("lastSuccess", "lastFailure")):
+                    return True
+    except Exception:  # noqa: BLE001 - no registry means no evidence, never a failed Stop
+        pass
+    return False
+
+
 def _vendors():
     names = set(VENDORS)
     try:
@@ -164,11 +209,61 @@ def new_lines(reply, previous):
             and not re.match(r"^\W*guess:", x, re.I)]
 
 
-def problems(reply, entries):
-    """Reasons the reply's new lines are unverified, judged against the entries before it."""
+def _words(text):
+    return {w for w in re.findall(r"#?\w+", LINK_URL.sub("]", text).lower()) if w not in FILLER and (len(w) > 1 or w.isdigit())}
+
+
+def earlier(entries):
+    """(asks, his): the ask lines of each reply before this turn, and what Simon said he does himself."""
+    asks, his, before = [], [], False
+    for e in reversed(entries):
+        if e.get("isSidechain"):
+            continue
+        if _is_input(e):
+            before = True
+            text = _text(e)
+            if len(his) < 3 and not text.lstrip().startswith("<") and HE_DOES.search(text):
+                his.append(_words(text))
+        elif before and e.get("type") == "assistant":
+            pool = {w for ln in _prose(_text(e)) if (DECISION.search(ln) or ASKS.search(ln)) and not AGENT_ACT.search(ln) for w in _words(ln)}
+            if pool:
+                asks.append(pool)
+    return asks, his
+
+
+def repeated(line, asks, his):
+    """Whether LINE puts nothing new to him: an earlier reply asked it, or he said he does it himself. Its first
+    sentence is the act; a later one counts when it adds an act ("Then ..."). Each joined act is judged alone."""
+    sentences = re.split(r"(?<=[\w`*)])[.;!]\s+", line)
+    if STEP.search(line):
+        act = _words(sentences[0])
+        if act and any(len(act & said) >= HIS * len(act) for said in his):
+            return True
+    if not asks:
+        return False
+    every = set().union(*asks)
+    if not {w for w in _words(line) if re.fullmatch(r"#\d+|\d{3,}", w)} <= every:
+        return False  # another PR or ticket is another step
+    acts = [sentences[0]] + [x for x in sentences[1:] if re.match(r"\W*(?:also|then|and|next|plus)\b", x, re.I)]
+    for act in (part for x in acts for part in re.split(r",?\s+(?:and|then)\s+", x)):
+        order = [w for w in re.findall(r"#?\w+", LINK_URL.sub("]", act).lower()) if w in _words(act)]
+        if not order:
+            continue
+        want = set(order)
+        same = order[0] in every and any(len(want & pool) >= SAME * len(want) for pool in asks)
+        if not same and not all(POINTER.fullmatch(w) for w in want - every):
+            return False
+    return bool(_words(line)) or bool(POINTS_BACK.search(line))
+
+
+def findings(reply, entries, cwd=""):
+    """(hold, note) for the reply's new lines, judged against the entries before it. A new call or step with no read
+    behind it holds the turn; a vendor step whose docs or routes nobody checked is a note for the agent, because
+    the check cannot tell whether the step stands."""
     turn_reads, window, previous = context(entries)
-    lines = new_lines(reply, previous)
-    out = []
+    asks, his = earlier(entries)
+    lines = [x for x in new_lines(reply, previous) if not repeated(x, asks, his)]
+    out, notes, known = [], [], {}  # one route lookup per vendor
     decisions = [x for x in lines if DECISION.search(x)]
     human = [x for x in lines if HUMAN.search(x) and ASKS.search(x) and not NEGATED.search(x)]
     if (decisions or human) and not turn_reads:
@@ -179,12 +274,13 @@ def problems(reply, entries):
                    "Or mark the line `guess:` (references/research.md § Verify before answering).")
     text_window = " ".join(_tool_text(t) for t in window).lower()
     for line in human:
-        low = line.lower()
+        low = ITEM_URL.sub("", line).lower()
         for vendor in sorted(v for v in _vendors() if re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])", low)):
             docs = [t for t in window if t.get("name") in ("WebFetch", "WebSearch") and vendor in _tool_text(t).lower()]
-            route = "connector_registry.py resolve " + vendor.split()[0] in text_window
-            if not docs and not route:
-                out.append(f"Verify before answering: the step asks Simon to act in {vendor} ({line.strip()[:120]}) with no "
+            if vendor not in known:
+                known[vendor] = bool(docs) or route_known(vendor, text_window, cwd)
+            if not known[vendor]:
+                notes.append(f"Verify before answering: the step asks Simon to act in {vendor} ({line.strip()[:120]}) with no "
                            f"read of {vendor}'s own docs and no connector resolve in the last 6 h. Read its docs for whether "
                            "the step is needed at all and for an API route, then ask only what no agent route can do.")
                 break
@@ -201,7 +297,13 @@ def problems(reply, entries):
                                            ("/sk:" + VERIFY_SKILL, verified)) if not ok]
                 out.append(f"Verify before answering: the reply recommends adopting {owner}/{repo} without "
                            + " and ".join(missing) + " in the last 6 h. Run them, plus the reuse-first gate, before the pick.")
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(out)), list(dict.fromkeys(notes))
+
+
+def problems(reply, entries, cwd=""):
+    """Every finding as one list."""
+    hold, note = findings(reply, entries, cwd)
+    return hold + note
 
 
 def _entries_tail(path):
@@ -223,21 +325,27 @@ def _entries_tail(path):
     return rows[::-1]
 
 
-def stop_reason(said, payload):
-    """One Stop block reason, or '' (fails open on any read error: a backstop, not a boundary)."""
+def verdict(said, payload):
+    """(hold, note) for a finished reply; each '' when clean (fails open on any read error)."""
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
-        return ""
+        return "", ""
     path = payload.get("transcript_path")
     if not path or not os.access(path, os.R_OK):  # reverse_lines yields nothing for a missing file
-        return ""
+        return "", ""
     try:
         entries = _entries_tail(path)
         # Judge the final reply against what came before it: drop its own trailing text-only entries.
         while entries and entries[-1].get("type") == "assistant" and not _tools(entries[-1]):
             entries.pop()
-        return " ".join(problems(said, entries))
+        hold, note = findings(said, entries, str(payload.get("cwd") or ""))
+        return " ".join(hold), " ".join(note)
     except Exception:  # noqa: BLE001 - Stop never fails on a backstop read error
-        return ""
+        return "", ""
+
+
+def stop_reason(said, payload):
+    """The part of the verdict that holds the turn."""
+    return verdict(said, payload)[0]
 
 
 def replay(path, line_no):
