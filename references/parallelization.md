@@ -418,7 +418,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
-  on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` to set the platform;
+  on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
+  `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
   otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
   An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
   platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
@@ -483,7 +484,13 @@ regressions replay a worker at five times its core count beside a cool capable w
   leave no eligible worker. A short `place --wait-min` gives ordinary work to a capable remote first:
   it defers a cool orchestrator spill until that wait expires, then uses the orchestrator only below its
   core cap. `worker_launch.py` uses the same bounded wait by default (`--wait-min 0.5`, 30 seconds),
-  outside its reservation lock. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
+  outside its reservation lock. **However long a launch waits, the worker-first wish ends after 30 seconds
+  (`REMOTE_FIRST_S`);** every 30 seconds after that it reads every machine again and takes the first with room AND
+  an account with quota, on any provider in the order (the fix for three launches that sat 25 minutes on
+  `--wait-min 85` beside a Mac 66% idle, 2026-12-22).
+  **A machine takes an agent only while its own login has quota:** `place` reads each machine's own meters and
+  refuses one past its floor (`subscription_balance.py` `machine_stop`), so the next provider in the order is
+  tried. An unreadable meter refuses nothing. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
   (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
   orchestrator`, or the local machine when no role is set. Why: Kubernetes keeps workloads off the

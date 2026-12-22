@@ -3088,6 +3088,23 @@ class AgentCap(unittest.TestCase):
         self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4))), ['asus'])
         self.assertIn('agent cap', alloc.fill_reason(self.weak, self.loads(weak=2)['asus'], self.fleet))
 
+    def test_free_cpu_without_a_free_account_takes_no_worker(self):
+        loads = self.loads(weak=2, strong=4)
+        loads['mac']['accounts'] = {'claude': {'seven_day': {'pct': 94, 'resets_at': 2}}}
+        import subscription_balance
+        def stop(provider, windows, role=None):
+            return None if provider == 'openai' or role == 'orchestrator' else 'claude account here is 94% used'
+        with mock.patch.object(subscription_balance, 'machine_stop', side_effect=stop):
+            held = alloc.place(self.fleet, loads, dict(task(), priority='high'))
+            self.assertEqual(self.names(held), [])
+            self.assertIn('94% used', held['busy']['mac'])
+            self.assertEqual(self.names(alloc.place(self.fleet, loads, dict(task(), role='orchestrator'))), ['mac'])
+            mac = dict(self.mac, subscriptions=[WORK_CLAUDE, {'agent': 'codex', 'boundary': 'work'}])
+            loads['mac']['accounts']['codex'] = {'primary': {'pct': 10, 'resets_at': 2}}
+            self.assertEqual(self.names(alloc.place([mac], loads, task(agent='codex'))), ['mac'], 'the next provider may')
+        with mock.patch.object(subscription_balance, 'machine_stop', side_effect=OSError):
+            self.assertEqual(self.names(alloc.place(self.fleet, loads, task())), ['mac'], 'an unreadable meter refuses nothing')
+
     def test_job_size(self):
         for brief in ('run the Playwright e2e', '/sk:ship-finish-line-merge-or-close 12', 'record screenshots', 'npm run local'):
             self.assertEqual(alloc.job_size(brief), 'big', brief)

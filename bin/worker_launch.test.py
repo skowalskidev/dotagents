@@ -530,6 +530,25 @@ with mock.patch.object(alloc, 'read_registry', side_effect=[setting_up, {'machin
 check(rc == 0 and pick['name'] == 'server' and slept.called and reserved.call_count == 1,
       f'ordinary direct launch skipped the remote readiness wait: {pick} {why}')
 
+# 22 Dec 2026: three launches sat 25 min on --wait-min 85 beside a Mac 66% idle; the servers-first wish ends after 30 s.
+request = args(None)
+request.wait_min = 85
+clock = [0.0]
+seen = []
+def once(_args, _boundary, remote_wait=False):
+    seen.append((clock[0], remote_wait))
+    return (alloc.BUSY, None, 'busy') if remote_wait else (0, {'name': 'mac'}, 'room')
+with mock.patch.object(worker_launch, 'place_worker_once', side_effect=once), \
+        mock.patch.object(worker_launch.time, 'monotonic', side_effect=lambda: clock[0]), \
+        mock.patch.object(worker_launch.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+    rc, pick, _ = worker_launch.place_worker(request, 'work')
+check(rc == 0 and pick['name'] == 'mac' and clock[0] <= 60, f'a long wait still holds the free Mac: {seen}')
+
+for brief, reason, setup, ignored in (('Finish PR 12.', None, False, True), ('Read journalctl on the box.', None, False, False),
+                                      ('Finish PR 12.', 'needs linux containers', False, False), ('Finish PR 12.', None, True, False)):
+    wish = argparse.Namespace(needs='linux', brief=brief, reason=reason, setup=setup, on=None)
+    check(worker_launch.bare_linux_preference(wish) is ignored, f'--needs linux judged wrong: {brief} {reason} {setup}')
+
 # Cross-machine homes differ; retain the home-relative worktree path and re-check its origin there.
 state, run = fake_hc(True)
 request = args(None)

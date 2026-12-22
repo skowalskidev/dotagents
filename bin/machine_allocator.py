@@ -1134,6 +1134,19 @@ def crowd_reason(machine, load, task=None):
     return 'agent cap: %d of %d agents here; the job waits for one to finish' % (held, cap) if held >= cap else None
 
 
+def account_reason(load, task):
+    """Why the login this machine would use has no quota for the task, or None (also when nothing is known)."""
+    provider = {'claude': 'anthropic', 'codex': 'openai'}.get(task.get('agent'))
+    windows = (load.get('accounts') or {}).get(task.get('agent'))
+    if not provider or not windows:
+        return None
+    try:
+        import subscription_balance
+        return subscription_balance.machine_stop(provider, windows, task.get('role'))
+    except Exception:  # noqa: BLE001 - the session's own soft stop still applies
+        return None
+
+
 def dedicated_reserve_gib(ram_gib):
     """RAM a dedicated box keeps free: the larger of DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE."""
     return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * (ram_gib or 0), 1))
@@ -1860,6 +1873,10 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             lead = is_orchestrator(machine, names)
             if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
+                continue
+            spent = account_reason(load, task)
+            if spent:  # free CPU without a free account starts a worker that must stop again
+                busy[machine['name']] = spent
                 continue
             crowd = crowd_reason(machine, load, task)
             if crowd:  # holds for every priority: waiting in the queue beats overloading the machine
@@ -3215,6 +3232,9 @@ def cmd_status(args):
     return 0
 
 
+REMOTE_FIRST_S = 30  # how long a waiting placement prefers a server over the orchestrator's free room; after it any
+# machine with room takes the job (22 Dec 2026: three launches sat 25 min beside a Mac 66% idle, because --wait-min 85
+# kept the preference for all 85 minutes)
 PLACE_RETRY_S = float(os.environ.get('AGENT_ALLOCATOR_PLACE_RETRY_S', 30))  # a waiting placement re-reads every machine's live load this often
 
 
@@ -3224,7 +3244,8 @@ def cmd_place(args):
     held by the waiting caller (a session-bound wait), never a daemon. A refusal never waits."""
     import fcntl
     import time
-    deadline = time.monotonic() + 60 * (getattr(args, 'wait_min', 0) or 0)
+    started = time.monotonic()
+    deadline = started + 60 * (getattr(args, 'wait_min', 0) or 0)
     priority, priority_why = getattr(args, 'priority', None), 'given'
     if not priority:
         priority, priority_why = classify_priority(getattr(args, 'label', None), merge_order_prs(os.getcwd()))
@@ -3247,7 +3268,7 @@ def cmd_place(args):
                     'prefer': getattr(args, 'prefer', None), 'priority': priority,
                     'measure': getattr(args, 'measure', False), 'quiet': getattr(args, 'quiet', False),
                     'setup': getattr(args, 'setup', False),
-                    'remote_wait': time.monotonic() < deadline}
+                    'remote_wait': time.monotonic() < min(deadline, started + REMOTE_FIRST_S)}
             held = _held(now_ts)
             result = place(data['machines'], loads, task, args.count, held)
             result['priority'], result['priority_reason'] = priority, priority_why

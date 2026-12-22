@@ -280,6 +280,16 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                         excluded[name] = busy
             task['_unavailable_checkouts'] = excluded
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
+        if not result['placements'] and not r.get('agent') and not named:
+            # No room for this provider anywhere: the next one in the worker order may have both room and quota.
+            for other in (worker_launch.AGENT_KIND.get(p) for p in worker_launch.agent_setup.worker_provider_order() or []):
+                if other in (None, agent) or (provider_check or provider_hold)(other):
+                    continue
+                retry = alloc.queued_placement(dict(task, agent=other), list(machines.values()), loads,
+                                               alloc._held(ts) if holds is None else holds)
+                if retry['placements']:
+                    result, agent = retry, other
+                    break
         if result['placements']:
             log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''

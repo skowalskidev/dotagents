@@ -558,6 +558,16 @@ def mac_memory_capacity():
             'psi_memory_some10': None}
 
 
+def _account_windows():
+    """This machine's own usage windows per agent ({'claude': {window: {pct, resets_at}}, 'codex': ...}): the figures
+    its sessions reported last, no login and no request. Each machine may be signed in to a different account."""
+    try:
+        import quota_resume
+        return {'claude': quota_resume.claude_windows(), 'codex': quota_resume.codex_windows()}
+    except Exception:  # noqa: BLE001 - an unreadable meter never costs the load reading
+        return {}
+
+
 def load(cpu_history=False):
     """Live load, read at assignment time. Null means "not measured on this OS", never zero."""
     fixture = os.environ.get('AGENT_HOST_LOAD_FIXTURE')
@@ -585,7 +595,7 @@ def load(cpu_history=False):
             'psi_cpu_some10': _psi_some10('cpu'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
-            'agents': _agent_count(), 'cores': cores}
+            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows()}
     history = average.pop('cpu_history', None)
     result.update(average)
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None

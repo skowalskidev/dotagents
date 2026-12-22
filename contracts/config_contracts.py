@@ -406,6 +406,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Starts every Claude worker with the --model and --effort of its role in contracts/model_policy.json (--role, else inferred from name and brief) and stores role, setting and change tier in the launch receipt; a Codex worker keeps its native config.",
             "Gives money, access and stored-data work the lead role with no flag: from the task's name, brief or brief file, from --task-tier deep, or from the changed files of a PR it names; an unreadable PR counts as deep, an explicit --role wins, and the receipt keeps the reason (bin/worker_launch.test.py).",
+            "A waiting launch prefers a server for 30 seconds only, then takes any machine with room and quota on any provider in the order; a bare --needs linux with no Linux work in the brief or --reason is ignored and said so (bin/worker_launch.test.py).",
             "Refuses to launch a brief, or a brief file it names, that ships a new feature switched off without Simon's quoted ask (bin/ship_on.py), before placement.",
             "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A remote placement appends the full text of each .md/.txt file under the dispatcher's $HOME that the brief names, once, marked as inlined; a local placement sends the brief unchanged; a file over 48 KiB refuses the launch before any start; platform inference reads those files' text too (bin/worker_launch.test.py).",
@@ -2048,6 +2049,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Decides and writes workerProviderOrder from subscriptions.local.json and the live readings.",
         "criteria": [
             "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
+            "machine_stop judges a machine by the account it is signed in to (told apart by its weekly reset), so a fleet-wide order never puts a worker on a machine whose own account is at its floor; the reserve role passes until 95%; an unknown or ended reading refuses nothing (test_a_machine_is_judged_by_its_own_account).",
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
         ],

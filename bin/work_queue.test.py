@@ -71,6 +71,21 @@ class ReadyMachine(unittest.TestCase):
         self.assertEqual(rows[0]['state'], 'queued')
         write.assert_called_once()
 
+    def test_the_next_provider_takes_a_row_the_first_has_no_room_for(self):
+        machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
+        def placed(task, machines, loads, holds):
+            ok = task['agent'] == 'codex'
+            return {'placements': [{'name': 'box'}] if ok else [], 'refused': {}, 'busy': {} if ok else {'box': 'account'}}
+        with patch.object(wq.alloc, 'queued_placement', side_effect=placed), \
+                patch('worker_launch.agent_setup.worker_provider_order', return_value=['anthropic', 'openai']), \
+                patch('worker_launch.agent_setup.current_provider', return_value='anthropic'):
+            free, pinned = row('open'), dict(row('pinned'), agent='claude')
+            free.pop('agent', None)
+            args = ({'box': machine}, {'box': {}}, 1)
+            self.assertEqual(wq.select([free], *args, holds=[], provider_check=lambda a: False)[1]['agent'], 'codex')
+            self.assertIsNone(wq.select([dict(free)], *args, holds=[], provider_check=lambda a: a == 'codex')[0])
+            self.assertIsNone(wq.select([pinned], *args, holds=[], provider_check=lambda a: False)[0])
+
     def test_ready_event_preserves_quota_and_capacity_holds(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
         for quota, load, reason in ((True, {}, 'quota'),

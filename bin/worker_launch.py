@@ -113,6 +113,16 @@ def inline_brief_files(brief):
     return head + marker + catalog
 
 
+LINUX_JOB = re.compile(r'\blinux\b|\bsystemd\b|\bjournalctl\b|\bapt(?:-get)?\b|\bcgroups?\b|/var/log/|\bvps\b', re.I)
+
+
+def bare_linux_preference(args):
+    """True when --needs linux names no reason: nothing in the brief or --reason is Linux work, so it is a wish to
+    spare another machine, and that is the allocator's decision. Setup of a named box is a real need."""
+    return (getattr(args, 'needs', None) == 'linux' and not getattr(args, 'setup', False) and not getattr(args, 'on', None)
+            and not LINUX_JOB.search(task_brief(args.brief) + ' ' + (getattr(args, 'reason', None) or '')))
+
+
 def requires_macos(brief):
     try:
         files = ''.join('\n' + text for _, text in brief_files(brief))
@@ -144,10 +154,12 @@ def override_reason(args, target):
 
 def place_worker(args, boundary):
     """Give remotes a bounded placement wait before a cool-orchestrator spill, outside the reservation lock."""
-    deadline = time.monotonic() + max(0, getattr(args, 'wait_min', 0.5)) * 60
+    started = time.monotonic()
+    deadline = started + max(0, getattr(args, 'wait_min', 0.5)) * 60
     while True:
         remaining = deadline - time.monotonic()
-        result = place_worker_once(args, boundary, remote_wait=remaining > 0)
+        first = time.monotonic() < min(deadline, started + machine_allocator.REMOTE_FIRST_S)
+        result = place_worker_once(args, boundary, remote_wait=first)
         if result[0] != machine_allocator.BUSY or remaining <= 0:
             return result
         print('waiting for headroom: ' + result[2], file=sys.stderr)
@@ -172,7 +184,7 @@ def place_worker_once(args, boundary, remote_wait=False):
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': machine_allocator.job_size(args.brief),
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
-                'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name}
+                'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name, 'role': getattr(args, 'role', None)}
         replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
         if replaced:
             source = (machine_allocator.machine_alias(data, replaced.split('/')[0]) if '/' in replaced
@@ -1198,7 +1210,8 @@ def main(argv=None):
     p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
     p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
     p.add_argument('--needs', choices=PLATFORM_NEEDS,
-                   help='platform requirement; default inferred from the brief (native tools/home config need macOS)')
+                   help='a real platform requirement, never a way to spare a machine (a bare linux is ignored); default '
+                        'inferred from the brief (native tools/home config need macOS)')
     p.add_argument('--parent')
     p.add_argument('--wait', type=int, default=60)
     p.add_argument('--wait-min', type=float, default=0.5,
@@ -1214,6 +1227,10 @@ def main(argv=None):
                    help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
+    if bare_linux_preference(args):
+        args.needs = None
+        print('worker_launch: --needs linux ignored: the brief names no Linux work, so any machine with room and quota '
+              'takes it (add --reason "<the Linux need>" when there is one)', file=sys.stderr)
     # A hand launch of queued work claims that queue row, so the queue never starts a second copy; an owned row
     # refuses (2026-12-21: team-testers-split parked, launched by hand, then launched again from the queue).
     import work_queue

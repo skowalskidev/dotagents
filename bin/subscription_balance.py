@@ -116,6 +116,34 @@ def reading(sub: dict) -> dict:
             'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
 
 
+def machine_stop(provider: str, windows: dict, role: str | None = None) -> str | None:
+    """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live
+    reading; two accounts of one provider are told apart by their weekly reset. Below its floor an account serves only
+    its reserve role. The worker order is one answer for the whole fleet, so it cannot say this: 22 Dec 2026, "Claude
+    first" was right for the servers' account (35% used) and put workers on the Mac's (94% used, floor 50). No reading
+    or no matching account answers None."""
+    live = [w for w in (windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
+            and (w.get('resets_at') or 0) > quota_resume.now()]
+    subs = [s for s in load_subs() if s['provider'] == provider]
+    if not live or not subs:
+        return None
+    sub = subs[0]
+    if len(subs) > 1:
+        weekly = max(w['resets_at'] for w in live)
+        week = 7 * 86400
+        def apart(s):
+            reset = next_weekly(s.get('weekly_reset') or {}) or s.get('resets_at')
+            return min((reset - weekly) % week, (weekly - reset) % week) if reset else week
+        sub = min(subs, key=apart)
+        if apart(sub) > 3 * 3600:
+            return None
+    used, floor = max(w['pct'] for w in live), float(sub.get('floor_pct_left', 5))
+    if used < 100 - floor or (role and role == sub.get('reserve_role') and used < 95):
+        return None
+    return '%s account here is %d%% used and keeps %d%%%s' % (
+        RUNTIME[provider], round(used), floor, ' for the %s only' % sub['reserve_role'] if sub.get('reserve_role') else '')
+
+
 def decide() -> dict:
     rows = []
     for sub in load_subs():

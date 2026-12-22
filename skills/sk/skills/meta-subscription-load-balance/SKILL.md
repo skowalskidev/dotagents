@@ -47,6 +47,7 @@ free reset credit: they are spend or one-time, irreversible actions that only Si
 The engine decides; never hand-edit the order:
 - usable headroom = 100 - used% - floor; urgency = headroom / hours to reset. Workers go to the most
   urgent sub first, which drains the quota that would otherwise reset unused.
+- Each machine is also judged by its own login: `place` refuses an agent on a machine whose account is at its floor.
 - A sub at its floor leaves the worker order and keeps its reserve role (Codex: reviews only). Claude
   sessions soft-stop at 95% and Codex sessions at 100 - floor, checkpoint, and resume after the reset.
 - `apply` writes `workerProviderOrder` in `identity.local.json` when the decision changes. Hooks re-run it

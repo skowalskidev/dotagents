@@ -52,6 +52,7 @@ def run(tmp, *args, now=NOW):
     env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'),
                AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
                AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
+    env['AGENT_QUOTA_NO_SCHEDULER'] = '1'  # a changed order on the hub would otherwise run `apply` on the live machines
     env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
     r = subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, env=env, timeout=30)
     check(r.returncode in (0, 1), 'exit code: ' + r.stderr[-300:])
@@ -105,6 +106,29 @@ def test_sub_needing_simon():
     check('needs Simon: openai: sign in to the second ChatGPT account' in out, 'a sub needing a login is named:\n' + out)
 
 
+def test_a_machine_is_judged_by_its_own_account():
+    # 22 Dec 2026: "Claude first" was right for the servers' account and put workers on the Mac's, 94% used, floor 50.
+    import importlib.util
+    from unittest import mock
+    spec = importlib.util.spec_from_file_location('sb', Path(__file__).with_name('subscription_balance.py'))
+    sb = importlib.util.module_from_spec(spec); spec.loader.exec_module(sb)
+    sat, wed = 1798282800, 1797980400
+    subs = [{'provider': 'anthropic', 'floor_pct_left': 5, 'resets_at': sat - 7 * 86400},
+            {'provider': 'anthropic', 'floor_pct_left': 50, 'resets_at': wed, 'reserve_role': 'orchestrator'},
+            {'provider': 'openai', 'floor_pct_left': 10}]
+    week = lambda pct, at: {'seven_day': {'pct': pct, 'resets_at': at}}
+    with mock.patch.object(sb, 'load_subs', return_value=subs), mock.patch.dict(os.environ, {'QUOTA_NOW': str(wed - 30000)}):
+        stop = sb.machine_stop('anthropic', week(94, wed))
+        check(stop and '94% used and keeps 50% for the orchestrator only' in stop, 'spent account takes a worker: %s' % stop)
+        check(sb.machine_stop('anthropic', week(94, wed), 'orchestrator') is None, 'the reserve role lost its account')
+        check(sb.machine_stop('anthropic', week(95, wed), 'orchestrator'), 'the reserve role passed the soft stop')
+        check(sb.machine_stop('anthropic', week(35, sat)) is None, 'the other account was refused')
+        check(sb.machine_stop('anthropic', week(96, sat)), 'a full account took a worker')
+        check(sb.machine_stop('openai', week(16, sat)) is None and sb.machine_stop('openai', week(91, sat)), 'codex floor')
+        for unknown in ({}, None, week(94, wed - 86400 * 2), week(94, wed + 86400)):
+            check(sb.machine_stop('anthropic', unknown) is None, 'an unknown or ended reading refused work: %s' % unknown)
+
+
 def test_two_claude_accounts_read_their_own_meter():
     # Sessions on two Claude accounts write one status-line file in turn (2026-12-21: 38% and 69%). Each sub reads
     # the account whose weekly reset matches, so the order holds still and never lists a provider twice.
@@ -135,7 +159,8 @@ def test_two_claude_accounts_read_their_own_meter():
 
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
-               test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter):
+               test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
+               test_a_machine_is_judged_by_its_own_account):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)
