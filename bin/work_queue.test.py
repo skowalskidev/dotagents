@@ -1847,6 +1847,74 @@ class NoDuplicateLaunch(unittest.TestCase):
         self.assertNotIn('NOT LAUNCHED', output)
         self.assertEqual(started, [])
 
+    def refused(self, why, name, brief='x', terms=(), **kw):
+        with self.assertRaisesRegex(ValueError, why):
+            wq.claim_for_hand_launch(name, None, brief, list(terms), **kw)
+
+    def starts(self, name, brief='x', terms=(), **kw):
+        self.assertEqual(wq.claim_for_hand_launch(name, None, brief, list(terms), **kw), (None, None))
+
+    def test_2630_a_claimed_row_waits_for_the_live_writer_of_its_pr(self):
+        # 2026-12-22: finish-2630 was relaunched and seven seconds later the claimed row "#2630 ..." started a
+        # second worker, which edited the first one's worktree.
+        claim = dict(self.parked, label='#2630 [ABC-12] Demo copy', refilled=True, brief='Continue PR #2630',
+                     state='running', decision_id='c559aedc7800', to='mac', started_at=900)
+        for holder, held in (('finish-2630', True), ('plan-2630-pricing', False), ('verify-2630', False)):
+            wq.write([claim])
+            args = self.argparse.Namespace(claim='c559aedc7800', terms=[self.term('box/t19h', holder)])
+            with patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', io.StringIO()):
+                self.assertEqual(wq.cmd_launch(args), 1)
+            back = wq.alloc.read_parked()[0]
+            self.assertEqual((back['state'], back['worker']), ('queued', None), holder)  # never bound: its work was not sent
+            self.assertEqual('Branch held: live worker box/t19h' in str(back.get('brief_refused')), held, holder)
+            if held:
+                at = back['brief_refused']['at']
+                self.assertTrue(wq.brief_hold(back, at).startswith('Branch held:'))
+                self.assertIsNone(wq.brief_hold(back, at + 301))
+
+    def test_hand_launch_refuses_a_second_writer_on_a_held_pr(self):
+        live = self.term('box/t19h', 'finish-2630')
+        wq.write([])
+        self.refused('box/t19h holds the branch of PR #2630', 'pr-2630-rebase', terms=[live])
+        self.starts('verify-2630-prod', terms=[live])
+        self.starts('finish-2630-claude', terms=[live], succeeds='box/t19h')
+        self.starts('fix-2630', terms=[dict(live, cwd='/r/dev/alpha')], cwd='/m/dev/beta')
+        wq.write([dict(self.parked, state='running', worker='box/t19h')])
+        self.assertEqual(wq.claim_for_hand_launch('demo-split', None, 'x', [live], succeeds='box/t19h'), (None, None))
+        for writer in ('pr2630-review-fix', 'fix-2630-security', 'copy-2630-catchup'):
+            self.assertEqual(wq.pr_holder(['2630'], [self.term('t5', writer)]), ('t5', '2630'))
+        self.assertEqual(wq.pr_holder(['2630'], [self.term('t5', 'copy', labels={'queue.pr': '2630'})]), ('t5', '2630'))
+        for labels in ({'queue.pr': '2630', 'queue.state': 'superseded'}, {'queue.pr': '2630', 'queue.role': 'verifier'}):
+            self.assertIsNone(wq.pr_holder(['2630'], [self.term('t6', 'pr-2630', labels=labels)]))
+        self.assertIsNone(wq.pr_holder(['2630'], [self.term('t5', 'sec-2630')]))
+        self.assertEqual([wq.named_prs(n) for n in ('kpi-2026-table', 'report-2026-12', 'fix-2026-totals', 'merge-2072', 'pr-2026')],
+                         [[], [], [], ['2072'], ['2026']])
+
+    def test_hand_launch_refuses_a_second_writer_in_a_held_checkout(self):
+        tree = '/r/x/.claude/worktrees/demo'
+        live = dict(self.term('t60', 'demo-page'), cwd='/r/x')
+        wq.write([])
+        self.receipts['t60'] = 'Finish the page.\nWorktree: %s\nBranch: `abc-12/demo-page`.\n\nCONNECTOR CATALOG (x)\nroutes' % tree
+        for brief in ('Fix the copy.\nWork in %s' % tree, 'Fix it.\n- Branch: abc-12/demo-page'):
+            self.refused('live worker t60 works in ', 'demo-copy', brief, [live])
+            self.starts('verify-copy', brief, [live])
+            self.starts('demo-copy', brief, [dict(live, labels={'queue.role': 'verifier'})])
+            self.starts('demo-copy', brief, [live], parent='t60')
+        self.starts('demo-copy', 'Do not edit %s; compare with branch abc-12/demo-page and/or main' % tree, [live])
+        self.receipts['t60'] = 'Branch: n/a\nWork in your own/new worktree'
+        self.starts('other', 'Branch: n/a', [live])
+        self.receipts['t60'] = 'x\n\nCONNECTOR CATALOG (x)\nroutes'
+        self.refused('live worker t60 works in demo', 'other', 'x', [dict(live, cwd=tree)], cwd=tree)
+        self.assertEqual(wq.checkouts('Branch: origin/master\nWorktree: ~/x/.claude/worktrees/...'), set())
+
+    def test_launch_paths_read_labels_of_working_terminals(self):
+        rows = [dict(self.term('t5', 'e2e-2630'), labels=None)]
+        out = type('R', (), {'returncode': 0, 'stdout': json.dumps({'terminals': rows})})()
+        with patch.object(wq.subprocess, 'run', return_value=out), \
+                patch.object(wq, 'terminal_labels', return_value={'queue.role': 'verifier'}):
+            self.assertIsNone(wq.agent_terminals()[0]['labels'])
+            self.assertEqual(wq.agent_terminals(every_label=True)[0]['labels'], {'queue.role': 'verifier'})
+
     def test_no_false_owner(self):
         generated = dict(self.parked, label='#2600 fix ci', refilled=True)
         followup = dict(self.parked, label='team-testers-split', owner='asus/t64', stalled_followup=True)

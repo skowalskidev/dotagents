@@ -236,6 +236,12 @@ SCENARIOS: list[dict] = [
     {"phrase": "we're running out of claude, move to codex", "expect": "meta-subscription-load-balance"},
     {"phrase": "drain codex to 10% and keep it for reviews", "expect": "meta-subscription-load-balance"},
     #
+    # meta-restart-all-sessions — running agents move to a new Claude or model; nothing is handed to other terminals.
+    # Discriminator: the machines stay on (a reboot is work-checkpoint-wrap-up-safe-to-reboot-resume).
+    {"phrase": "restart every terminal including this one", "expect": "meta-restart-all-sessions"},
+    {"phrase": "switch all sessions to the new opus model", "expect": "meta-restart-all-sessions"},
+    {"phrase": "restart the claude terminals too to update", "expect": "meta-restart-all-sessions"},
+    #
     # ship-finish-line-merge-or-close — Simon hands over PRs he is almost sure of; the skill verifies and
     # decides merge, close or flag. Discriminator: the DECISION (merge or cancel), not batching ready PRs.
     {"phrase": "take these to the finish line", "expect": "ship-finish-line-merge-or-close"},
