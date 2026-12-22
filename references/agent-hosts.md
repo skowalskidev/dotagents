@@ -148,7 +148,8 @@ DO add the entries a model release needs with `python3 bin/agent_setup.py effort
 <worktree>/settings.json --apply` and land them. `bin/config_health.py` compares the live model catalog with
 the entries at every session start and lists each uncovered model as `effort:<model>` under `CONFIG BROKEN`.
 An explicit `--effort` still wins (the Haiku judge runs at low). DON'T set `CLAUDE_CODE_EFFORT_LEVEL`
-globally: it overrides `--effort`. A running session keeps the level it started with.
+globally: it overrides `--effort`. DON'T assume a running session's level: one moved from medium to high at its
+next message after the entry was written (2026-12-22); read its newest transcript row.
 TEST: `agent_setup.py effort` exits 0, and a fresh session's transcript records `"effort":"high"` on its
 assistant rows (WHY: Opus 5.6 workers on two servers ran at medium on 2026-12-22, the day it became the
 default, because only Opus 5.5 had an entry).

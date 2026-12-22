@@ -1,0 +1,25 @@
+{
+ "about": "The one source of role -> model tier + effort. Tiers resolve to models in bin/agent_setup.py; `kpi.py models` measures each role's runs and proposes changes; references/parallelization.md § Role settings.",
+ "roles": {
+  "orchestrator": {"tier": "top", "effort": "high", "allowed": ["top"], "floor": "high"},
+  "reviewer": {"tier": "top", "effort": "high", "allowed": ["top"], "floor": "high"},
+  "lead": {"tier": "top", "effort": "high", "allowed": ["top"], "floor": "high"},
+  "implementer": {"tier": "mid", "effort": "high", "allowed": ["mid"], "floor": "medium"},
+  "verifier": {"tier": "mid", "effort": "high", "allowed": ["mid", "small"], "floor": "medium"},
+  "designer": {"tier": "design", "effort": "high", "allowed": ["design"], "floor": "high"},
+  "mechanic": {"tier": "small", "effort": "high", "allowed": ["small", "mid"], "floor": "medium"}
+ },
+ "defaultRole": "implementer",
+ "infer": [
+  {"role": "verifier", "name": "^(verify|smoke|walk|qa)\\b|^ob-product-missing"},
+  {"role": "implementer", "name": "fix(es)?(-[0-9a-f]{10})?$|^(fix|build|cfg|config)\\b"},
+  {"role": "lead", "name": "^(re)?merge\\b|^(finish|land|guard|review|verdict|judge|investigate|sre|plan|research)\\b"},
+  {"role": "lead", "brief": "/sk:(ship-finish-line-merge-or-close|ship-merge-batch|ship-review|work-investigate-and-fix|work-does-this-make-sense-to-build|plan-[a-z-]+)\\b"},
+  {"role": "designer", "name": "^mockup\\b", "brief": "/sk:ship-mockup-before-after\\b"}
+ ],
+ "history": [
+  {"at": "2026-12-22", "role": "implementer", "from": {"tier": "top", "effort": "medium"}, "to": {"tier": "mid", "effort": "high"}, "kind": "seed", "evidence": "launches named no model, so workers ran the default (top tier, vendor medium effort) against the written mid-tier rule"},
+  {"at": "2026-12-22", "role": "verifier", "from": {"tier": "top", "effort": "medium"}, "to": {"tier": "mid", "effort": "high"}, "kind": "seed", "evidence": "same routing gap"},
+  {"at": "2026-12-22", "role": "lead", "from": {"tier": "top", "effort": "medium"}, "to": {"tier": "top", "effort": "high"}, "kind": "seed", "evidence": "effort returns to the declared level"}
+ ]
+}

@@ -353,7 +353,121 @@ def test_reuse_table_coverage_and_findings_per_pr():
               "the recorded observation counts missing, invalid and unread repos as the gap")
 
 
+def model_row(role="implementer", tier="mid", effort="high", bad=False, stratum="short brief", age_h=72, now=0, **extra):
+    end = now - age_h * 3600
+    return dict(dict(id=str(id(object())), role=role, tier=tier, effort=effort, stratum=stratum, at=end - 600, start=end - 600,
+                     end=end, turns=20, outTokens=9000, units=300000, defects=int(bad), misses=0, repaired=False,
+                     resumed=False, blockedEnd=False, intended=None), **extra)
+
+
+def model_policy(**roles):
+    base = {"implementer": {"tier": "mid", "effort": "high", "allowed": ["mid"], "floor": "medium"}}
+    return {"roles": {**base, **roles}, "history": [
+        {"at": "2026-12-22", "role": "implementer", "from": {"tier": "top", "effort": "medium"},
+         "to": {"tier": "mid", "effort": "high"}, "kind": "seed", "evidence": "x"}]}
+
+
+def test_model_verdicts_protect_quality():
+    now = time.time()
+    def rows(n, bad, **kw):
+        return [model_row(bad=i < bad, now=now, **kw) for i in range(n)]
+    old = dict(tier="top", effort="medium")
+    verdict = lambda group, policy=None: kpi.model_verdicts(group, policy or model_policy(), now)["implementer"]  # noqa: E731
+    got = verdict(rows(9, 9) + rows(40, 1, **old))
+    check(got["action"] == "insufficient", f"9 runs never decide, however bad: {got['action']}")
+    got = verdict(rows(12, 6) + rows(40, 1, **old))
+    check(got["action"] == "step-up" and got["to"] == {"tier": "mid", "effort": "xhigh"} and "rework 6/12" in got["evidence"],
+          f"worse than a tier the role may not use: more effort inside the allowed tiers: {got}")
+    top = model_policy()
+    top["roles"]["implementer"]["effort"] = top["history"][0]["to"]["effort"] = "xhigh"
+    got = verdict(rows(12, 6, effort="xhigh") + rows(40, 1, **old), top)
+    check(got["action"] == "decide" and "to" not in got, f"nothing stronger allowed asks for a decision, never a silent keep: {got}")
+    base, old = model_policy(), dict(tier="mid", effort="xhigh")
+    base["history"][0]["from"] = dict(old)
+    verdict = lambda group, policy=None: kpi.model_verdicts(group, policy or base, now)["implementer"]  # noqa: E731
+    got = verdict(rows(12, 6) + rows(40, 1, **old))
+    check(got["action"] == "revert" and got["to"] == old and "rework 6/12" in got["evidence"],
+          f"a setting with significantly more rework is reverted: {got}")
+    got = verdict(rows(20, 5) + rows(20, 3, **old))
+    check(got["action"] == "revert", f"at 20 runs a side a 10-point loss reverts without significance: {got['action']}")
+    got = verdict(rows(12, 6, age_h=5) + rows(40, 1, **old))
+    check(got["now"]["runs"] == 0 and got["action"] == "insufficient", "runs under 48 h old are not counted yet")
+    got = verdict(rows(12, 6) + rows(40, 1, stratum="long brief", **old))
+    check(got["action"] == "insufficient", "short-brief runs are never judged against long-brief runs")
+    got = verdict(rows(25, 0) + rows(25, 0, **old))
+    check(got["action"] == "step-down" and got["to"] == {"tier": "mid", "effort": "medium"},
+          f"20 clean runs earn one cheaper step: {got}")
+    got = verdict(rows(25, 2) + rows(25, 2, **old))
+    check(got["action"] == "keep", f"8% rework is over the target, so nothing gets cheaper: {got['action']}")
+    got = verdict(rows(25, 4) + rows(25, 6, **old))
+    check(got["action"] == "step-up" and got["to"]["effort"] == "xhigh", f"over 10% rework steps up: {got}")
+    floor = model_policy(lead={"tier": "top", "effort": "high", "allowed": ["top"], "floor": "high"})
+    got = kpi.model_verdicts([model_row(role="lead", tier="top", now=now) for _ in range(30)], floor, now)["lead"]
+    check(got["action"] == "keep" and "to" not in got, f"a role never drops below its effort floor: {got}")
+    tried = model_policy()
+    tried["history"].append({"at": time.strftime("%Y-%m-%d", time.gmtime(now - 86400)), "role": "implementer", "kind": "revert",
+                             "from": {"tier": "mid", "effort": "medium"}, "to": {"tier": "mid", "effort": "high"}, "evidence": "x"})
+    check(verdict(rows(25, 0), tried)["action"] == "keep", "a step reverted in the last 90 days is not tried again")
+
+
+def test_model_runs_join_measure_and_apply():
+    import os
+    now = time.time()
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    with tempfile.TemporaryDirectory() as td:
+        state, projects = Path(td) / "state", Path(td) / "projects"
+        (state / "worker-launches").mkdir(parents=True)
+        (projects / "p").mkdir(parents=True)
+        def launch(n, name, brief, t, **kw):
+            (state / "worker-launches" / f"{n}.json").write_text(json.dumps(dict(
+                name=name, brief=brief, provider="anthropic", launch_id=n, created_ms=t * 1000, address=n, **kw)))
+        def said(text, t):
+            return dict(user(text, iso(t)), origin={"kind": "human"})
+        def turn(mid, t, text="ok"):
+            return {"type": "assistant", "timestamp": iso(t), "effort": "medium", "message": {
+                "id": mid, "model": "claude-sonnet-9", "content": [{"type": "text", "text": text}],
+                "usage": {"input_tokens": 10, "output_tokens": 100}}}
+        start = now - 4 * 86400
+        launch("a", "pr2589-quiz", "Build #2589 please", start, role="implementer", setting={"tier": "mid", "effort": "high"})
+        launch("b", "pr2589-review-fix", "Fix #2589 findings", start + 7200)
+        log = projects / "p" / "s.jsonl"
+        entries = [said("Build #2589 please", start), turn("m1", start + 5), turn("m1", start + 6),
+                   said("Base directory for this skill: the gate FAILED text of a skill body", start + 8),
+                   said('<hc from="mac/t1">t1: gate FAIL on 2 rows. You missed the video.</hc>', start + 9), turn("m2", start + 20)]
+        log.write_text("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))  # compact, as Claude Code writes
+        got = kpi.models(state, projects, now)
+        rows = [json.loads(line) for line in (state / "model-runs.jsonl").read_text().splitlines()]
+        row = rows[0]
+        check(got["launches"] == 2 and got["runsJoined"] == 1, f"one of two launches has a transcript here: {got['runsJoined']}")
+        check((row["tier"], row["effort"], row["turns"], row["outTokens"]) == ("mid", "medium", 2, 200),
+              f"tier, effort, turns and tokens come from the transcript, once per message: {row}")
+        check((row["defects"], row["misses"], row["repaired"]) == (1, 1, True),
+              f"supervisor messages and a repair launch count, a skill body does not: {row}")
+        check(got["settingDrift"] == 1, "a run at another effort than its role's setting is reported")
+        check("please" not in (state / "model-runs.jsonl").read_text(), "no brief text is stored")
+        log.unlink()
+        check(kpi.models(state, projects, now)["runsJoined"] == 1, "a recorded run outlives its transcript")
+        os.environ["AGENT_ORCHESTRATOR_LOG"] = str(state / "orch.jsonl")
+        try:
+            kpi.record_models(got)
+        finally:
+            os.environ.pop("AGENT_ORCHESTRATOR_LOG", None)
+        check(json.loads((state / "orch.jsonl").read_text())["t"] == "model-kpi", "the observation is recorded")
+        policy = Path(td) / "policy.json"
+        policy.write_text((Path(kpi.__file__).resolve().parent.parent / "contracts" / "model_policy.json").read_text())
+        before = json.loads(policy.read_text())
+        change = {"at": iso(now), "verdicts": {"implementer": {"action": "revert", "setting": {"tier": "mid", "effort": "high"},
+                  "to": {"tier": "top", "effort": "medium"}, "evidence": "rework 6/12 against 1/40"}, "lead": {"action": "keep"}}}
+        kpi.apply_models(change, policy)
+        after = json.loads(policy.read_text())
+        check(after["roles"]["implementer"]["tier"] == "top" and after["roles"]["lead"] == before["roles"]["lead"]
+              and after["history"][:-1] == before["history"] and after["history"][-1]["from"] == {"tier": "mid", "effort": "high"},
+              "apply changes one role and keeps its before, after and evidence")
+
+
 test_answer_accuracy_slis()
+test_model_verdicts_protect_quality()
+test_model_runs_join_measure_and_apply()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
 test_reuse_table_coverage_and_findings_per_pr()
