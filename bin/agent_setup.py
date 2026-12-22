@@ -98,6 +98,67 @@ def claude_catalog():
     return {'path': path, 'fetchedAt': raw.get('fetchedAt'), 'models': models}
 
 
+def effort_policy(settings):
+    """The declared default level: settings.json's top-level effortLevel, else high."""
+    return settings.get('effortLevel') or 'high'
+
+
+def effort_gaps(settings, catalog=None):
+    """Current catalog models a session would run at the vendor default instead of the declared policy.
+
+    Claude Code ignores a top-level effortLevel in USER settings for Opus 5.5, Sonnet 5.5, Haiku 5.5,
+    Fable 5.2 and newer (https://code.claude.com/docs/en/model-config#adjust-effort-level); only a
+    modelSettings.<model>.effortLevel entry holds there. Each release therefore needs its own entry, and
+    this names the missing ones from the live catalog. [] when no catalog is readable (check_models warns).
+    """
+    catalog = claude_catalog() if catalog is None else catalog
+    saved = settings.get('modelSettings')
+    saved = saved if isinstance(saved, dict) else {}
+    gaps = []
+    for entry in (catalog or {}).get('models') or []:
+        if not isinstance(entry, dict) or entry.get('section') != 'main':
+            continue
+        if not (entry.get('runtime') or {}).get('default_effort'):
+            continue  # the model has no effort control
+        name = re.sub(r'-\d{8}$', '', str(entry.get('id') or ''))  # settings match on the canonical name
+        if name and not (saved.get(name) or {}).get('effortLevel'):
+            gaps.append(name)
+    return gaps
+
+
+def tracked_settings():
+    return json.loads((Path(__file__).resolve().parent.parent / 'settings.json').read_text())
+
+
+def effort_for(model, settings=None):
+    """The configured level for a tier alias ('opus') or full Claude id: its saved entry, else the policy.
+
+    Pass it to `claude --effort` when a launcher names a model: the flag outranks settings on every release.
+    An alias reads the newest main catalog model of its family; with no catalog, the policy level.
+    """
+    settings = tracked_settings() if settings is None else settings
+    if model in CLAUDE_TIER_ALIASES.values():
+        model = next((m.get('id') for m in (claude_catalog() or {}).get('models') or []
+                      if isinstance(m, dict) and m.get('section') == 'main'
+                      and (m.get('short_name') or '').lower() == model), model)
+    name = re.sub(r'(\[1m\])?$', '', str(model))
+    name = re.sub(r'-\d{8}$', '', name)
+    return ((settings.get('modelSettings') or {}).get(name) or {}).get('effortLevel') or effort_policy(settings)
+
+
+def effort_sync(path, apply=False):
+    """(gaps, level). With apply, add the missing entries at the policy level; existing levels stay."""
+    path = Path(path)
+    settings = json.loads(path.read_text())
+    gaps, level = effort_gaps(settings), effort_policy(settings)
+    if apply and gaps:
+        saved = settings.setdefault('modelSettings', {})
+        for name in gaps:
+            saved.setdefault(name, {})['effortLevel'] = level
+        path.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + '\n')
+    return gaps, level
+
+
 def resolve_tier(provider, tier):
     """The one resolver every default-model decision calls. Claude: the CLI tier alias. OpenAI:
     the model at that rank in the live, priority-sorted Codex cache, clamped to the last available
@@ -410,7 +471,27 @@ def check_models():
     return warnings
 
 
+def effort_main(argv):
+    """agent_setup.py effort [--settings FILE] [--apply]: exit 1 while a current model has no entry."""
+    parser = argparse.ArgumentParser(prog='agent_setup.py effort', description=effort_main.__doc__)
+    parser.add_argument('--settings', type=Path, default=Path(__file__).resolve().parent.parent / 'settings.json')
+    parser.add_argument('--apply', action='store_true', help='add the missing entries at the policy level')
+    args = parser.parse_args(argv)
+    if claude_catalog() is None:
+        print('effort: no Claude model catalog under ' + str(claude_catalog_dir()) + '; launch Claude once',
+              file=sys.stderr)
+        return 2
+    gaps, level = effort_sync(args.settings, args.apply)
+    for name in gaps:
+        print(('added ' if args.apply else 'missing ') + name + ': ' + level)
+    if not gaps:
+        print('effort: every current model has an explicit level')
+    return 1 if gaps and not args.apply else 0
+
+
 def main():
+    if sys.argv[1:2] == ['effort']:
+        return effort_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('spec', type=Path)
     args = parser.parse_args()

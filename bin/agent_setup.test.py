@@ -432,6 +432,54 @@ class ModelResolutionTests(IsolatedCachesMixin, unittest.TestCase):
         self.assertIsNone(agent_setup.tier_of('gpt-unlisted'))
 
 
+class EffortPolicyTests(IsolatedCachesMixin, unittest.TestCase):
+    """A model release with no modelSettings entry is found and repaired; a chosen level is never overwritten."""
+
+    def setUp(self):
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, {}, clear=True).start()
+        self.isolate_caches()
+
+    @staticmethod
+    def model(name, section='main', default='medium'):
+        return {'id': name, 'section': section, 'runtime': {'default_effort': default}}
+
+    def test_new_release_is_a_gap_despite_the_global_level(self):
+        self.write_claude_catalog([self.model('claude-opus-9-2'), self.model('claude-opus-9-1', 'overflow'),
+                                   self.model('claude-haiku-9-20990101'), self.model('claude-old-1', default=None)])
+        settings = {'effortLevel': 'high', 'modelSettings': {'claude-opus-9-1': {'effortLevel': 'high'},
+                                                             'claude-haiku-9': {'effortLevel': 'low'}}}
+        self.assertEqual(agent_setup.effort_gaps(settings), ['claude-opus-9-2'])
+
+    def test_apply_adds_only_the_missing_entry(self):
+        self.write_claude_catalog([self.model('claude-opus-9-2'), self.model('claude-haiku-9')])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'settings.json'
+            path.write_text(json.dumps({'effortLevel': 'high', 'hooks': {'Stop': []},
+                                        'modelSettings': {'claude-haiku-9': {'effortLevel': 'low'}}}))
+            self.assertEqual(agent_setup.effort_sync(path), (['claude-opus-9-2'], 'high'))
+            agent_setup.effort_sync(path, apply=True)
+            self.assertEqual(json.loads(path.read_text()), {
+                'effortLevel': 'high', 'hooks': {'Stop': []},
+                'modelSettings': {'claude-haiku-9': {'effortLevel': 'low'},
+                                  'claude-opus-9-2': {'effortLevel': 'high'}}})
+            self.assertEqual(agent_setup.effort_sync(path), ([], 'high'))
+
+    def test_effort_for_reads_the_saved_level_then_the_policy(self):
+        self.write_claude_catalog([dict(self.model('claude-opus-9-2'), short_name='Opus'),
+                                   dict(self.model('claude-opus-9-1', 'overflow'), short_name='Opus')])
+        settings = {'effortLevel': 'high', 'modelSettings': {'claude-opus-9-2': {'effortLevel': 'xhigh'},
+                                                             'claude-opus-9-1': {'effortLevel': 'low'}}}
+        for model, want in (('opus', 'xhigh'), ('claude-opus-9-1', 'low'), ('claude-opus-9-2-20990101[1m]', 'xhigh'),
+                            ('sonnet', 'high'), ('claude-new-1', 'high')):
+            with self.subTest(model=model):
+                self.assertEqual(agent_setup.effort_for(model, settings), want)
+
+    def test_tracked_settings_cover_the_newest_known_release(self):
+        settings = json.loads((Path(agent_setup.__file__).resolve().parent.parent / 'settings.json').read_text())
+        self.assertIn(settings['modelSettings']['claude-opus-5-6']['effortLevel'], ('low', 'medium', 'high', 'xhigh'))
+
+
 class CheckModelsTests(IsolatedCachesMixin, unittest.TestCase):
     """check_models(): warnings and the config.toml auto-update. It must never raise."""
 

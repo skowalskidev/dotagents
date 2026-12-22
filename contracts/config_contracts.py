@@ -360,6 +360,7 @@ CONTRACTS: dict[str, dict] = {
             "Reject stale cross-provider plans without mutating the input spec; default OpenAI implementation to the native Codex config model and Claude implementation to the `sonnet` tier alias, never a pinned version.",
             "Record the real orchestrator_model when Simon names a worker provider: `worker_provider` different from the orchestrator's resolves only under AGENT_ALLOW_CROSS_PROVIDER=1 and fails closed without it.",
             "Permit only the Fable-tier design route for a GPT orchestrator; reject any Astra-, Opus- or Fable-family model as an implementation worker, whatever its version.",
+            "effort_gaps names each main-section model of the newest Claude catalog that has effort control and no modelSettings effortLevel, whatever the top-level effortLevel says; `effort` exits 1 on a gap, 2 with no catalog, and --apply adds only the missing entries.",
         ],
     },
     "bin/capacity_probes.py": {
@@ -720,6 +721,10 @@ CONTRACTS: dict[str, dict] = {
             "Finds a part the event log records failing in the last 24 h, after bringing the log up to date (at most 1 s at session start): a hook_error with outcome error in 2+ sessions or 3+ times, an mcp_failed in 2+ sessions; skips an ENOENT whose command exists now; never parses a transcript itself.",
             "Reports bin/config_events.py as a broken config part when its update raises or its freshness line fires.",
             "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
+            "Reports a hook the host killed at its time limit 25+ times in 24 h across 2+ sessions, a LOG_OUTCOMES part with more failures in 24 h than its row allows, and more than 10 queue rows marked running for over a day; the recorded days of 11-22 Dec 2026 replay in the test, each failure named on its first day and load-peak days silent.",
+            "scan also starts the COMMANDS status commands and reports one that exits non-zero, reports an observation part with 24+ samples and no pass or fail in 24 h, and drops an MCP server that `claude mcp get` connects to now unless 10+ sessions failed in 24 h; session-line starts none of these.",
+            "Every finding is a repair item: `own` records its owner and next step for 48 h, only a passing check closes it, and one that returns within 14 days is marked recurred with no owner.",
+            "Reports effort:<model> as a broken config part when agent_setup.effort_gaps finds a current model with no saved effort level, on every scan and session start.",
             "Marks a part under ~/.agents as config and anything else as outside with a named fix; prints part names and failing paths only, never a command's arguments or environment.",
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
@@ -2442,6 +2447,10 @@ CONTRACTS: dict[str, dict] = {
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
             "in state/nightly-learning/proposals.md, except a hook repair that the health check or event log "
             "records as failing, that a test reproduces, and that leaves every refusal, approval and permission as it was.",
+            "The morning line starts with OK only when the run succeeded and a fresh full config_health scan leaves "
+            "no repair item without an owner; otherwise it names the unowned items, and a crashed scan counts as one.",
+            "A queued remote record whose host left the machine registry moves to remote-writeback-retired.jsonl; an "
+            "unreadable registry moves nothing.",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "

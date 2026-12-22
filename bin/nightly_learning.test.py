@@ -155,8 +155,30 @@ for needle in ("<key>StartCalendarInterval</key>", "<key>RunAtLoad</key><true/>"
 for needle in ("Config only", "Never touch", "production", "Hold, do not land", "learning_durability.py",
                "/sk:work-does-this-make-sense-to-build", "Waste finder", "re-shoot after a merge order",
                "KPIS.md", "Land a hook or guard REPAIR only when all three hold", "a transcript, digest or lesson alone never counts",
-               "every refusal, approval and permission stays exactly as it was"):
+               "every refusal, approval and permission stays exactly as it was",
+               "KPIS.md", "config_health.py own",
+               "Never claim an item just to silence it"):
     check(needle in nl.PROMPT, f"prompt has {needle}")
+
+# OK needs an owner on every open repair item (22 Dec 2026: the run said OK with parts down for a week).
+def closure_cases():
+    check(nl.headline(True, [], []) == "OK", "a clean night is OK")
+    check(nl.headline(True, ["a"], []).startswith("OK, 1 repair(s) open with an owner"), "an owned repair is named beside OK")
+    check(not nl.headline(True, ["a", "b"], ["b"]).startswith("OK") and "b" in nl.headline(True, ["a", "b"], ["b"]),
+          "an unowned repair replaces OK and is named")
+    check(nl.headline(False, [], []) == "FAILED", "a failed run stays FAILED")
+    import config_health
+    real_scan = config_health.scan
+    try:
+        config_health.scan = lambda **_: {"parts": {"x": {"claimedBy": "t9", "claimedAt": config_health._now()}, "y": {}}}
+        check(nl.open_repairs() == (["x", "y"], ["y"]), f"open repairs split by owner: {nl.open_repairs()}")
+        config_health.scan = lambda **_: 1 / 0
+        check("scan failed" in nl.open_repairs()[1][0], "a scan that crashes is itself an unowned repair")
+    finally:
+        config_health.scan = real_scan
+
+
+closure_cases()
 
 # ---------------------------------------------------------------- replay of the 10 Dec 2026 backlog
 # Measured that day: claude-local 3 weeks behind, the remote source (worker-box, herdr box-herdr)
@@ -340,6 +362,19 @@ with patch.object(machine_allocator,'read_registry',return_value={'machines':[ba
           'Rejected SSH metadata aborted other writebacks or retried through an undeclared route')
     check([json.loads(line) for line in nl.WRITEBACK.read_text().splitlines()] == pending[:1],
           'Failed route writeback was lost or healthy writeback was retained')
+
+# A host that left the registry (the 22 Dec 2026 row failed every night) is set aside, never retried or lost.
+nl.WRITEBACK.write_text(json.dumps(dict(pending[0], host='left')) + '\n' + json.dumps(pending[1]) + '\n')
+with patch.object(machine_allocator,'read_registry',return_value={'machines':[good]}), \
+     patch.object(nl.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'','')):
+    check(nl.writeback() == {'left':'retired','good':1}, 'a retired host row was retried')
+retired = nl.WRITEBACK.with_name('remote-writeback-retired.jsonl')
+check(not nl.WRITEBACK.exists() and json.loads(retired.read_text())['host'] == 'left', 'a retired host row was lost or kept queued')
+nl.WRITEBACK.write_text(json.dumps(dict(pending[0], host='left')) + '\n')
+with patch.object(machine_allocator,'read_registry',side_effect=OSError), \
+     patch.object(nl.subprocess,'run',return_value=subprocess.CompletedProcess([],255,'','')):
+    nl.writeback()
+check(nl.WRITEBACK.exists(), 'an unreadable registry retired a row')
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
