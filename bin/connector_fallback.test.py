@@ -620,6 +620,10 @@ class LadderOutcomeTests(unittest.TestCase):
         with patch.object(fallback, 'RECEIPT_BUDGET_S', 0):
             self.assertIsNone(fallback.session_receipts(str(path)))
             self.assertEqual(fallback.auth_problems(str(path)), [])
+            # Which Slack action this was is still unknown, so nothing is stored under the bare provider name.
+            fallback.observe_outcome(self.payload(hook_event_name='PostToolUseFailure', transcript_path=str(path),
+                                                  tool_name='mcp__slack__unknown_action', tool_use_id='u1', error='refused'))
+            self.assertNotIn('slack', fallback.ladder_state(self.payload())['attempts'])
             answers = [fallback.blocked_problems(stop) for _ in range(3)]
         self.assertTrue(answers[-1], 'the check runs once the index has caught up')
 

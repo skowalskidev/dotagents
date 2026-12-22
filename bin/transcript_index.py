@@ -67,6 +67,10 @@ class Deferred(RuntimeError):
     """An advisory reader needs more time or bytes; leave the existing index intact."""
 
 
+class Busy(Deferred):
+    """Another process holds the index lock right now."""
+
+
 def read_index_text(path, limit):
     if limit is None:
         return path.read_text(encoding="utf-8")
@@ -159,7 +163,14 @@ def fold(path: str, name: str, version, init, step, streams=(), *, max_bytes=Non
     if checkpoint_bytes is None and os.environ.get("AGENT_PROMPT_BACKGROUND") == "1":
         checkpoint_bytes = 4 * CHUNK
     while True:
-        state, out, more = _fold_chunk(path, name, version, init, step, streams, max_bytes, checkpoint_bytes)
+        try:
+            state, out, more = _fold_chunk(path, name, version, init, step, streams, max_bytes, checkpoint_bytes)
+        except Busy:
+            # Another process holds this index. A caller with a budget waits for it, so its check still runs.
+            if stop is None or time.monotonic() >= stop:
+                raise
+            time.sleep(0.05)
+            continue
         if not more:
             return state, out
         if stop is not None and time.monotonic() >= stop:
@@ -180,7 +191,7 @@ def _fold_chunk(path, name, version, init, step, streams, max_bytes, chunk):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if max_bytes is not None or chunk else 0))
             except BlockingIOError as exc:
-                raise Deferred("transcript index is busy") from exc
+                raise Busy("transcript index is busy") from exc
             try:
                 saved = json.loads(read_index_text(Path(f"{base}.json"), max_bytes))
             except (OSError, ValueError):

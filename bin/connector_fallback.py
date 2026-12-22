@@ -401,7 +401,9 @@ def observe_outcome(payload):
     if not attempt:
         return ''
     if attempt['capability'] == attempt['provider']:
-        receipts = session_receipts(payload.get('transcript_path')) or {}
+        receipts = session_receipts(payload.get('transcript_path'))
+        if receipts is None:
+            return ''  # the action is unknown until the index catches up; the next Stop replays this result with it
         active = [cap for cap in receipts.get('resolved', {}) if cap.split('.')[0] == attempt['provider']]
         if active:
             attempt['capability'] = active[-1]

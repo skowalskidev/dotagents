@@ -6,6 +6,7 @@ full read, two processes folding at once agree, and every hook reader of a 136 M
 from __future__ import annotations
 
 import importlib.util
+import fcntl
 import json
 import os
 import subprocess
@@ -229,6 +230,17 @@ def budget_case():
             offsets.append(json.loads((ti.key_dir(path) / "budget.json").read_text())["offset"])
     check(len(offsets) > 2 and offsets == sorted(set(offsets)), "each spent budget must leave the offset further on")
     check(state == 14, "the resumed fold reads every record exactly once")
+    # A second hook holding the index for a moment must not cost the caller its check; one that never lets go defers.
+    import threading
+    held = open(ti.key_dir(path) / "budget.lock", "a")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        ti.fold(path, "budget", 1, int, lambda s, r, o: s + 1, budget_s=0.1)
+        check(False, "a held index was read without its lock")
+    except ti.Deferred:
+        pass
+    threading.Timer(0.2, held.close).start()
+    check(ti.fold(path, "budget", 1, int, lambda s, r, o: s + 1, budget_s=5)[0] == 14, "a briefly busy index skipped the caller's check")
 
 
 def big_case():
