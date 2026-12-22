@@ -20,7 +20,7 @@ def check(cond, label):
         FAILS.append(label)
 
 
-def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None, upgrade_err="", running=""):
+def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None, upgrade_err="", running="", tags=()):
     notes, latest, calls = notes or {}, latest or {}, calls if calls is not None else []
 
     def sh(*cmd, timeout=600, cwd=None, err=False):
@@ -30,22 +30,24 @@ def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=N
         if cmd == ("brew", "--prefix"):
             return 0, "/opt/homebrew\n"
         if cmd[0] == "ps":
-            return 0, running
+            return 0, running if isinstance(running, str) else running.pop(0)
         if cmd[:2] == ("brew", "outdated") and "--cask" in cmd:
             return 0, json.dumps({"formulae": [], "casks": [
                 {"name": r["name"], "installed_versions": [r["old"]], "current_version": r["new"],
                  "pinned": r.get("pinned", False)} for r in outdated if r.get("cask")]})
         if cmd[:2] == ("brew", "info") and "--cask" in cmd:
             return 0, json.dumps({"casks": [{"homepage": f"https://github.com/o/{cmd[-1]}", "url":
-                                  f"https://github.com/o/{cmd[-1]}/releases/download/rust-v9/x.tar.gz"}]})
+                                  f"https://github.com/o/{cmd[-1]}/releases/download/rust-v0.179.0/x.tar.gz"}]})
         if cmd[:2] == ("brew", "outdated"):
             return 0, json.dumps({"formulae": [{"name": r["name"], "installed_versions": [r["old"]],
                                                 "current_version": r["new"], "pinned": r.get("pinned", False)}
                                                for r in outdated if not r.get("cask")]})
         if cmd[:2] == ("brew", "info"):
             return 0, json.dumps({"formulae": [{"homepage": f"https://github.com/o/{cmd[-1]}"}]})
+        if cmd[:3] == ("gh", "api", "--paginate"):
+            return (1, "") if tags is None else (0, "".join(f"refs/tags/{t}\n" for t in tags))
         if cmd[:2] == ("gh", "api") and "/releases/tags/" in cmd[2]:
-            body = notes.get(cmd[2].split("/")[2])
+            body = notes.get(cmd[2].rsplit("/", 1)[1], notes.get(cmd[2].split("/")[2]))
             return (0, body) if body is not None else (1, "")
         if cmd[:2] == ("gh", "api") and cmd[2].endswith("/releases/latest"):
             return 0, latest.get(cmd[2].split("/")[1] + "/" + cmd[2].split("/")[2], "")
@@ -135,21 +137,26 @@ def test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breakin
     check(mod.casks().get("codex") is True, "the Brewfile no longer keeps Codex as a rolling cask")
     rows = [{"name": "codex", "old": "0.171.0", "new": "0.179.0", "cask": True}]
     live = "/opt/homebrew/Caskroom/codex/0.171.0/bin/codex\n/bin/zsh\n"
+    between = {"rust-v0.175.0": "Removed the legacy `codex cloud` and `codex apply` commands", "codex": "New features"}
     for notes, running, new, want in (("New features", "/bin/zsh\n", "0.179.0", "upgraded"),
+                                      ("New features", "codex\n", "0.179.0", "deferred"),
+                                      ("New features", ["/bin/zsh\n", live], "0.179.0", "deferred"),
+                                      (between, "/bin/zsh\n", "0.179.0", "held"),
+                                      ({}, "/bin/zsh\n", "0.179.0", "deferred"),
                                       ("New features", live, "0.179.0", "deferred"),
                                       ("## Breaking changes\nauth moved", "/bin/zsh\n", "0.179.0", "held"),
                                       ("New features", "/bin/zsh\n", "1.0.0", "held")):
         calls = []
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
-                mock.patch.object(mod, "sh", fake([{**rows[0], "new": new}], notes={"codex": notes}, calls=calls,
-                                                  running=running)), \
+                mock.patch.object(mod, "sh", fake([{**rows[0], "new": new}], notes=notes if isinstance(notes, dict) else {"codex": notes}, calls=calls,
+                                                  running=running, tags=("rust-v0.171.0", "rust-v0.175.0", "rust-v0.180.0-alpha.1"))), \
                 mock.patch.object(mod, "tests_for", return_value=[]):
             row = mod.run(apply=True)["brew"][0]
             check(row["status"] == want, f"codex {new} {want}: {row}")
             check((("brew", "upgrade", "--cask", "codex") in calls) == (want == "upgraded"), f"upgrade call for {want}")
-            check(any("/releases/tags/rust-v9" in c[2] for c in calls if c[:2] == ("gh", "api")),
+            check(any("/releases/tags/rust-v0.179.0" in c[2] or new == "1.0.0" or not notes for c in calls if c[:2] == ("gh", "api")),
                   "the cask's own release tag was not read")
-            if want == "deferred":
+            if want == "deferred" and running == live:
                 check(not mod.decisions(), "a deferral became a decision for Simon")
                 check("live process" in mod.upgrade("codex"), "upgrade() replaced a running Codex")
 

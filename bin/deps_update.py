@@ -30,7 +30,7 @@ from pathlib import Path
 
 CODE = Path(__file__).resolve().parents[1]
 BREAKING = re.compile(r"breaking[ _-]?change|\bBREAKING\b|backwards?[- ]incompatible|no longer supported|"
-                      r"\bremoved\b.*\b(flag|option|command|support)\b", re.I)
+                      r"\bremoved\b.*\b(flags?|options?|commands?|support)\b", re.I)
 PIN = re.compile(r"^\s*(?:export\s+)?(\w+?)_version=[\"']?v?([\w.\-]+)[\"']?\s*#\s*deps:\s*github\s+([\w.\-]+/[\w.\-]+)",
                  re.M)
 GITHUB = re.compile(r"github\.com/([\w.\-]+)/([\w.\-]+?)(?:\.git)?(?:/|$)")
@@ -74,7 +74,9 @@ def in_use(name: str) -> bool:
     code, prefix = sh("brew", "--prefix", timeout=60)
     listed, out = sh("ps", "-axo", "comm=", timeout=60)
     folder = f"{prefix.strip()}/Caskroom/{name}/"
-    return bool(code or listed) or any(line.strip().startswith(folder) for line in out.splitlines())
+    # ps names the path that was executed: Homebrew's link into the folder, or a bare name, is the same program.
+    return bool(code or listed) or any(line == name or line.startswith(folder) or os.path.realpath(line).startswith(folder)
+                                       for line in map(str.strip, out.splitlines()) if line)
 
 
 def brew_upgrade(name: str) -> str:
@@ -108,6 +110,24 @@ def release_notes(repo: str, version: str, tag: str = "") -> str:
         if code == 0:
             return out
     return ""
+
+
+def notes_between(repo: str, old: str, new: str, tag: str) -> tuple:
+    """(notes of every stable release after `old` up to `new`, the first one that cannot be read or ''). A rolling entry
+    has no other check before its upgrade, and it can wait nights while in use, so a jump skips releases."""
+    plain = new.split("_")[0]
+    prefix = tag[:-len(plain)] if tag.endswith(plain) else "v"
+    code, out = sh("gh", "api", "--paginate", f"repos/{repo}/git/matching-refs/tags/{prefix}", "--jq", ".[].ref", timeout=120)
+    if code:
+        return "", "the release list"
+    versions = {m[1] for m in re.finditer(r"^refs/tags/" + re.escape(prefix) + r"(\d+(?:\.\d+)+)$", out, re.M)}
+    bodies = []
+    for version in sorted((v for v in versions | {plain} if numbers(old) < numbers(v) <= numbers(new)), key=numbers):
+        code, body = sh("gh", "api", f"repos/{repo}/releases/tags/{prefix}{version}", "--jq", ".body", timeout=60, err=True)
+        if code and ("HTTP 404" not in body or version == plain):
+            return "\n".join(bodies), version
+        bodies.append("" if code else body)  # a tag without a release has no notes to read
+    return "\n".join(bodies), ""
 
 
 def breaking_reason(old: str, new: str, notes: str, rolling: bool = False) -> str:
@@ -198,8 +218,12 @@ def decide_and_apply(item: dict, apply: bool) -> dict:
     if item["pinned"] and _kept().get(item["name"]) == item["new"]:
         return {**item, "status": "held", "reason": "brew pin set"}  # Simon kept it at this release
     repo, tag = brew_repo(item["name"])
-    notes = release_notes(repo, item["new"], tag) if repo else ""
-    reason = breaking_reason(item["old"], item["new"], notes, casks().get(item["name"], False))
+    rolling, unread = casks().get(item["name"], False), ""
+    if rolling:
+        notes, unread = notes_between(repo, item["old"], item["new"], tag) if repo else ("", "its repository")
+    else:
+        notes = release_notes(repo, item["new"], tag) if repo else ""
+    reason = breaking_reason(item["old"], item["new"], notes, rolling)
     out = {**item, "repo": repo, "notes": bool(notes)}
     if item["pinned"] and not reason:
         return {**out, "status": "held", "reason": "brew pin set"}  # a pin someone set by hand is respected
@@ -207,13 +231,18 @@ def decide_and_apply(item: dict, apply: bool) -> dict:
         if apply:  # `brew pin` keeps a later blanket `brew upgrade` from taking it before Simon decides
             sh("brew", "pin", kind(item["name"]), item["name"], timeout=120)
         return {**out, "status": "held", "reason": reason}
+    if unread:
+        return {**out, "status": "deferred", "reason": f"release notes not readable ({unread}); tried again next night"}
     if not apply:
         return {**out, "status": "upgradable"}
+    busy = {**out, "status": "deferred", "reason": "a live process runs from it; tried again next night"}
     if in_use(item["name"]):
-        return {**out, "status": "deferred", "reason": "a live process runs from it; tried again next night"}
+        return busy
     # Baseline first: only a test green before the upgrade and red after it blames the upgrade (a test
     # already red on this host, e.g. a missing module, is not the new release's fault).
     green = [p for p in tests_for(item["name"]) if run_test(p)]
+    if in_use(item["name"]):  # one can start during the baseline tests, which take minutes
+        return busy
     failure = brew_upgrade(item["name"])
     if failure:
         return {**out, "status": "failed", "reason": failure}
@@ -262,6 +291,8 @@ def upgrade(name: str) -> str:
         return f"{name}: not upgraded, a live process runs from it; end it first"
     sh("brew", "unpin", kind(name), name, timeout=120)
     green = [p for p in tests_for(name) if run_test(p)]
+    if in_use(name):
+        return f"{name}: not upgraded, a live process started during its tests; end it first"
     failure = brew_upgrade(name)
     if failure:
         return f"{name}: {failure}"
