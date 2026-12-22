@@ -63,7 +63,7 @@ class AdvisoryTests(unittest.TestCase):
 
     def test_orchestrator_native_stop_stages_advice_without_continuation(self):
         sys.path.insert(0, str(HOOK.parent.parent / 'bin'))
-        import obligations, prompt_hook
+        import obligations, prompt_hook, reply_shape
         ids = list(range(2300, 2340))
         bare = ', '.join(f'#{n}' for n in ids)
         linked = ', '.join(f'[#{n}](https://github.com/example/repo/pull/{n})' for n in ids)
@@ -78,7 +78,11 @@ class AdvisoryTests(unittest.TestCase):
                     self.assertEqual(obligations.hook(payload),'')
                     self.assertEqual(obligations.hook(dict(payload,last_assistant_message='All updates linked.')),'')
                     with mock.patch.object(prompt_hook,'catalog',return_value=[]), mock.patch.object(prompt_hook,'deferred_context',return_value=''):
-                        return prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit'))
+                        said=prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit'))
+                # Every prompt ends with the one reply-shape line; anything besides it is what this test judges.
+                parts=json.loads(said)['hookSpecificOutput']['additionalContext'].split('\n\n')
+                self.assertEqual(parts.pop(),reply_shape.CONTEXT)
+                return '\n\n'.join(parts)
             self.assertEqual(stop(bare,'worker'),'')
             self.assertEqual(stop(bare,'orchestrator',agent_id='subagent'),'')
             self.assertIn('#2300',stop(bare,'orchestrator'))
