@@ -88,7 +88,8 @@ def _defined(key: str, text: str) -> bool:
 
 def bare_option_problems(text: str) -> list[str]:
     """Lines that point at an ask's options or answer without the options spelled out in the same message."""
-    lines = [CODE_SPAN.sub(" ", ln) for ln in human_lines(text or "") if not ln.startswith(">")]
+    raw = [ln for ln in human_lines(text or "") if not ln.startswith(">")]
+    lines = [CODE_SPAN.sub(" ", ln) for ln in raw]
     body = "\n".join(lines)
     asked = "?" in body
     found = []
@@ -100,7 +101,7 @@ def bare_option_problems(text: str) -> list[str]:
         if missing:
             found.append(f"line {i} names option(s) {'/'.join(missing)} without spelling them out; restate the question, "
                          "each option with its meaning, the recommendation and the reply words in this message")
-        elif not keys and generic and WAITS.search(line) and not asked:
+        elif not keys and generic and WAITS.search(line) and not asked and not REPLY_WORD.search(raw[i - 1]):
             found.append(f"line {i} waits on an answer ({generic.group(0)}) without the question; restate "
                          "the question, its options, the recommendation and the reply words in this message")
     return found
@@ -111,6 +112,11 @@ def bare_option_problems(text: str) -> list[str]:
 WAITS_ON_CHOICE = re.compile(r"\b(?:needs? your (?:decision|choice|call|pick|answer)|waiting on (?:your|simon'?s?) "
                              r"(?:\w+\s+)?(?:choice|decision|call|pick|answer)|your (?:decision|choice|call) is pending|"
                              r"awaiting your (?:decision|choice|call|pick))\b", re.I)
+# "a list of anything that needs your call" or "nothing needs your decision" waits on nobody (22 Dec 2026).
+# The words must run straight into the wait: a comma or colon starts a new claim, and a line naming a PR or ticket is
+# always a real item ("Nothing else is ready, but #12 needs your decision").
+NOT_WAITING = re.compile(r"\b(?:anything|nothing|none|no one|if (?:one|any|it|something)|whatever|no longer)\b[^.,:;!?]{0,40}$", re.I)
+NAMED_ITEM = re.compile(r"#\d+|\b[A-Z]{2,6}-\d+\b")
 REPLY_WORD = re.compile(r"[‘'\"“`]([^‘’'\"“”`\n]{1,60})[’'\"”`]")
 QUESTION_MIN_WORDS = 8
 
@@ -135,18 +141,21 @@ def _question_problems(line: str) -> list[str]:
 
 
 def decision_question_problems(text: str) -> list[str]:
-    """Each row or bullet waiting on Simon's choice, and the end block, carry the full question."""
+    """A reply waiting on Simon's choice writes the full question once, in its end block; rows only name the item."""
     lines = human_lines(text or "")
     found, waiting = [], False
     end = next((i for i, ln in enumerate(lines) if re.match(r"^[#>*_\s]*(?:questions|your call)\b", ln, re.I)), None)
     for i, line in enumerate(lines, 1):
         bare = re.sub(r"^[\s>*_-]+", "", line)
-        if not WAITS_ON_CHOICE.search(line) or bare.lower().startswith("ready to merge"):
+        hit = WAITS_ON_CHOICE.search(line)
+        if not hit or bare.lower().startswith("ready to merge"):
+            continue
+        if NOT_WAITING.search(line[:hit.start()]) and not NAMED_ITEM.search(line):
             continue
         waiting = True
         if end is not None and i - 1 > end:
             continue  # the end block's own steps are checked below
-        missing = _question_problems(line)
+        missing = _question_problems(line) if end is None else []  # the end block holds the one full copy
         if missing:
             found.append(f"line {i} waits on Simon's choice without " + ", ".join(missing))
     if waiting:
@@ -180,7 +189,7 @@ def action_needed_problems(text: str) -> list[str]:
                 found.append(f"Action needed line {i} hands over a command block; run it in a named Herdr terminal and ask only for human input")
             continue
         plain = line.lstrip('#* ').rstrip('*')
-        if re.match(r'^Action needed\b', plain, re.I):
+        if re.match(r'^(?:Action needed|Your part)\b', plain, re.I):
             seen = active = True
         elif seen and re.match(r'^(?:Your call|Questions)\b', plain, re.I):
             active = True

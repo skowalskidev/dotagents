@@ -739,7 +739,7 @@ check(ob.action_surfaced("Action needed: approve the production migration") is T
 
 # 15 Dec: a repeated ask named its options by letter only and Simon had to ask "what answer?".
 BARE_ASK = "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer."
-RESTATED_ASK = BARE_ASK + """
+RESTATED_ASK = "Your part: two answers on #2387.\n" + BARE_ASK + """
 - Which replay set should the harness run?
   a) last 7 days of real chats: widest coverage (recommended)
   b) the 40 saved regression threads: fastest, no new cases

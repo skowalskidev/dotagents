@@ -849,7 +849,7 @@ def plain_line(text, limit=240):
     return text if len(text) <= limit else text[:limit - 3].rsplit(' ', 1)[0] + '…'
 
 
-ANSWER_SKIP = re.compile(r'^\s*(?:#{1,6}\s|\||<|>|```|Action needed|No action needed|Priority:|Needs you\b|Questions\b|Your call\b|'
+ANSWER_SKIP = re.compile(r'^\s*(?:#{1,6}\s|\||<|>|```|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
                          r'You can archive|PR status|Coverage:)', re.I)
 
 

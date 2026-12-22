@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 import prompt_hook
+from reply_shape import CONTEXT
 import transcript_index
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,7 +158,7 @@ class PromptBudget(unittest.TestCase):
                         fcntl.flock(gate, fcntl.LOCK_EX)
                         start = time.monotonic()
                         out = json.loads(prompt_hook.dispatch(self.payload))
-                        self.assertEqual(out['hookSpecificOutput']['additionalContext'], 'required intake ran')
+                        self.assertEqual(out['hookSpecificOutput']['additionalContext'], 'required intake ran\n\n' + CONTEXT)
                         intake.assert_called_once()
                         self.assertLess(time.monotonic() - start, prompt_hook.PROMPT_BUDGET)
                         deadline = time.monotonic() + 4
@@ -226,8 +227,9 @@ class PromptBudget(unittest.TestCase):
             return prompt_hook.take_ready(producer,payload)
         with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',ready_bundle):
             text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
-            self.assertEqual(text, 'other notice\n\nquota notice')
-            self.assertEqual(prompt_hook.dispatch(self.payload), '')
+            self.assertEqual(text, 'other notice\n\nquota notice\n\n' + CONTEXT)
+            again = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+            self.assertEqual(again, CONTEXT)  # every prompt carries the reply shape, and only that when nothing waits
 
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)

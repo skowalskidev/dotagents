@@ -1078,11 +1078,11 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon acts on the first line of any reply, and every question he must answer is in one place at the end.",
         "purpose": "How Claude talks to Simon, and how it writes prompts for subagents.",
         "criteria": [
-            "Each ask restates every required human step and fact in full in that message, including exact terminals, links and reply words; no reference to an earlier message replaces needed content. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
+            "An ask is written in full once, with every required human step and fact, exact terminals, links and reply words; every later mention is one line naming the thing itself and his reply words until he asks or it changed (bin/obligations.py stated_before), never a bare option letter. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
             "Default orchestrator status includes every authored open PR, actionable first. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
             "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
-            "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1 is `Action needed: <the exact thing>` whenever anything waits on Simon (repeat on human messages or changed outcomes, count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `No action needed`, then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
+            "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1, or line 2 after an answer, is `Your part: <the exact step>` whenever anything waits on Simon (count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `Nothing needed from you`; `Action needed` and `No action needed` count too; then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
             "A message for anyone but Simon, or a draft he sends as himself (Slack/DM, email, PR or ticket comment), carries its ask or fact on line 1 and at most 5 lines in all, no preamble, detail only on request; multi-step work an AI agent could do rides in ONE fenced paste-ready agent prompt in the same message, never a ticket, and the caps skip it; its shape and pre-send check live in references/tldr-report-formats.md § Message for someone else and hooks/outbound-message-guard.py enforces the cap on Slack and Gmail sends.",
             "Once every ask is delivered and verified and nothing needs Simon (no session PR to merge or decide, no decision, no untold tangent or follow-up, no unread answer), the end-of-session config learning runs unasked, the archive line follows its learning note and the session's Herdr space closes; while anything needs him the hand-back ends on it with 'Action needed' and no learning runs; his go or skip still runs or records it, and the archive workflow requires the learning note.",
             "A finished session (every ask verdicted, no running work, lease or port, clean pushed worktree, session learning recorded) ends its last message with the single line 'You can archive this session: everything here is done.'; never mid-run or while the session holds anything Simon needs: CI or a job on a pushed head, an open session PR awaiting his merge or deploy, or a promised smoke or reply. When only his merge remains, it ends with the PR status block (each PR to merge linked under Needs your ok, in order) and no archive line. After a deploy, 'finished' also needs the production check passed.",
@@ -3826,6 +3826,28 @@ CONTRACTS: dict[str, dict] = {
             "Reports wall minutes; SLO verdicts use counts only.",
             "Measures answer accuracy: quality.correctedAnswerRate counts requests whose answer Simon challenged or the agent corrected, quality.unneededHumanSteps counts steps later found unnecessary, each against its KPIS.md target (bin/kpi.test.py test_answer_accuracy_slis).",
             "bin/kpi.test.py drives it on a synthetic transcript.",
+        ],
+    },
+    "output-styles/tldr.md": {
+        "mission": "Simon reads two to four lines and knows his part, because the reply was shaped before he saw it.",
+        "purpose": "The Claude Code output style sent with every request; settings.json outputStyle names it and bin/agents-link.sh links the folder into ~/.claude.",
+        "criteria": [
+            "Its name equals settings.json outputStyle and keep-coding-instructions is true, so the coding instructions stay.",
+            "States his part first, the caps of bin/reply_shape.py, ask once in full, and that every failure, risk, cost and decision stays.",
+            "Its worked example passes bin/reply_shape.py (bin/reply_shape.test.py).",
+        ],
+    },
+    "bin/reply_shape.py": {
+        "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
+        "purpose": "Measures a reply's shape once for three users: the per-prompt CONTEXT line, the Stop backstop called from bin/obligations.py, and the replay that reports the share over the cap.",
+        "criteria": [
+            "The 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is blocked as too long, and the 64-word reply Simon accepted passes (bin/reply_shape.test.py).",
+            "Blocks above 150 words, above 125 in the ask block (50 per decision when that is more, so no option is cut to fit), or past 5 bullets or steps in a reply over 120 words; fenced blocks, quotes, tables, link URLs and one-line PR rows are not counted.",
+            "A reply over 60 words whose first two lines hold no part statement is asked for that one line, never for a second copy; the too-long reason asks for the short version and names failures, risks, costs and decisions as kept.",
+            "Runs in a delegated worker only for a prompt Simon typed after its brief; an <hc> relay, a brief, a headless sdk run, a JSON answer, a Stop retry and an unreadable transcript pass.",
+            "His own words asking for the text in full or in chat lift the cap and never the part line.",
+            "Reads Claude transcripts and Codex rollouts; replay prints counts only, never reply text.",
+            "Every other Stop reason in bin/obligations.py asks for the changed line alone, and one Stop block carries both reasons.",
         ],
     },
     "bin/answer_verification.py": {

@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# mainstream: {"capability":"short-replies","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
+"""Every reply Simon reads: his part first, then only what he needs to act or decide.
+
+rules/communication.md § Answer first owns the rule. Three layers carry it, in this order:
+  1. output-styles/tldr.md, the Claude Code output style, sent with every request (before he sees anything);
+  2. CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex (before he sees anything);
+  3. stop_reason below, called from bin/obligations.py's Stop handler, the backstop once a long reply got out.
+A Stop block cannot unshow a reply, so its reason asks for the short version or the one missing line only.
+
+Who is covered: every main chat; and a delegated worker's reply when Simon typed the prompt it answers (its
+first prompt is its supervisor's brief, and an <hc> relay is another agent's words).
+
+CLI: `reply_shape.py check <file|->` judges a draft; `reply_shape.py replay [--days N] [--since ISO]` prints the
+share of replies to his typed prompts over the cap and without his part first, per host.
+"""
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from outbound_message import BULLET, human_lines
+
+BODY_WORDS = 120  # line 1 plus 5 bullets of 20 words (rules/communication.md § Answer first)
+ASK_WORDS = 100   # 5 steps of 20 words
+DECISION_WORDS = 40  # a decision with its options, consequences, pick and reply words; no option is cut to fit
+ITEMS = 5         # bullets, and steps
+SLACK = 1.25      # the block starts here, as outbound_message's 25-for-20 line cap does
+SHORT = 60        # a reply this short needs no part line: he reads all of it
+MAX_BYTES = 32 * 1024 * 1024
+
+CONTEXT = ("REPLY SHAPE (any reply Simon reads): line 1 answers him or states his part (`Your part: <exact step>` or "
+           "`Nothing needed from you.`); if line 1 is the answer, line 2 is his part. Then only what he needs to act or "
+           "decide: at most 5 bullets, 5 steps, 120 words. Keep every failure, risk, cost and decision, one line each. An "
+           "ask already written in full is one short line now. A long answer opens with this short version; detail goes in a file.")
+
+PART = re.compile(
+    r"\baction needed\b|\bno action\b|\byour (?:part|move|turn|call|next step|only step|step)\b|"
+    r"\bnothing (?:else |more |here |is |now )*(?:needed|required|for you|to do|needs you|waits? on you|you need)|"
+    r"\b(?:needs?|need) (?:nothing|you\b|your\b)|\byou (?:don'?t|do not|won'?t) (?:need|have) to\b|"
+    r"^\W*you can\b|\bstep \d+ of \d+\b|\bready (?:for you )?to (?:re)?test\b|\b(?:reply|type|say)\s+[`'\"‘“]", re.I)
+ASK_BLOCK = re.compile(r"^[#*\s]*(?:questions|your call|needs you|needs your ok|pr status)\b", re.I)
+PRIORITY = re.compile(r"^\W*priority:", re.I)
+# One line per pending PR or ticket is an inventory he asked for, not prose.
+INVENTORY = re.compile(r"^(?:[-*•]|\d{1,2}[.)])\s+\**\[(?:#\d+|[A-Z]{2,6}-\d+)")
+INVENTORY_WORDS = 30
+LINK = re.compile(r"\]\([^)\s]*\)")
+# His own words asking for the long text in the chat itself.
+FULL_ASK = re.compile(r"\b(?:paste|print|show|write|give|explain|tell)\b.{0,60}\b(?:in full|in chat|full (?:text|detail|version)|in detail)\b|"
+                      r"\bverbose\b|\bfull detail\b", re.I | re.S)
+BRIEF = re.compile(r"^(?:read and do the brief\b|worker file operations:|this session is being continued|"
+                   r"<artifact-content-authored-by-others/>|post-merge suite |run /sk:|read-only\b|simon \([^)]*typed)", re.I)
+
+CODEX_CONTEXT = re.compile(r"\s*(?:# AGENTS\.md instructions|<(?:environment_context|INSTRUCTIONS|user_instructions|turn_aborted|hook_prompt)\b)")
+
+
+def measure(text):
+    """Counts over what he reads: fenced blocks, quotes, tables, link URLs and one-line PR inventory left out."""
+    lines = [LINK.sub("]", ln) for ln in human_lines(text or "") if ln and not ln.startswith((">", "|"))]
+    lines = [ln for ln in lines if re.search(r"\w", ln)]
+    if lines and PRIORITY.match(lines[0]):
+        lines = lines[1:]
+    end = next((i for i, ln in enumerate(lines) if ASK_BLOCK.match(ln)), len(lines))
+    prose = [ln for ln in lines[:end] if not (INVENTORY.match(ln) and len(ln.split()) <= INVENTORY_WORDS)]
+    ask = [ln for ln in lines[end:] if not (INVENTORY.match(ln) and len(ln.split()) <= INVENTORY_WORDS)]
+    items = [ln for ln in prose if BULLET.match(ln)]
+    steps = sum(ln[0].isdigit() for ln in items)
+    return {"words": sum(len(ln.split()) for ln in prose), "bullets": len(items) - steps, "steps": steps,
+            "ask_words": sum(len(ln.split()) for ln in ask),
+            "ask_steps": sum(bool(re.match(r"\d", ln)) for ln in ask),
+            "part": any(PART.search(ln) for ln in lines[:2])}
+
+
+def problems(text, prompt=""):
+    """{'long': why, 'part': why}: over the cap, and his part missing from the first two lines."""
+    m, out = measure(text), {}
+    over = []
+    if m["words"] > BODY_WORDS * SLACK:
+        over.append(f"{m['words']} words (cap {BODY_WORDS})")
+    # A sixth short bullet in a small reply is not worth a second message.
+    if m["words"] > BODY_WORDS and max(m["bullets"], m["steps"]) > ITEMS:
+        over.append(f"{m['bullets']} bullets and {m['steps']} steps (cap {ITEMS} each)")
+    room = max(ASK_WORDS, DECISION_WORDS * min(m["ask_steps"], ITEMS))
+    if m["ask_words"] > room * SLACK or m["ask_steps"] > ITEMS:
+        over.append(f"an ask block of {m['ask_words']} words and {m['ask_steps']} steps (cap {room} and {ITEMS})")
+    if over and not FULL_ASK.search(prompt or ""):
+        out["long"] = "; ".join(over)
+    if not m["part"] and m["words"] + m["ask_words"] > SHORT:
+        out["part"] = "neither of the first two lines says what Simon has to do, or that nothing is needed"
+    return out
+
+
+def _entry_prompt(entry):
+    """(text, his) for a user prompt in a Claude or Codex transcript entry, else None."""
+    import typed_messages as tm
+    from transcript_index import content_text
+    payload = entry.get("payload")
+    if isinstance(payload, dict):  # Codex rollout: host context rides in the same user message as separate parts
+        if entry.get("type") != "response_item" or payload.get("type") != "message" or payload.get("role") != "user":
+            return None
+        parts = [str(c.get("text") or "") for c in payload.get("content") or [] if isinstance(c, dict)]
+        text = "\n".join(t for t in parts if not CODEX_CONTEXT.match(t)).strip()
+        return (text, bool(tm.own_text(text).strip()) and not BRIEF.match(text)) if text else None
+    if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+        return None
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+        return None
+    text = content_text(content).strip()
+    if not text or text.startswith("Stop hook feedback"):
+        return None
+    if str(entry.get("entrypoint") or "").startswith("sdk"):
+        return text, False  # a headless run (`claude -p`): a judge or reviewer, its prompt is an agent's
+    return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not BRIEF.match(text)
+
+
+def latest_prompt(path):
+    """(text, his, first): the prompt this reply answers, and whether it opened the chat (a worker's brief)."""
+    import transcript_index
+    found = None
+    for raw in transcript_index.reverse_lines(str(path), max_bytes=MAX_BYTES):
+        if b'"user' not in raw:  # reverse_lines yields bytes
+            continue
+        try:
+            got = _entry_prompt(json.loads(raw))
+        except (ValueError, AttributeError):
+            continue
+        if got and found:
+            return found + (False,)
+        found = found or got
+    return (found or ("", False)) + (True,)
+
+
+def stop_reason(said, payload):
+    """One Stop reason for a reply over the cap or without his part, or '' (fails open: a backstop)."""
+    if payload.get("stop_hook_active") or not (said or "").strip():
+        return ""
+    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") or said.lstrip().startswith("{"):
+        return ""  # a headless judge's or reviewer's structured answer
+    try:
+        if not problems(said):
+            return ""  # the common path reads no transcript
+        path = payload.get("transcript_path") or ""
+        text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (first or not his):
+            return ""  # a report to its supervisor
+        found = problems(said, text if his else "")
+    except Exception:  # noqa: BLE001 - a read error never holds a reply
+        return ""
+    if "long" in found:
+        return ("Reply too long for Simon: " + found["long"] + ". He has already seen it, so do not send it again. Send "
+                "only its short version, at most 5 lines: line 1 answers him or says `Your part: <exact step>` or `Nothing "
+                "needed from you.`; then every failure, risk, cost and decision he must make, one line each "
+                "(rules/communication.md § Answer first).")
+    if "part" in found:
+        return ("Simon's part is missing: " + found["part"] + ". Send one line only, `Your part: <exact step>` or `Nothing "
+                "needed from you.`, and do not repeat the reply (rules/communication.md § Answer first).")
+    return ""
+
+
+def finals(path, since):
+    """[(iso, reply, prompt)] for replies to prompts Simon typed, from one Claude or Codex transcript."""
+    from transcript_index import content_text
+    out, prompt, last, opened = [], None, None, 0
+    worker = False
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        for raw in stream:
+            if not ('"user' in raw or '"end_turn"' in raw or '"task_complete"' in raw or '"session_meta"' in raw):
+                continue
+            try:
+                e = json.loads(raw)
+            except ValueError:
+                continue
+            p = e.get("payload") if isinstance(e.get("payload"), dict) else {}
+            if e.get("type") == "session_meta":
+                worker = p.get("originator") == "codex_exec" or p.get("source") == "exec" or isinstance(p.get("source"), dict)
+                continue
+            got = _entry_prompt(e)
+            if got:
+                if last:
+                    out.append(last)
+                prompt, last, opened = got, None, opened + 1
+                continue
+            text = ""
+            if e.get("type") == "assistant" and not e.get("isSidechain") and (e.get("message") or {}).get("stop_reason") == "end_turn":
+                text = content_text(e["message"].get("content")).strip()
+            elif p.get("type") == "task_complete":
+                text = str(p.get("last_agent_message") or "").strip()
+            if text and prompt and prompt[1] and not worker and str(e.get("timestamp", "")) >= since:
+                last = last or (e["timestamp"], text, prompt[0])  # the first final: what he was shown
+    return out + ([last] if last else [])
+
+
+def _scan(job):
+    host, path, since = job
+    try:
+        return host, finals(path, since)
+    except OSError:
+        return host, []
+
+
+def replay(days, since=""):
+    """Per host: replies to his typed prompts, share over the cap, share without his part first."""
+    from multiprocessing import Pool
+    cut = time.time() - days * 86400
+    since = since or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
+    home = Path.home()
+    jobs = [(host, str(p), since) for host, files in (("claude", (home / ".claude/projects").glob("*/*.jsonl")),
+                                                       ("codex", (home / ".codex/sessions").glob("*/*/*/*.jsonl")))
+            for p in files if p.stat().st_mtime >= cut]
+    rows = {"claude": [], "codex": []}
+    with Pool(min(4, os.cpu_count() or 1)) as pool:
+        for host, found in pool.imap_unordered(_scan, jobs):
+            rows[host] += found
+    out = {}
+    for host, found in rows.items():
+        judged = [problems(reply, prompt) for _, reply, prompt in found]
+        words = sorted(measure(reply)["words"] for _, reply, _ in found)
+        n = len(judged)
+        out[host] = {"replies": n, "over_cap": sum("long" in j for j in judged), "no_part": sum("part" in j for j in judged),
+                     "median_words": words[n // 2] if n else 0}
+    return since, out, rows
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "check":
+        text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text(encoding="utf-8")
+        found = problems(text)
+        print("\n".join(f"{k}: {v}" for k, v in found.items()) or "ok")
+        return 1 if found else 0
+    if argv and argv[0] == "replay":
+        opts = dict(zip(argv[1::2], argv[2::2]))
+        since, out, _ = replay(float(opts.get("--days", 7)), opts.get("--since", ""))
+        for host, r in out.items():
+            n = r["replies"] or 1
+            print(f"{host}: {r['replies']} replies since {since}, over cap {r['over_cap']} ({100 * r['over_cap'] / n:.0f}%), "
+                  f"his part missing {r['no_part']} ({100 * r['no_part'] / n:.0f}%), median {r['median_words']} words")
+        return 0
+    print(__doc__.split("CLI:")[1], file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

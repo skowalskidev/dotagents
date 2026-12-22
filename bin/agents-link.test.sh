@@ -15,7 +15,7 @@ export HOME="$T/home"
 # sandbox run would repoint the real host files.
 unset CODEX_HOME COPILOT_HOME GEMINI_CLI_HOME AGENT_HOME AGENT_CLAUDE_HOME
 A="$HOME/.agents"; C="$HOME/.claude"
-mkdir -p "$A/.git" "$A/rules" "$A/dotfiles" "$A/skills/sk/.claude-plugin" "$A/skills/sk/skills/alpha" \
+mkdir -p "$A/.git" "$A/rules" "$A/output-styles" "$A/dotfiles" "$A/skills/sk/.claude-plugin" "$A/skills/sk/skills/alpha" \
          "$A/work/sk-work/.claude-plugin" "$A/work/sk-work/skills/beta" "$C/skills/gstack" "$HOME/.codex" "$HOME/.copilot" "$HOME/.gemini"
 echo '# g' > "$A/CLAUDE.md"; echo '{}' > "$A/settings.json"; echo r > "$A/rules/r.md"
 echo '{"name":"sk"}' > "$A/skills/sk/.claude-plugin/plugin.json"; echo s > "$A/skills/sk/skills/alpha/SKILL.md"
@@ -28,6 +28,7 @@ bash "$LINK" check >/dev/null; check "check reports drift on a fresh machine" '[
 bash "$LINK" install >/dev/null 2>&1
 check "install links CLAUDE.md" '[ "$(readlink "$C/CLAUDE.md")" = "$A/CLAUDE.md" ]'
 check "install links rules" '[ "$(readlink "$C/rules")" = "$A/rules" ]'
+check "install links output styles" '[ "$(readlink "$C/output-styles")" = "$A/output-styles" ]'
 check "install keeps a real settings.json aside" 'ls "$C"/settings.json.pre-agents-link.* >/dev/null 2>&1 && [ -L "$C/settings.json" ]'
 check "sk is a real folder with a copied manifest" '[ -d "$C/skills/sk" ] && [ ! -L "$C/skills/sk" ] && cmp -s "$A/skills/sk/.claude-plugin/plugin.json" "$C/skills/sk/.claude-plugin/plugin.json"'
 check "each sk skill is a link" '[ "$(readlink "$C/skills/sk/skills/alpha")" = "$A/skills/sk/skills/alpha" ]'

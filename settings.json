@@ -17,6 +17,7 @@
       "Bash(git stash clear*)"
     ]
   },
+  "outputStyle": "TLDR",
   "model": "opus",
   "hooks": {
     "PreToolUse": [

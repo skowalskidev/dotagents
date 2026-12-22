@@ -2,18 +2,17 @@
 
 ## Answer first: action line, issue bullets, one question block at the end
 
-Every message sent for Simon. Detail: `references/tldr-report-formats.md`.
-**DO make line 1 `Action needed: <the exact thing>` whenever ANYTHING waits on Simon, even on a status-only message;
-repeat it on Simon's messages or changed outcomes. Delivered background waits follow
-`references/planning-and-tracking.md` § Open obligations. `No action needed` only when nothing waits on him.
-Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
+Every message for Simon. Detail: `references/tldr-report-formats.md`.
+**DO make line 1 (line 2 after an answer) his part: `Your part: <the exact step>` when ANYTHING waits on Simon, else
+`Nothing needed from you`. Then only what he needs to act or decide; keep each failure, risk, cost.** Background waits:
+`references/planning-and-tracking.md` § Open obligations. **Above it goes the `Priority:` line while a priority is open (that file's § Priority line).
 Then one bullet per distinct issue or outcome, then ONE end block
 (`Questions` or `Your call`) with each ask as a numbered step naming the exact thing and its
 link or reply words, and a native-app repo's app build line.** Use AskUserQuestion for a fork.
 **DO open the final reply to a Simon prompt, or to the background work it started, with one bullet
 per question and point he wrote, mid-run ones too, in his order, before status:** yes/no + why,
 "you're right" or "correction: …"; **a check ask ("ensure it works", "see if X") ends with one bold
-`Yay: …`/`Nay: …` line.** Answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
+`Yay: …`/`Nay: …`.** Answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
 **DO answer a background-event turn with no new outcome, decision or ask with nothing or one line naming
 the new fact; worker progress is none (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
@@ -21,7 +20,8 @@ DO keep authorized work out of `Action needed`: `references/tldr-report-formats.
 **DO write a message for anyone but Simon, or a draft he sends as himself: line 1 is the ask, or the
 verdict on their report, then one fact per bullet; at most 5 lines, no preamble, the thread read first.** A sent ask owns its reply: `references/planning-and-tracking.md` § Reply watches. **DO put agent-doable multi-step work in ONE
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
-NUMBER: at most 5 bullets and 5 steps, each ≤20 words; pending-item lists use one line per item.
+NUMBER: at most 5 bullets and 5 steps, each ≤20 words, 120 words in all; pending-item lists use one line per item.
+Long answers too: tldr § Reply shape.
 **DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
@@ -53,7 +53,7 @@ with the PR status block, or the changed Needs you footer.**
 
 **DO run commands yourself; never ask Simon to paste/type one.** Focus a visible named Herdr tab at its human-input prompt, or open the login in the test browser. For requested Claude login on every machine, run `bin/claude_login.py open` then `verify` after sign-in; ask only for that input. tldr § Human-facing messages.
 
-**DO repeat every step, fact and option of an ask in full each time it appears, repeats too:** tldr § Human-facing messages.
+**DO write an ask in full once, then one line with his reply words until it changes:** tldr § Human-facing messages.
 
 **DO rest each count, estimate, repo fact, sent "never" or "ready to merge", recommendation and step asked
 of Simon on a read this turn, double-checked when it drives his call, else prefix `guess:`:**

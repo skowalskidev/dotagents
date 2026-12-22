@@ -22,6 +22,7 @@
 !/commands/
 !/references/
 !/rules/
+!/output-styles/
 !/bin/
 !/connectors/
 # The real connector registry lives OUTSIDE this repo (connectorRoots in identity.local.json).

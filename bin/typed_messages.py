@@ -47,7 +47,7 @@ STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your o
                             r"|pr status|your call|questions)\b[*_ \t]*(?::|$)", re.I | re.M)
 
 
-ACTION_LINE_RE = re.compile(r"^[\s>*_`-]*action needed\b[^\n]*", re.I | re.M)
+ACTION_LINE_RE = re.compile(r"^[\s>*_`-]*(?:action needed|your part)\b[^\n]*", re.I | re.M)
 
 
 END_BLOCK_RE = re.compile(r"^[\s>*_`#-]*(?:your call|questions)\b[^\n]*$", re.I | re.M)

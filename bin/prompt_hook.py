@@ -382,6 +382,11 @@ def dispatch(payload):
         notice = current_notice(quota)
         if notice and not any(notice in part.split('\n\n') for part in contexts):
             contexts.append(notice)
+    try:
+        from reply_shape import CONTEXT  # last, so it sits closest to the reply it shapes
+        contexts.append(CONTEXT)
+    except Exception:  # an advisory line never costs the other contexts
+        pass
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                        'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
 

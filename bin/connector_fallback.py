@@ -25,7 +25,7 @@ URL = re.compile(r'https?://[^\s\'"<>`)]+', re.I)
 
 BROWSER_TOOL = re.compile(r'(?:chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl)', re.I)
 LOGIN = re.compile(r'\b(?:sign[ -]?in|log[ -]?in|reconnect|re-?auth(?:enticate)?)\b|/(?:login|mcp)\b', re.I)
-ASK = re.compile(r'^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*\*)?(?:Action needed:|Please\b|You (?:need|must|can)\b|(?:run|open|visit|sign[ -]?in|log[ -]?in|reconnect)\b)', re.I)
+ASK = re.compile(r'^\s*(?:(?:[-*]|\d+[.)])\s*)?(?:\*\*)?(?:Action needed:|Your part[^:\n]{0,30}:|Please\b|You (?:need|must|can)\b|(?:run|open|visit|sign[ -]?in|log[ -]?in|reconnect)\b)', re.I)
 SERVICE_NAMES = {'github', 'slack', 'stripe', 'supabase', 'linear', 'hostinger', 'firebase', 'revenuecat'}
 
 
