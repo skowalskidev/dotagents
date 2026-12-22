@@ -1054,6 +1054,14 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
     command('symptom', report, '--session', 'proof', '--surface', 'this chat', '--live-log', str(live),
             '--owner', 'checker', '--required', '2')
     check(rejected('close', ident, '--evidence', 'all unit tests passed'), 'test-only close refused')
+    with tempfile.TemporaryDirectory() as product_root, patch.dict(os.environ, CLAUDE_PROJECT_DIR=product_root):
+        ob.store_add(Path(product_root), dict(t='open', id='product-missing-7-a', source='product', item='Verify PR #7'))
+        try:
+            ob.main(['close', 'product-missing-7-a', '--evidence', 'smoke passed', '--root', product_root])
+            refusal = ''
+        except SystemExit as stop:
+            refusal = str(stop)
+        check('product-smoke' in refusal, 'a typed close of a PR check is refused, not silently ignored')
     ob.store_add(root, dict(t='close', id=ident, evidence='replay passed'))
     check(item()['state'] == 'open' and item()['owner'] == 'checker', 'generic receipt leaves symptom and owner intact')
     command('diagnose', ident, '--cause', 'timeout -> failed submit -> visible error',
@@ -2285,6 +2293,9 @@ def delivery_contract():
         first=tick(merged+1800)
         check(ids(first)==['#2 deploy failed'] and first['result']=='fail','a failed deploy was not reported at once')
         check(first['values']['not_observed']==1 and states()['8']=='not-observed','an older merge was backfilled or still counts as work')
+        ended=ob.settled(root)[0]
+        check([ended.get('product-missing-%d-%s'%(n,sha(n+100))) for n in (8,1)]==['obligation not-observed',None],
+              'the queue keeps a merge no one will observe, or drops one still waiting for its smoke')
         check(first['values']['observed']==0,'a merge with no recorded smoke was counted as observed')
         saved={r['pr']:r.get('delivery') for r in ob.store_state(root)[0].values()}
         check(saved['3']['deploy']==dict(state='success',run=140,sha=sha(14),at=merged+360),'a merge batched into a later push lost its deploy')

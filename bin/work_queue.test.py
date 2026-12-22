@@ -1183,6 +1183,58 @@ def redirect_out():
     return redirect_stdout(io.StringIO())
 
 
+class QueueLock(unittest.TestCase):
+    """2026-12-22: each held row re-read a 169 MB event log under the queue lock, so report hung with no output, a
+    second folder's check stayed blank, and finished rows were still offered with launch commands."""
+
+    def test_appending_never_reads_the_history(self):
+        with patch('orchestrator_log._rows', side_effect=AssertionError('read the whole log')):
+            held = [dict(row('r%d' % i), discovery_hold='look first') for i in range(50)]
+            self.assertIsNone(wq.select(held, MACHINES, {'mac': LOAD, 'box': LOAD}, 1000, record=True)[0])
+            claim = dict(row('job', state='running'), worker='box/t3', to='box', decision_id='a' * 32)
+            wq.apply_report([claim], {}, 'box/t3', 'done', machines=MACHINES, worker_alive=False, defer=True)
+        last = [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+        self.assertEqual([(x['rows'], x['reasons']) for x in last if x['t'] == 'queue-held'][-1], (50, {'look first': 50}))
+
+    def test_a_busy_lock_is_said_and_changes_nothing(self):
+        out = io.StringIO()
+        with wq.queue_lock(), patch.object(wq, 'LOCK_WAIT_S', .3), patch('sys.stderr', out):
+            self.assertEqual(wq.main(['report', '--worker', 't1', '--status', 'done']), 75)
+        self.assertIn('QUEUE BUSY', out.getvalue())
+        with wq.queue_lock(timeout=.3):
+            pass    # released again
+
+    def test_only_a_queue_worker_reports_ready(self):
+        text = 'Both review points are fixed, ready to land'
+        held = dict(row('job', state='running'), worker='box/t3')
+        self.assertIsNone(wq.queue_report('t17', text, [held], {}))                 # a parent or peer
+        self.assertEqual(wq.queue_report('box/t3', text, [held], {})[0], 'ready')
+        self.assertEqual(wq.queue_report('box/t4', text, [], {'box/t4': {}})[0], 'ready')
+        self.assertEqual(wq.queue_report('t17', 'done, preserved: abc1234', [], {}), ('done', None))
+        waiting = [row('next one')]
+        lines, rows, workers = wq.apply_report(waiting, {}, 't17', 'ready', on='look', machines=MACHINES)
+        self.assertEqual((rows, workers), ([row('next one')], {}))                  # and claims nothing
+        self.assertIn('nothing recorded', lines[0])
+
+    def test_another_projects_rows_get_no_launch_command(self):
+        far = [dict(row('job %d' % i, state='running'), decision_id='b' * 32, started_at=0, cwd='/p/other') for i in (1, 2)]
+        near = dict(row('mine', state='running'), decision_id='c' * 32, started_at=0, cwd='/p/here')
+        found, _, _ = wq.findings(far + [near], {}, ts=9999, machines=MACHINES, ours=lambda r: r['cwd'] == '/p/here')
+        text = '\n'.join(found)
+        self.assertEqual(text.count('NOT LAUNCHED'), 1)
+        self.assertIn('OTHER PROJECT: 2 unlaunched row(s) belong to /p/other', text)
+
+    def test_a_preview_settles_a_copy_without_a_journal_row(self):
+        case = SourceSettlesRow('rows'); case.setUp()
+        rows = case.rows(); log = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+        before = log.read_text() if log.exists() else ''
+        with patch('obligations.settled', return_value=({'closed1': 'obligation closed'}, {})), \
+                patch('obligations.pr_states', return_value={}):
+            kept, notes = wq.settle_rows(rows, case.row['cwd'], case.UP, (), {}, case.NOW, record=False)
+        self.assertLess(len(kept), len(rows)); self.assertTrue(notes)
+        self.assertEqual(log.read_text() if log.exists() else '', before)
+
+
 class WorkerName(unittest.TestCase):
     def test_every_claim_name_is_a_valid_herdr_name(self):
         import re

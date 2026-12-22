@@ -3661,13 +3661,15 @@ def migration_gate(rows):
 
 
 @contextmanager
-def migration_log():
+def migration_log(history=True):
+    """(rows, append) under the log's lock. An append-only caller passes history=False: parsing the whole log for
+    each held row kept the queue lock for minutes (2026-12-22, 169 MB), and every other queue command hung."""
     import orchestrator_log
     path = Path(orchestrator_log.log_path())
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.rebalance.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        yield orchestrator_log._rows(path), lambda row: orchestrator_log._append([row], path)
+        yield orchestrator_log._rows(path) if history else [], lambda row: orchestrator_log._append([row], path)
 
 
 def load_snapshot(loads):
@@ -3696,7 +3698,7 @@ def log_queued_placement(row, result, machines, loads, event='queue-pick'):
                     reason='highest ranked eligible machine' if target else 'no eligible placement',
                     refused=result['refused'], busy=result['busy'], load_before=load_snapshot(loads),
                     predicted_load_after=predicted_loads(machines, loads, target))
-    with migration_log() as (_, append):
+    with migration_log(history=False) as (_, append):
         append(decision)
     return decision
 

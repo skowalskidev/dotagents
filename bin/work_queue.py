@@ -15,6 +15,8 @@ import signal
 import shlex
 from contextlib import contextmanager, redirect_stdout
 import argparse
+import copy
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -103,11 +105,21 @@ def action_line(row, machine, worker=None):
 
 
 @contextmanager
-def queue_lock(wait=True):
+def queue_lock(wait=True, timeout=None):
     path = workers_path().with_suffix('.lock')
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while deadline is not None:     # a typed command says it is waiting and gives up, never hangs in silence
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.2)
+        else:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
 
 
@@ -205,9 +217,15 @@ def cached_repair_hold(row):
     return not why or why not in primary
 
 
+def log_held(held):
+    """One journal row per pass for the rows a named reason holds: a row each made 0.6 MB of log per check."""
+    if held:
+        alloc.log_rows([dict(t='queue-held', at=alloc.now(), rows=len(held), reasons=dict(Counter(held)))])
+
+
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     import worker_launch
-    reasons = []
+    reasons, held = [], []
     pending = sorted((r for r in rows if r.get('state', 'queued') in alloc.FILLABLE),
                      key=lambda r: (alloc.LEVEL_ORDER.get(r.get('priority'), 1), r.get('at', 0)))
     for r in pending:
@@ -242,8 +260,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
         if reason:
             reasons.append(f'{r["label"]}: {reason}')
             if record:
-                alloc.log_queued_placement(task, {'placements': [], 'busy': {}, 'refused': {'queue': reason}},
-                                           list(machines.values()), loads)
+                held.append(reason)
             continue
         if r.get('state') == 'paused':
             name = r.get('to') or r.get('machine') or (machine_of(r['worker'], machines) if r.get('worker') else None)
@@ -264,11 +281,13 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             task['_unavailable_checkouts'] = excluded
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if result['placements']:
+            log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''
         if record:
             alloc.log_queued_placement(task, result, list(machines.values()), loads)
         why = dict(result['refused'], **result['busy'])
         reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
+    log_held(held)
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
 
 
@@ -345,6 +364,8 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
         if not worker_alive:
             workers.pop(worker, None)
         return [], rows, workers  # Its completion was already consumed.
+    if status in ('ready', 'blocked') and not hit:
+        return ['no running row of %s; nothing recorded' % worker], rows, workers   # and nothing new claimed for it
     lines = []
     for row in hit:
         r = dict(row, **late.get(id(row), {}))   # the claim this report answers, not a newer source generation
@@ -353,7 +374,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
             loads = None
             if not defer and machine in machines:
                 loads = alloc.load_snapshot({machine: alloc.probe_load(machines[machine])})
-            with alloc.migration_log() as (_, append):
+            with alloc.migration_log(history=False) as (_, append):
                 append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'], source_id=r.get('source_id'), source_generation=r.get('source_generation'),
                             status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
                             claim=claim_key(r), actual_s=max(0, ts - r.get('started_at', ts))))
@@ -387,6 +408,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 # and is logged, never retried in the same prompt. The fix for a Codex server whose PAT cannot read check statuses:
 # every `gh pr list` there failed after 7-11 s, so three prompts in a row ended "Blocked by hook" (2026-12-11).
 PROMPT_BUDGET_S = 5.0
+LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
 PR_UNREAD = 'fresh project PR read unavailable'
 PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
@@ -873,7 +895,7 @@ def merge_lane(rows, merge_prs):
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
-             boundary=None, cwd=None, merge_prs=None):
+             boundary=None, cwd=None, merge_prs=None, ours=None):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
@@ -932,8 +954,13 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                                                          'held: ' + line.removeprefix('held: ')))
         else:
             out.append(f'MERGE LANE: "{r["label"]}" waits; fix: work_queue.py check --apply')
+    elsewhere = {}
     for r in rows:
         if r.get('state') == 'running' and not r.get('worker') and (ts - r.get('started_at', ts)) / 60 >= IDLE_MIN:
+            if ours and not ours(r):    # only a check in its own project can tell whether its source still stands
+                home = r.get('project_root') or r.get('cwd') or 'an unnamed project'
+                elsewhere[home] = elsewhere.get(home, 0) + 1
+                continue
             if r.get('decision_id'):
                 out.append(f'NOT LAUNCHED: {r["label"]}; run python3 ~/.agents/bin/work_queue.py '
                            f'launch --claim {shlex.quote(r["decision_id"])}')
@@ -950,6 +977,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
             out.append('%s waits, retried within %d min: %s' % (r['label'], BRANCH_RETRY_S // 60, why)
                        if why.startswith('Branch held:') else 'BRIEF REFUSED: %s skipped after %d refusal(s); fix its brief now: %s'
                        % (r['label'], r['brief_refused'].get('tries', 1), why))
+    out += ['OTHER PROJECT: %d unlaunched row(s) belong to %s; run work_queue.py check there, launch none from here'
+            % (n, home) for home, n in sorted(elsewhere.items())]
     queued = sum(1 for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r))
     for machine in (machines or {}).values():
         line = alloc.setup_stall(machine, queued, ts)
@@ -977,6 +1006,16 @@ def parse_report(sender, text):
         return 'blocked', first
     if DONE_RE.search(text or ''):
         return 'done', None
+    return None
+
+
+def queue_report(sender, text, rows, workers):
+    """parse_report for a sender that works for this queue: it holds or held a row, or it is a listed worker. A
+    parent's or peer's message that says 'ready' is not a report (2026-12-22: a hook had a worker record one as
+    waiting on Simon). `done, preserved:` always counts: it frees the machine of a worker launched by hand."""
+    if sender in workers or any(sender in (r.get('worker'), (r.get('last_claim') or {}).get('worker')) for r in rows
+                                ) or label_in(text, rows, sender) or 'done, preserved:' in (text or '').lower():
+        return parse_report(sender, text)
     return None
 
 
@@ -1026,7 +1065,7 @@ def hook(payload):
         checked_inventory = False
         consumed = False
         for sender, text in obligations.handoffs(str(payload.get('prompt') or '')):
-            parsed = parse_report(sender, text)
+            parsed = queue_report(sender, text, rows, workers)
             if not parsed:
                 continue
             status, on = parsed
@@ -1167,7 +1206,7 @@ def cmd_started(args):
         actual = alloc.machine_alias({'machines': list(machines.values())}, name)
         r.update(worker=args.worker, state='running', to=(actual or {}).get('name', name))
         if r.get('decision_id'):
-            with alloc.migration_log() as (_, append):
+            with alloc.migration_log(history=False) as (_, append):
                 append(dict(t='queue-started', decision_id=r['decision_id'], at=alloc.now(),
                             label=r['label'], actual_machine=r['to'], worker=args.worker))
     workers.pop(args.worker, None)
@@ -1362,7 +1401,7 @@ def prepare_launch(args):
             break
     if not result:
         return release_claim(rows, row, reason)
-    with alloc.migration_log() as (_, append):
+    with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name'])))
@@ -1448,7 +1487,7 @@ def clear_claim_reservation(row):
 def release_claim(rows, row, reason):
     decision_id = row['decision_id']
     drop_reservation(row)
-    with alloc.migration_log() as (_, append):
+    with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
     clear_claim(row)
     if brief_guard(reason):
@@ -1740,7 +1779,7 @@ def bind_row(row, address, why, ts=None, machines=None):
     row.pop('hand_claim', None)
     row.update(state='running', worker=address, to=(actual or {}).get('name', name), bound_at=now_ts() if ts is None else ts,
                bound_by=why)
-    with alloc.migration_log() as (_, append):
+    with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-started' if row.get('decision_id') else 'queue-bound', decision_id=row.get('decision_id'),
                     at=alloc.now(), label=row['label'], actual_machine=row['to'], worker=address, bound_by=why))
 
@@ -1985,25 +2024,32 @@ def launching(row):
         return True
 
 
-def settle_rows(rows, root, hc_state, prs, items, ts):
+def project_rows(root):
+    """A test for the rows of root's repository: another one can hold the same PR number and the same relayed ask."""
+    root, project = str(root), project_key(root)
+    common = project_checkout(root)
+    return lambda row: row['project_key'] == project if row.get('project_key') else (
+        row.get('project_root') == common or bool(
+            row.get('cwd') and {row['cwd'], str(Path(row['cwd']).resolve())} & {root, common}))
+
+
+def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
     """(rows, notes): retire each row whose source is confirmed finished, and requeue each running row whose worker
     is confirmed gone while its source is still open. prs is the open list just read, or None; items are this
     project's open obligations by id. Only this project's rows are matched to its PRs and journal. Confirmed means the
     PR itself reads MERGED or CLOSED, or the obligation journal ended the item; absence, a failed read and an
-    unreachable machine all change nothing. Every change is journalled (queue-retired, queue-requeued)."""
+    unreachable machine all change nothing. Every change is journalled (queue-retired, queue-requeued), unless
+    record is off: the read-only check previews the same result on a copy."""
     import monitoring_only
     import obligations
-    root, project = str(root), project_key(root)
-    common = project_checkout(root)
+    root = str(root)
     machines = machines_by_name()
     ended, reports = obligations.settled(root)
     parked = ' '.join(r['label'] for r in rows if r.get('kind') == 'resume')
     open_now = {str(p['number']) for p in prs or []}
     slug = monitoring_only.origin_slug(root).lower()
 
-    def mine(row):      # another repository can hold the same PR number and the same relayed ask
-        return row['project_key'] == project if row.get('project_key') else row.get('project_root') == common or bool(
-            row.get('cwd') and {row['cwd'], str(Path(row['cwd']).resolve())} & {root, common})
+    mine = project_rows(root)
 
     def journalled_here(row):   # worktrees of one repository keep separate journals that can hold the same relayed ask
         home = row.get('journal') or row.get('cwd')
@@ -2080,7 +2126,8 @@ def settle_rows(rows, root, hc_state, prs, items, ts):
                     TRIAGE_HOLD if old else LIMIT_HOLD if row.get('attempts', 0) >= ask_watch.LAUNCH_LIMIT else None)
             if hold:
                 row['discovery_hold'] = hold
-    alloc.log_rows(journal)
+    if record:
+        alloc.log_rows(journal)
     return kept, ([f'SETTLED: {retired} finished row(s) retired, {requeued} row(s) without a live worker requeued'
                    ] if journal else [])
 
@@ -2393,7 +2440,7 @@ def prepare_reconcile(args):
             return {'added': added, 'held': reason}
         claim = chosen['decision_id']
     if event_key:
-        with alloc.migration_log() as (_, append):
+        with alloc.migration_log(history=False) as (_, append):
             append(dict(t='queue-reconcile', at=alloc.now(), event_key=event_key, decision_id=claim))
     return {'added': added, 'claim': claim, 'discovery_notes': notes}
 
@@ -2501,14 +2548,16 @@ def cmd_check(args):
     terms = agent_terminals(inventory=hc_state.get('terminals') or [])
     # A live worker already doing a row owns it before anything is handed out (no second copy).
     bound = bind_live_owners(rows, terms, now_ts(), apply=args.apply)
-    if args.apply:
-        rows, settled = settle_rows(rows, root, {} if hold else hc_state, None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts())
-        bound += settled
+    # A read-only check previews the settled rows, so it never prints a launch command for finished work.
+    rows, settled = settle_rows(rows if args.apply else copy.deepcopy(rows), root, {} if hold else hc_state,
+                                None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts(),
+                                record=args.apply)
+    bound += settled if args.apply else ['check --apply will do this: ' + line for line in settled]
     found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
-                                            merge_prs=alloc.merge_order_prs(root))
+                                            merge_prs=alloc.merge_order_prs(root), ours=project_rows(root))
     found = bound + found + queue_findings + [line for line in [held_line(rows)] if line]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
@@ -2608,8 +2657,9 @@ def main(argv=None):
                 reminder = queue_reminder(alloc.read_parked())
                 if reminder:
                     commands.append(reminder)
+            rows, workers = alloc.read_parked(), read_workers()
             for sender, message in obligations.handoffs(prompt):
-                report = parse_report(sender, message)
+                report = queue_report(sender, message, rows, workers)
                 if report:
                     status, on = report
                     commands.append('python3 ~/.agents/bin/work_queue.py report --worker ' + shlex.quote(sender)
@@ -2619,8 +2669,17 @@ def main(argv=None):
         if out:
             print(out)
         return 0
-    with queue_lock():
+    lock = queue_lock(timeout=LOCK_WAIT_S)
+    try:
+        lock.__enter__()
+    except BlockingIOError:
+        print(f'QUEUE BUSY: another queue command held the lock for {LOCK_WAIT_S} s; nothing was changed, run this again',
+              file=sys.stderr)
+        return 75
+    try:
         return args.fn(args)
+    finally:
+        lock.__exit__(None, None, None)
 
 
 if __name__ == '__main__':

@@ -1809,7 +1809,7 @@ def store_state(root):
     return items, overrides
 
 
-SETTLED = ('closed', 'superseded', 'cancelled', 'done')
+SETTLED = ('closed', 'superseded', 'cancelled', 'done', 'not-observed')   # the last is no work, never a pass
 
 
 def settled(root):
@@ -5540,6 +5540,9 @@ def main(argv):
         items = store_state(root)[0]
         if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
             raise SystemExit('symptom closure requires consecutive live observations via observe')
+        if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
+            # The journal ignores such a row, so it printed as closed and the check stayed open (2026-12-22).
+            raise SystemExit('a PR check closes on its deploy and smoke: product-smoke <PR> --result pass|fail --evidence "..."')
         for i in ids:
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:

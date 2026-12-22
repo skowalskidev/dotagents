@@ -839,6 +839,14 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
     `machine_allocator.py unpark` it, or `park` it again to run the rest.
   TEST: `bin/work_queue.test.py SourceSettlesRow` (the fix for 694 rows on 2026-12-22: 73 for merged or closed
   PRs, 386 of 389 running rows with no live worker, and 267 rows held by a 5-second read limit).
+- **DO launch a row only from a check in its own project, and run again on `QUEUE BUSY`.** `work_queue.py check`
+  previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
+  launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
+  `blocked` message counts as a report only from a worker that holds or held a row. A PR check
+  (`product-missing-N`) closes on its deploy and its `product-smoke` result, or retires unread as `not-observed`
+  when its merge predates that reading; `close` refuses it.
+  TEST: `bin/work_queue.test.py QueueLock` (the fix for a check that held the lock over 7 minutes on
+  2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
   lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet

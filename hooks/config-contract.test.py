@@ -1617,8 +1617,9 @@ def check_existing_stack_phone_preview_is_immediate() -> None:
 def check_ready_machine_hands_queued_work_out() -> None:
     # NoDuplicateLaunch: work handed out goes to one worker; a row a live terminal already works is bound, never relaunched.
     # SourceSettlesRow: finished rows retire, dead workers' rows return, and a failed or partial read changes nothing.
+    # QueueLock: no command hangs on the lock or offers finished work, and only a queue worker reports ready.
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("work_queue.test.py", "NoDuplicateLaunch"),
-                       ("work_queue.test.py", "SourceSettlesRow"),
+                       ("work_queue.test.py", "SourceSettlesRow"), ("work_queue.test.py", "QueueLock"),
                        ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
         check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
