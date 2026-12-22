@@ -1111,8 +1111,11 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                               "merges": len(hours)}
     out["finishLine"] = fl
     rows, observation_events = [], []
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import orchestrator_log
     for r in _iter_jsonl(state/'orchestrator-log.jsonl'):
-        recent = r.get('at','') >= since
+        r['at'] = orchestrator_log._iso_at(r.get('at',''))  # one row with an epoch `at` crashed every run for 5 days
+        recent = r['at'] >= since
         if recent:
             rows.append(r)
         if (r.get('t','').startswith('observation-') and
@@ -1133,8 +1136,6 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                         "movesFinished": len(moves),
                         "movesThatLostTime": sum(1 for r in moves
                                                  if r["handoff_s"] + done[r["space"]]["actual_s"] >= r["stay_s"])}
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import orchestrator_log
     out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
     out["loadBalancing"] = orchestrator_log.lb_metrics(rows)
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")

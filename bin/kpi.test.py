@@ -465,9 +465,25 @@ def test_model_runs_join_measure_and_apply():
               "apply changes one role and keeps its before, after and evidence")
 
 
+def test_units_survives_a_row_with_an_epoch_at():
+    """Two machine_health rows of 17-18 Dec 2026 carried time.time() in `at`; every `kpi.py units` run then crashed."""
+    now = 1797900000.0
+    with tempfile.TemporaryDirectory() as d:
+        state = Path(d)
+        (state / "orchestrator-log.jsonl").write_text(
+            '{"t": "docker-firewall", "at": 1797539747.240331, "docker_machines": 2, "unprotected": 0}\n'
+            '{"t": "wait", "at": "2026-12-21T00:00:00Z", "machine": "m"}\n{"t": "wait", "machine": "none"}\n')
+        try:
+            got = kpi.units(7, state=state, now=now)
+        except TypeError as exc:
+            got = {"error": str(exc)}
+    check("placement" in got, "units reads a log holding an epoch `at` (" + str(got.get("error", "ok")) + ")")
+
+
 test_answer_accuracy_slis()
 test_model_verdicts_protect_quality()
 test_model_runs_join_measure_and_apply()
+test_units_survives_a_row_with_an_epoch_at()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
 test_reuse_table_coverage_and_findings_per_pr()
