@@ -1594,6 +1594,9 @@ BEFORE/AFTER pair), in four steps:**
    the server version it ran against (the fix for walk takes lost twice to team pushes that redeployed
    the shared server mid-walk). Why hermetic: a shared system under test leaves tests nondeterministic
    (https://testing.googleblog.com/2012/10/hermetic-servers.html).
+   DO run every config test that reaches a fleet or terminal command (`hc`, `herdr-app`, ssh) on a recorded fake.
+   TEST: it passes with those tools absent from PATH, and a stub of each on PATH records zero calls (the fix for a
+   handover case that moved role labels through the live `hc`, 2026-12-22).
 3. **Loop.** Fix each failure and rerun the affected checks, then rerun steps 1 and 2 once on the
    converged head. A test passing on the base and failing on the head is a regression, fixed before
    hand-back (§ Regression check); a failure the change did not cause follows § Defects first.
