@@ -268,14 +268,14 @@ def enqueue(root, reviewed, by=""):
         raise ValueError(f"{root} has uncommitted tracked changes; commit them, run --diff again, then enqueue")
     if len(reviewed) != 64 or any(c not in "0123456789abcdef" for c in reviewed):
         raise ValueError("--reviewed takes the 64-hex sha256 that `config-land-check.py --diff` printed")
+    started_by, reasons = nightly_landing.gate(root)  # before anything of the branch's own code runs
+    if reasons:
+        raise ValueError(f"landing refused (started by: {started_by}): " + "; ".join(reasons))
     missing = landing_lines_missing(root)
     if missing:
         raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
                          "Add them in a commit body (references/session-performance.md § Local evidence for a config "
                          "change), run --diff again, then enqueue")
-    started_by, reasons = nightly_landing.gate(root)
-    if reasons:
-        raise ValueError(f"landing refused (started by: {started_by}): " + "; ".join(reasons))
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
     write_json(entry_path(root, branch), {
