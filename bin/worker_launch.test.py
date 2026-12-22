@@ -61,7 +61,7 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
             return subprocess.CompletedProcess(cmd,0,'available','')
         if cmd[:2] == ['hc', 'run']:
             state['runs'].append(cmd)
-            launcher = cmd[-2]
+            launcher = next(part for part in cmd if part.endswith('-launch.py'))
             if 'codex-launch' in launcher and not codex_starts:
                 return subprocess.CompletedProcess(cmd, 1, '', json.dumps({'error':{'kind':'spawn_failed','message':'codex: not found'}}))
             state['agent'] = 'codex' if 'codex-launch' in launcher else 'claude-code'
@@ -188,8 +188,22 @@ log.unlink(missing_ok=True)
 state, run = fake_hc(codex_starts=True)
 rc, result = worker_launch.launch(args(), run=run, sleep=lambda s: None)
 check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_from']
-      and 'claude-launch.py' in state['runs'][0][-2],
+      and any('claude-launch.py' in part for part in state['runs'][0]),
       f'claude-first order: claude was not started first, or codex ran: {result} {state["runs"]}')
+
+# A worker starts at its role's model and effort, never the session default (2026-12-22: every launch named neither).
+policy = worker_launch.agent_setup.model_policy()['roles']
+cmd = state['runs'][0]
+flags = cmd[next(i for i, part in enumerate(cmd) if part.endswith('claude-launch.py')) + 1:-1]
+check(result['role'] == 'implementer' and flags == ['--model', 'sonnet', '--effort', policy['implementer']['effort']],
+      f'an implementing worker did not start on the mid tier at its effort: {result} {flags}')
+lead_state, lead_run = fake_hc(codex_starts=True)
+lead_args = args()
+lead_args.role = 'lead'
+rc, lead = worker_launch.launch(lead_args, run=lead_run, sleep=lambda s: None)
+check(rc == 0 and '--model' in lead_state['runs'][0]
+      and lead_state['runs'][0][lead_state['runs'][0].index('--model') + 1] == 'opus',
+      f'--role lead did not start on the top tier: {lead}')
 
 native = state['runs'][0]
 launch_id = next(arg.removeprefix('launch_id=') for arg in native if arg.startswith('launch_id='))

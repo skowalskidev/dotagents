@@ -797,6 +797,290 @@ def record_reuse(result, now=None):
     return row
 
 
+# ---- Model and effort per role (contracts/model_policy.json) -------------------------------------------------------
+# What a worker's supervisor says when the work was wrong or incomplete, in the `<hc from=...>` messages it receives.
+# Read from 941 real supervisor messages (2026-12-22): a bare "regression" or "redo" is usually a new instruction.
+HC_MESSAGE = re.compile(r'<hc from="[^"]*">(.*?)</hc>', re.S)
+DEFECT = re.compile(r"\bgate:? (is )?fail(ed|s)?\b|\bnot ready\b|\bci (is |went )?(red|failing|failed)\b|\bci failures?\b"
+                    r"|\bstill (missing|broken|fails?|failing|red|wrong|unfixed)\b|\b(is|was|are|were) (wrong|incorrect|broken)\b"
+                    r"|\byou broke\b|\bdoes(n'?t| not) work\b", re.I)
+INCOMPLETE = re.compile(r"\byou (missed|forgot|skipped|did(n'?t| not))\b|\bstill (has|have) open (work|items?)\b"
+                        r"|\b(is|was|are) (incomplete|not (done|finished|met))\b", re.I)
+BLOCKED_END = re.compile(r"\bNOT READY\b|\bBLOCKED\b|\bnot met\b|\bcould not (finish|complete)\b")
+REPAIR_NAME = re.compile(r"\b(fix(es)?|rework|redo|repair|remerge)\b")
+RESUME_NAME = re.compile(r"\b(resume|continue|catchup|takeover)\b")
+PR_REF = re.compile(r"(?:#|/pull/)(\d{3,5})\b")
+MIN_REVERT, MIN_SAMPLE, MARGIN, ALPHA = 10, 20, 0.10, 0.05  # runs per side; share of runs; one-sided p
+MODEL_WINDOW_DAYS, STEP_COOLDOWN_DAYS = 28, 90
+MATURE_HOURS = 48  # a run's repair or resume launch needs time to appear; counting it sooner flatters a new setting
+TARGET, STEP_UP = 0.05, 0.10  # KPIS.md rework SLO; above STEP_UP the role gets more, not less
+
+
+def _agent_setup():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import agent_setup
+    return agent_setup
+
+
+def worker_run(path):
+    """One worker transcript as counts: its first message, model and effort by turn, supervisor defects, tokens."""
+    setup, turns, seen = _agent_setup(), {}, set()
+    out = {"brief": None, "turns": 0, "outTokens": 0, "units": 0.0, "defects": 0, "misses": 0, "start": None, "end": None}
+    last_text = ""
+    with open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if '"type":"assistant"' not in line and '"type":"user"' not in line and '"queued_command"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            message = e.get("message") or {}
+            stamp = _parse_ts(e["timestamp"]) if e.get("timestamp") else None
+            out["start"], out["end"] = out["start"] or stamp, stamp or out["end"]
+            if e.get("type") == "assistant":
+                said = [b["text"] for b in message.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]
+                last_text = " ".join(said) or last_text
+                if message.get("id") in seen or str(message.get("model")).startswith("<"):
+                    continue
+                seen.add(message.get("id"))
+                key = (message.get("model"), e.get("effort"))
+                turns[key] = turns.get(key, 0) + 1
+                u = message.get("usage") or {}
+                out["outTokens"] += u.get("output_tokens") or 0
+                # Published price ratios inside one model (cache write 1.25x, cache read 0.1x, output 5x input):
+                # a size measure for runs on the same tier, never compared across tiers.
+                out["units"] += ((u.get("input_tokens") or 0) + 1.25 * (u.get("cache_creation_input_tokens") or 0)
+                                 + 0.1 * (u.get("cache_read_input_tokens") or 0) + 5 * (u.get("output_tokens") or 0))
+                continue
+            attachment = e.get("attachment") or {}
+            text = _text(attachment.get("prompt") if attachment else message.get("content")) or ""
+            if out["brief"] is None:
+                out["brief"] = text.strip() or None
+                continue
+            for said in HC_MESSAGE.findall(text):
+                out["defects"] += bool(DEFECT.search(said))
+                out["misses"] += bool(INCOMPLETE.search(said))
+    if not turns:
+        return None
+    (model, effort), _ = max(turns.items(), key=lambda kv: kv[1])
+    out.update(turns=sum(turns.values()), model=model, tier=setup.tier_of(model), effort=effort,
+               mixed=len(turns) > 1, blockedEnd=bool(BLOCKED_END.search(last_text)), units=round(out["units"]))
+    return out
+
+
+def _first_message(path):
+    """The first user text, without reading the rest of the transcript."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as lines:
+            for n, line in enumerate(lines):
+                if n > 80:
+                    return ""
+                if '"type":"user"' in line:
+                    return (_text((json.loads(line).get("message") or {}).get("content")) or "").strip()
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _digest(text):
+    import hashlib
+    return hashlib.sha256((text or "").strip().encode()).hexdigest()
+
+
+def model_runs(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS):
+    """Every launched Claude worker joined to its transcript, here or pulled from a remote machine, one row each.
+
+    Rows are kept in state/model-runs.jsonl, so a run outlives its receipt and transcript, and a transcript that
+    did not grow is not parsed again. No brief text is stored.
+    """
+    now, setup = now or time.time(), _agent_setup()
+    policy, since = setup.model_policy(), now - days * DAY
+    store = state / "model-runs.jsonl"
+    rows = {r["id"]: r for r in _jsonl(store) if r.get("id")}
+    receipts, launches = {}, []
+    for path in sorted((state / "worker-launches").glob("*.json")):
+        try:
+            r = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if r.get("provider") != "anthropic" or not r.get("brief") or (r.get("created_ms") or 0) / 1000 < since:
+            continue
+        name = r.get("name") or ""
+        task = r["brief"].partition("<!-- connector-catalog -->")[0]
+        pr = PR_REF.search(name + " " + task) or re.search(r"(?<!\d)(\d{4})(?!\d)", name)
+        role = r.get("role") or setup.infer_role(name, task, policy)
+        launch = dict(id=r.get("launch_id") or f"{r.get('address')}@{r['created_ms']}", name=name, role=role,
+                      at=r["created_ms"] / 1000, intended=r.get("setting"), pr=pr and pr[1],
+                      # Difficulty proxies fixed before the run starts, so the model cannot influence them.
+                      stratum=r.get("task_tier") or ("long brief" if len(task) >= 2500 else "short brief"),
+                      machine=r.get("on") or "here")
+        launches.append(launch)
+        receipts[_digest(r["brief"])] = launch
+    files = list(Path(projects).glob("*/*.jsonl")) + list((state / "remote-evidence").glob("*/claude/projects/*/*.jsonl"))
+    for path in files:
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        if info.st_mtime < since:
+            continue
+        launch = receipts.get(_digest(_first_message(path)))
+        if not launch or (rows.get(launch["id"]) or {}).get("bytes") == info.st_size:
+            continue
+        run = worker_run(path)
+        if run:
+            run.pop("brief")
+            rows[launch["id"]] = {**launch, **run, "bytes": info.st_size}
+    for row in rows.values():  # a later launch on the same PR says how this one ended
+        later = [x["name"] for x in launches if row.get("pr") and x["pr"] == row["pr"] and x["id"] != row["id"]
+                 and 0 < x["at"] - row["at"] < 7 * DAY]
+        row["repaired"] = row.get("repaired") or any(REPAIR_NAME.search(n) for n in later)
+        row["resumed"] = row.get("resumed") or any(RESUME_NAME.search(n) for n in later)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import atomic_file
+    atomic_file.write_text(store, "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows.values()))
+    return [r for r in rows.values() if r["at"] >= since and r.get("tier") and r.get("effort")], len(launches)
+
+
+def run_outcome(row):
+    """(rework, incomplete): the quality and ask-coverage outcome of one run, both proxies read from records."""
+    return (bool(row["defects"] or row["repaired"]), bool(row["misses"] or row["resumed"] or row["blockedEnd"]))
+
+
+def fisher_worse(bad_new, n_new, bad_old, n_old):
+    """One-sided Fisher exact p: the chance of at least bad_new bad runs when both settings are equally good."""
+    from math import comb
+    bad, total = bad_new + bad_old, n_new + n_old
+    return sum(comb(bad, k) * comb(total - bad, n_new - k) for k in range(bad_new, min(bad, n_new) + 1)
+               if n_new - k <= total - bad) / comb(total, n_new)
+
+
+def _stats(rows):
+    outcomes = [run_outcome(r) for r in rows]
+    if not rows:
+        return {"runs": 0}
+    med = lambda values: round(statistics.median(values), 1)  # noqa: E731
+    return {"runs": len(rows), "reworkRate": round(sum(o[0] for o in outcomes) / len(rows), 3),
+            "incompleteRate": round(sum(o[1] for o in outcomes) / len(rows), 3), "turnsMedian": med([r["turns"] for r in rows]),
+            "minutesMedian": med([((r["end"] or 0) - (r["start"] or 0)) / 60 for r in rows]),
+            "outTokensMedian": med([r["outTokens"] for r in rows]), "unitsMedian": med([r["units"] for r in rows])}
+
+
+def _next_step(role, entry, history, now, up):
+    """(step, exhausted): the neighbouring setting inside the role's allowed tiers and effort floor. exhausted says
+    there is none at all; a step reverted within STEP_COOLDOWN_DAYS is withheld without being exhausted."""
+    setup = _agent_setup()
+    levels, order = list(setup.EFFORTS), ["small", "mid", "top"]
+    at = levels.index(entry["effort"]) + (1 if up else -1)
+    step = None
+    if at < len(levels) and (up or at >= levels.index(entry["floor"])):
+        step = {"tier": entry["tier"], "effort": levels[at]}
+    elif entry["tier"] in order:
+        tier_at = order.index(entry["tier"]) + (1 if up else -1)
+        if 0 <= tier_at < len(order) and order[tier_at] in entry["allowed"]:
+            step = {"tier": order[tier_at], "effort": "high"}
+    recent = [h for h in history if h["role"] == role and h["kind"] == "revert"
+              and now - (_parse_ts(h["at"] + "T00:00:00Z") or 0) < STEP_COOLDOWN_DAYS * DAY]
+    return (None if any(h["from"] == step for h in recent) else step), step is None
+
+
+def model_verdicts(rows, policy, now=None):
+    """One verdict per role: revert | step-down | step-up | decide | keep | insufficient, compared inside one stratum.
+
+    A worse setting goes back to the one before it when the role allows that tier; else it steps up inside the
+    allowed tiers. decide: worse or above STEP_UP with nothing stronger allowed, so the tier rule itself is in question.
+    """
+    now, out = now or time.time(), {}
+    levels = list(_agent_setup().EFFORTS)
+    for role, entry in policy["roles"].items():
+        current = {"tier": entry["tier"], "effort": entry["effort"]}
+        mine = [r for r in rows if r["role"] == role and now - (r["end"] or r["at"]) >= MATURE_HOURS * 3600]
+        on = lambda setting, group: [r for r in group if {"tier": r["tier"], "effort": r["effort"]} == setting]  # noqa: E731
+        changes = [h for h in policy["history"] if h["role"] == role]
+        previous = changes[-1]["from"] if changes and changes[-1]["to"] == current and changes[-1]["kind"] != "revert" else None
+        now_rows = on(current, mine)
+        verdict = {"setting": current, "now": _stats(now_rows), "previous": previous,
+                   "before": _stats(on(previous, mine)) if previous else None, "strata": {}, "action": "insufficient"}
+        worse = []
+        for stratum in sorted({r["stratum"] for r in mine}) if previous else []:
+            new, old = (on(x, [r for r in mine if r["stratum"] == stratum]) for x in (current, previous))
+            verdict["strata"][stratum] = {"now": _stats(new), "before": _stats(old)}
+            if min(len(new), len(old)) < MIN_REVERT:
+                continue
+            for i, metric in enumerate(("rework", "incomplete")):
+                a, b = (sum(run_outcome(r)[i] for r in group) for group in (new, old))
+                p, gap = fisher_worse(a, len(new), b, len(old)), a / len(new) - b / len(old)
+                if p <= ALPHA or (min(len(new), len(old)) >= MIN_SAMPLE and gap >= MARGIN):
+                    worse.append(f"{stratum}: {metric} {a}/{len(new)} against {b}/{len(old)} before (p={p:.3f})")
+        if worse and previous["tier"] not in entry["allowed"]:
+            step, exhausted = _next_step(role, entry, policy["history"], now, True)
+            verdict.update(action="step-up" if step else "decide" if exhausted else "keep", evidence="; ".join(worse))
+            if step:
+                verdict["to"] = step
+        elif worse:
+            back = dict(previous, effort=levels[max(levels.index(previous["effort"]), levels.index(entry["floor"]))])
+            verdict.update(action="revert", to=back, evidence="; ".join(worse))
+        elif len(now_rows) >= MIN_SAMPLE:
+            rates = (verdict["now"]["reworkRate"], verdict["now"]["incompleteRate"])
+            evidence = f"rework {rates[0]}, incomplete {rates[1]} over {len(now_rows)} runs"
+            up, down = max(rates) > STEP_UP, max(rates) <= TARGET
+            step, exhausted = _next_step(role, entry, policy["history"], now, up) if up or down else (None, False)
+            action = ("step-up" if up else "step-down") if step else "decide" if up and exhausted else "keep"
+            verdict.update(action=action, evidence=evidence)
+            if step:
+                verdict["to"] = step
+        out[role] = verdict
+    return out
+
+
+def models(state=STATE, projects=PROJECTS, now=None, days=MODEL_WINDOW_DAYS):
+    """Role -> verdict, the settings runs really used, and what the comparison cannot separate."""
+    now, policy = now or time.time(), _agent_setup().model_policy()
+    rows, launches = model_runs(state, projects, now, days)
+    intended = [r for r in rows if r.get("intended")]
+    drift = [r["id"] for r in intended if (r["tier"], r["effort"]) != (r["intended"]["tier"], r["intended"]["effort"])]
+    used = {}
+    for r in rows:
+        used.setdefault(r["role"], {}).setdefault(f"{r['tier']}/{r['effort']}", []).append(r)
+    return {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "windowDays": days, "launches": launches,
+            "runsJoined": len(rows), "settingDrift": len(drift), "settingDriftIds": drift[:10],
+            "verdicts": model_verdicts(rows, policy, now),
+            "bySetting": {role: {k: _stats(v) for k, v in sorted(group.items())} for role, group in sorted(used.items())},
+            "limits": f"Runs count once {MATURE_HOURS} h old. Observational: runs are compared inside one role and one stratum (change tier, else brief length). "
+                      "Harder work given to one setting, a model release or a config change in the window is not separated."}
+
+
+def record_models(result):
+    """Counts only (orchestrator-log.jsonl, t=model-kpi), for the acceptance observation."""
+    olog = _orchestrator_log()
+    row = dict(t="model-kpi", at=result["at"], runs=result["runsJoined"], launches=result["launches"],
+               drift=result["settingDrift"], actions={k: v["action"] for k, v in result["verdicts"].items()})
+    olog._append([row], olog.log_path())
+    return row
+
+
+def apply_models(result, path):
+    """Write each revert or step into a policy file with its before, after and evidence. Returns the changes."""
+    path = Path(path)
+    text = path.read_text()
+    policy, changes = json.loads(text), []
+    for role, v in result["verdicts"].items():
+        if v["action"] not in ("revert", "step-up", "step-down"):
+            continue
+        changes.append({"at": result["at"][:10], "role": role, "from": v["setting"], "to": v["to"], "kind": v["action"],
+                        "evidence": v["evidence"]})
+        row = dict(policy["roles"][role], **v["to"])
+        text = re.sub(rf'(?m)^  "{role}": \{{.*?\}}(,?)$', lambda m: f'  "{role}": {json.dumps(row)}{m[1]}', text)
+    if changes:
+        tail = ",\n".join("  " + json.dumps(c) for c in changes)
+        text = re.sub(r"\n \]\n\}\s*$", lambda _: ",\n" + tail + "\n ]\n}\n", text)
+        json.loads(text)
+        path.write_text(text)
+    return changes
+
+
 def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     """One view over every unit's own record, judged together (KPIS.md § Units): the finish-line verdicts and
     post-deploy follow-ups, placement and rebalancing, heavy-step admission, split or whole. With --with-gh it
@@ -927,7 +1211,19 @@ def main(argv=None):
     f.add_argument("--component", required=True)
     f.add_argument("--upstream", required=True)
     f.add_argument("--source", required=True)
+    m = sub.add_parser("models", help="model and effort per worker role against its KPI outcomes, with one verdict per role")
+    m.add_argument("--days", type=int, default=MODEL_WINDOW_DAYS)
+    m.add_argument("--record", action="store_true")
+    m.add_argument("--apply", metavar="POLICY", help="write each revert or step into this contracts/model_policy.json")
     a = ap.parse_args(argv)
+    if a.cmd == "models":
+        result = models(days=a.days)
+        if a.record:
+            record_models(result)
+        if a.apply:
+            result["applied"] = apply_models(result, a.apply)
+        print(json.dumps(result, indent=1))
+        return 0
     if a.cmd == "session":
         path = transcript_for(a.target)
         reqs = session_metrics(path) if path else None

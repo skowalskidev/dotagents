@@ -102,7 +102,8 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    seconds, idle-capacity minutes while work was parked, overload minutes, each with its SLO); repair the
    one furthest from target in `bin/machine_allocator.py` (a threshold only through `orchestrator_log.py
    set-threshold` with evidence), with a replay of the miss as its regression test
-   (`references/parallelization.md` § Place tasks across machines, the one-priority-model bullet). Then publish the session's performance report
+   (`references/parallelization.md` § Place tasks across machines, the one-priority-model bullet). Run `python3 ~/.agents/bin/kpi.py models --record` and land each `revert`, `step-down` or `step-up`
+   (`references/parallelization.md` § Role settings), reverts first. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one

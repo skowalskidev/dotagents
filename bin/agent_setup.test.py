@@ -480,6 +480,38 @@ class EffortPolicyTests(IsolatedCachesMixin, unittest.TestCase):
         self.assertIn(settings['modelSettings']['claude-opus-5-6']['effortLevel'], ('low', 'medium', 'high', 'xhigh'))
 
 
+class RolePolicyTests(unittest.TestCase):
+    """contracts/model_policy.json: every role resolves, and real launch names map to the role that does the work."""
+
+    def test_every_role_is_launchable_inside_its_own_bounds(self):
+        policy = agent_setup.model_policy()
+        for role, entry in policy['roles'].items():
+            with self.subTest(role=role):
+                self.assertIn(entry['tier'], entry['allowed'])
+                self.assertGreaterEqual(agent_setup.EFFORTS.index(entry['effort']), agent_setup.EFFORTS.index(entry['floor']))
+                self.assertEqual(agent_setup.launch_flags('anthropic', role),
+                                 ['--model', agent_setup.CLAUDE_TIER_ALIASES[entry['tier']], '--effort', entry['effort']])
+        for row in policy['infer'] + policy['history']:
+            self.assertIn(row['role'], policy['roles'])
+        self.assertIn(policy['defaultRole'], policy['roles'])
+
+    def test_implementation_never_defaults_to_the_top_tier(self):
+        self.assertIn(agent_setup.model_policy()['roles']['implementer']['tier'], ('mid', 'small'))
+
+    def test_codex_keeps_its_native_config(self):
+        self.assertEqual(agent_setup.launch_flags('openai', 'implementer'), [])
+
+    def test_roles_inferred_from_real_launch_names(self):
+        for name, brief, want in (
+                ('merge-2403', '', 'lead'), ('remerge-2131', '', 'lead'), ('finish-2124', '', 'lead'),
+                ('pr2589-review-fix', '', 'implementer'), ('fix-traffic-test-reas-3d01f797dd', '', 'implementer'),
+                ('sre-missing-keys-d1b714f81a', '', 'lead'), ('gaps-build', '', 'implementer'),
+                ('ob-product-missing-2389-1f19fd362a', '', 'verifier'), ('cfg-lean-sessions', '', 'implementer'),
+                ('t9', 'Run /sk:ship-finish-line-merge-or-close for PR #1', 'lead')):
+            with self.subTest(name=name):
+                self.assertEqual(agent_setup.infer_role(name, brief), want)
+
+
 class CheckModelsTests(IsolatedCachesMixin, unittest.TestCase):
     """check_models(): warnings and the config.toml auto-update. It must never raise."""
 

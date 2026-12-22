@@ -101,6 +101,8 @@ never trades one unit's SLI for another's.
 | Rebalancing | Further running moves while an accepted move lacks its outcome, or last five completions took more total seconds than staying | = 0 | `machine_allocator.py` migration admission; queued placement remains available |
 | Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
+| Role settings | Worker runs whose recorded model tier or effort differs from their role's setting at launch | = 0 | `kpi.py models` → `settingDrift`; recorded nightly as `t=model-kpi` |
+| Role settings | Rework and incomplete rates of a changed setting against the one it replaced, same role and stratum | never worse: revert at 10+ runs a side with p ≤ 0.05, or 20+ and 10 points | same → `verdicts`; `contracts/model_policy.json` `history` keeps before, after and evidence |
 | State retention | Active intent ledger bytes per repo once only protected entries remain | ≤ 1 MiB | `bin/state_retention.py`, run by every reaper sweep; `logs/state-retention.jsonl` |
 | State retention | Bytes the decision hook injects per prompt with no new or ejected order | ≤ 300 | `bin/decision_ledger.py prompt_text`; `state_retention.py measure` |
 | Load balancing | Seconds a live item (Simon waiting on it now) sat before an agent acknowledged it or it was re-routed, max per session | ≤ 120 | `machine_allocator.py route`/`ack`/`live-check` rows; `orchestrator_log.lb_metrics` → `kpi.py session` and `units` → `loadBalancing` |

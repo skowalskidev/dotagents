@@ -42,6 +42,7 @@ from pathlib import Path
 
 ROLES_FILE = Path(__file__).resolve().parent.parent / "contracts" / "agent_roles.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_setup  # noqa: E402
 import boundaries  # noqa: E402
 
 ROLE_NAMES = [r["role"] for r in json.loads(ROLES_FILE.read_text())["roles"] if r.get("space")]
@@ -293,7 +294,8 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
                          f"{live['address']}: use `send`, or "
                          f"`start --handover` to move the role, then `repoint --from {live['address']} --to <new>`")
     space, tab = space_for(roles, role, profile, ident, cwd), tab_for(roles, role)
-    argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py")]
+    argv = argv or [str(ROLES_FILE.parent.parent / "bin" / "claude-launch.py"),
+                    *agent_setup.launch_flags("anthropic", role.lower())]
     task = (f"/sk:{row['skill']} " if row.get("skill") else "") + brief
     before = {t["address"] for t in _terminals()}
     home = next((s for s in _spaces() if s.get("name") == space and not s.get("machine")), None)

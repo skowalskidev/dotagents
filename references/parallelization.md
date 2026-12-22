@@ -1735,6 +1735,49 @@ the same gate, and a busy gate defers only the heavy step.
 - **Route by tier alias, never by version.** Delegate Claude work with `haiku` / `sonnet` / `opus` / `fable` — the Agent `model` enum and `claude -p --model` both take them — so every call gets the best current model at that tier. Delegate OpenAI work to `agent_setup.resolve_tier('openai', tier)`, which ranks the live Codex model cache (`~/.codex/models_cache.json`) by `priority`; Codex has no CLI alias, so the resolver is the only source of an OpenAI worker model. Don't hard-code a model version or family name in a rule, default or skill example. The tier guard in `bin/agent_setup.py` is by resolved tier (`tier_of`): only `mid`/`small` may implement, whatever the model's name or version. TEST: `grep -rnE 'claude-(opus|sonnet|haiku|fable)-[0-9]|gpt-[0-9]'` over `rules/`, `references/`, `skills/sk/`, `contracts/` and non-test `bin/` returns nothing.
 - Reserve the top tier, on either provider, for orchestration, review and design decisions. Inspect integration seams after each worker batch; keep implementation with the smaller worker and automated verification at the final gate.
 
+### Role settings: one table, tuned by outcomes
+
+DO take every worker's model tier and effort from `contracts/model_policy.json`, the one role table.
+`bin/worker_launch.py` passes the role's `--model <tier alias> --effort <level>` at launch and stores role,
+setting and change tier in the launch receipt; `bin/agent_roles.py start` does the same for the Orchestrator
+and Reviewer. The role is `--role <role>`, else inferred from the worker's name and brief.
+
+| Role | For | Tier |
+|---|---|---|
+| `lead` | a task whose product is a decision: merge or land verdict, investigation, review, plan | top |
+| `implementer` (default) | a build, fix, config edit or follow-up with a stated target | mid |
+| `verifier` | walking, smoking or checking finished work | mid |
+| `designer` | design discovery and mockups | design |
+| `mechanic` | one unambiguous rule applied many times | small |
+
+DO pass `--role lead` when an implementing task also has to choose the approach, and `--task-tier
+<hotfix|light|standard|deep>` so runs compare like with like. A Codex worker keeps its native config
+(`bin/agent_setup.py` holds it at the mid tier, high effort).
+DO name `model` on every in-session subagent call: one with none runs on its caller's model.
+
+**Tuning.** `python3 ~/.agents/bin/kpi.py models` joins each launch to its transcript (local, or pulled from a
+remote machine) and records what the run really used and how it ended: rework (a supervisor's gate-fail or
+defect message, or a repair launch on the same PR within 7 days), incomplete (a missed-item message, a resume
+launch, a blocked ending), turns, minutes and tokens. It gives one verdict per role:
+- **revert:** the setting is worse than the one it replaced on rework or incomplete, inside one stratum. NUMBER:
+  at least 10 runs a side with one-sided Fisher p at or below 0.05, or 20 a side and 10 points worse. When the
+  earlier tier is outside the role's `allowed` list, it steps up inside that list instead.
+- **step-down:** 20 runs with rework and incomplete both at or below 5% earn one cheaper step, down to the role's
+  `floor`. **step-up:** either rate above 10% earns one stronger step, inside `allowed`. Anything else is keep.
+- **decide:** worse, or above 10%, with nothing stronger allowed. Name it in the hand-back: the tier rule itself is
+  in question, and widening `allowed` is a policy change, not tuning.
+- A run counts once it is 48 h old, since its repair launch needs time to appear. A reverted step waits 90 days.
+DO land a `revert`, `step-down` or `step-up` unasked, reverts first: `kpi.py models --apply
+<worktree>/contracts/model_policy.json` writes the setting and its before, after and evidence into `history`,
+then `/sk:agent-config-update`. DON'T edit a role's setting without a `history` entry.
+Limits to state with any verdict: this is observational. Runs are compared by role and by change tier (else
+brief length); harder work given to one setting, a model release or another config change in the window is not
+separated, and both outcome rates are proxies. Practice: a canary against a control over the same kind of
+traffic, rolled back on a worse metric ([Google SRE workbook, Canarying releases](https://sre.google/workbook/canarying-releases/)).
+TEST: `kpi.py models` reports `settingDrift` 0 for launches after 2026-12-22, and every role's setting equals
+the `to` of its newest `history` entry (WHY: until then no launch named a model, so implementing workers ran
+on the top tier at the vendor's default effort on every machine).
+
 ## Give every agent a precise, self-contained spec
 The spawn prompt is the ONLY channel — a subagent inherits none of the parent conversation — so
 anything it isn't told, it doesn't have.
