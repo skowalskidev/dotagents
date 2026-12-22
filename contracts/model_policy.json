@@ -10,6 +10,7 @@
   "mechanic": {"tier": "small", "effort": "high", "allowed": ["small", "mid"], "floor": "medium"}
  },
  "defaultRole": "implementer",
+ "deep": {"role": "lead", "text": "(?i)\\b(payments?|paywalls?|pay(ing|ers?|outs?)?|pric(e|es|ing)|(over|mis)?charg(e|es|ed|ing)|refund(s|ed)?|checkout|stripe|revenuecat|storekit|entitlements?|purchas\\w+|subscri(be|ber|bers|ption|ptions)|billing|invoices?|auth|authenti\\w+|log-?ins?|sign-?ins?|sign-?ups?|RLS|row[- ]level|access (control|rule|check)s?|migrat(e|es|ion|ions)|schema|backfills?|prod(uction)? (data|writes?|rows?)|hard[- ]delet\\w+)\\b"},
  "infer": [
   {"role": "verifier", "name": "^(verify|smoke|walk|qa)\\b|^ob-product-missing"},
   {"role": "implementer", "name": "fix(es)?(-[0-9a-f]{10})?$|^(fix|build|cfg|config)\\b"},

@@ -205,6 +205,31 @@ check(rc == 0 and '--model' in lead_state['runs'][0]
       and lead_state['runs'][0][lead_state['runs'][0].index('--model') + 1] == 'opus',
       f'--role lead did not start on the top tier: {lead}')
 
+# Money, access and stored-data work leads by itself, from the files of a PR the brief only numbers.
+def gh_files(rc, out='', err=''):
+    calls = []
+    def gh(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, rc, out, err)
+    return gh, calls
+
+def role_of(gh, **kw):
+    a = args()
+    a.name, a.brief = 'pr12-legend', 'Continue PR #412 and fix the legend'
+    for key, value in kw.items():
+        setattr(a, key, value)
+    return worker_launch.worker_role(a, gh)
+
+for path in ('app/billing/renew.ts', 'server/auth/session.ts', 'db/migrations/1.sql'):
+    check(role_of(gh_files(0, 'src/legend.ts\n' + path)[0]) == ('lead', '#412: ' + path), f'a PR changing {path} did not lead')
+check(role_of(gh_files(0, 'src/legend.ts\ntests/billing.test.ts')[0]) == ('implementer', None), 'a legend PR was lifted')
+check(role_of(gh_files(1, err='HTTP 502')[0])[0] == 'lead', 'an unreadable PR must count as deep')
+check(role_of(gh_files(1, err='GraphQL: Could not resolve to a PullRequest')[0])[0] == 'implementer',
+      'a number that is no PR lifted the launch')
+gh, gh_calls = gh_files(0)
+check(role_of(gh, task_tier='deep')[0] == 'lead' and role_of(gh, role='implementer') == ('implementer', None) and not gh_calls,
+      '--task-tier deep must lead, an explicit --role must win, and neither reads the PR')
+
 native = state['runs'][0]
 launch_id = next(arg.removeprefix('launch_id=') for arg in native if arg.startswith('launch_id='))
 check('AGENT_CLAUDE_FIRST_TASK=' + launch_id + ':' + hashlib.sha256(native[-1].encode()).hexdigest() in native,

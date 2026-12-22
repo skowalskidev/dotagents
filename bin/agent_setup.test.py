@@ -489,11 +489,28 @@ class RolePolicyTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertIn(entry['tier'], entry['allowed'])
                 self.assertGreaterEqual(agent_setup.EFFORTS.index(entry['effort']), agent_setup.EFFORTS.index(entry['floor']))
-                self.assertEqual(agent_setup.launch_flags('anthropic', role),
-                                 ['--model', agent_setup.CLAUDE_TIER_ALIASES[entry['tier']], '--effort', entry['effort']])
+                with unittest.mock.patch.object(agent_setup, 'claude_catalog', return_value=None):
+                    self.assertEqual(agent_setup.launch_flags('anthropic', role),
+                                     ['--model', agent_setup.CLAUDE_TIER_ALIASES[entry['tier']], '--effort', entry['effort']])
         for row in policy['infer'] + policy['history']:
             self.assertIn(row['role'], policy['roles'])
         self.assertIn(policy['defaultRole'], policy['roles'])
+
+    def test_a_launch_names_the_exact_current_model(self):
+        models = [{'id': 'claude-sonnet-9-6', 'short_name': 'Sonnet', 'section': 'main'},
+                  {'id': 'claude-sonnet-9-5', 'short_name': 'Sonnet', 'section': 'overflow'}]
+        with unittest.mock.patch.object(agent_setup, 'claude_catalog', return_value={'models': models}):
+            self.assertEqual(agent_setup.launch_flags('anthropic', 'implementer')[1], 'claude-sonnet-9-6')
+            self.assertEqual(agent_setup.launch_flags('anthropic', 'lead')[1], 'opus')
+
+    def test_money_access_and_data_work_leads_by_itself(self):
+        for name, brief, want in (
+                ('fix-refund-rounding', '', 'lead'), ('t9', 'Fix the double charge on renewals', 'lead'),
+                ('t9', 'Add the sign-in retry', 'lead'), ('t9', 'Backfill the new column', 'lead'),
+                ('verify-checkout', '', 'lead'), ('t9', 'Move the chart legend. No price change.', 'implementer'),
+                ('t9', 'Rename a label; never touch the paywall', 'implementer'), ('mockup-paywall', '', 'designer')):
+            with self.subTest(name=name, brief=brief):
+                self.assertEqual(agent_setup.infer_role(name, brief), want)
 
     def test_implementation_never_defaults_to_the_top_tier(self):
         self.assertIn(agent_setup.model_policy()['roles']['implementer']['tier'], ('mid', 'small'))

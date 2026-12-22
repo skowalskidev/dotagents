@@ -135,9 +135,31 @@ def model_policy(path=None):
     return json.loads(Path(path or POLICY_FILE).read_text())
 
 
-def infer_role(name, brief='', policy=None):
-    """The role of a launch that named none: the first `infer` row matching its name or brief, else the default."""
+def deep_text(text, policy=None):
+    """The first phrase naming money, access or stored-data work (the Deep triggers), or None.
+
+    A phrase the text rules out ("no price change", "never touch the paywall") does not count."""
+    for m in re.finditer((policy or model_policy())['deep']['text'], text or ''):
+        if not re.search(r"(?i)\b(no|not|never|don't|without|zero)\b[^.\n]{0,40}$", text[max(0, m.start() - 60):m.start()]):
+            return m[0]
+    return None
+
+
+def deep_role(role, policy=None):
+    """The role a Deep task gets instead of `role`: lead, unless the role already runs on the top or design tier."""
     policy = policy or model_policy()
+    return role if policy['roles'][role]['tier'] in ('top', 'design') else policy['deep']['role']
+
+
+def infer_role(name, brief='', policy=None):
+    """The role of a launch that named none: the first `infer` row matching its name or brief, else the default;
+    lead when the text names money, access or stored-data work (references/testing-strategy.md, Deep tier)."""
+    policy = policy or model_policy()
+    role = named_role(name, brief, policy)
+    return deep_role(role, policy) if deep_text(f'{name or ""}\n{brief or ""}', policy) else role
+
+
+def named_role(name, brief, policy):
     for row in policy['infer']:
         if (row.get('name') and re.search(row['name'], name or '')
                 or row.get('brief') and re.search(row['brief'], (brief or '')[:4000])):
@@ -154,7 +176,17 @@ def launch_flags(provider, role, policy=None):
     if provider != 'anthropic':
         return []
     setting = (policy or model_policy())['roles'][role]
-    return ['--model', resolve_tier('anthropic', setting['tier']), '--effort', setting['effort']]
+    return ['--model', current_model(setting['tier']), '--effort', setting['effort']]
+
+
+def current_model(tier):
+    """The exact ID of the tier's current Claude model, from the live catalog; its alias when no catalog says.
+
+    A bare alias ran the previous release for the first turns of a fresh session (2026-12-22, two machines)."""
+    alias = resolve_tier('anthropic', tier)
+    ids = [m['id'] for m in (claude_catalog() or {}).get('models', [])
+           if isinstance(m, dict) and m.get('section') == 'main' and str(m.get('short_name')).lower() == alias and m.get('id')]
+    return ids[0] if len(ids) == 1 else alias
 
 
 def tracked_settings():
