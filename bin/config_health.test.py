@@ -182,6 +182,20 @@ def outcomes(check):
         parts = h.scan(deep=True)["parts"]
         check("rows running for days are a missed outcome", "bin/work_queue.py rows" in parts, str(sorted(parts)))
         check("a part that never returns a reading is broken", "observation:deploys" in parts and "observation:queue" not in parts, str(sorted(parts)))
+        log = home / ".agents" / "state" / "orchestrator-log.jsonl"
+        fresh = log.read_text()
+        silent = lambda: any("observer" in f["part"] for f in h.outcome_findings())
+        check("an observer that ticked a minute ago is running", not silent())
+        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 1800)}) + "\n")
+        check("a 30-minute gap is quiet", not silent())
+        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 6000)}) + "\n"
+                       + json.dumps({"t": "observation-stop", "at": iso(now - 5900)}) + "\n")
+        check("an observer stopped and never restarted is broken", silent())
+        log.write_text((json.dumps({"t": "other", "at": iso(now - 9000), "pad": "x" * 990}) + "\n") * 4500)
+        check("a last reading older than the log tail is broken", silent())
+        log.write_text(json.dumps({"t": "other", "at": iso(now - 9000)}) + "\n")
+        check("a machine that never ran the observer is quiet", not silent())
+        log.write_text(fresh)
         check("a crashing status command is broken", "TypeError" in parts.get("bin/kpi.py units", {}).get("why", ""), str(parts.get("bin/kpi.py units")))
         check("a server that does not connect now is broken", "mcp:gate" in parts, str(sorted(parts)))
         check("a quick scan keeps the deep findings", {"observation:deploys", "bin/kpi.py units"} <= set(h.scan()["parts"]))

@@ -523,10 +523,11 @@ def deployed_reading():
             readings.append(obligations.observe_due_products(root,limit))
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             readings.append(dict(result='unknown',values={'missing':1}))
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified')}
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
-    return dict(part='deploys',result=result,source='product-observation',heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
+    whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')})
+    return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
 

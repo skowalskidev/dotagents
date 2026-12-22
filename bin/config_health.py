@@ -90,6 +90,7 @@ TIMEOUTS_PER_DAY = 25  # over one an hour; machine-load peaks stayed at 21 or fe
 STALE_ROWS_MAX, STALE_ROW_S = 10, 24 * 3600
 MCP_FLAKY_SESSIONS = 10
 MIN_SAMPLES = 24
+OBSERVER_SILENT_S = 3600  # it ticks every 5 minutes; no gap over 30 minutes in 17-22 Dec 2026 before it stopped
 DEEP_KEEP_S = 36 * 3600  # a deep finding or probe holds until the next nightly run had its chance
 CLAIM_HOURS, REOPEN_DAYS = 48, 14
 QUEUE = Path(os.environ.get("CONFIG_HEALTH_QUEUE", str(HOME / ".config" / "agents")))
@@ -335,6 +336,20 @@ def outcome_findings(now: float | None = None) -> list[dict]:
         rows = json.loads((QUEUE / "parked.json").read_text())
     except (OSError, ValueError):
         rows = []
+    log = REPO / "state" / "orchestrator-log.jsonl"
+    try:
+        lines, whole = _tail(log, 4 << 20), log.stat().st_size <= 4 << 20
+    except OSError:
+        lines, whole = [], True
+    stamp = re.compile(r'"at": ?"([^"]+)"')
+    stamps = [_epoch(m[1]) for m in (stamp.search(x) for x in lines if '"observation-sample"' in x) if m]
+    if not stamps and not whole:  # the last reading is older than everything in the tail
+        stamps = [_epoch(m[1]) for m in (stamp.search(x) for x in lines[:5]) if m]
+    last = max((t for t in stamps if t), default=None)
+    if last and now - last > OBSERVER_SILENT_S:
+        out.append({"part": "bin/scheduled_tasks.py observer", "kind": "missed outcome", "owner": "config", "first": last,
+                    "last": now, "why": f"no reading for {(now - last) / 3600:.0f} h; outcome: queue, workers, hooks and "
+                                        "deploys are read every five minutes; restart it from the orchestrator session"})
     old = [ts for ts in (_epoch(r.get("started_at") or r.get("at")) for r in rows
                          if isinstance(r, dict) and r.get("state") == "running") if ts and now - ts > STALE_ROW_S]
     if len(old) > STALE_ROWS_MAX:
