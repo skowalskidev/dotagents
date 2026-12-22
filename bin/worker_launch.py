@@ -547,6 +547,9 @@ def remember_launch(args, provider, run):
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
                    session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                    recovery_root=getattr(args, 'recovery_root', args.name))
+    receipt['role'] = worker_role(args)
+    receipt['setting'] = agent_setup.model_policy()['roles'][receipt['role']] if provider == 'anthropic' else None
+    receipt['task_tier'] = getattr(args, 'task_tier', None)
     path = receipt_path(address)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
@@ -875,7 +878,13 @@ def ship_off_problem(brief):
     return None
 
 
+def worker_role(args):
+    """The launch's role: --role, else inferred from its name and brief (contracts/model_policy.json)."""
+    return getattr(args, 'role', None) or agent_setup.infer_role(args.name, task_brief(args.brief))
+
+
 def launch_worker(args, run, sleep, placement, before_start):
+    args.role = worker_role(args)
     args.placement_needs = platform_need(args)
     try:
         dark = ship_off_problem(args.brief)
@@ -1005,7 +1014,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         elif args.parent:
             cmd += ['--parent', args.parent]
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
-                *environment, launcher,
+                *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
             if not allowed:
@@ -1057,7 +1066,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
-                      'profile': profile,
+                      'profile': profile, 'role': args.role,
                       'fallback_from': tried}
             result['address'] = native['address']
             if result['address']:
@@ -1122,6 +1131,10 @@ def main(argv=None):
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
                    help="the task's class from place; a capped machine's heavy-step hold lets higher classes go first")
     p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
+    p.add_argument('--role', choices=sorted(agent_setup.model_policy()['roles']),
+                   help='sets model and effort (contracts/model_policy.json); default inferred from name and brief')
+    p.add_argument('--task-tier', choices=('hotfix', 'light', 'standard', 'deep'),
+                   help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
     # A hand launch of queued work claims that queue row, so the queue never starts a second copy; an owned row
