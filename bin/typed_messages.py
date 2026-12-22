@@ -447,6 +447,8 @@ def _hold_on_merging(text: str) -> bool:
     on 2026-12-07 going to sleep) holds nothing, "don't merge it" and "hold off" do."""
     for m in HOLD_MERGE_RE.finditer(text):
         verb = re.search(r"(?:merg|ship|deploy|land|releas|enqueue)\w*$", m.group(0), re.I)
+        if REPORT_RE.match(m.group(0)) and re.search(r"\b(?:you|u)\s+$", text[:m.start()], re.I):
+            continue  # "you didn't message neema after merging": a report on work already merged, not a hold
         if verb and ASKING_RE.search(m.group(0)) and not re.match(r"(?:didn'?t|didnt|did not|never)\b", m.group(0), re.I):
             continue  # "stop asking to merge": the hold aims at the asking, not the merge
         if verb and MERGE_MODIFIER_RE.match(text, m.end()):
@@ -454,6 +456,13 @@ def _hold_on_merging(text: str) -> bool:
         if not verb or not MERGE_NOUN_RE.search(text[:m.start() + verb.start()]):
             return True
     return False
+
+
+# Simon, 18 Dec 2026: "you didn't message neema after merging like i asked" held every PR in a standing order for four
+# days. Only this shape is a report: "you didn't <other work> after merging". A hold word as the other work, another
+# subject, "before", "when" or "while" stays a hold, because the meaning is then unclear.
+REPORT_RE = re.compile(r"(?:didn'?t|did not)\s+(?!(?:stop|hold|wait|pause|cancel|halt|freeze|listen|ask)\b)\S+(?:\s+\S+)?"
+                       r"\s+after\s+(?:merg|ship|deploy|land|releas)ing$", re.I)
 
 
 MERGE_MODIFIER_RE = re.compile(r"\s+(?:words?|orders?|approvals?|asks?|requests?|buttons?|commands?)\b", re.I)

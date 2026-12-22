@@ -1280,6 +1280,45 @@ def deferred_intake_cases(dl):
             dl.drain_intakes(root,[])
 
 
+def test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl):
+    """18 Dec 2026: "you didn't message neema after merging" switched a standing merge order off for every PR."""
+    t = dl._typed()
+    for report in ("you didn't message neema after merging like i asked i think the todo list part of the config is broken",
+                   "you didnt message neema after merging", "you did not tell me after deploying"):
+        check(not t.holds(report, "2704"), "a report on merged work held a PR: " + report)
+    for hold in ("don't merge", "do not merge", "never merge without me", "hold merging", "stop merging", "pause merging",
+                 "wait", "hold off", "hold #2704", "not yet, wait before merging", "do not touch it after merging",
+                 "don't message her after merging", "never message her after merging", "you didn't merge it, good, don't",
+                 "didn't i say no merging", "i didn't approve merging",
+                 # unclear, so still a hold
+                 "you didn't wait after merging", "you didn't stop after merging", "you didn't listen after merging",
+                 "you didn't ask after merging", "you didn't ask before merging", "you didn't check when merging",
+                 "you didn't test it while merging", "it didn't work after merging", "they didn't agree after merging",
+                 # a report and a hold in one message
+                 "you didn't message neema after merging, don't merge 2704",
+                 "you didn't test it after merging so hold 2704"):
+        check(t.holds(hold, "2704"), "a hold was lost: " + hold)
+
+
+def test_an_unreadable_history_grants_nothing(dl):
+    """The landing gate reads a standing order as merge only when no newer hold exists AND the history was readable."""
+    import datetime
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_under_test", ROOT / "bin" / "pr-landing-gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    import decision_ledger as live
+    order = {"id": "s-1", "action": "merge", "verified": True, "ts": "2026-12-14T10:52:08Z"}
+    day = lambda d: datetime.datetime(2026, 12, d, tzinfo=datetime.timezone.utc)
+    for control, granted, why in ((None, True, "no hold"), ((day(18), False, {}), False, "a newer hold"),
+                                  ((day(13), False, {}), True, "an older hold"), (OSError("unreadable"), False, "no history")):
+        with patch.object(gate, "gh", return_value={}), patch.object(live, "class_order_for", return_value=order), \
+                patch.object(live, "policy_states", return_value={}), \
+                patch.object(live, "policy_native_control", side_effect=[control]):
+            got = gate.class_evidence_order("acme/app", "7", "a" * 40, PROJECT)
+        check(bool(got) is granted, "the gate judged a standing order wrong with " + why)
+
+
 def hold_binding_cases(dl):
     import human_record
     import uuid
@@ -1689,6 +1728,8 @@ def main() -> int:
                "prompt": "merge #1830"})
     check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),
           "his own 'merge #1830' after the paste was not logged")
+    test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds(dl)
+    test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
