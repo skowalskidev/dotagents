@@ -106,34 +106,43 @@ $(jq -r '(.mcpServers // {}) | keys[]?' "$top/.mcp.json" 2>/dev/null)"
 fi
 is_registered() { printf '%s\n' "$registered" | grep -qxF "$1"; }
 
+# status for one connector record (as compact JSON on stdin arg $1) -> "name<TAB>kind<TAB>env<TAB>status"
+check_line() {
+  c="$1"
+  name="$(printf '%s' "$c" | jq -r '.name')"
+  kind="$(printf '%s' "$c" | jq -r '.kind')"
+  env="$(printf '%s' "$c" | jq -r '.env // ""')"
+  ond="$(printf '%s' "$c" | jq -r '.enabledOnDemand // false')"
+  spath="$(printf '%s' "$c" | jq -r '.secret.path // ""')"
+  store="$(printf '%s' "$c" | jq -r '.secret.store // "local"')"
+  status="unknown"
+  case "$kind" in
+    *) [ "$store" = vault ] && { printf '%s\t%s\t%s\t%s%s\n' "$name" "$kind" "$env" "vault-pointer" "$2"; return; } ;;
+  esac
+  case "$kind" in
+    mcp-*) if [ "$ond" = "true" ]; then status="on-demand"; elif is_registered "$name"; then status="registered"; else status="missing"; fi ;;
+    api|service-key) if [ -n "$spath" ] && [ -f "$(expand_tilde "$spath")" ]; then status="key-present"; else status="key-missing"; fi ;;
+    cli) status="cli" ;;
+    env) status="env" ;;
+    claude-connector) status="account" ;;   # claude.ai account-level connector; loaded from claude.ai settings, not registered here
+    codex-app) status="codex-app" ;;        # an app in the Codex ChatGPT login; reached through codex exec
+  esac
+  if [ -n "$spath" ] && [ "$kind" != api ] && [ "$kind" != service-key ]; then
+    [ -f "$(expand_tilde "$spath")" ] || status="$status,key-missing"
+  fi
+  printf '%s\t%s\t%s\t%s%s\n' "$name" "$kind" "$env" "$status" "$2"
+}
+
 # --- CHECK mode: emit "name<TAB>kind<TAB>env<TAB>status[<TAB>(shared)]" per connector and exit ---
-# One jq reads every record: about nine jq processes per connector held hooks/session-connectors.sh to its 10 s cap
-# in 27 session starts on a busy machine (config-events, 2026-12-22). The separator is no whitespace, so read keeps
-# an empty field.
 if [ "$mode" = "check" ]; then
-  printf '%s' "$effective" | jq -r '.connectors[]? | [.name, .kind, .env // "", (.enabledOnDemand // false),
-      .secret.path // "", .secret.store // "local",
-      (if .layer == "common" then "\t(common)" elif .scope == "shared-account" then "\t(shared)" else "" end)]
-      | map(tostring) | join("\u001f")' 2>/dev/null \
-    | while IFS="$(printf '\037')" read -r name kind env ond spath store layer; do
-    if [ "$store" = vault ]; then
-      printf '%s\t%s\t%s\t%s%s\n' "$name" "$kind" "$env" "vault-pointer" "$layer"
-      continue
+  printf '%s' "$effective" | jq -c '.connectors[]?' 2>/dev/null | while IFS= read -r c; do
+    if [ "$(printf '%s' "$c" | jq -r '.layer // ""')" = "common" ]; then
+      check_line "$c" "	(common)"
+    elif [ "$(printf '%s' "$c" | jq -r '.scope // ""')" = "shared-account" ]; then
+      check_line "$c" "	(shared)"
+    else
+      check_line "$c" ""
     fi
-    status="unknown"
-    case "$spath" in "~/"*) key="$HOME/${spath#\~/}" ;; *) key="$spath" ;; esac
-    case "$kind" in
-      mcp-*) if [ "$ond" = "true" ]; then status="on-demand"; elif is_registered "$name"; then status="registered"; else status="missing"; fi ;;
-      api|service-key) if [ -n "$spath" ] && [ -f "$key" ]; then status="key-present"; else status="key-missing"; fi ;;
-      cli) status="cli" ;;
-      env) status="env" ;;
-      claude-connector) status="account" ;;   # claude.ai account-level connector; loaded from claude.ai settings, not registered here
-      codex-app) status="codex-app" ;;        # an app in the Codex ChatGPT login; reached through codex exec
-    esac
-    if [ -n "$spath" ] && [ "$kind" != api ] && [ "$kind" != service-key ]; then
-      [ -f "$key" ] || status="$status,key-missing"
-    fi
-    printf '%s\t%s\t%s\t%s%s\n' "$name" "$kind" "$env" "$status" "$layer"
   done
   exit 0
 fi

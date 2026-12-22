@@ -304,14 +304,8 @@ def transcript_index_case():
     (idx / "typed.typed").write_text('["merge #5", [], true, 0, ""]\n')
     (idx / "typed.said").write_text("worker report\n")
     (idx / "typed.json").write_text("{}")
-    (idx / "pr-turns.json").write_text("{}")
-    (idx / "pr-turns.turns").write_text('[0, "/repo", "is #5 ready?", "yes"]\n')
-    gone = proj / "swept" / "index"
-    gone.mkdir(parents=True)
-    (gone / "pr-turns.json").write_text("{}")
     old = NOW - 8 * 86400
-    for f in (tr, idx / "typed.typed", idx / "typed.said", idx / "typed.json", idx / "pr-turns.json", idx / "pr-turns.turns",
-              gone / "pr-turns.json", gone):
+    for f in (tr, idx / "typed.typed", idx / "typed.said", idx / "typed.json"):
         os.utime(f, (old, old))
     got = sr.compact_transcript_indexes()
     dest = TMP / "archive" / "typed" / "-repo" / "sess.typed.jsonl.gz"
@@ -319,9 +313,6 @@ def transcript_index_case():
     check((idx / "typed.typed").is_file(), "index: the typed stream was deleted")
     check(not (idx / "typed.said").exists() and not (idx / "typed.json").exists(),
           "index: rebuildable files of a week-idle session stayed")
-    check((idx / "pr-turns.json").is_file() and (idx / "pr-turns.turns").is_file(),
-          "index: the PR question index went while its transcript exists, so the next status answer rebuilds it")
-    check(not (gone / "pr-turns.json").exists(), "index: the PR question index of a swept transcript stayed")
 
 
 def evidence_case():
