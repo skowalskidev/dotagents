@@ -109,6 +109,13 @@
       "foreground": false,
       "refresh_command": "$HOME/.agents/bin/routing_check.py refresh",
       "maintenance_timeout": 25
+    },
+    {
+      "type": "command",
+      "command": "$HOME/.agents/bin/stop_blocks.py hook",
+      "timeout": 5,
+      "foreground": false,
+      "maintenance_timeout": 25
     }
   ]
 }

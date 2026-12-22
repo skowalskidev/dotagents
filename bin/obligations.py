@@ -3430,7 +3430,7 @@ def ask_block(text):
 
 
 def repeated_ask_reason(said, payload):
-    """Block a final that repeats the last shown ask block unchanged with no message from Simon since
+    """Name a final that repeats the last shown ask block unchanged with no message from Simon since
     (references/planning-and-tracking.md § Decide within standing authority)."""
     block = ask_block(said)
     path, sid = payload.get('transcript_path'), payload.get('session_id')
@@ -3456,8 +3456,8 @@ def repeated_ask_reason(said, payload):
                     continue  # compare with the last final that showed an ask block
                 if previous != block:
                     return ''
-                return ("This reply repeats the previous reply's unchanged ask block and Simon has not written since. "
-                        "Drop the block: answer this wake with one line naming the new fact, or nothing. Take any "
+                return ("It repeated the previous reply's unchanged ask block and Simon has not written since. "
+                        "Answer the next wake with one line naming the new fact, or nothing. Take any "
                         "recommended option inside standing authority yourself and say what you did "
                         "(references/planning-and-tracking.md § Decide within standing authority).")
     except (OSError, ValueError):
@@ -3737,9 +3737,10 @@ RESEND = (" Simon has already seen this reply: send only the line that changes o
           "whole reply again.")
 
 
-def stop_block(reason, shape=''):
-    """One Stop block. It carries the reply-shape reason too (one block per turn), else asks for the change alone."""
-    return json.dumps({'decision': 'block', 'reason': reason + (' ' + shape if shape else RESEND)})
+def stop_block(reason, shape='', payload=None):
+    """One held turn. It carries the reply-shape reason too (one per turn), else asks for the change alone."""
+    from prompt_hook import stop_feedback
+    return stop_feedback(reason + (' ' + shape if shape else RESEND), payload or {})
 
 
 def hook(payload):
@@ -3754,34 +3755,35 @@ def hook(payload):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
         import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
-        shape = reply_shape.stop_reason(said, payload)
+        import answer_verification  # references/research.md § Verify before answering
+        from prompt_hook import quiet_note, stop_feedback
+        shape, too_long = reply_shape.verdict(said, payload)
+        # He has read the reply: a second message helps only when he is missing something. The rest goes to the
+        # agent with its next prompt (references/tldr-report-formats.md § Reply shape).
+        unverified = answer_verification.verdict(said, payload)
+        quiet_note([too_long, repeated_ask_reason(said, payload)], payload)
         root = _root(payload.get('cwd'))
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')
         if problem:
-            return stop_block(problem, shape)
+            return stop_block(problem, shape, payload)
         bare = bare_option_reason(said, payload)
         if bare:
-            return stop_block(bare, shape)
+            return stop_block(bare, shape, payload)
         dark = ship_off_offer_reason(said, payload)
         if dark:
-            return stop_block(dark, shape)
-        repeated = repeated_ask_reason(said, payload)
-        if repeated:
-            return stop_block(repeated, shape)
+            return stop_block(dark, shape, payload)
         status = status_reply_reason(said, payload)
         if status:
-            return stop_block(status, shape)
-        import answer_verification  # references/research.md § Verify before answering
-        unverified = answer_verification.stop_reason(said, payload)
+            return stop_block(status, shape, payload)
         if unverified:
-            return stop_block(unverified, shape)
+            return stop_block(unverified, shape, payload)
         if shape:
-            return json.dumps({'decision': 'block', 'reason': shape})
+            return stop_feedback(shape, payload)
         final = payload.get("last_assistant_message")
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
-            return json.dumps({"decision": "block", "reason": "Reply to Simon’s message before ending this turn."})
+            return stop_feedback("Reply to Simon’s message before ending this turn.", payload)
         if isinstance(final, str) and final.strip() and sid and needs_driver(payload):
             try:
                 links = _sibling('status_links', '../hooks/bare-reference-guard.py')
@@ -5121,6 +5123,9 @@ def corrected_after(path, sid, final):
         message = row.get('message') or {}
         if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
             return index.content_text(message.get('content')) != final
+        held = row.get('attachment') or {}
+        if held.get('type') == 'hook_additional_context' and held.get('hookEvent') == 'Stop':
+            return True
         if row.get('type') == 'user' and ((row.get('origin') or {}).get('kind') == 'hook'
                                           or 'Stop hook feedback' in index.content_text(message.get('content'))):
             return True

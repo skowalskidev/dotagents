@@ -40,6 +40,7 @@ def workspace_fixture(**kwargs):
     """Keep root discovery inside this fixture even when TMPDIR has a Git ancestor."""
     with tempfile.TemporaryDirectory(**kwargs) as name:
         (Path(name) / '.git').mkdir()
+        (Path(name) / '.git/HEAD').write_text('ref: refs/heads/main\n')  # what Git needs to call it a checkout
         yield name
 
 

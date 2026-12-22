@@ -506,8 +506,14 @@ def now() -> str:
 
 def intake_root(cwd):
     """Match git's worktree root without starting a subprocess on prompt submission."""
-    path = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()).resolve()
-    return next((parent for parent in (path,*path.parents) if (parent/".git").exists()),path)
+    return checkout_of(os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd())
+
+
+def checkout_of(path):
+    """The nearest folder Git itself would call a checkout, else the path. An empty .git folder is not one: a stray
+    /tmp/.git on one server gave every project under /tmp the same record (2026-12-22)."""
+    path = Path(path).resolve()
+    return next((p for p in (path, *path.parents) if (p/".git").is_file() or (p/".git"/"HEAD").is_file()), path)
 
 
 def root_of(cwd: str | None) -> Path:

@@ -62,6 +62,10 @@ def records(home: str):
         {"type": "attachment", "uuid": "u3", "timestamp": ts(3), "attachment": {
             "type": "hook_blocking_error", "hookEvent": "Stop", "hookName": "Stop", "command": "command hook",
             "blockingError": {"blockingError": "This worktree has recorded input newer than its last reconciliation."}}},
+        {"type": "attachment", "uuid": "u3b", "timestamp": ts(3), "attachment": {
+            "type": "hook_additional_context", "hookEvent": "Stop", "hookName": "Stop", "content": ["Missing: his part."]}},
+        {"type": "attachment", "uuid": "u3c", "timestamp": ts(3), "attachment": {
+            "type": "hook_additional_context", "hookEvent": "PostToolUse", "hookName": "PostToolUse:Bash", "content": ["advice"]}},
         {"type": "attachment", "uuid": "u4", "timestamp": ts(4), "attachment": {
             "type": "hook_success", "hookEvent": "UserPromptSubmit", "command": "$HOME/.agents/bin/obligations.py hook"}},
         {"type": "attachment", "uuid": "u5", "timestamp": ts(5), "attachment": {
@@ -154,6 +158,9 @@ def main() -> int:
         check("cwd_project is the basename only", he.get("cwd_project") == "proj", he.get("cwd_project"))
         check("timeout is a hook_error", by.get(("hook_error", "hooks/slow-gate.py"), {}).get("outcome") == "timed_out")
         check("stop block is a hook_block", any(e["kind"] == "hook_block" and e["outcome"] == "blocked" for e in ev))
+        held = [e.get("reason") for e in ev if e["kind"] == "hook_block" and e.get("hook_event") == "Stop"]
+        check("a turn held without the error label is a hook_block, other added context is none", len(held) == 2
+              and "Missing: his part." in held, held)
         deny = by.get(("hook_block", "hooks/secret-echo-guard.py"), {})
         check("PreToolUse deny attributed to its guard", deny.get("outcome") == "denied"
               and deny.get("error_class") == "Bash" and (deny.get("reason") or "").startswith("Blocked: `ps"), deny)

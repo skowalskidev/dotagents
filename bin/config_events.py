@@ -121,16 +121,16 @@ DENIALS = [  # (prefix, outcome, fixed reason): a denial's own text can quote th
 
 
 # ---------------------------------------------------------------------------- shared helpers
-def scrub(text: str, home: str = HOME) -> str:
-    """Mask credential formats and secret-named values, show the home folder as ~, cap at REASON_MAX. The scrub runs
-    on a 4,000-character window BEFORE the cut, so a secret is never split in half and missed."""
-    s = (text or "")[:4000]
+def scrub(text: str, home: str = HOME, limit: int = REASON_MAX) -> str:
+    """Mask credential formats and secret-named values, show the home folder as ~, cap at `limit`. The scrub runs on
+    a longer window (4,000 characters, or past the limit) BEFORE the cut, so a secret is never split and missed."""
+    s = (text or "")[:max(4000, limit + 1000)]
     for h in {home, os.path.realpath(home)}:
         if h and h != "/":
             s = s.replace(h, "~")
     for pattern, mask in SCRUB:
         s = pattern.sub(mask, s)
-    return s.strip()[:REASON_MAX]
+    return s.strip()[:limit]
 
 
 def is_config_component(component: str) -> bool:
@@ -342,6 +342,10 @@ class FileReader:
                     slot = f"{key}\0{event}"
                     if ts > self.ok.get(slot, ""):
                         self.ok[slot] = ts
+            if t == "hook_additional_context" and event == "Stop":  # a held turn without the error label
+                text = "\n".join(str(c) for c in att.get("content") or [])
+                self._emit(rec, offset, 0, "hook_block", self.ctx.attribute(text), "blocked", None, event,
+                           scrub(text, self.ctx.home))
             if t == "hook_blocking_error":
                 be = att.get("blockingError")
                 text = str(be.get("blockingError") if isinstance(be, dict) else be or "")

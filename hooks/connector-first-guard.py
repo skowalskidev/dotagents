@@ -22,7 +22,8 @@ def main():
         if event == 'Stop':
             problems = connector_fallback.blocked_problems(payload)
             if problems:
-                print(json.dumps({'decision': 'block', 'reason': '\n'.join(problems)}))
+                from prompt_hook import stop_feedback
+                print(stop_feedback('\n'.join(problems), payload))
             return 0
         if event in {'PostToolUse', 'PostToolUseFailure', 'PermissionDenied'}:
             connector_fallback.registry.refresh_changed_catalogs(cwd)

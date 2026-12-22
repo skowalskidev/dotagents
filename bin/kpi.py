@@ -243,6 +243,8 @@ def session_metrics(path, own_text=None):
                         last_run[key] = step
                     if MUTATES.search(cmd):
                         last_edit = step
+        elif (e.get("attachment") or {}).get("type") == "hook_additional_context":
+            cur["stops"] += e["attachment"].get("hookEvent") == "Stop"  # a held turn without the error label
         elif STOP_BLOCK.search(_text(message.get("content")) or str(e.get("content", ""))):
             cur["stops"] += 1
     lines.close()

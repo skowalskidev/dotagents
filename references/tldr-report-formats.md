@@ -104,10 +104,16 @@ Three layers, first two before Simon sees anything:
 1. `output-styles/tldr.md`, the Claude Code output style (`outputStyle` in `settings.json`), sent with
    every request ([docs](https://code.claude.com/docs/en/output-styles)).
 2. `bin/reply_shape.py CONTEXT`, the last line of every prompt's context on Claude and Codex.
-3. `bin/reply_shape.py stop_reason`, the Stop backstop through `bin/obligations.py`: one block per turn.
+3. `bin/reply_shape.py verdict`, the Stop backstop through `bin/obligations.py`.
 
-DO answer a Stop block with only the short version or the one changed line: Simon has already seen the
-long reply, so a second copy doubles what he reads. Every Stop reason carries that instruction.
+**DO hold a turn after a reply only when Simon is missing a line he needs and the check is sure of it.** A
+second message costs him a read each time. So his missing part, or a new step or call with no read behind it, holds the turn for that one
+line; a too long reply, a repeated ask and a vendor step nobody looked up go to the agent as a `REPLY NOTES`
+line with its next prompt, and he sees nothing. Doubt stays silent: steps for him near the top, a yes or no to his question, or his part under its own
+label lower down all count as said. A held turn uses Claude Code's plain feedback, never its error form
+(`bin/prompt_hook.py` `stop_feedback`; Codex reads only the block form).
+DO answer a held turn with only the line it names. TEST: no Stop check prints "reported a problem" in a Claude
+chat, and the false stops of 22 Dec pass (`bin/reply_shape.test.py`).
 DO state his part on a status-only message too, and again on his messages or a changed outcome (moved from
 `rules/communication.md` § Answer first).
 DO put his part first in a plan: his steps, never your own ("Your part later, about 15 minutes: ..."),
@@ -115,10 +121,10 @@ your steps in the plan file.
 Covered: every main chat, and a worker's reply to a prompt Simon typed into it. A worker's brief, an
 `<hc>` relay and a headless `claude -p` run report to an agent and pass. Fenced blocks, tables and one-line
 PR rows are not counted; his own "in full" or "in chat" lifts the cap, never the part line.
-NUMBER: the block starts 25% over the caps (150 words; in the ask block 125, or 50 per decision when that is more), and a reply of 60 words
+NUMBER: the note starts 25% over the caps (150 words; in the ask block 125, or 50 per decision when that is more), and a reply of 60 words
 or fewer needs no part line. DO check a draft with `reply_shape.py check <file|->`.
 TEST: `reply_shape.py replay --days 7` prints the share over the cap and without his part, per host. The
-22 Dec verify-before-publishing reply (335 words, 10 steps, no part) fails and its 64-word successor
+22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his part and noted as too long and its 64-word successor
 passes (`bin/reply_shape.test.py`). Before, 7 days to 22 Dec: 42% over the cap, 67% without his part, 804 replies.
 
 ## Priority line

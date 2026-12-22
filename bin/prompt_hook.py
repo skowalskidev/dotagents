@@ -114,6 +114,29 @@ def stage_ready(producer, payload, text):
     _save(_directory(producer, payload), text)
 
 
+def stop_feedback(text, payload):
+    """Hold a turn open with TEXT. Claude Code labels `decision: block` as a problem on Simon's screen and shows
+    `additionalContext` as plain feedback; both continue the turn once (code.claude.com/docs/en/hooks, Stop decision
+    control). Codex reads only the block form, so an unknown host gets that one."""
+    if os.environ.get('CLAUDE_PROJECT_DIR') or '/.claude/' in str(payload.get('transcript_path') or ''):
+        return json.dumps({'hookSpecificOutput': {'hookEventName': 'Stop', 'additionalContext': text}})
+    return json.dumps({'decision': 'block', 'reason': text})
+
+
+def quiet_note(texts, payload):
+    """Hand the agent what a Stop check saw, with its next prompt: Simon sees no error and no second message."""
+    texts = [t for t in texts if t]
+    if not texts:
+        return
+    try:
+        stage_ready('reply-notes', payload, json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
+            'additionalContext': 'REPLY NOTES (about your last reply, which Simon has read; he sees none of this). '
+                                 + ' '.join(texts) + ' If a line of it was wrong, open your next reply with the '
+                                 'corrected line; if it holds, do not mention it.'}}))
+    except OSError:
+        pass  # a lost note never holds or changes a reply
+
+
 def take_ready(producer, payload):
     """Consume a producer's completed context without starting work or creating empty state."""
     try:
@@ -373,9 +396,16 @@ def dispatch(payload):
                              budget=30, after_save_argv=receipt)
     if ready:
         contexts.append(json.loads(ready)['hookSpecificOutput']['additionalContext'])
-    links = take_ready('status-links', payload)
-    if links:
-        contexts.append(json.loads(links)['hookSpecificOutput']['additionalContext'])
+    try:
+        if 'stop hook' in (payload.get('prompt') or '').lower():
+            import stop_blocks  # a pasted Stop block is a report on its own; the background pass queues its repair
+            contexts.extend(filter(None, [stop_blocks.report(payload)]))
+    except Exception:  # an advisory line never costs the other contexts
+        pass
+    for producer in ('reply-notes', 'status-links'):
+        staged = take_ready(producer, payload)
+        if staged:
+            contexts.append(json.loads(staged)['hookSpecificOutput']['additionalContext'])
     quota = take_ready('quota-post', payload)
     if quota:
         from quota_resume import current_notice

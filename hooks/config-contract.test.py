@@ -73,6 +73,7 @@ INTAKE_TEST_DIR = Path(_INTAKE_TEMP.name)
 INTAKE_WORK_DIR = INTAKE_TEST_DIR / "workspace"
 INTAKE_WORK_DIR.mkdir()
 (INTAKE_WORK_DIR / ".git").mkdir()
+(INTAKE_WORK_DIR / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
 
 # Skill plugins this suite governs. TRACKED ones only, deliberately.
 #
@@ -520,6 +521,8 @@ CRITERIA: list[tuple[str, str]] = [
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
      "blocks the rest at Stop through bin/obligations.py, and bin/kpi.py measures corrected answers and unneeded steps."),
+    ("stop-blocks-are-scored-and-repaired",
+     "A Stop check that keeps holding good replies is found and queued for repair without Simon pasting it"),
     ("replies-put-simons-part-first",
      "Every reply Simon reads is shaped before he sees it by the output style and the per-prompt line, on Claude and "
      "Codex, and bin/reply_shape.py backs both at Stop, workers he types into included."),
@@ -1493,6 +1496,7 @@ def check_intake_opens_no_plan_for_peer_or_harness_blocks() -> None:
     # hand retirement. A real ask behind a banner still gets its one record.
     root = INTAKE_TEST_DIR / "peer-message-workspace"
     (root / ".git").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     sid = {"session_id": "contract-peer", "cwd": str(root)}
     fyi = ('<cross-session-message from="uds:/tmp/x.sock" from-name="peer-01" from-mode="bypass">\n'
            'FYI from peer-01: the preview is up on :4747.\n</cross-session-message>')
@@ -1536,6 +1540,7 @@ def check_ship_worker_brief_carries_stage_receipts() -> None:
 def check_intake_reuses_mid_run_plan() -> None:
     root = INTAKE_TEST_DIR / "midrun-workspace"
     (root / ".git").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     sid = {"session_id": "contract-midrun", "cwd": str(root)}
     intake("submit", {**sid, "prompt": "investigate the flaky login test"})
     plan = next((root / ".context").glob("*-plan.md"))
@@ -4861,6 +4866,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
         mockbin.mkdir()
         cwd = fixture / "workspace"
         (cwd / ".git").mkdir(parents=True)
+        (cwd / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         rows = fixture / "rows"
         fixture_rows = "\n".join((
             f"71001 1 25.0 10:00 node next-worker {sentinel}",
@@ -5056,7 +5062,7 @@ def check_reuse_table_from_plan_through_review_and_kpi():
 def check_answers_are_verified_before_they_reach_simon():
     result = run([sys.executable, str(ROOT / 'bin/answer_verification.test.py')])
     check(result.returncode == 0, 'answer verification regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('answer_verification.stop_reason(said, payload)' in read('bin/obligations.py'),
+    check('answer_verification.verdict(said, payload)' in read('bin/obligations.py'),
           'the Stop handler no longer runs the verify-before-answer check')
     check('## Verify before answering' in read('references/research.md')
           and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
@@ -5064,10 +5070,16 @@ def check_answers_are_verified_before_they_reach_simon():
           'the accuracy SLI is no longer measured against its KPIS.md target')
 
 
+def check_stop_blocks_are_scored_and_repaired():
+    result = run([sys.executable, str(ROOT / 'bin/stop_blocks.test.py')])
+    check(result.returncode == 0, 'stop block scoring regression: ' + result.stdout[-1500:] + result.stderr[-500:])
+    check('bin/stop_blocks.py hook' in read('contracts/prompt_hooks.json'), 'nothing scores the Stop blocks in the background')
+
+
 def check_replies_put_simons_part_first():
     result = run([sys.executable, str(ROOT / 'bin/reply_shape.test.py')])
     check(result.returncode == 0, 'reply shape regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('reply_shape.stop_reason(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
+    check('reply_shape.verdict(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
     check('from reply_shape import CONTEXT' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
     check('"$A/output-styles" "$C/output-styles"' in read('bin/agents-link.sh'), 'agents-link.sh no longer links the output style')
     check('## Reply shape' in read('references/tldr-report-formats.md') and '§ Reply shape' in read('rules/communication.md'),
