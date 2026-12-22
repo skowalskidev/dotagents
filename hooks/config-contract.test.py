@@ -224,6 +224,8 @@ CRITERIA: list[tuple[str, str]] = [
      "Screenshot reports retain gaps, separate review from capture and render safe portable evidence."),
     ("pr-evidence-template-stacks-bands-above-ui",
      "PR before/after screenshots and videos come from one template: bands above the UI, outline-only callouts, the layout rule, timed video ending together."),
+    ("config-parts-prove-their-outcome",
+     "The health check names a config part that crashes, is killed at its limit or misses its outcome, stays silent on recorded healthy days, and closes a repair item only when its check passes."),
     ("health-pulse-reads-only-and-flags-real-regressions",
      "The daily pulse only reads, never prints a key, flags a tanking paywall arm, a dropped webhook and a jump in failures, and keeps noise green."),
     ("ci-gate-list-counts-every-pr-run-step",
@@ -4056,6 +4058,12 @@ def check_pr_evidence_template_stacks_bands_above_ui() -> None:
     skill = (ROOT / "skills/sk/skills/ship-screenshot-changes/SKILL.md").read_text()
     check("bin/pr-evidence.py" in skill and not (ROOT / "skills/sk/skills/ship-screenshot-changes-advanced").exists(),
           "Screenshot skill must compose through bin/pr-evidence.py and stay the single screenshot skill")
+
+
+def check_config_parts_prove_their_outcome() -> None:
+    for name in ("config_health.test.py", "config_events.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
+        check(result.returncode == 0, f"bin/{name} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
 
 def check_health_pulse_reads_only_and_flags_real_regressions() -> None:

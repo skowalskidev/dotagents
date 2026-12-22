@@ -279,6 +279,15 @@ hook or MCP server command that cannot start (missing file, broken venv symlink,
 a Python hook that does not compile), every part the event log records failing (§ Config event log: a
 `hook_error` crash in 2+ sessions or 3+ times, `mcp_failed` in 2+ sessions), a stalled extractor and every
 failed `com.agents.*` launchd job.
+DO test the OUTCOME, not only the exit code (a Stop hook killed at its limit 1,627 times in a week and 6,932
+failed queue reads were on record and unreported, 2026-12-22): hook kills, a part's own failure log
+(`LOG_OUTCOMES`), stuck queue rows, observations with no reading, and the status commands run for real
+(`COMMANDS`). The last two start work, so only `scan` runs them, never a session start.
+DEFAULT for a new part that keeps its own log or state: add its row (part, log, failure text, failures allowed
+in 24 h, outcome) in the same change, with the threshold taken from its recorded healthy days.
+- **Repair item:** each finding stays open until its check passes. Take one with `config_health.py own <part>
+  --owner <session> --next "<step or blocker>"`; a claim lapses after 48 h and `config_health.py open` exits 1
+  while an item has no owner.
 - **Session start:** `hooks/config-status.sh` prints its `CONFIG BROKEN` block (empty when healthy). Queue each
   `config` part in `.context/config-lessons.md` and repair it at session end, or at once when it blocks the task.
   Give Simon one line per `outside` part (a tool's own install, a project hook) with the fix it names.
