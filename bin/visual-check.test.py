@@ -286,6 +286,20 @@ def discovery_checks(root) -> dict:
         nvm_found, _ = node_playwright.find(root / "outside", env)
         checks["an nvm-installed Node's global Playwright is found, newest version first"] = (
             nvm_found[:2] == [str(nvm_new), str(nvm_old)])
+        fnm = root / "fnm-home" / ".local/share/fnm/node-versions/v24.22.3/installation/lib/node_modules/playwright"
+        fnm.mkdir(parents=True)
+        (fnm / "package.json").write_text("{}")
+        (root / "fnm-home/.local/share/fnm/node-versions/v26.13.1").mkdir()
+        checks["a Playwright left under an older fnm Node is still found"] = (
+            node_playwright.find(root / "outside", {**env, "HOME": str(root / "fnm-home")})[0][:1] == [str(fnm)])
+        node_bin = root / "fnm-home" / "bin"
+        node_bin.mkdir()
+        (node_bin / "node").write_text("#!/bin/sh\n")
+        (node_bin / "node").chmod(0o755)
+        seen = {**env, "HOME": str(root / "fnm-home"), "PATH": str(node_bin)}
+        checks["the host probe needs both node and its Playwright"] = (
+            node_playwright.installed_globally(seen) and not node_playwright.installed_globally({**seen, "PATH": "/nonexistent"})
+            and not node_playwright.installed_globally({**seen, "HOME": str(root / "outside")}))
         checks["a miss lists every place searched and the fix"] = (
             found == [] and msg.startswith(node_playwright.NOT_FOUND) and "current directory and parents" in msg
             and "not in a git repo" in msg and "MOCKUP_SHOTS_NODE_MODULES" in msg

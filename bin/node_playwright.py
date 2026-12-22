@@ -10,6 +10,7 @@ Lookup order (first match wins; Chromium launch failures fall through to the nex
   5. the global npm root (npm root -g)
   5b. each nvm-installed Node's global root ($NVM_DIR/versions/node/*/lib/node_modules, newest first),
       because a non-interactive shell's PATH can reach a different, older npm than nvm's default
+  5c. each fnm-installed Node's global root (newest first): a new default Node leaves the globals under the old one
   6. the same package dirs in the repo's other git worktrees (a sibling checkout that ran npm install)
   7. ~/.agents/node_modules
 Each dir is searched for playwright, playwright-core and @playwright/test. Nothing is installed; the
@@ -19,6 +20,7 @@ Python 3.9+, standard library only.
 """
 import os
 import pathlib
+import shutil
 import subprocess
 
 PACKAGES = ("playwright", "playwright-core", "@playwright/test")
@@ -66,6 +68,31 @@ def _nvm_roots(env) -> list:
     return [d / "lib" / "node_modules" for d in versions]
 
 
+def _fnm_roots(env) -> list:
+    """Global node_modules of every fnm-installed Node, newest version first."""
+    home = env.get("HOME", str(pathlib.Path.home()))
+    bases = ([env["FNM_DIR"]] if env.get("FNM_DIR") else
+             [pathlib.Path(home, ".local", "share", "fnm"), pathlib.Path(home, "Library", "Application Support", "fnm")])
+    found = []
+    for base in bases:
+        try:
+            found += [d for d in pathlib.Path(base, "node-versions").iterdir() if d.is_dir()]
+        except OSError:
+            continue
+    return [d / "installation" / "lib" / "node_modules" for d in sorted(found, key=_version_key, reverse=True)]
+
+
+def installed_globally(env=None) -> bool:
+    """Whether a Node Playwright sits in a global root, by file lookup only (bin/host_platform.py starts no process)."""
+    env = os.environ if env is None else env
+    node = shutil.which("node", path=env.get("PATH"))
+    if not node:
+        return False
+    beside = [p.parent.parent / "lib" / "node_modules" for p in (pathlib.Path(node), pathlib.Path(node).resolve())]
+    return any((root / pkg / "package.json").is_file()
+               for root in [*beside, *_nvm_roots(env), *_fnm_roots(env)] for pkg in PACKAGES)
+
+
 def search_groups(cwd=None, env=None) -> list:
     """[(label, [node_modules dirs])] in lookup order."""
     env = os.environ if env is None else env
@@ -87,6 +114,7 @@ def search_groups(cwd=None, env=None) -> list:
         groups.append(("this repo's package dirs (the current directory is not in a git repo)", []))
     groups.append(("npm root -g", _npm_root()))
     groups.append(("nvm-installed Node versions", _nvm_roots(env)))
+    groups.append(("fnm-installed Node versions", _fnm_roots(env)))
     if top:
         groups.append(("other worktrees of this repo",
                        [pathlib.Path(w, d, "node_modules") for w in worktrees for d in package_dirs][:MAX_DIRS]))

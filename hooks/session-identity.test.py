@@ -6,6 +6,8 @@ adherence. This proves it (a) emits the concrete values when the overlay exists,
 create-it prompt (and no stale values) when it does not. AGENT_IDENTITY_FILE points it at a fixture.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess

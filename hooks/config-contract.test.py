@@ -226,6 +226,22 @@ CRITERIA: list[tuple[str, str]] = [
      "PR before/after screenshots and videos come from one template: bands above the UI, outline-only callouts, the layout rule, timed video ending together."),
     ("config-parts-prove-their-outcome",
      "The health check names a config part that crashes, is killed at its limit or misses its outcome, stays silent on recorded healthy days, and closes a repair item only when its check passes."),
+    ("landing-runs-every-test-file",
+     "Every tracked test file is run by a criterion, so a landing that breaks a part cannot pass because nothing ran its test."),
+    ("command-guards-pass-their-own-tests",
+     "The guards on background processes, detached jobs, headless agents, memory writes and orchestrator walks refuse and allow what their tests record."),
+    ("session-state-parts-pass-their-own-tests",
+     "Transcript index, typed records, supervisor, wait beacons and session identity keep their recorded behaviour."),
+    ("repository-safety-parts-pass-their-own-tests",
+     "Main checkouts stay current without touching uncommitted work, secrets and private names stay out of the public repo, and settings and links stay whole."),
+    ("routing-and-learning-parts-pass-their-own-tests",
+     "Skill matching, routing, learning durability, metrics and the finish-line and draft records keep their recorded behaviour."),
+    ("design-board-passes-its-own-test",
+     "The design board builds, round-trips and is judged in a real browser; a machine without one prints SKIP and the home machine runs it."),
+    ("visual-check-passes-its-own-test",
+     "The hand-off check fails blank, clipped and oversized pages in a real browser; a machine without one prints SKIP and the home machine runs it."),
+    ("mockup-shell-passes-its-own-test",
+     "The shared mockup and decision viewer refuses bad specs and works in a real browser; a machine without uv prints SKIP and the home machine runs it."),
     ("health-pulse-reads-only-and-flags-real-regressions",
      "The daily pulse only reads, never prints a key, flags a tanking paywall arm, a dropped webhook and a jump in failures, and keeps noise green."),
     ("ci-gate-list-counts-every-pr-run-step",
@@ -617,6 +633,9 @@ REQUIRES: dict[str, str] = {
     "native-slot-serializes-native-work-across-sessions": "lockf",     # BSD lockf holder + simctl probe
     "session-performance-and-capacity": "macos",                       # xcrun simctl, lsof lock holders
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
+    "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
+    "visual-check-passes-its-own-test": "node-playwright",
+    "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
 }
 
@@ -686,7 +705,10 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     # The child's own hang waits scale by the same factor, read at launch (load climbs during a run): a child
     # test multiplies each wait by AGENT_TEST_TIME_SCALE (bin/local-capacity.test.py wait_s).
     scale = load_scaled_timeout(_host_load1(), os.cpu_count()) / RUN_TIMEOUT_BASE_S
-    kw["env"] = dict(kw.get("env") or os.environ, AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
+    # A child test sees a plain session unless its caller says otherwise: whoever lands may be a delegated worker.
+    kw["env"] = dict(kw.get("env") or {k: v for k, v in os.environ.items()
+                                       if k not in ("AGENT_DELEGATED_WORKER", "AGENT_SESSION_RESUMED")},
+                     AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
     try:
         return subprocess.run(cmd, capture_output=True, text=True, **kw)
     except subprocess.TimeoutExpired:
@@ -4060,6 +4082,67 @@ def check_pr_evidence_template_stacks_bands_above_ui() -> None:
           "Screenshot skill must compose through bin/pr-evidence.py and stay the single screenshot skill")
 
 
+def check_landing_runs_every_test_file() -> None:
+    suite = Path(__file__).read_text()
+    names = [n for n in run(["git", "-C", str(ROOT), "ls-files", "bin", "hooks", "contracts"]).stdout.splitlines()
+             if TEST_FILE_RE.fullmatch(n) and Path(n).name != Path(__file__).name]
+    check(len(names) > 100, f"found only {len(names)} test files, so this check read the wrong tree")
+    missing = [n for n in names if not re.search(r"(?<![\w-])" + re.escape(Path(n).name), suite)]
+    check(not missing, "no criterion runs: " + ", ".join(missing))
+
+
+def check_command_guards_pass_their_own_tests() -> None:
+    for name in ("hooks/background-process-guard.test.py", "hooks/detached-job-guard.test.py",
+                 "hooks/headless-agent-guard.test.py", "hooks/memory-durability-guard.test.py",
+                 "hooks/orchestrator-walk-guard.test.py", "hooks/test-browser-background.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_session_state_parts_pass_their_own_tests() -> None:
+    for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
+                 "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
+                 "hooks/session-identity.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_repository_safety_parts_pass_their_own_tests() -> None:
+    for name in ("bin/repo_freshness.test.py", "bin/merged_branches.test.py", "bin/public_repo_scan.test.py",
+                 "bin/set_secret.test.py", "bin/settings_split.test.py", "bin/boundaries.test.py",
+                 "bin/config_home.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+    result = run(["bash", str(ROOT / "bin/agents-link.test.sh")])
+    check(result.returncode == 0, "bin/agents-link.test.sh failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_routing_and_learning_parts_pass_their_own_tests() -> None:
+    for name in ("bin/routing_check.test.py", "bin/skill_match.test.py", "bin/learning_durability.test.py",
+                 "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py", "bin/ship_on.test.py",
+                 "bin/draft_mode.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_design_board_passes_its_own_test() -> None:
+    for name in ("bin/design-board.test.py",):
+        result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_visual_check_passes_its_own_test() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin/visual-check.test.py")], timeout=max(300, RUN_TIMEOUT_S))
+    check(result.returncode == 0, "bin/visual-check.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
+
+
+def check_mockup_shell_passes_its_own_test() -> None:
+    result = run([shutil.which("uv"), "run", "--no-project", "--offline", "--with", python_playwright_spec(),
+                  "python3", str(ROOT / "bin" / "mockup-shell.test.py")],
+                 env={**os.environ, "AGENT_REQUIRE_BROWSER_TESTS": "1"}, timeout=max(300, RUN_TIMEOUT_S))
+    check(result.returncode == 0, "mockup shell regression: " + result.stdout[-1500:] + result.stderr[-1500:])
+
+
 def check_config_parts_prove_their_outcome() -> None:
     for name in ("config_health.test.py", "config_events.test.py", "nightly_learning.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
@@ -4647,6 +4730,27 @@ def check_design_type_match_names_weight_from_strokes() -> None:
           "workflow-loops.md design-source section lost the stroke-measured weight rule")
 
 
+def python_playwright_spec() -> str:
+    """The Python Playwright wheel whose browser this machine has."""
+    # Pin the Python binding to the global Node Playwright's minor release, whose Chromium README setup installs:
+    # an unpinned offline resolve takes the newest cached wheel, whose browser may be missing (the fix for 1.66.0
+    # entering the uv cache beside installed 1.65 browsers). Same pairing as dotfiles/remote-box-userspace.sh.
+    # Node Playwright comes from bin/node_playwright.py's shared lookup (global npm root, then each nvm Node),
+    # because the suite's PATH can reach an older npm than nvm's default (the fix for an unpinned 1.66.0 wheel
+    # whose browser was missing while Node Playwright 1.65 lived under nvm).
+    spec = 'playwright'
+    sys.path.insert(0, str(ROOT / 'bin'))
+    import node_playwright
+    for found in node_playwright.find(ROOT)[0]:
+        node_pkg = Path(found, 'package.json')
+        version = json.loads(node_pkg.read_text()).get('version', '') if Path(found).name == 'playwright' else ''
+        if version.count('.') >= 1:
+            major, minor = version.split('.')[:2]
+            spec = f'playwright~={major}.{minor}.0'
+            break
+    return spec
+
+
 def check_dashboard_runtime_preserves_completion() -> None:
     package = ROOT / "bin"
     for name in ("workflow-dashboard.py", "workflow-dashboard.html", "workflow-dashboard.test.py"):
@@ -4660,22 +4764,7 @@ def check_dashboard_runtime_preserves_completion() -> None:
     check(bool(uv), 'SETUP: uv is required for dashboard browser coverage (README Agent setup).')
     if not uv:
         return
-    # Pin the Python binding to the global Node Playwright's minor release, whose Chromium README setup installs:
-    # an unpinned offline resolve takes the newest cached wheel, whose browser may be missing (the fix for 1.66.0
-    # entering the uv cache beside installed 1.65 browsers). Same pairing as dotfiles/remote-box-userspace.sh.
-    # Node Playwright comes from bin/node_playwright.py's shared lookup (global npm root, then each nvm Node),
-    # because the suite's PATH can reach an older npm than nvm's default (the fix for an unpinned 1.66.0 wheel
-    # whose browser was missing while Node Playwright 1.65 lived under nvm).
-    spec = 'playwright'
-    sys.path.insert(0, str(package))
-    import node_playwright
-    for found in node_playwright.find(ROOT)[0]:
-        node_pkg = Path(found, 'package.json')
-        version = json.loads(node_pkg.read_text()).get('version', '') if Path(found).name == 'playwright' else ''
-        if version.count('.') >= 1:
-            major, minor = version.split('.')[:2]
-            spec = f'playwright~={major}.{minor}.0'
-            break
+    spec = python_playwright_spec()
     result = run([uv, 'run', '--no-project', '--offline', '--with', spec,
                   'python3', str(package / 'workflow-dashboard.test.py')],
                  env={**os.environ, 'AGENT_REQUIRE_BROWSER_TESTS': '1'})

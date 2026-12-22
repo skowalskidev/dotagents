@@ -74,11 +74,16 @@ def behind(work: Path, env: dict, branch: str = "main") -> int:
 
 
 def hook(cwd: Path, env: dict, event: str = "SessionStart") -> tuple[str, float]:
+    log = Path(env["XDG_STATE_HOME"]) / "agents" / "repo-freshness" / "log.jsonl"
+    size = lambda: log.stat().st_size if log.exists() else 0  # noqa: E731
+    before = size()
     t0 = time.monotonic()
     r = subprocess.run([sys.executable, str(ENGINE), "hook"], input=json.dumps({"cwd": str(cwd), "hook_event_name": event}),
                        capture_output=True, text=True, env=env, timeout=30)
     took = time.monotonic() - t0
     check(r.returncode == 0, f"hook exits 0 (got {r.returncode}: {r.stderr[-300:]})")
+    # Its background refresh logs when it ends. Left running, it fetches and fast-forwards into the next case.
+    check(wait_for(lambda: size() > before), "the hook's background refresh finished")
     return r.stdout, took
 
 
