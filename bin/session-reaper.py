@@ -2178,8 +2178,9 @@ def tick(event: str = "Timer") -> list:
 
 
 # The registry lives on the home machine, so a remote learns from this file that it is not ruled out: the sweep of
-# bin/ended_sessions.py runs there only while the last wake refreshed it (ended_sessions.PASS_S).
-SWEEP_PASS = '; mkdir -p "$HOME/.config/agents" && touch "$HOME/.config/agents/ended-sessions-sweep.pass"'
+# bin/ended_sessions.py runs there only while the last wake refreshed it (ended_sessions.PASS_S). It arrives on stdin
+# and lists every temp folder a session, plan, brief or report here names, so the remote keeps those too.
+SWEEP_PASS = '; mkdir -p "$HOME/.config/agents" && cd "$HOME/.config/agents" && cat > ended-sessions-sweep.new && mv ended-sessions-sweep.new ended-sessions-sweep.pass'
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
@@ -2188,6 +2189,19 @@ FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "
 # at once and `hc exec` ends the job before the start runs (2026-12-21: a forced kick started nothing).
 REMOTE_TICK = ('systemctl --user start --no-block %(unit)s.service 2>/dev/null || '
                '{ nohup python3 "$HOME/.agents/bin/session-reaper.py" tick --event %(event)s >/dev/null 2>&1 & }')
+
+
+def sweep_names(now: float) -> str:
+    """A file listing every temp folder this machine's sessions, plans, briefs and reports name; '' when one of them
+    is unreadable, and then no pass goes out."""
+    import ended_sessions
+    from types import SimpleNamespace
+    here, path = SimpleNamespace(machine_repos=machine_repos, worktrees=worktrees), STATE / "sweep-names.txt"
+    try:
+        path.write_text("\n".join(sorted({"none", *ended_sessions.named_here(here, now)})) + "\n")
+        return str(path)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dict:
@@ -2207,6 +2221,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
     out_of_bounds = machine_allocator.ruled_out({"machines": machines}) if machines else set()
     if not any(m.get("local") for m in machines):
         machines = [*machines, {"name": "local", "local": True}]
+    names = None
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
@@ -2224,11 +2239,12 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
         if m.get("local"):
             argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
         else:
-            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), "sh", "-c",
-                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + SWEEP_PASS]
+            names = sweep_names(now) if names is None else names
+            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c",
+                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS if names else "")]
         try:
-            popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL)
+            with open(names if names and not m.get("local") else os.devnull, "rb") as given:
+                popen(argv, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             out["skipped"][name] = "start failed: %s" % type(e).__name__
             continue

@@ -459,6 +459,26 @@ class Fleet(unittest.TestCase):
         p = patch.object(machine_allocator, "read_registry", return_value=reg)
         self.addCleanup(p.stop)
         p.start()
+        import ended_sessions
+        p = patch.object(ended_sessions, "named_here", return_value={"027699948789", "/tmp/demo"})
+        self.named = p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_pass_carries_the_names_and_none_goes_out_when_they_are_unreadable(self):
+        sent = []
+        def popen(argv, **kw):
+            sent.append((argv, kw["stdin"].read().decode()))
+        with patch.object(r, "relay_handoffs", return_value={}):
+            r.fleet("Wake", now=1_000_000, popen=popen)
+            self.named.side_effect = OSError("unreadable")
+            r.fleet("Wake", now=r.time.time() + 1e6, popen=popen)
+        self.assertEqual(sent[1][0][4], "-i")
+        self.assertIn("027699948789\n", sent[1][1])
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(["sh", "-c", "true" + r.SWEEP_PASS], input=sent[1][1], text=True, check=True, env=dict(os.environ, HOME=home))
+            self.assertIn("/tmp/demo", (Path(home) / ".config/agents/ended-sessions-sweep.pass").read_text().split())
+        self.assertNotIn("ended-sessions-sweep", sent[3][0][-1])
+        self.assertEqual((sent[0][1], sent[3][1]), ("", ""))
 
     def test_the_remote_start_runs_before_the_shell_exits(self):
         """Run the real command under sh with fakes: the unit start must have run when sh returns, since hc exec ends

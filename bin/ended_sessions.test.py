@@ -40,11 +40,15 @@ class Sweep(unittest.TestCase):
             (self.projects / "p" / f"{sid}.jsonl").write_text(json.dumps({"cwd": str(self.base)}) + "\n")
         (self.sessions / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": LIVE}))
         (self.home / "id.json").write_text(json.dumps({"workOrgMatch": "our-org"}))
+        self.repo = self.home / "repo"
+        (self.repo / ".context").mkdir(parents=True)
         env = {"AGENT_TEMP_ROOTS": str(self.tmp), "AGENT_SCRATCH_ROOTS": str(self.scratch),
-               "AGENT_IDENTITY_FILE": str(self.home / "id.json"), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
+               "AGENT_IDENTITY_FILE": str(self.home / "id.json"), "AGENT_SESSION_REAPER_REPOS": str(self.repo), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
         for p in (patch.dict(os.environ, env), patch.object(e, "PROJECTS", self.projects),
                   patch.object(e, "SESSIONS", self.sessions), patch.object(e, "CODEX", self.home / "codex"),
-                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "held", return_value=""),
+                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "NOTES", self.home / "notes"),
+                  patch.object(e, "MENTIONS", self.home / "mentions.json"), patch.object(e, "home_names", return_value=set()),
+                  patch.object(e, "held", return_value=""),
                   patch.object(e, "paused_sessions", return_value=set()), patch.object(e, "phone_ports", return_value=set()),
                   patch.object(e, "over_line", return_value={})):
             p.start()
@@ -185,6 +189,59 @@ class Sweep(unittest.TestCase):
         self.assertTrue(theirs.exists() and inner.exists(), out)
         self.assertIn("another owner's repo", str(out["kept"]))
 
+    def test_a_folder_something_still_names_stays(self):
+        by_number, by_path = self.scratch / "s" / e.scratch_number(ENDED), self.scratch / "p" / ENDED
+        temp = self.clone("evidence-1")
+        for d in (by_number, by_path):
+            d.mkdir(parents=True)
+            (d / "script.py").write_text("x")
+        notes = [self.repo / ".context" / "x-plan.md", self.home / "notes" / "briefs" / "b.md",
+                 self.home / "notes" / "worker-reports" / "deep" / "r.md", self.projects / "p" / f"{LIVE}.jsonl"]
+        paused = self.projects / "p" / "33333333-3333-4333-8333-333333333333.jsonl"
+        for note in [*notes, paused]:
+            note.parent.mkdir(parents=True, exist_ok=True)
+            before = note.read_text() if note.exists() else ""
+            note.write_text(before + f"see folder {by_number.name}, {by_path}/a.png and {temp}.\n")
+            with patch.object(e, "paused_sessions", return_value={paused.stem}):
+                out = self.sweep(400)
+            self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True,) * 3, f"{note}: {out}")
+            self.assertEqual(set(out["kept"].values()), {e.NAMED})
+            note.write_text(before)
+        with patch.object(e, "home_names", return_value=e.mentions([]) | {by_number.name}):
+            self.sweep(400)
+        self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True, False, False),
+                         "the home machine's notes count on a server too, and an unnamed folder goes")
+        with patch.object(e, "home_names", side_effect=OSError):
+            self.assertIn("skipped", self.sweep(400))
+        self.assertTrue(by_number.exists(), "with an unreadable list nothing goes")
+
+    def test_pictures_and_notes_wait_twelve_hours_on_a_full_machine_too(self):
+        plain, shots, pushed = self.scratch / "p" / ENDED, self.scratch / "s" / e.scratch_number(ENDED), self.clone("pushed")
+        ignored = self.clone("ignored")
+        (ignored / ".git" / "info" / "exclude").write_text("*.mp4\n")
+        (ignored / "walk.mp4").write_text("v")
+        (pushed / "readme.md").write_text("in git")
+        git(pushed, "add", ".")
+        git(pushed, "commit", "-qm", "readme")
+        git(pushed, "push", "-q", "-f", "origin", "main:pushed")
+        for d, name in ((plain, "build.o"), (shots, "home.PNG")):
+            d.mkdir(parents=True)
+            (d / name).write_text("x")
+        with patch.object(e, "over_line", return_value={"swap": 0.91}):
+            self.sweep(3)
+            self.assertEqual([d.exists() for d in (plain, pushed, shots, ignored)], [False, False, True, True])
+            self.sweep(13)
+        self.assertEqual([d.exists() for d in (shots, ignored)], [False, False])
+
+    def test_the_name_scan_reads_an_unchanged_file_once_and_a_changed_one_again(self):
+        note = self.home / "n.md"
+        note.write_text("folder 111111111111")
+        self.assertEqual(e.mentions([note]), {"111111111111"})
+        with patch.object(e.mmap, "mmap", side_effect=AssertionError("read again")):
+            self.assertEqual(e.mentions([note]), {"111111111111"})
+        note.write_text("folder 111111111111 and 222222222222")
+        self.assertEqual(e.mentions([note]), {"111111111111", "222222222222"})
+
     def test_scratch_goes_by_session_and_never_a_live_paused_unknown_or_open_one(self):
         def folder(sid, where="s"):
             d = self.scratch / where / (e.scratch_number(sid) if where == "s" else sid)
@@ -274,7 +331,7 @@ class Trigger(unittest.TestCase):
                                  {"name": "box-1", "herdr": "box", "local": False, "runs": runs}]}
         self.assertEqual((ma.ruled_out(registry(["none"])), ma.ruled_out(registry(None))), ({"box", "box-1"}, set()))
         with tempfile.TemporaryDirectory() as tmp, patch.object(reaper, "STATE", Path(tmp)), patch.object(reaper, "log"), \
-                patch.object(reaper, "relay_handoffs", return_value=[]):
+                patch.object(reaper, "relay_handoffs", return_value=[]), patch.object(e, "named_here", return_value={"x"}):
             for runs, reached in ((["none"], False), (None, True)):
                 started = []
                 with patch.object(ma, "read_registry", return_value=registry(runs)):
