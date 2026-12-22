@@ -88,8 +88,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every tool and repo the config builds on stays on its newest stable release without breaking a config check.",
         "purpose": "One nightly pass over the existing manifests (Brewfile, the skill-pack list, `# deps: github` pins): upgrade non-breaking releases, hold breaking ones for Simon.",
         "criteria": [
-            "Reads only the existing manifests: brew bundle list over dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
-            "A major release (minor on 0.x), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
+            "Reads only the existing manifests: the formulae and casks of dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
+            "A major release (minor on 0.x unless the Brewfile line says `# deps: rolling`, as Codex's does), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
+            "A cask that a live process runs from is deferred to the next night, never replaced under it and never a decision; an unreadable process list counts as in use.",
             "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed for Simon; a test already red before the upgrade never blames it.",
             "check never upgrades, pins or writes state; nightly never raises; keep silences a held formula until a newer release; upgrade unpins, upgrades and reruns its tests.",
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",

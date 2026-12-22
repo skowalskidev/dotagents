@@ -209,7 +209,8 @@ daemon still needs his yes (`rules/process.md` § Clean up after yourself).
 **Dependencies:** the same start runs `bin/deps_update.py nightly` (no second job): every tool or repo the
 config adopts is recorded in its existing manifest (`dotfiles/Brewfile`, the PACKS list in
 `bin/install-third-party-skills.sh`, or a `<name>_version=X  # deps: github <owner>/<repo>` pin), then kept on
-its newest stable release; a major or breaking release stays pinned as one Simon decision.
+its newest stable release; a major or breaking release stays pinned as one Simon decision, and a cask that a live
+process runs from (Codex) waits for the next night.
 
 **Scheduler:** a launchd LaunchAgent, `com.agents.nightly-learning`, installed by `python3
 ~/.agents/bin/nightly_learning.py install`, with `StartCalendarInterval` 03:30 local plus `RunAtLoad`.

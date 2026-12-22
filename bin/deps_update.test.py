@@ -20,17 +20,28 @@ def check(cond, label):
         FAILS.append(label)
 
 
-def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None, upgrade_err=""):
+def fake(outdated, notes=None, upgrade_rc=0, pins_files="", latest=None, calls=None, upgrade_err="", running=""):
     notes, latest, calls = notes or {}, latest or {}, calls if calls is not None else []
 
     def sh(*cmd, timeout=600, cwd=None, err=False):
         calls.append(cmd)
         if cmd[:3] == ("brew", "bundle", "list"):
-            return 0, "\n".join(r["name"] for r in outdated) + "\n"
+            return 0, "\n".join(r["name"] for r in outdated if not r.get("cask")) + "\n"
+        if cmd == ("brew", "--prefix"):
+            return 0, "/opt/homebrew\n"
+        if cmd[0] == "ps":
+            return 0, running
+        if cmd[:2] == ("brew", "outdated") and "--cask" in cmd:
+            return 0, json.dumps({"formulae": [], "casks": [
+                {"name": r["name"], "installed_versions": [r["old"]], "current_version": r["new"],
+                 "pinned": r.get("pinned", False)} for r in outdated if r.get("cask")]})
+        if cmd[:2] == ("brew", "info") and "--cask" in cmd:
+            return 0, json.dumps({"casks": [{"homepage": f"https://github.com/o/{cmd[-1]}", "url":
+                                  f"https://github.com/o/{cmd[-1]}/releases/download/rust-v9/x.tar.gz"}]})
         if cmd[:2] == ("brew", "outdated"):
             return 0, json.dumps({"formulae": [{"name": r["name"], "installed_versions": [r["old"]],
                                                 "current_version": r["new"], "pinned": r.get("pinned", False)}
-                                               for r in outdated]})
+                                               for r in outdated if not r.get("cask")]})
         if cmd[:2] == ("brew", "info"):
             return 0, json.dumps({"formulae": [{"homepage": f"https://github.com/o/{cmd[-1]}"}]})
         if cmd[:2] == ("gh", "api") and "/releases/tags/" in cmd[2]:
@@ -58,7 +69,7 @@ def test_minor_upgrades_and_tests_major_is_held():
         check(status == {"jq": "upgraded", "ripgrep": "held"}, f"statuses: {status}")
         check(("brew", "upgrade", "--formula", "jq") in calls, "the minor upgrade did not run")
         check(("brew", "upgrade", "--formula", "ripgrep") not in calls, "a major upgrade ran unattended")
-        check(("brew", "pin", "ripgrep") in calls, "the held formula was not pinned")
+        check(("brew", "pin", "--formula", "ripgrep") in calls, "the held formula was not pinned")
         check(any("ripgrep 15.2.0 -> 16.0.0: major" in d for d in mod.decisions()), f"decision: {mod.decisions()}")
         check(mod.decision_line().startswith("DEPS DECISION"), "no SessionStart line for a held upgrade")
 
@@ -120,6 +131,29 @@ def test_pins_report_newer_releases_and_check_changes_nothing():
         check(not (Path(td) / "last.json").exists(), "check wrote state")
 
 
+def test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breaking_notes():
+    check(mod.casks().get("codex") is True, "the Brewfile no longer keeps Codex as a rolling cask")
+    rows = [{"name": "codex", "old": "0.171.0", "new": "0.179.0", "cask": True}]
+    live = "/opt/homebrew/Caskroom/codex/0.171.0/bin/codex\n/bin/zsh\n"
+    for notes, running, new, want in (("New features", "/bin/zsh\n", "0.179.0", "upgraded"),
+                                      ("New features", live, "0.179.0", "deferred"),
+                                      ("## Breaking changes\nauth moved", "/bin/zsh\n", "0.179.0", "held"),
+                                      ("New features", "/bin/zsh\n", "1.0.0", "held")):
+        calls = []
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"AGENT_DEPS_UPDATE_STATE": td}), \
+                mock.patch.object(mod, "sh", fake([{**rows[0], "new": new}], notes={"codex": notes}, calls=calls,
+                                                  running=running)), \
+                mock.patch.object(mod, "tests_for", return_value=[]):
+            row = mod.run(apply=True)["brew"][0]
+            check(row["status"] == want, f"codex {new} {want}: {row}")
+            check((("brew", "upgrade", "--cask", "codex") in calls) == (want == "upgraded"), f"upgrade call for {want}")
+            check(any("/releases/tags/rust-v9" in c[2] for c in calls if c[:2] == ("gh", "api")),
+                  "the cask's own release tag was not read")
+            if want == "deferred":
+                check(not mod.decisions(), "a deferral became a decision for Simon")
+                check("live process" in mod.upgrade("codex"), "upgrade() replaced a running Codex")
+
+
 def test_nightly_failure_is_isolated():
     with mock.patch.object(mod, "run", side_effect=RuntimeError("boom")):
         check(mod.nightly() == "failed: RuntimeError", "a crash escaped the nightly entry")
@@ -128,7 +162,8 @@ def test_nightly_failure_is_isolated():
 def main():
     for test in (test_minor_upgrades_and_tests_major_is_held, test_breaking_notes_and_failing_tests_become_decisions,
                  test_a_test_red_before_the_upgrade_does_not_blame_it, test_a_failed_brew_upgrade_names_brews_own_error,
-                 test_pins_report_newer_releases_and_check_changes_nothing, test_nightly_failure_is_isolated):
+                 test_pins_report_newer_releases_and_check_changes_nothing,
+                 test_codex_cask_upgrades_on_a_minor_waits_while_running_and_holds_on_breaking_notes, test_nightly_failure_is_isolated):
         try:
             test()
         except Exception as e:  # noqa: BLE001
