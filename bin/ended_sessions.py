@@ -84,6 +84,9 @@ def usage() -> dict:
     return {k: round(v, 3) for k, v in out.items()}
 
 
+RELEASED = False  # the first real sweep waits for the reviewed dry-run lists (23 Dec 2026)
+
+
 def held() -> str:
     """Why this machine may not sweep, '' when it may."""
     import config_home
