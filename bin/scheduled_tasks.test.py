@@ -261,6 +261,18 @@ def test_reader_health_and_native_lifecycle():
              mock.patch.object(wake_engine.time,'time',return_value=100):
             quiet=wake_engine.hook_reading(100)
             check(quiet['heartbeat']=='pass' and quiet['values']['recent_native_errors']==0,'quiet indexed hooks have a healthy reader')
+            # 108 alerts from 16 to 22 Dec 2026 read "hooks reported criterion failed" and named no hook.
+            def failing(*names):
+                (events/'events-1970-01.jsonl').write_text(''.join(json.dumps(dict(kind='hook_error',outcome='timed_out',component=n,
+                    ts='1970-01-01T00:01:%02dZ' % (20+i),source_ref=dict(file='s.jsonl')))+'\n' for i,n in enumerate(names)))
+                return wake_engine.hook_reading(100)
+            first=failing('hooks/slow.py','bin/other.py')
+            state,alert=wake_engine.fleet_incident(first,{},100)
+            check(first['result']=='fail' and alert and 'hooks/slow.py' in alert['message'] and 'bin/other.py' in alert['message']
+                  and 'criterion failed' not in alert['message'],'a hook alert names the hooks that failed')
+            check(wake_engine.fleet_incident(failing('bin/other.py','hooks/slow.py','hooks/slow.py'),state,101)[1] is None,
+                  'the same failing hooks do not alert again when only their count changes')
+            check(wake_engine.fleet_incident(failing('hooks/new.py'),state,102)[1],'a different failing hook alerts again')
         session=root/('a'*64)
         session.mkdir()
         with mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1'},clear=True), \
