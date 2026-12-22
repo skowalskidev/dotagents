@@ -64,9 +64,10 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    heterogeneous CPU bandwidth). Capacity = physical cores x published Geekbench 6 single-core score;
    clock is the last fallback. Strength weighs capacity and RAM equally. Unknown speed is explicit.
    High/live work takes the fastest per-core CPU with headroom, aggregate capacity breaking ties;
-   low work fills slower workers first. Placements still book logical CPU threads and RAM.
-4. Big tasks go to a strong machine (strength >= STRONG_STRENGTH). A weak machine gets a big task only
-   when every strong eligible machine is busy, and the answer says so.
+   the weakest worker fills last (rule 4). Placements still book logical CPU threads and RAM.
+4. Agent cap (agent_cap): a machine holds a fixed number of agents by cores and RAM, launched ones included, for every
+   priority; the next job waits in the queue. A weak machine (strength < STRONG_STRENGTH) fills after the strong
+   workers and takes small jobs only (job_size); a big one waits unless no strong machine can ever take it.
 5. --count N places one at a time, adding each placement's expected load before the next, so N tasks
    spread in proportion to capacity. Each placement is reserved for RESERVE_MINUTES under a file lock,
    so two concurrent `place` calls never claim the same last slot (--dry-run reserves nothing).
@@ -207,6 +208,27 @@ LIVE_WORDS = ('live walk', 'live preview', 'simon is waiting', 'simon waiting', 
 HIGH_WORDS = ('p0', 'p1', 'urgent', 'tonight', 'asap', 'blocking', 'blocks merge', 'hotfix', 'incident')
 LOW_WORDS = ('sre', 'upkeep', 'maintenance', 'bot', 'cleanup', 'backlog', 'config learning', 'config-learning',
              'nightly', 'reaper', 'green pr', 'already green', 'verify green', 'recheck', 'housekeeping')
+
+
+# Work that starts a local stack, a browser, an emulator or a whole suite, read from the brief. On the 226 jobs of
+# 22 Dec 2026 the jobs without these words ran 1.6 min at the median, the ones with them 23 to 33 min.
+BIG_JOB = re.compile(
+    r"local stack|dev stack|supabase start|next dev|npm run local|\bplaywright\b|\be2e\b|end.to.end|"
+    r"browser (?:walk|proof|run)|\bwalk(?:s|ed|through)?\b|screenshots?|\bvideos?\b|preview|full (?:test )?suite|"
+    r"android|emulator|automated-full-matrix|full-detailed-workflow|"
+    r"sk:ship-(?:finish-line|screenshot|preview|pr\b|report)", re.I)
+
+
+def job_size(brief):
+    """'big' when the brief asks for a local stack, a browser or a whole suite, else 'small'. A brief may be its
+    file's path."""
+    text = str(brief or '')
+    if text and len(text) < 1024 and '\n' not in text:
+        try:
+            text = Path(text).expanduser().read_text(errors='replace')
+        except (OSError, ValueError):
+            pass
+    return 'big' if BIG_JOB.search(text.split('<!-- connector-catalog -->')[0]) else 'small'
 
 
 def classify_priority(label, merge_prs=()):
@@ -1080,6 +1102,38 @@ def slots(hw, machine=None):
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
 
 
+RESUME_ROOM_CAP = 2  # at or under this cap one resumed agent is half the machine again, so idle agents hold their place
+
+
+def agent_cap(machine):
+    """Most agents a machine holds at once, for every priority: a worker its heavy jobs by physical cores and RAM
+    (dedicated_slots), the orchestrator its slots(). Placement read only live load, so agents were added while a box
+    looked calm and their stacks and tests grew later: 22 Dec 2026, 7 agents on 2 physical cores and 7.1 GiB, load
+    22, 7 kernel OOM kills. Kubernetes refuses the same way: by capacity, "although actual memory or CPU resource usage
+    on nodes is very low", because use rises later (https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/).
+    2 cores / 7.1 GiB -> 2; 4 cores / 15.6 GiB -> 4; an 8-core 24 GiB orchestrator -> 6."""
+    hw = machine['audit']['hardware']
+    if is_dedicated(machine) or machine.get('role') == 'worker':
+        return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
+    return slots(hw, machine)
+
+
+def agents_held(machine, load):
+    """Agents that use this machine now or are about to: working, launched but not seen working yet (their booking),
+    and on a machine capped at RESUME_ROOM_CAP the idle ones too, because they start again without a placement."""
+    idle = (load.get('idle_workers') or 0) if agent_cap(machine) <= RESUME_ROOM_CAP else 0
+    return (load.get('active_workers') or 0) + load.get('reserved_workers', 0) + idle
+
+
+def crowd_reason(machine, load, task=None):
+    """Why a machine at its agent cap takes no more, or None. A worker that replaces one on the same machine
+    (`succeeds_on`) takes over its place."""
+    cap, held = agent_cap(machine), agents_held(machine, load)
+    if (task or {}).get('succeeds_on') == machine['name']:
+        held -= 1
+    return 'agent cap: %d of %d agents here; the job waits for one to finish' % (held, cap) if held >= cap else None
+
+
 def dedicated_reserve_gib(ram_gib):
     """RAM a dedicated box keeps free: the larger of DEDICATED_MIN_AVAILABLE_GIB and DEDICATED_MIN_AVAILABLE_SHARE."""
     return max(DEDICATED_MIN_AVAILABLE_GIB, round(DEDICATED_MIN_AVAILABLE_SHARE * (ram_gib or 0), 1))
@@ -1767,7 +1821,8 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     max_logical_capacity = max((cpu_speed(m) or {}).get('single', median_single) * m['audit']['hardware']['cores'] for m, _ in eligible)
     max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
     # Objective (Simon, 2026-12-02): maximise completed work AND keep the orchestrator nimble. Tiers, first match wins:
-    # 0 a strong worker under worker_full_idle_percent; 1 a weak worker for a big task (fallback); 2 the orchestrator
+    # 0 a strong worker under worker_full_idle_percent; 1 a weak worker: small jobs once the strong ones are full, a big
+    # one only when no strong machine can ever take it (fallback); 2 the orchestrator
     # under its busy line (spill); 3 a weak orchestrator for a big task; 4 every machine past its line and not
     # thrashing, most headroom first (a full worker at 100% loses to a Mac at 86%: the Mac may go to 100%).
     # Workers come first while any has room.
@@ -1786,6 +1841,9 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     #   work gets the orchestrator first: priority_moves). High work treats low work held on a machine as yielding:
     #   the orchestrator core cap does not stop it there, and the placement lists that low work under 'yield'.
     names = [m for m, _ in eligible]
+    strong_elsewhere = sorted(
+        m['name'] for m in names if 0.5 * capacity_of(m) / max_capacity
+        + 0.5 * (m['audit']['hardware']['ram_gib'] or 0) / max_ram >= STRONG_STRENGTH)
     any_worker = any(not is_orchestrator(m, names) for m in names)
     prefer, high, measure = task.get('prefer'), urgent(task.get('priority')), bool(task.get('measure'))
     quiet = measure and task.get('quiet')  # an absolute number: only a machine under its busy line
@@ -1802,6 +1860,10 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             lead = is_orchestrator(machine, names)
             if thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
                 busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
+                continue
+            crowd = crowd_reason(machine, load, task)
+            if crowd:  # holds for every priority: waiting in the queue beats overloading the machine
+                busy[machine['name']] = crowd
                 continue
             if load.get('pace_reason') and not (high or native or measure):
                 busy[machine['name']] = load['pace_reason']
@@ -1828,7 +1890,10 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 continue
             capacity = capacity_of(machine)
             strength = 0.5 * capacity / max_capacity + 0.5 * (hw['ram_gib'] or 0) / max_ram
-            strong = task['size'] == 'small' or strength >= STRONG_STRENGTH
+            strong = strength >= STRONG_STRENGTH
+            if not strong and not lead and task['size'] == 'big' and strong_elsewhere:
+                busy[machine['name']] = 'small jobs only: a big job waits for %s' % ', '.join(strong_elsewhere)
+                continue
             if full:
                 busy[machine['name']] = full
                 over = overload_reason(machine, load) if task.get('stage') != 'native' else None
@@ -1838,7 +1903,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 tier = 4  # past every line: the one with the most headroom left, worker or orchestrator
             else:
                 busy.pop(machine['name'], None)
-                tier = (2 if strong else 3) if lead else (0 if strong else 1)
+                tier = (2 if strong or task['size'] == 'small' else 3) if lead else (0 if strong else 1)
             if low and lead and any_worker:
                 tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
@@ -1862,7 +1927,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             result['spilled_from'] = prefer
             result['spill_reason'] = (busy_reason(mine[0][3], mine[0][4]) if mine else
                                       busy.get(prefer) or refused.get(prefer) or 'not registered')
-        if tier in (1, 3):
+        if tier in (1, 3) and task['size'] != 'small':
             result['fallback'] = True
         if tier >= 4:
             result['saturated'] = True
@@ -1956,9 +2021,9 @@ def queue_fits(row, machine):
 def queued_placement(row, machines, loads, held=()):
     """Place new work across the fleet, respecting explicit pins and the original login boundary."""
     task = dict(boundary=row.get('boundary'), kind=row.get('kind') or 'general',
-                size=row.get('size') or 'small', agent=row.get('agent') or 'codex',
+                size=row.get('size') or job_size(row.get('brief')), agent=row.get('agent') or 'codex',
                 priority=row.get('priority') or 'normal', stage=row.get('stage') or 'all',
-                needs=row.get('needs') or [])
+                needs=row.get('needs') or [], succeeds_on=row.get('succeeds_on'))
     if isinstance(task['needs'], str):
         task['needs'] = parse_needs(task['needs'])
     return place(machines, loads, task, held=held, queue_row=row)
@@ -1990,6 +2055,9 @@ def fill_reason(machine, load, machines):
     hw = machine['audit'].get('hardware') or {}
     if not hw.get('cores'):
         return 'no hardware audit'
+    crowd = crowd_reason(machine, load)
+    if crowd:
+        return crowd
     after = dict(load)
     charge(after, hw)
     for _ in range(int(thresholds()['fill_reserve_slots'])):
@@ -2534,6 +2602,7 @@ def capacity_rows(machines, loads, parked, now_iso=None):
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
                      'free': fill_reason(m, load, machines) is None, 'quiet': quiet_active(m.get('_quiet_order')),
                      'over': bool(thrash_reason(load, m) or overload_reason(m, load)),
+                     'agents': agents_held(m, load), 'agent_cap': agent_cap(m),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
                      'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent'),
                      'util': load.get('pace_util'), 'zone': load.get('pace_zone'),
@@ -3110,8 +3179,9 @@ def capacity_line(machines, loads):
             continue
         metrics = expected_throughput(machine, load)
         workers = load.get('active_workers')
-        parts.append('%s: tasks %s / %s vCPU, heavy slots %s, free CPU %.1f, effective capacity %.0f' % (
-            machine['name'], workers if workers is not None else '?', hw['cores'], slots(hw, machine),
+        parts.append('%s: agents %s of %d, %s vCPU, heavy slots %s, free CPU %.1f, effective capacity %.0f' % (
+            machine['name'], agents_held(machine, load) if workers is not None else '?', agent_cap(machine), hw['cores'],
+            slots(hw, machine),
             metrics['free_cores'], metrics['effective_capacity'] * CPU_SPEED_UNIT))
     return 'Tasks / capacity: ' + '; '.join(parts)
 

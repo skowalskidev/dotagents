@@ -211,6 +211,14 @@ state. TEST: every message names one change and one action, and none is a status
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
+DO keep every machine at or under its agent cap (`agent_cap`): a worker holds min(physical cores, (RAM minus
+its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB give 2, 4 cores and 15.6 GiB
+give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
+again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
+stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
+machine while a strong one is registered. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
+`machine_allocator.test.py AgentCap` (the fix for 7 agents and 7 kernel OOM kills on the weakest box,
+2026-12-22).
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
 and productive 100% use stay intact. TEST: allocator FullCpuBudget replays four vCPUs at load 15.8/8.9/5.3.
 
@@ -463,8 +471,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
   always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
   near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
-  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker for a big task
-  (`fallback: true`); 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
+  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker, for small
+  jobs once the strong ones are full; 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
   its line and not thrashing, the most CPU left first (`saturated: true`), so a worker at 100% loses to a Mac at
   86%. Inside a tier the
   most headroom wins, so several workers share load. The orchestrator has no CPU-percent cap (Simon: "There

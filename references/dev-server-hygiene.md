@@ -676,7 +676,8 @@ measured (`docker stats`, summed per stack's containers), it admits the running 
 as many more as fit in the VM memory every container leaves free, each sized as the largest running stack
 (at least 1 GiB, `STACK_MIN_GIB`), keeping one stack's worth free (`STACK_RESERVE`). NUMBER: 2.9 GiB used
 by two stacks in a 7.8 GiB VM admits 4. With nothing measurable it falls back to floor(Docker VM GiB / 3)
-(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. `status` prints the
+(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. On Linux Docker shares the host's memory, so the cap is
+also (RAM minus its reserve) / 4.5 GiB (`HOST_STACK_GIB`, a stack in use): 1 at 7.1 GiB, 3 at 15.6. `status` prints the
 measured or budgeted per-stack figure. TEST: `bin/local-capacity.test.py` StackTests admits a third stack
 at 2.9 of 7.75 GiB and refuses a fourth at 6.4 GiB (the fix for a buyer walk held at "2 of 2" while two
 stacks used 2.9 of 7.8 GiB). Running stacks are read from container labels

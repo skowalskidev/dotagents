@@ -2492,7 +2492,7 @@ def cmd_reconcile(args):
             for machine in machines_by_name().values():
                 hardware = (machine.get('audit') or {}).get('hardware') or {}
                 if machine.get('state') == 'ready' and hardware.get('cores'):
-                    capacity += alloc.slots(hardware, machine)
+                    capacity += alloc.agent_cap(machine)
             for index in range(capacity):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))

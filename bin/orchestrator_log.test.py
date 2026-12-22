@@ -121,6 +121,17 @@ check(all(empty["slo"][k]["met"] is None for k in ("idleWhileParkedMin", "overlo
 
 # A row whose `at` is an epoch float (a writer that logged time.time(), 2026-12-17 docker-firewall) never crashes a
 # cutoff read: work_queue.py check --apply died with "'>=' not supported between 'float' and 'str'".
+def test_a_row_without_a_machine_never_crashes_the_report():
+    # 22 Dec 2026: 73 queue rows carried "machine": null, and sorting None beside names ended every --hours 24 report.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "log.jsonl")
+        with open(path, "w") as fh:
+            for machine in (None, "box"):
+                fh.write(json.dumps({"t": "wait", "at": olog._now(), "machine": machine, "seconds": 3}) + "\n")
+        s = olog.summary(24, path)
+        assert s["box"]["waits"] == 1 and s["?"]["waits"] == 1, s
+
+
 def test_float_at_rows_never_crash_readers():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "log.jsonl")
@@ -143,6 +154,7 @@ def test_float_at_rows_never_crash_readers():
 
 
 test_float_at_rows_never_crash_readers()
+test_a_row_without_a_machine_never_crashes_the_report()
 
 for f in failures:
     print("FAIL", f)
