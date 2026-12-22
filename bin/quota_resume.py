@@ -71,6 +71,7 @@ import atomic_file  # noqa: E402
 LABEL = 'com.agents.quota-resume'
 UNIT = 'agents-quota-resume'
 GRACE = 120                     # seconds after a stated reset before resuming
+RETRY = 300                     # seconds until a prompt nobody received is tried again
 THROTTLE_RETRY = 15 * 60        # a rate_limit stop with no known reset (server throttle) retries once after 15 min
 DIRTY_OK = ('.context/',)       # workspace state, never committed
 PAID_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CLAUDE_CODE_USE_BEDROCK',
@@ -559,11 +560,12 @@ def no_scheduler() -> bool:
 
 def arm() -> float:
     """Point this machine's one timer at the earliest pending reset (+GRACE). Returns that epoch, or 0."""
-    pending = [c['resets_at'] for c in checkpoints() if c.get('status') == 'pending' and c.get('machine') == machine()]
+    pending = [max(c['resets_at'] + GRACE, c.get('retry_at') or 0) for c in checkpoints()
+               if c.get('status') == 'pending' and c.get('machine') == machine()]
     if not pending:
         disarm()
         return 0
-    due = max(min(pending) + GRACE, now() + 60)
+    due = max(min(pending), now() + 60)
     timer = {'due': int(due), 'machine': machine(), 'armed_at': int(now()),
              'mechanism': 'launchd one-shot ' + LABEL if sys.platform == 'darwin' else 'systemd-run --user ' + UNIT}
     write_json(state() / 'timer.json', timer)
@@ -626,16 +628,44 @@ def hc(*args, timeout=30):
     return subprocess.run(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
 
 
-def live_terminal(row: dict) -> bool:
+def live_terminal(row: dict):
+    """The agent status hc reports for the row's live terminal ('idle', 'done', 'working', 'blocked', 'unknown'), or
+    '' when no agent runs there."""
     if not row.get('terminal') or not shutil.which('hc'):
-        return False
+        return ''
     out = hc('get', row['terminal'], '--json')
     try:
         term = json.loads(out.stdout) if out.returncode == 0 else {}
     except ValueError:
-        return False
+        return ''
     argv = ' '.join((term.get('foreground') or {}).get('argv') or [])
-    return term.get('state') == 'live' and ('claude' in argv or 'codex' in argv)
+    if term.get('state') != 'live' or not ('claude' in argv or 'codex' in argv):
+        return ''
+    status = term.get('status')
+    return str((status.get('state') if isinstance(status, dict) else status) or 'unknown')
+
+
+def answered_since(path, since: float) -> bool:
+    """True when the model wrote a turn after `since`. The file's own time proves nothing: a notification or a title
+    write touches it (23 Dec 2026: a chat with no turn after the reset was recorded as continued)."""
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(max(0, os.path.getsize(path) - 4_000_000))
+            lines = fh.read().splitlines()
+    except (OSError, TypeError):
+        return False
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+            at = dt.datetime.fromisoformat(str(row['timestamp']).replace('Z', '+00:00')).timestamp()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at <= since:
+            return False
+        said = row.get('payload') if isinstance(row.get('payload'), dict) else row.get('message') or {}
+        if (row.get('type') == 'assistant' or said.get('role') == 'assistant') and not row.get('isApiErrorMessage'):
+            return True
+    return False
 
 
 def resume_command(row: dict) -> list:
@@ -656,13 +686,15 @@ def resume_one(row: dict, dry: bool) -> str:
 
 def resume_admitted(row: dict, dry: bool) -> str:
     transcript = row.get('transcript')
-    if transcript and os.path.exists(transcript) and os.path.getmtime(transcript) > row['resets_at']:
+    status, answered = live_terminal(row), answered_since(transcript, row['resets_at'])
+    if answered and status in ('', 'working'):
         return 'continued natively'
-    if live_terminal(row):
-        action = 'sent resume prompt to %s' % row['terminal']
-        if not dry and hc('send', '--if', 'idle', row['terminal'], resume_prompt(row)).returncode != 0:
-            return 'terminal %s busy; left to its own auto-continue' % row['terminal']
-        return action
+    if status in ('working', 'blocked'):
+        return 'pending: terminal %s is %s' % (row['terminal'], status)
+    if status:  # a finished chat reports `done`, never `idle`, so `--if idle` sent nothing (23 Dec 2026, three workers)
+        if not dry and hc('send', row['terminal'], resume_prompt(row)).returncode != 0:
+            return 'pending: terminal %s refused the prompt' % row['terminal']
+        return 'sent resume prompt to %s' % row['terminal']
     command = resume_command(row)
     if shutil.which('hc') and not no_scheduler():
         if not dry:
@@ -683,8 +715,12 @@ def fanout(dry: bool) -> list:
         machines = [m['name'] for m in json.loads(out.stdout).get('machines', []) if m.get('state') == 'connected']
     except (ValueError, AttributeError):
         return ['fan-out: hc machine ls unreadable']
-    lines = []
+    import machine_allocator
+    lines, out_of_bounds = [], machine_allocator.ruled_out()
     for name in machines:
+        if name in out_of_bounds:
+            lines.append('%s: ruled out, not reached' % name)
+            continue
         cmd = ['python3', '.agents/bin/quota_resume.py', 'resume', '--summary'] + (['--dry-run'] if dry else [])
         try:
             res = hc('exec', '--on', name, '--', *cmd, timeout=120)
@@ -712,7 +748,7 @@ def cmd_resume(args) -> int:
     for row in checkpoints():
         if row.get('status') != 'pending' or row.get('machine') != machine():
             continue
-        if row['resets_at'] + GRACE > now():
+        if max(row['resets_at'] + GRACE, row.get('retry_at') or 0) > now():
             waiting.append(row)
             continue
         still = soft_stop(row.get('runtime') or 'claude')
@@ -723,7 +759,10 @@ def cmd_resume(args) -> int:
             waiting.append(row)
             continue
         outcome = resume_one(row, args.dry_run)
-        if outcome == 'pending admission':
+        if outcome.startswith('pending'):  # nothing was delivered: the checkpoint stays open and is tried again
+            row.update(outcome=outcome, retry_at=int(now()) + RETRY)
+            if not args.dry_run:
+                save_checkpoint(row)
             waiting.append(row)
             continue
         where = (row.get('git') or {}).get('branch') or row['cwd']
@@ -733,7 +772,7 @@ def cmd_resume(args) -> int:
             save_checkpoint(row)
     line = '%s: %s' % (machine(), '; '.join(done) if done else 'nothing due')
     if waiting:
-        line += '; %d waiting for %s' % (len(waiting), clock(min(r['resets_at'] for r in waiting)))
+        line += '; %d waiting for %s' % (len(waiting), clock(min(max(r['resets_at'] + GRACE, r.get('retry_at') or 0) for r in waiting)))
     lines = [line] + (fanout(args.dry_run) if args.fanout else [])
     if args.dry_run:
         lines[0] += ' (dry run)'

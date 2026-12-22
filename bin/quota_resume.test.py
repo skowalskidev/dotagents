@@ -7,6 +7,7 @@ Replays Simon's 2026-12-11 weekend ask: sessions burn the plan on purpose, stop 
 and pick up after the reset. Runs with AGENT_QUOTA_NO_SCHEDULER=1, so no launchd, systemd or hc call is made."""
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -150,13 +151,58 @@ def test_hard_limit_mid_turn_and_native_continue():
     check(len(e.checkpoints()) == 1, 'a non-quota failure is not checkpointed')
     transcript = e.tmp / 'projects' / 'p' / 'sess-orchestrator.jsonl'
     transcript.parent.mkdir(parents=True)
-    transcript.write_text('{}')
-    os.utime(transcript, (RESET + 60, RESET + 60))
+    turn(transcript, RESET + 60)
     row = e.checkpoints()[0]
     row['transcript'] = str(transcript)
     (e.home / 'state/quota/checkpoints/sess-orchestrator.json').write_text(json.dumps(row))
     r = e.run('resume', now=RESET + 200)
     check('continued natively' in r.stdout, 'a session Claude Code already continued is not resumed twice')
+
+
+def turn(path, at, kind='assistant'):
+    stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+    path.write_text(json.dumps({'type': kind, 'timestamp': stamp, 'message': {'role': kind, 'content': 'x'}}) + '\n')
+    os.utime(path, (RESET + 60, RESET + 60))  # a notification or title write touches the file after the reset
+
+
+def test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again():
+    """23 Dec 2026, 06:02: three checkpoints were marked resumed and none of the chats got a prompt."""
+    e = Env()
+    e.statusline(96.0)
+    e.run('checkpoint', '--next', 'x')
+    path = next((e.home / 'state/quota/checkpoints').glob('*.json'))
+    transcript = e.tmp / 'chat.jsonl'
+    turn(transcript, RESET - 600)
+    row = {**json.loads(path.read_text()), 'terminal': 't1', 'transcript': str(transcript)}
+    shim, sent, status = e.tmp / 'shim', e.tmp / 'sent', e.tmp / 'status'
+    shim.mkdir()
+    (shim / 'hc').write_text('#!/bin/sh\nif [ "$1" = get ]; then printf \'{"state":"live","status":{"state":"%%s"},'
+                             '"foreground":{"argv":["claude"]}}\' "$(cat %s)"; exit 0; fi\n'
+                             'case "$*" in *"--if idle"*) [ "$(cat %s)" = idle ] || exit 1;; esac\n'
+                             'echo "$*" >> %s\n' % (status, status, sent))
+    (shim / 'hc').chmod(0o755)
+    env = {'PATH': '%s:%s' % (shim, os.environ['PATH'])}
+
+    def resume(state, now=RESET + 200):
+        path.write_text(json.dumps(row))
+        sent.unlink(missing_ok=True)
+        status.write_text(state)
+        r = e.run('resume', now=now, extra=env)
+        return r.stdout, e.checkpoints()[0], sent.read_text() if sent.exists() else ''
+    for state in ('done', 'idle', 'unknown'):
+        out, saved, got = resume(state)
+        check('Resumed after' in got and saved['status'] == 'resumed', 'a %s chat gets the prompt: %s' % (state, out))
+    for state in ('working', 'blocked'):
+        out, saved, got = resume(state)
+        check(not got and saved['status'] == 'pending' and saved.get('retry_at') == RESET + 500,
+              'a %s chat with no turn since the reset stays open and is tried again: %s' % (state, saved))
+    timer = json.loads((e.home / 'state/quota/timer.json').read_text())
+    check(timer['due'] == RESET + 500, 'the timer fires again at the next try: %s' % timer)
+    turn(transcript, RESET + 60)
+    out, saved, got = resume('working')
+    check(not got and 'continued natively' in saved['outcome'], 'a chat already working since the reset is left alone')
+    out, saved, got = resume('done')
+    check('Resumed after' in got, 'a chat that only answered a notice after the reset still gets its prompt')
 
 
 def test_weekly_still_limited_reschedules():
@@ -318,6 +364,7 @@ def test_warm_post_avoids_worker_and_drains_once():
 
 if __name__ == '__main__':
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
+               test_a_live_chat_gets_its_prompt_and_a_lost_one_is_tried_again,
                test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once):
         fn()
