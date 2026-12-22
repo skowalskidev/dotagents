@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1355,6 +1356,36 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_an_unnamed_merge_order_lapses_after_a_day(dl):
+    """23 Dec 2026: 11 merge orders without a PR were still open, up to 14 days old, each free to bind to a new PR."""
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(os.path.realpath(tmp))
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".context").mkdir()
+        def add(ident, hours, **row):
+            at = (dt.datetime.now() - dt.timedelta(hours=hours)).replace(microsecond=0).isoformat()
+            dl.append(root, {"t": "decision", "id": ident, "session": "s1", "action": "merge", "target": "", "quote": "merge this",
+                             "target_text": "", "exclude": [], "condition": "now", "supersedes": [], "open_before": [], "head": "",
+                             "ts": at, **row})
+        add("old", 25), add("fresh", 23), add("named", 400, target="12"), add("yes", 400, action="approve"), add("again", 400)
+        add("bound", 400)
+        dl.append(root, {"t": "bind", "id": "bound", "pr": "9"})
+        def state():
+            return {k: (d["status"], d["pr"]) for k, d in dl.replay(root).items()}
+        want = {"old": ("cancelled", ""), "fresh": ("pending", ""), "named": ("pending", "12"), "yes": ("pending", ""),
+                "again": ("cancelled", ""), "bound": ("pending", "9")}
+        check(state() == want, f"only an order that names no PR lapses: {state()}")
+        check(not dl.carriable(dl.replay(root)["old"]), "a lapsed order never comes back on its own")
+        lines = (root / dl.STORE).read_text().splitlines()
+        with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()), \
+                patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
+            check(dl.main(["cancel", "yes", "--reason", "done 12 Dec", "--root", str(root)]) == 0, "cancel with a reason")
+            check(dl.main(["cancel", "nope", "--root", str(root)]) == 1, "an unknown id is refused")
+        check(dl.replay(root)["yes"]["cancel_reason"] == "cli: done 12 Dec", "the reason is kept")
+        check((root / dl.STORE).read_text().splitlines()[:-1] == lines, "closing a row deletes no line")
+
+
 def test_an_order_and_its_link_in_two_messages_are_one_order(dl):
     """23 Dec 2026: "merge when ready v", then the #2709 link one second later (queued mid-turn, so no prompt hook saw
     it), logged nothing, and the PR's worker waited for an order he had given."""
@@ -1930,6 +1961,7 @@ def main() -> int:
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
+    test_an_unnamed_merge_order_lapses_after_a_day(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)

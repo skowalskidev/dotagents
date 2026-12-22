@@ -45,7 +45,8 @@ hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order;
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
-Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> | quote <id>  [--root DIR]. `quote` prints a live merge
+Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> [--reason "..."] | quote <id>
+[--root DIR]. `quote` prints a live merge
 order's words (order_quote), the waiver text intent-ledger.sh gate accepts as "[order <id>]".
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
 """
@@ -723,13 +724,25 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             if d["status"] == "cancelled":
                 d["status"] = "pending"
                 d.pop("cancel_reason", None)
-            d["surfaced"], d["rearmed"] = 0, d.get("rearmed", 0) + 1
+            d["surfaced"], d["rearmed"], d["asked_at"] = 0, d.get("rearmed", 0) + 1, e.get("ts")
     _fold_policies(out,[(source_root or root,e) for e in policies],shown)
     for e in converted:
         old,target=out.get(e.get('id'),{}),out.get(e.get('standing_id'),{})
         if target.get('verified') and old.get('quote')==target.get('quote'):
             old['status']='converted'
+    clock = _instant(now())
+    for d in out.values():
+        asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
+        if (d["status"] == "pending" and d.get("action") == "merge" and d.get("kind") != "standing" and not d["pr"]
+                and asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S):
+            d["status"], d["cancel_reason"] = "cancelled", LAPSED
     return out
+
+
+# A merge order that still names no PR a day later must never bind to one he was not talking about then (23 Dec 2026:
+# 11 such rows were open, up to 14 days old). Repeating the order, or "merge the ones I asked for", starts a new day.
+UNNAMED_TTL_S = 86400
+LAPSED = "lapsed: named no PR within 24 h"
 
 
 def _fold_policies(out,policies,shown,keep_controls=False):
@@ -3070,7 +3083,11 @@ def main(argv: list) -> int:
     if argv[0] == "cancel" and len(argv) > 1:
         if replay(root).get(argv[1],{}).get('kind')=='standing':
             print('A standing order ends only on a verified typed hold or cancel.',file=sys.stderr);return 1
-        append(root, {"t": "cancel", "id": argv[1], "reason": "cli"})
+        if argv[1] not in replay(root):
+            print(f"no decision {argv[1]} in {root / STORE}", file=sys.stderr)
+            return 1
+        why = argv[argv.index("--reason") + 1] if "--reason" in argv[:-1] else ""
+        append(root, {"t": "cancel", "id": argv[1], "reason": f"cli: {why}" if why else "cli"})
         return 0
     if argv[0] == "forward" and len(argv) > 1 and "--repo" in argv:
         pr = argv[argv.index("--pr") + 1] if "--pr" in argv else None
