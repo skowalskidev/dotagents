@@ -2440,7 +2440,8 @@ CONTRACTS: dict[str, dict] = {
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
-            "in state/nightly-learning/proposals.md.",
+            "in state/nightly-learning/proposals.md, except a hook repair that the health check or event log "
+            "records as failing, that a test reproduces, and that leaves every refusal, approval and permission as it was.",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "

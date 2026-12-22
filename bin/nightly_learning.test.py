@@ -154,7 +154,8 @@ for needle in ("<key>StartCalendarInterval</key>", "<key>RunAtLoad</key><true/>"
 # The agent prompt keeps the run config-only and holds safeguard changes.
 for needle in ("Config only", "Never touch", "production", "Hold, do not land", "learning_durability.py",
                "/sk:work-does-this-make-sense-to-build", "Waste finder", "re-shoot after a merge order",
-               "KPIS.md"):
+               "KPIS.md", "Land a hook or guard REPAIR only when all three hold", "a transcript, digest or lesson alone never counts",
+               "every refusal, approval and permission stays exactly as it was"):
     check(needle in nl.PROMPT, f"prompt has {needle}")
 
 # ---------------------------------------------------------------- replay of the 10 Dec 2026 backlog

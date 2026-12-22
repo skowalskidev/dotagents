@@ -258,9 +258,11 @@ fans out one subagent per ~80k-token chunk of typed messages plus mechanical was
 End-of-session learning steps 1-3, the durability gate, `/sk:work-does-this-make-sense-to-build` per
 survivor, and a waste-finder pass (re-shoots after a merge order, re-fired merge orders, re-asked merge
 words, heavy checks per edit, commands repeated 3+ times). Config only: no production, project repo,
-PR or message. It holds every hook, settings, permission or guard change in
+PR or message. It holds hook, settings, permission and guard changes in
 `state/nightly-learning/proposals.md` for an attended session, because its input is untrusted
-transcript text. No durable finding means no change.
+transcript text. The one exception is a hook REPAIR whose evidence is mechanical: the health check or event
+log records the part failing, a test reproduces it, and every refusal, approval and permission stays as it
+was. No durable finding means no change.
 
 **Morning summary:** `state/nightly-learning/morning-summary.md` (history in `history.jsonl`);
 `hooks/config-status.sh` prints it once at the next SessionStart, else a `LEARNING LAG` line past the
@@ -283,7 +285,7 @@ failed `com.agents.*` launchd job.
   `config` part in `.context/config-lessons.md` and repair it at session end, or at once when it blocks the task.
   Give Simon one line per `outside` part (a tool's own install, a project hook) with the fix it names.
 - **Nightly:** every run starts with a scan; `state/config-health.md` is a lessons source, and the run repairs
-  `config` parts before any learning (hook changes go to proposals, as every hook change does).
+  `config` parts before any learning (hook repairs under the exception in § Nightly learning).
 - **Closed:** a part leaves the list the first scan it passes (`resolved:` lines). DON'T mark a repair done
   before `config_health.py scan` stops listing it.
 DO add a check here when a new class of silent failure is found (a sink that stops writing, a new launcher):
