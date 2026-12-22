@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -626,6 +627,45 @@ class LadderOutcomeTests(unittest.TestCase):
             self.assertNotIn('slack', fallback.ladder_state(self.payload())['attempts'])
             answers = [fallback.blocked_problems(stop) for _ in range(3)]
         self.assertTrue(answers[-1], 'the check runs once the index has caught up')
+
+    def test_the_readiness_check_starts_the_same_few_processes_for_any_number_of_connectors(self):
+        # Recorded 2026-12-22: hooks/session-connectors.sh killed at 10 s in 27 session starts on a busy machine.
+        home = self.base / 'home'
+        shim = self.base / 'shim'
+        home.mkdir()
+        shim.mkdir()
+        real = shutil.which('jq')
+        if not real:
+            self.skipTest('jq is not installed')
+        (shim / 'jq').write_text('#!/bin/sh\necho x >> "%s/calls"\nexec "%s" "$@"\n' % (self.base, real))
+        (shim / 'jq').chmod(0o755)
+        (home / 'key').write_text('')
+        (home / '.claude.json').write_text(json.dumps({'mcpServers': {'mcp-here': {}}}))
+
+        def check(routes):
+            (self.root / 'chat.json').write_text(json.dumps({'provider': 'chat', 'scope': 'shared-account',
+                                                             'capabilities': ['chat.read'], 'routes': routes}))
+            (self.base / 'calls').write_text('')
+            env = dict(os.environ, HOME=str(home), PATH=str(shim) + ':' + os.environ['PATH'])
+            out = subprocess.run(['bash', str(Path(__file__).with_name('connectors-provision.sh')), '--check', str(self.cwd)],
+                                 capture_output=True, text=True, env=env).stdout
+            return ({line.split('\t')[0]: line.split('\t')[1:] for line in out.splitlines()},
+                    len((self.base / 'calls').read_text().splitlines()))
+
+        few, calls_few = check([{'id': 'a', 'name': 'mcp-here', 'kind': 'mcp-stdio'}])
+        many, calls_many = check([
+            {'id': 'a', 'name': 'mcp-here', 'kind': 'mcp-stdio'}, {'id': 'b', 'name': 'mcp-gone', 'kind': 'mcp-stdio'},
+            {'id': 'c', 'name': 'later', 'kind': 'mcp-http', 'enabledOnDemand': True, 'env': 'prod'},
+            {'id': 'd', 'name': 'keyed', 'kind': 'api', 'secret': {'path': '~/key'}},
+            {'id': 'e', 'name': 'unkeyed', 'kind': 'api', 'secret': {'path': '~/nope'}},
+            {'id': 'f', 'name': 'tool', 'kind': 'cli', 'secret': {'path': '~/nope'}}])
+        self.assertEqual(few['mcp-here'][:3], ['mcp-stdio', '', 'registered'])
+        expected = {
+            'mcp-here': 'registered', 'mcp-gone': 'missing', 'later': 'on-demand', 'keyed': 'key-present',
+            'unkeyed': 'key-missing', 'tool': 'cli,key-missing'}
+        self.assertEqual({name: many[name][2] for name in expected}, expected)
+        self.assertEqual(many['later'][1], 'prod')
+        self.assertEqual(calls_many, calls_few)
 
     def test_old_outcomes_are_not_replayed_as_fresh_route_failures(self):
         path = self.base / 'old.jsonl'
