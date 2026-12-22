@@ -726,7 +726,7 @@ CONTRACTS: dict[str, dict] = {
             "Reports bin/config_events.py as a broken config part when its update raises or its freshness line fires.",
             "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
             "Reports a hook the host killed at its time limit 25+ times in 24 h across 2+ sessions, a LOG_OUTCOMES part with more failures in 24 h than its row allows, and more than 10 queue rows marked running for over a day; the recorded days of 11-22 Dec 2026 replay in the test, each failure named on its first day and load-peak days silent.",
-            "Reports the five-minute observer when its newest reading is over 15 minutes old, and stays quiet on a machine that never ran it.",
+            "Reports the five-minute observer when work was logged over 15 minutes after its newest reading, and stays quiet on a machine that never ran it.",
             "scan also starts the COMMANDS status commands and reports one that exits non-zero, reports an observation part with 24+ samples and no pass or fail in 24 h, and drops an MCP server that `claude mcp get` connects to now unless 10+ sessions failed in 24 h; session-line starts none of these.",
             "Every finding is a repair item: `own` records its owner and next step for 48 h, only a passing check closes it, and one that returns within 14 days is marked recurred with no owner.",
             "Reports effort:<model> as a broken config part when agent_setup.effort_gaps finds a current model with no saved effort level, on every scan and session start.",
