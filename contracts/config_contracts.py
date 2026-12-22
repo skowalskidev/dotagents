@@ -767,6 +767,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every consumer reads the same native human messages without intercepting Git commands.",
         "purpose": "Shared transcript fold and pure typed instruction parser for journals, learning, metrics and memory.",
         "criteria": ["Preserves native provenance, queued prompts, echo removal, incremental reads and explicit-order parsing; bin/transcript_index.test.py and bin/decision_ledger.test.py cover its consumers.",
+                     "holds() reads `you didn't <other work> after merging` as a report, never a hold; every other hold wording, unclear ones included, still holds (bin/decision_ledger.test.py test_a_report_on_merged_work_holds_nothing_and_unclear_wording_still_holds).",
                      "subagent_typed returns the human-origin queued prompts Claude Code delivered into the session's subagent transcripts, excluding coordinator, peer and task-notification deliveries (bin/obligations.test.py conditional_promise_contract)."],
     },
     "bin/ci_checks.py": {
