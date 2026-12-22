@@ -243,8 +243,8 @@ def session_root(root):
 
 
 def workspace_root(root):
-    root = Path(root).resolve()
-    return next((candidate for candidate in (root, *root.parents) if (candidate / '.git').exists()), root)
+    import decision_ledger
+    return decision_ledger.checkout_of(root)
 
 
 MISSING_BLOCK_HINT = ('restore its trailing `## Dashboard state` section with the ```dashboard-state JSON '

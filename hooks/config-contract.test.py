@@ -73,6 +73,7 @@ INTAKE_TEST_DIR = Path(_INTAKE_TEMP.name)
 INTAKE_WORK_DIR = INTAKE_TEST_DIR / "workspace"
 INTAKE_WORK_DIR.mkdir()
 (INTAKE_WORK_DIR / ".git").mkdir()
+(INTAKE_WORK_DIR / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
 
 # Skill plugins this suite governs. TRACKED ones only, deliberately.
 #
@@ -1495,6 +1496,7 @@ def check_intake_opens_no_plan_for_peer_or_harness_blocks() -> None:
     # hand retirement. A real ask behind a banner still gets its one record.
     root = INTAKE_TEST_DIR / "peer-message-workspace"
     (root / ".git").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     sid = {"session_id": "contract-peer", "cwd": str(root)}
     fyi = ('<cross-session-message from="uds:/tmp/x.sock" from-name="peer-01" from-mode="bypass">\n'
            'FYI from peer-01: the preview is up on :4747.\n</cross-session-message>')
@@ -1538,6 +1540,7 @@ def check_ship_worker_brief_carries_stage_receipts() -> None:
 def check_intake_reuses_mid_run_plan() -> None:
     root = INTAKE_TEST_DIR / "midrun-workspace"
     (root / ".git").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     sid = {"session_id": "contract-midrun", "cwd": str(root)}
     intake("submit", {**sid, "prompt": "investigate the flaky login test"})
     plan = next((root / ".context").glob("*-plan.md"))
@@ -4863,6 +4866,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
         mockbin.mkdir()
         cwd = fixture / "workspace"
         (cwd / ".git").mkdir(parents=True)
+        (cwd / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         rows = fixture / "rows"
         fixture_rows = "\n".join((
             f"71001 1 25.0 10:00 node next-worker {sentinel}",

@@ -1419,10 +1419,22 @@ def standing_relay_cases(dl):
     check(waiver and standing["id"] in waiver, "the plan-ID waiver did not accept the standing order: %s" % waiver)
 
 
+def test_an_empty_git_folder_is_no_checkout(dl) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        top = Path(tmp).resolve()
+        for name in ("stray/project", "repo/.git", "repo/sub", "linked/sub", "stray/.git"):
+            (top / name).mkdir(parents=True)
+        (top / "repo/.git/HEAD").write_text("ref: refs/heads/main\n")
+        (top / "linked/.git").write_text("gitdir: /x\n")
+        for path, want in (("stray/project", "stray/project"), ("repo/sub", "repo"), ("linked/sub", "linked")):
+            check(dl.checkout_of(top / path) == top / want, f"{path} was read as {dl.checkout_of(top / path)}")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
+    test_an_empty_git_folder_is_no_checkout(dl)
 
     # 1. record while PR B does not exist yet; A is open
     prs((A, "Older unrelated work", "poi-9-older"))
