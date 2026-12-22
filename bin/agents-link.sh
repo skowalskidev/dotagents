@@ -6,7 +6,7 @@
 #   agents-link.sh repair    fix drift quietly, naming only what it fixed; SessionStart runs this
 #
 # Claude Code keeps ~/.claude as its runtime home, so the files it reads there become links:
-#   ~/.claude/CLAUDE.md, ~/.claude/settings.json, ~/.claude/rules  -> $AGENT_HOME/<same>
+#   ~/.claude/CLAUDE.md, ~/.claude/settings.json, ~/.claude/rules, ~/.claude/output-styles  -> $AGENT_HOME/<same>
 #   ~/.claude/skills/<plugin>  a REAL folder: .claude-plugin/plugin.json copied, each skills/<name>
 #                              linked. Measured 2026-11-28 on Claude Code 2.1.321: this shape loads in
 #                              the CLI and matches the per-skill links the desktop app already loads.
@@ -206,6 +206,7 @@ if [ "$MODE" = herdr-theme-status ]; then theme_status; exit $?; fi
 link "$A/CLAUDE.md" "$C/CLAUDE.md"
 link "$A/settings.json" "$C/settings.json"
 link "$A/rules" "$C/rules"
+link "$A/output-styles" "$C/output-styles"
 plugin "$A/skills/sk" "$C/skills/sk"
 for w in "$A"/work/sk-*/; do
   [ -d "$w" ] || continue

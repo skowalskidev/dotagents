@@ -21,22 +21,25 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
-**DO write every step Simon must take and every fact he needs to act in full in the message asking
-for it.** Repeat the exact terminal, URL, button label, file or reply words each time; the reader
-never needs an earlier message. **DON'T** write "from earlier", "above", "my earlier message", "my last
+**DO write every step Simon must take and every fact he needs to act in full in the message that first
+asks for it:** the exact terminal, URL, button label, file or reply words. **DON'T** write "from earlier", "above", "my earlier message", "my last
 message" or "as before" instead of the needed content. **DO name the real thing:** the URL, button label, named terminal or file. **DON'T** write "the relevant page" or "the appropriate config".
 Run `python3 ~/.agents/bin/outbound_message.py check-action <draft-file>` before sending an Action needed
 reply. This checks the action block and its numbered steps without applying the outbound length cap
 to Simon's reply. TEST: the Tailscale "command from earlier" example and shell commands in action blocks fail;
 a named terminal input request or full login link passes. Quoted examples stay literal.
 
-**DO restate a decision ask in full every time it is repeated or referenced** (a status list, a
-"waiting on you" line, a one-liner, a background-event turn): the question, each option with its
-one-line meaning, the recommendation and the reply words, all in that message. **DON'T** write a bare
-"your a/b/c answer", "option 2", "the two decisions" or "see above"; drop the mention instead when the
-turn adds nothing (§ Background-event turns). The `bin/obligations.py` Stop hook blocks once per turn on
-a final message that names options by letter or number, or waits on "your answer/decision", without
-spelling them out (`bin/outbound_message.py bare_option_problems`; `check-action` runs it on a draft).
+**DO write a decision ask in full once, in the end block only:** the question, each option with its
+one-line meaning, the recommendation and the reply words. A row or bullet above it names the item and
+stops. **DO make every later mention ONE short line naming the thing itself and his reply words** ("Still
+yours: uninstall Conductor? `yes` or `no`"), until he asks about it or it changed; then write it in full
+again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
+"your a/b/c answer", "option 2", "the two decisions" or "see above". The `bin/obligations.py` Stop hook
+blocks once per turn on a final message that names options by letter or number, or waits on "your
+answer/decision", without naming the ask (`bin/outbound_message.py bare_option_problems`; `check-action`
+runs it on a draft), and on a first waiting ask with no full question. "Anything that needs your call"
+and "nothing needs your decision" wait on nobody and pass. WHY: Simon was sent the same uninstall
+question about five times on 22 Dec 2026 because this section asked for it in full each time.
 TEST: "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer." fails; the same
 line followed by the question, `a)`/`b)`/`c)` lines, the recommendation and the spend question passes
 (the fix for Simon's "what answer?" on 15 Dec 2026).
@@ -93,6 +96,30 @@ WHY, one per rule:
   archiving for nothing.
 - The five writing rules live in `rules/communication.md`; `copilot-testing` and `parallelization.md`
   point there and do not restate them.
+
+## Reply shape
+
+The rule and NUMBER live in `rules/communication.md` § Answer first. This section holds how it is enforced.
+Three layers, first two before Simon sees anything:
+1. `output-styles/tldr.md`, the Claude Code output style (`outputStyle` in `settings.json`), sent with
+   every request ([docs](https://code.claude.com/docs/en/output-styles)).
+2. `bin/reply_shape.py CONTEXT`, the last line of every prompt's context on Claude and Codex.
+3. `bin/reply_shape.py stop_reason`, the Stop backstop through `bin/obligations.py`: one block per turn.
+
+DO answer a Stop block with only the short version or the one changed line: Simon has already seen the
+long reply, so a second copy doubles what he reads. Every Stop reason carries that instruction.
+DO state his part on a status-only message too, and again on his messages or a changed outcome (moved from
+`rules/communication.md` § Answer first).
+DO put his part first in a plan: his steps, never your own ("Your part later, about 15 minutes: ..."),
+your steps in the plan file.
+Covered: every main chat, and a worker's reply to a prompt Simon typed into it. A worker's brief, an
+`<hc>` relay and a headless `claude -p` run report to an agent and pass. Fenced blocks, tables and one-line
+PR rows are not counted; his own "in full" or "in chat" lifts the cap, never the part line.
+NUMBER: the block starts 25% over the caps (150 words; in the ask block 125, or 50 per decision when that is more), and a reply of 60 words
+or fewer needs no part line. DO check a draft with `reply_shape.py check <file|->`.
+TEST: `reply_shape.py replay --days 7` prints the share over the cap and without his part, per host. The
+22 Dec verify-before-publishing reply (335 words, 10 steps, no part) fails and its 64-word successor
+passes (`bin/reply_shape.test.py`). Before, 7 days to 22 Dec: 42% over the cap, 67% without his part, 804 replies.
 
 ## Priority line
 
@@ -328,7 +355,7 @@ denied until he acted again; the guard now reads his typed prompt itself).
 
 The rule lives in `rules/communication.md` § Answer first. DO answer any question about a feature or a
 PR (what it does, is it safe, should I merge, does it make sense) with these five parts, one bullet
-each, unasked, under line 1:
+of at most 20 words each, unasked, under line 1; the evidence behind a part goes behind its link or in a file:
 
 1. **How it works:** the behaviour in plain words across the user's scenarios: first time, sign-out
    and return, another person on the same device or account, a failure, a slow network. State it up
@@ -656,9 +683,9 @@ no-repeat TEST: 7 repeats of one block on idle notifications.
 
 ## Answer-first TEST (moved from `rules/communication.md`)
 
-Two assistant messages with no Simon message between never carry the same block; line 1 is
-`Action needed: …` or `No action needed`; a body naming a pending item on Simon ("say merge", "your
-retest", "your call", "after your") under `No action needed` fails; each pending ask is a numbered
+Two assistant messages with no Simon message between never carry the same block; line 1 answers him or
+is `Your part: …` or `Nothing needed from you` (`Action needed: …` and `No action needed` count too); a body naming a pending item on Simon ("say merge", "your
+retest", "your call", "after your") under `Nothing needed from you` fails; each pending ask is a numbered
 step (a merge ask: its `Needs your ok` line, § PR status block); at most 5 one-line bullets and 5 steps of at most 20 words; a message for someone else has at
 most 5 lines, line 1 an ask or verdict; each `?`, "should we" or "correct me" in the prompt is
 answered above any status; a check ask's final reply ends with a `**Yay`/`**Nay` line; in a

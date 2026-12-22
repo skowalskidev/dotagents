@@ -6,7 +6,7 @@ references/research.md § Verify before answering owns the rule; this is its Sto
 command Stop hook), called from bin/obligations.py's Stop handler (one Stop owner). It checks only lines
 that are new against the previous reply, so a repeated pending ask never re-blocks. Three mechanical checks:
 
-  A. A new recommendation, Yay/Nay verdict or `Action needed:` step, and this turn ran no read at all
+  A. A new recommendation, Yay/Nay verdict or `Your part:` / `Action needed:` step, and this turn ran no read at all
      (a worker's report pasted in is a second-hand summary, not a read).
   B. A new step asking Simon to act in a named vendor (sign in, open its page, check a setting yourself)
      with no read of that vendor's own docs or a connector resolve in the window: the step may be unneeded.
@@ -31,12 +31,13 @@ from pathlib import Path
 WINDOW_S = 6 * 3600          # how far back an owner-docs or refutation read still counts
 MAX_BYTES = 32 * 1024 * 1024  # tail read cap, as obligations.ran_pr_status_this_turn uses
 
-DECISION = re.compile(r"\(recommended\)|^\W*(?:Yay|Nay):|^\W*Action needed:(?!\s*(?:none|nothing|no\b))", re.I | re.M)
+DECISION = re.compile(r"\(recommended\)|^\W*(?:Yay|Nay):|^\W*(?:Action needed|Your part[^:\n]{0,30}):(?!\W*(?:none|nothing|no\b|(?:just )?(?:leave|keep|wait|stay)\b))", re.I | re.M)
+# "Your part: leave the phone plugged in" keeps things as they are: no new step to verify.
 HUMAN = re.compile(r"\byourself\b|\b(?:sign|log)[ -]?(?:in|on)\b|\breconnect\b|"
                    r"\bopen\b.{0,60}\b(?:dashboard|settings|page|console|portal)\b|"
                    r"\bcheck\b.{0,80}\b(?:page|settings?|toggle|dashboard|console)\b", re.I)
 # A line that asks Simon to do it, as opposed to a line that reports a step was dropped or done.
-ASKS = re.compile(r"^\W*Action needed:|^\W*\d+[.)]\s|\byou(?:'ll)? (?:need|must|should|have) to\b|\bneeds? you to\b|"
+ASKS = re.compile(r"^\W*(?:Action needed|Your part[^:\n]{0,30}):|^\W*\d+[.)]\s|\byou(?:'ll)? (?:need|must|should|have) to\b|\bneeds? you to\b|"
                   r"\byourself\b|^\W*(?:open|sign|log|check|go to|visit|reconnect)\b", re.I)
 NEGATED = re.compile(r"\b(?:no|not|never|don'?t|without)\b.{0,20}\b(?:sign|log|open|check)", re.I)
 ADOPT = re.compile(r"\b(?:build (?:on|off)|switch(?:ing)? to|adopt|move\b.{0,40}\bonto|replace\b.{0,40}\bwith|go with|use)\b", re.I)

@@ -2473,7 +2473,7 @@ def settle_report_deliveries(snapshot, said):
 SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
 TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
 SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
-ACTION_RE = re.compile(r"^\s*(?:\*\*)?Action needed:(?!\s*none)", re.I | re.M)
+ACTION_RE = re.compile(r"^\s*(?:\*\*)?(?:Action needed|Your part[^:\n]{0,30}):(?!\W*(?:none|nothing)\b)", re.I | re.M)
 
 
 def _descendants(terms, me):
@@ -3345,9 +3345,9 @@ def bare_option_reason(said, payload):
     found = bare_option_problems(_strip_quoted(said))
     if not found:
         return ""
-    return ("Your last message refers to an ask without restating it (" + "; ".join(found)[:400] + "). Send one "
-            "message that restates each referenced ask in full: the question, every option with its one-line meaning, "
-            "the recommendation and the reply words (references/tldr-report-formats.md § Human-facing messages).")
+    return ("Your last message refers to an ask without naming it (" + "; ".join(found)[:400] + "). Send one short line "
+            "per ask that names the thing itself and his exact reply words; write the question and its options out only if "
+            "he has not been shown them (references/tldr-report-formats.md § Human-facing messages).")
 
 
 def ship_off_offer_reason(said, payload):
@@ -3395,6 +3395,41 @@ def ran_pr_status_this_turn(path, sid):
     return False
 
 
+def stated_before(said, payload):
+    """True when an earlier reply in this chat wrote the waiting ask out in full (same PR or ticket, else mostly the
+    same words): references/tldr-report-formats.md § Human-facing messages, full once and one short line after."""
+    from outbound_message import WAITS_ON_CHOICE, decision_question_problems, human_lines
+    path, sid = payload.get('transcript_path'), payload.get('session_id')
+    waiting = [ln for ln in human_lines(said) if WAITS_ON_CHOICE.search(ln)]
+    if not path or not waiting:
+        return False
+    refs = re.compile(r'#\d+|\b[A-Z]{2,6}-\d+\b')
+    index, left = _transcript_index(), list(waiting)
+    try:
+        for raw in native_tail(path):
+            if b'"end_turn"' not in raw:
+                continue
+            row = json.loads(raw)
+            if not isinstance(row, dict) or row.get('isSidechain') or (sid and row.get('sessionId') not in (None, sid)):
+                continue
+            text = index.content_text((row.get('message') or {}).get('content'))
+            block = ask_block(text)
+            if not block or text.strip() == said.strip() or decision_question_problems(text) or '?' not in block:
+                continue
+            words = _content_words(block)
+            def shown(line):
+                named = set(refs.findall(line))
+                mine = _content_words(WAITS_ON_CHOICE.sub('', line))
+                return bool(named and named <= set(refs.findall(block))) or (
+                    not named and len(mine) >= 2 and len(mine & words) / len(mine) >= RELAY_MATCH)
+            left = [ln for ln in left if not shown(ln)]
+            if not left:
+                return True
+    except (OSError, ValueError, AttributeError):
+        return False
+    return False
+
+
 def status_reply_reason(said, payload):
     """One Stop block for a hand-written PR status table, or a waiting-on-Simon item without its full question."""
     if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
@@ -3407,10 +3442,13 @@ def status_reply_reason(said, payload):
                        'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
     from outbound_message import decision_question_problems
     found = decision_question_problems(said)
+    if found and stated_before(said, payload):
+        found = []  # shown in full already: one short line is the rule now
     if found:
-        reasons.append('An item waits on Simon without a self-contained question (' + '; '.join(found)[:500] + '). In its '
-                       'row AND in the end block, state what the choice is about in one line, each option with its '
-                       'consequence, the recommendation and the exact reply words.')
+        reasons.append('An item waits on Simon without a self-contained question (' + '; '.join(found)[:500] + '). If '
+                       'nothing waits on him, say `Nothing needed from you.` If something does, write it once, in the end '
+                       'block only: what the choice is about, each option with its consequence, the recommendation and the '
+                       'exact reply words.')
     return ' '.join(reasons)
 
 
@@ -3444,6 +3482,15 @@ def needs_post_tool(payload):
     return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
 
 
+RESEND = (" Simon has already seen this reply: send only the line that changes or the fact you confirmed, never the "
+          "whole reply again.")
+
+
+def stop_block(reason, shape=''):
+    """One Stop block. It carries the reply-shape reason too (one block per turn), else asks for the change alone."""
+    return json.dumps({'decision': 'block', 'reason': reason + (' ' + shape if shape else RESEND)})
+
+
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
@@ -3455,27 +3502,31 @@ def hook(payload):
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
+        import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
+        shape = reply_shape.stop_reason(said, payload)
         root = _root(payload.get('cwd'))
         problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
                                                      payload.get('transcript_path') or '')
         if problem:
-            return json.dumps({'decision':'block','reason':problem})
+            return stop_block(problem, shape)
         bare = bare_option_reason(said, payload)
         if bare:
-            return json.dumps({'decision': 'block', 'reason': bare})
+            return stop_block(bare, shape)
         dark = ship_off_offer_reason(said, payload)
         if dark:
-            return json.dumps({'decision': 'block', 'reason': dark})
+            return stop_block(dark, shape)
         repeated = repeated_ask_reason(said, payload)
         if repeated:
-            return json.dumps({'decision': 'block', 'reason': repeated})
+            return stop_block(repeated, shape)
         status = status_reply_reason(said, payload)
         if status:
-            return json.dumps({'decision': 'block', 'reason': status})
+            return stop_block(status, shape)
         import answer_verification  # references/research.md § Verify before answering
         unverified = answer_verification.stop_reason(said, payload)
         if unverified:
-            return json.dumps({'decision': 'block', 'reason': unverified})
+            return stop_block(unverified, shape)
+        if shape:
+            return json.dumps({'decision': 'block', 'reason': shape})
         final = payload.get("last_assistant_message")
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
         if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
