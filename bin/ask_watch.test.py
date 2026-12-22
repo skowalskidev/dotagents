@@ -53,6 +53,20 @@ class MergeOrder(unittest.TestCase):
         self.assertIn('gh pr merge 2561 --auto --match-head-commit', row['brief'])
         self.assertIn('ORDER NOT MOVING #2561', lines[0])
 
+    def test_a_row_two_workers_could_not_close_is_surfaced_not_relaunched(self):
+        held = dict(CLAIMED, state='queued', attempts=2, last_claim={'worker': 'server/t9'}, discovery_hold='two workers ended')
+        lines, launches, _, rows, _ = run([ORDER], [held])
+        self.assertIn('2 workers ended without closing it; read the last one (server/t9)', lines[0])
+        self.assertEqual((launches, rows[0].get('discovery_hold')), ([], 'two workers ended'))
+        row = dict(rows[0])
+        self.assertTrue(row['tried_on'][1])
+        blind = dict(row, tried_on=[ORDER['next'], None])
+        self.assertTrue(aw.tried_out(blind, ORDER, {'headRefOid': 'first read'}))   # the first head it ever saw
+        self.assertEqual(blind['tried_on'][1], 'first read')
+        self.assertTrue(aw.tried_out(row, ORDER, {}))    # a failed PR read is not a new head
+        self.assertFalse(aw.tried_out(row, ORDER, {'headRefOid': 'new head'}))
+        self.assertNotIn('attempts', row)
+
     def test_done_row_reopened_while_order_open(self):
         _, _, _, rows, _ = run([ORDER], [dict(CLAIMED, state='done', worker='t9')])
         row = rows[0]
@@ -119,9 +133,14 @@ class NonPrAsk(unittest.TestCase):
         row = rows[0]
         self.assertEqual((row['label'], row['state'], row['priority']), ('ob work-ask-c942bbed4856', 'queued', 'high'))
         self.assertIn('delivered evidence', row['brief'])
+        self.assertIn('Source: ', row['brief'])
+        brief = aw.ask_brief(dict(REQUEST, session='sess-1', **{'from': 'box/t3'}))
+        self.assertIn('from box/t3, session sess-1', brief)
+        for text in ('ok then finish the refund test', 'do all that https://github.com/org/app/pull/7 now please ok'):
+            self.assertFalse(aw.conversational(dict(REQUEST, item=text)), text)
 
     def test_chat_question_is_surfaced_not_relaunched(self):
-        for text in ('tldr', 'so will this be safe against the store review gap?'):
+        for text in ('tldr', 'so will this be safe against the store review gap?', 'ok then finish it all to completion'):
             lines, _, _, rows, _ = run([dict(REQUEST, item=text)], [])
             self.assertEqual(rows, [])
             self.assertIn('answer it in your next reply', lines[0])

@@ -1596,6 +1596,59 @@ with tempfile.TemporaryDirectory() as d:
           'native mixed-report preamble does not create a duplicate screen request')
     check(ob.same_screen_request('Read needed\n'+data, data),
           'native data-request preamble still matches the delivered broker acknowledgement')
+    # 22 Dec: status lines and subagent hand-backs were stored as requests and workers were launched to answer them.
+    sha = '0123456789abcdef0123456789abcdef01234567'
+    for body in ('t11p: READY https://github.com/org/app/pull/2467 '+sha+' (CI green)', '- t1: has my message with the data request',
+                 't13f: #2383 86b9ceb5f pushed: tests only', 't1: TESTER ADDED: 0233 is in the list (percent 0)'):
+        check(not ob.is_request(body), 'a status addressed to a terminal is no request: '+body)
+    for body in ('t1: provide the missing input', 't59: please hold t14q on #2443', '- DATA REQUEST: one log read',
+                 't1: READY #2443 '+sha+'. DATA REQUEST: one log read', 't1: which window?', 't1: tell me when he is done',
+                 't1: READY #2443 '+sha+'. Could you send me the rollout window?', 't1: let me know whether to keep the old copy',
+                 't1: cannot log in to the store, the session expired', 't1: stuck, two migrations collide',
+                 't1: BLOCKED on the backfill, #2443 merged without it', 't1: waiting on you to merge #2443',
+                 't1: the backfill for #2443 must be re-run by someone with access', 't1: the import failed on row 12',
+                 't1: done, Simon has to approve the store build', 't1: #2443 merged, now rotate the staging key',
+                 't1: live, but two testers report a crash on open', 't1: #2443 merged, rotate the staging key', 't1: READY #2443 '+sha+'. Run the backfill.',
+                 't1: READY #2443 '+sha+'. Archive the release logs.',
+                 "t1: Forwarded config ask from Simon (typed): 'boot the box'. READY #2443 "+sha,
+                 "t1: for the reply. Simon asked (typed): 'were they removed'",
+                 't1: READY #2443 '+sha+'. #2444 was handed over 12 h ago with no worker; flagging for you'):
+        check(ob.is_request(body), 'a question or instruction stays a request: '+body)
+    with patch('monitoring_only.origin_slug', return_value='org/app'):
+        relay = ob.record_handoffs(inbox_root, '<hc from="box/t11p">t11p: READY https://github.com/org/app/pull/2467 '+sha+'</hc>', 'inbox')
+    check([r['pr'] for r in relay]==['2467'] and not relay[0]['worker_request'], 'a READY report carries its PR, so its merge drops it')
+    # A partial GraphQL answer names no state, and a number that is no PR does not block the others.
+    import subprocess as sp
+    answer = {'repository': {'p7': {'state': 'MERGED'}, 'p8': None}}
+    for kind, want in (('SERVICE_UNAVAILABLE', {}), ('NOT_FOUND', {'7': 'MERGED'})):
+        replies = [sp.CompletedProcess([], 0, 'git@github.com:org/app.git', ''),
+                   sp.CompletedProcess([], 1, json.dumps({'data': answer, 'errors': [{'type': kind, 'path': ['repository', 'p8']}]}), '')]
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ), patch.object(ob, 'LOG', Path(cache)/'log.jsonl'), \
+                patch('subprocess.run', side_effect=replies):
+            os.environ.pop('OBLIGATIONS_PR_STATES', None)
+            check(ob.pr_states(inbox_root, ['7', '8'], complete=True)==want, 'PR states after a '+kind+' error: '+str(want))
+    with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ), patch.object(ob, 'LOG', Path(cache)/'log.jsonl'), \
+            patch('subprocess.run', side_effect=sp.TimeoutExpired('gh', 6)):
+        os.environ.pop('OBLIGATIONS_PR_STATES', None)
+        (Path(cache)/'obligation-pr-states.json').write_text(json.dumps({f'{inbox_root}#7': ['CLOSED', time.time()]}))
+        check(ob.pr_states(inbox_root, ['7', '8'], complete=True)=={}, 'a cached state never completes a failed read')
+        check(ob.pr_states(inbox_root, ['7', '8'])=={'7': 'CLOSED'}, 'a display caller still sees the cached state')
+    with patch('monitoring_only.origin_slug', return_value=''):
+        check(ob.pr_ref(inbox_root, 'https://github.com/other/app/pull/2443') is None, 'an unreadable origin matches no linked PR')
+    with patch('monitoring_only.origin_slug', return_value='org/app'):
+        for text, want in (('READY https://github.com/other/app/pull/2443 '+sha, None), ('READY other/app#2443', None),
+                           ('READY [#2443](https://github.com/other/app/pull/2443)', None),
+                           ('READY [the fix](https://github.com/org/app/pull/2443)', '2443'),
+                           ('READY https://github.com/Org/App/pull/2443', '2443'), ('READY other/app#1, then #2443', '2443')):
+            ref = ob.pr_ref(inbox_root, text)
+            check((ref and ref[1])==want, 'a PR of another repository never settles against this one: '+text)
+    for wire in ('<hc from="ae85fe51e86851533">please run the check</hc>', '<hc from="box/t3">[Subagent hand-back] READY? please merge</hc>'):
+        check(not ob.record_handoffs(inbox_root, wire, 'inbox'), 'a subagent hand-back is a final report, never an obligation')
+    ob.store_add(inbox_root, dict(t='close', id=relay[0]['id'], session='inbox', evidence='merged'))
+    ended, reports = ob.settled(inbox_root)
+    check(ended.get(relay[0]['id'])=='obligation closed' and 'never-seen' not in ended, 'settled names only ended items')
+    check('1940' in reports.values() and relay[0]['id'] not in reports, 'an open delivery report keeps its PR')
+    check(ob.settled(inbox_root/'missing')==({}, {}), 'an unreadable journal ends nothing')
     combined = 'Action needed (t1): provide the ticket id\n'+data
     mixed_request = ob.record_handoffs(inbox_root, '<hc from="box/t0">'+combined+'</hc>', 'inbox')[0]
     snap.read = lambda *a, **k: json.dumps(dict(text=combined+'\n\nDATA RESULT: logs delivered',complete=True))

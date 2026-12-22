@@ -82,13 +82,25 @@ def head_check_rollup(pr):
     return (rollup.get("state"), checks)
 
 
+def authored_open(rows, repo, login):
+    """The rows of an `is:open author:` search that are open now. Search answers from an index that lags the PR
+    itself, so a PR merged seconds ago is still listed, carrying its live state MERGED: that row left the
+    inventory and is dropped. A row of another repository or author is a boundary failure and still raises.
+    WHY: 2026-12-22, #2630 merged at 10:21:27Z between two reads and the whole inventory was refused."""
+    if any(not matches_repo(pr, repo) or
+           ((pr.get("author") or {}).get("login") or "").casefold() != login.casefold() for pr in rows):
+        raise RuntimeError("Authored inventory differs from the verified account or repository")
+    unknown = [pr["number"] for pr in rows if pr.get("state") not in ("OPEN", "MERGED", "CLOSED")]
+    if unknown:
+        raise RuntimeError("Authored inventory has no readable state for PR " + ", ".join(map(str, unknown)))
+    return [pr for pr in rows if pr["state"] == "OPEN"]
+
+
 def authored_check_rollups(route, repo):
     """Get GitHub's aggregate and individual attempts from the same authenticated head read."""
-    prs = search(route, f"repo:{repo} is:pr is:open author:{route.login}", document=SEARCH % QUEUE_FIELDS)
+    prs = authored_open(search(route, f"repo:{repo} is:pr is:open author:{route.login}",
+                               document=SEARCH % QUEUE_FIELDS), repo, route.login)
     for pr in prs:
-        if (not matches_repo(pr, repo) or pr.get("state") != "OPEN" or
-                (pr.get("author") or {}).get("login", "").casefold() != route.login.casefold()):
-            raise RuntimeError("Queue inventory differs from the verified account or repository")
         observed = head_check_rollup(pr)
         pr.pop("commits", None)
         pr["statusCheckRollup"] = []
@@ -275,10 +287,7 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         if (identity['viewer']['login'].casefold()!=login.casefold() or
                 identity['repository']['nameWithOwner'].casefold()!=repo.casefold()):
             raise RuntimeError('Authenticated account or repository differs from the checkout origin')
-    authored = search(route, f"repo:{repo} is:pr is:open author:{login}")
-    if any(not matches_repo(pr,repo) or pr['state']!='OPEN' or pr['author']['login'].casefold()!=login.casefold()
-           for pr in authored):
-        raise RuntimeError('Authored inventory differs from the verified account or repository')
+    authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}"), repo, login)
     if authored_only:
         observe_base_failures(route,authored,3,repo=repo)
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=authored,

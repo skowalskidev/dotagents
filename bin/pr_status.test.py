@@ -86,6 +86,13 @@ class Coverage(unittest.TestCase):
         for fields in (dict(author='other'), dict(repo='other/repo')):
             with self.assertRaisesRegex(RuntimeError, 'verified account or repository'):
                 collect(**fields)
+        # 2026-12-22 10:21Z: search still listed a PR merged seconds earlier, with its live state.
+        rows = [pr(1), dict(pr(2), state='MERGED'), dict(pr(3), state='CLOSED')]
+        self.assertEqual([p['number'] for p in ps.authored_open(rows, 'org/repo', 'owner')], [1])
+        for bad in (dict(pr(2), state='MERGED', author=dict(login='other')), dict(pr(2), author=None),
+                    dict(pr(2), url='https://github.com/other/repo/pull/2'), dict(pr(2), state=None)):
+            with self.assertRaisesRegex(RuntimeError, 'Authored inventory'):
+                ps.authored_open([pr(1), bad], 'org/repo', 'owner')
         mismatched = dict(pr(1), commits=dict(nodes=[dict(commit=dict(oid='elsewhere', statusCheckRollup=dict(state='SUCCESS')))]))
         self.assertEqual(ps.ci_state(mismatched), 'unknown / no checks')
 

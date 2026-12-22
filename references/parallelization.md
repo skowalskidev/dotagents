@@ -823,6 +823,22 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `BOUND: "<row>" to live worker <addr>` for a row a live terminal already works (its name or
   `<name>-<claim>`, `queue.label`, merge PR, brief text or brief file). TEST: the queue never starts a
   second worker for a row (the fix for one parked change built twice, #2624 by hand and #2625 from the queue).
+- **DO let each row's source settle it; never clear finished rows by hand.** `reconcile` and `check --apply`
+  run `settle_rows` first. A generated or `merge-N` row retires when its PR itself reads MERGED or CLOSED, or
+  the obligation journal ended its item. A hand-written row that names a finished PR waits for a look, because
+  its brief can hold more than that PR. A running row whose worker stayed gone for 10 minutes on a machine that answered returns to
+  the queue. Absence from a list, a failed read and an unreachable machine change nothing. A failed PR read
+  holds PR rows only, retries on the next event and logs one line per outage. Act on the `WAITS FOR A LOOK`
+  line by its reason; none of these rows launches by itself:
+  - over 24 h old: triage it in `obligations.py open`; an update there releases it.
+  - its ask is not in the open list: look it up there, then update or close it.
+  - a chat message that names no task on its own: answer it in your reply, then close it.
+  - its sender is gone: close it with what became of the work, or act on it yourself.
+  - 2 workers ended without closing it: read the last one, then give the item a new next step.
+  - no done report, or its PR is merged or closed (named by label): check what is left, then
+    `machine_allocator.py unpark` it, or `park` it again to run the rest.
+  TEST: `bin/work_queue.test.py SourceSettlesRow` (the fix for 694 rows on 2026-12-22: 73 for merged or closed
+  PRs, 386 of 389 running rows with no live worker, and 267 rows held by a 5-second read limit).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
   lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet

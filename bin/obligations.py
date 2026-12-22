@@ -309,6 +309,23 @@ READY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|sh
 FROM_RE = re.compile(r'''\bfrom=["']([^"']+)["']''', re.I)
 WORKER_REQUEST = re.compile(r"Action needed\s*\([^)]*\)|DATA REQUEST\s*:|\btickets?\b|"
                             r"\bplease\s+(?:re[- ]?)?dispatch\b|(?:^|\n)\s*(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:", re.I)
+# `t1: ...` only addresses a terminal. It is a request when the words after it ask for something.
+ADDRESSED = re.compile(r"(?:^|\n)\s*(?:[-*•●]\s*)?(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:\s*", re.I)
+ASKS = re.compile(r"\?|\bplease\b|\b(?:can|could|would) you\b|\b(?:tell|send|give|show) (?:me|us)\b|"
+                  r"\bneeds? (?:a |an |one |his |her |your |you\b|simon)|\bneed from you\b|"
+                  r"(?:^|[.;!\n]\s*)(?:[-*•]\s*|\d+[.)]\s*)?(?:run|re-?run|send|review|fix|check|verify|publish|update|deploy|"
+                  r"queue|land|provide|confirm|merge|answer|launch|restart|stop|hold|open|pick|choose|decide|approve|"
+                  r"grant|add|remove|create|re-?dispatch|assign|reload|archive|rotate|delete|disable|enable|move|copy|upload|notify|"
+                  r"ping|post|reply|schedule|switch|turn|roll|revert|close|file|test|look|use|make|get|keep|ask|let|set)\b", re.I)
+WAITS = re.compile(r"\?|\bplease\b|\bneed(?:s|ed)?\b(?! nothing)|\bblocked\b|\bstuck\b|\bwait(?:s|ing)? (?:on|for)\b|\bawait(?:s|ing)?\b|"
+                   r"\bcan(?:no|')t\b|\bunable\b|\blet me know\b|\bwhich\b|\bwhether\b|\bmust\b|\bshould (?:i|we)\b|"
+                   r"\byour (?:decision|call|word|yes|ok|go)\b|\bsimon(?:'s)? (?:asked|asks|wants|said|must)\b|\bfrom simon\b|"
+                   r"\(typed\)|\bha(?:s|ve) to\b|\bflag(?:ged|ging)?\b|\bbut\b|\bhowever\b|"
+                   r"(?<!\b0 )(?<!\bno )\b(?:fail(?:s|ed|ing|ure)?|crash\w*|broken|missing|errors?)\b", re.I)
+STATUS = re.compile(r"\b(?:READY|DONE|LANDED|ADDED|PASS(?:ED)?|ack(?:nowledged)?|noted|pushed|merged|closed|deployed|live|"
+                    r"finished|completed?|started|running|recorded|confirmed|idle|has my message|in progress|no change|"
+                    r"nothing (?:new|needed|left))\b", re.I)
+SUBAGENT = re.compile(r"a[0-9a-f]{16}")   # an Agent-tool subagent id: its hand-back is a final report, no reply exists
 SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)|DATA REQUEST\s*:|"
                             r"(?:[\w.-]+/)?t[0-9][a-z0-9]*\s*:)", re.I | re.M)
 # A worker report Simon must hear in the very next reply: ready for his look, or blocked on him (a plain done or a
@@ -1628,9 +1645,27 @@ def store_state(root):
     return items, overrides
 
 
-def pr_states(root, numbers=()):
+SETTLED = ('closed', 'superseded', 'cancelled', 'done')
+
+
+def settled(root):
+    """({id: how it ended}, {id: PR}) from the obligation journal, for bin/work_queue.py settle_rows. The first
+    map holds only items a journal row ended; an id the journal does not name is absent, never ended. The second
+    holds open delivery reports, which collect() already drops once their PR is merged or closed."""
+    items, overrides = store_state(root)
+    ended = {i: 'obligation ' + o['state'] for i, o in items.items() if o.get('state') in SETTLED}
+    ended.update({i: 'obligation closed' for i, o in overrides.items()
+                  if o.get('t') == 'close' and i not in items and not i.startswith('#')})
+    reports = {i: str(o['pr']) for i, o in items.items() if i not in ended and o.get('source', 'handoff') == 'handoff'
+               and o.get('pr') and not o.get('worker_request') and not o.get('after')}
+    return ended, reports
+
+
+def pr_states(root, numbers=(), complete=False):
     """{"1938": "OPEN"|"MERGED"|"CLOSED"} for the PRs asked about: one GraphQL call for the uncached ones, each
-    answer cached 10 min (state/obligation-pr-states.json), never a call per PR."""
+    answer cached 10 min (state/obligation-pr-states.json), never a call per PR. A partial response answers nothing;
+    NOT_FOUND is a complete answer (that number is no PR). complete=True returns {} unless every number was answered,
+    for a caller that deletes on the result."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
         return json.loads(stub or "{}")
@@ -1640,7 +1675,8 @@ def pr_states(root, numbers=()):
     except (OSError, ValueError):
         cache = {}
     now, out, missing = time.time(), {}, []
-    for n in {str(x) for x in numbers if x}:
+    asked = {str(x) for x in numbers if x}
+    for n in asked:
         hit = cache.get(f"{root}#{n}")
         if hit and now - hit[1] < 600:
             out[n] = hit[0]
@@ -1655,10 +1691,12 @@ def pr_states(root, numbers=()):
             q = "{repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
                 f"p{n}:pullRequest(number:{n}){{state}}" for n in missing[:100]))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
-            repo = (json.loads(p.stdout or "{}").get("data") or {}).get("repository") or {}
+            body = json.loads(p.stdout or "{}")
+            partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
+            repo = {} if partial else (body.get("data") or {}).get("repository") or {}
             for n in missing[:100]:
-                state = (repo.get(f"p{n}") or {}).get("state")
-                if state:
+                if f"p{n}" in repo:
+                    state = (repo[f"p{n}"] or {}).get("state") or ""
                     out[n], cache[f"{root}#{n}"] = state, [state, now]
         except Exception:
             pass
@@ -1667,7 +1705,7 @@ def pr_states(root, numbers=()):
             cache_path.write_text(json.dumps({k: v for k, v in cache.items() if now - v[1] < 86400}))
         except OSError:
             pass
-    return out
+    return {} if complete and asked - out.keys() else {n: state for n, state in out.items() if state}
 
 
 def queued_merge(row, fact):
@@ -2846,12 +2884,49 @@ REPORT_ACTION = re.compile(
 )
 
 
-def next_for(text, sender, orders, request_mode=True):
+def is_request(text):
+    """True when a worker's message asks its parent for something. `tNN: <status>` is a report: 2026-12-22,
+    `t11p: READY <PR> <sha>` and `- t1: has my message` were stored as requests with no PR, so the merged-PR drop
+    never saw them and workers were launched days later to answer them."""
+    if not WORKER_REQUEST.search(text):
+        return False
+    rest = ADDRESSED.sub("\n", text)
+    if WORKER_REQUEST.search(rest):
+        return True   # Action needed, DATA REQUEST, a ticket or a re-dispatch, whoever it addresses
+    words = URL_RE.sub(" ", rest).strip()   # a query string is not a question
+    if WAITS.search(words):
+        return True
+    if ASKS.search(words):
+        return True
+    if READY_RE.search(rest) and PR_REF_RE.search(rest) and SHA_RE.search(rest):
+        return False
+    # Status only when every clause reads as status: a missed ask costs Simon more than one extra item, and "merged,
+    # now rotate the key" is an ask.
+    clauses = [c for c in re.split(r"[.;!]\s|\n|,\s", words) if re.search(r"[a-z]", c, re.I)]
+    return not clauses or not all(STATUS.search(c) for c in clauses)
+
+
+def pr_ref(root, text):
+    """The first PR of this checkout's repository the text names, or None. #7 of another repository is not #7 here."""
+    import monitoring_only
+    here = None
+    text = re.sub(r"\[[^\]\n]*\]\((\S+?)\)", r" \1 ", text)   # a Markdown link names its target, not its label
+    for m in PR_REF_RE.finditer(text):
+        repo = re.search(r"([\w.-]+/[\w.-]+)$", text[:m.start()])
+        if repo:
+            here = monitoring_only.origin_slug(root).lower() if here is None else here
+            if repo[1].lower() != here:     # an unreadable origin proves no match either
+                continue
+        return m
+    return None
+
+
+def next_for(text, sender, orders, request_mode=True, pr=...):
     if request_mode and "DATA REQUEST:" in text.upper():
         return f"serve {sender}'s data request (references/connectors-setup.md § Remote data requests)"
-    if request_mode and WORKER_REQUEST.search(text):
+    if request_mode and is_request(text):
         return f"answer {sender}'s request through its verified hc address, then close this item with the reply receipt"
-    pr, sha = PR_RE.search(text), SHA_RE.search(text)
+    pr, sha = PR_REF_RE.search(text) if pr is ... else pr, SHA_RE.search(text)
     if "done, preserved:" in text.lower():
         return f"check {sha.group(0) if sha else 'its sha or PR'} is on the remote and its learning is recorded, then hc kill {sender}"
     if pr:
@@ -2870,12 +2945,15 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
     orders = None
     made, existing = [], None
     for sender, text in reports:
-        request = bool(WORKER_REQUEST.search(text)) if _request_mode is None else _request_mode
+        if SUBAGENT.fullmatch(sender or '') or text.lstrip().startswith('[Subagent hand-back]'):
+            event('ready', f'{sender} subagent hand-back recorded')
+            continue
+        request = is_request(text) if _request_mode is None else _request_mode
         if request and _request_mode is None and READY_RE.search(text) and PR_RE.search(text):
             # The requested broad ticket inbox must not replace an existing PR/report lifecycle.
             made.extend(record_handoffs(root, '', session, [(sender, text)], _request_mode=False))
         # A ticket/data/re-dispatch request has its own lifecycle, even beside a PR report.
-        pr = None if request else PR_RE.search(text)
+        pr = None if request else pr_ref(root, text)
         if pr and orders is None:
             orders={d['pr'] for d in _decisions(root) if d['status']=='pending' and d['pr']}
         named = re.search(r"\bitem:\s*([^|\n]+)", text, re.I)
@@ -2885,7 +2963,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                    (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
         if "REPORT TO ORCHESTRATOR:" in text and matched and not request:
             for row in matched:
-                changes = {"next": next_for(text, sender, orders or set(), request_mode=request), "report": text[:1000],
+                changes = {"next": next_for(text, sender, orders or set(), request_mode=request, pr=pr), "report": text[:1000],
                            "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
                 if any(row.get(key) != value for key, value in changes.items()):
                     store_add(root, {"t": "update", "id": row["id"], "changes": changes,
@@ -2905,7 +2983,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                                "worker_request": request, "from": sender, "pr": pr.group(1) if pr else "",
                                "report_key": report_key, "report":text[:1000],
                                "item": f"{sender}: {' '.join(text.split())[:140]}",
-                               "next": next_for(text, sender, orders or set(), request_mode=request),
+                               "next": next_for(text, sender, orders or set(), request_mode=request, pr=pr),
                                "session": session}, blocking=False)
         if row is None:
             continue
@@ -2948,7 +3026,7 @@ def scan_worker_requests(snapshot):
             for number, marker in enumerate(markers):
                 end = markers[number + 1].start() if number + 1 < len(markers) else len(clean)
                 paragraph = clean[marker.start():end].split('\n\n', 1)[0].strip()
-                if paragraph:
+                if paragraph and is_request(paragraph):
                     if marker.start() == answered:
                         # Reuse the broker's own screen acknowledgement rule, so its delivered result
                         # does not become a fresh parent request on every history scan.

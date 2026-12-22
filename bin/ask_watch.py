@@ -36,6 +36,7 @@ HUMAN_ONLY = ('simon', 'blocked')       # a named human-only step or a recorded 
 ORDER_INTERVAL_S = 30 * 60
 DEFAULT_INTERVAL_S = 60 * 60            # 2x the 30-minute default worker ETA
 WINDOW_S = 24 * 3600                    # older asks are counted, not relaunched: a day-old backlog is a triage job
+LAUNCH_LIMIT = 2                        # workers one unchanged row gets (Kubernetes Job backoffLimit); then it waits for a look
 LAUNCH_GRACE_S = 10 * 60                # a handed-out claim gets this long to launch before the watch launches it
 MAX_REPAIRS = 3                         # repairs per check, newest asks first; the next check takes the next ones
 SHOW_MAX = 8
@@ -62,11 +63,26 @@ def write_state(state, path=None):
     os.replace(tmp, path)
 
 
+# Words that name no task without the message they answer: 21 Dec 2026, "ok then finish it all to completion" went to
+# server workers that could see neither the message nor its session.
+NO_SUBJECT = frozenset('''a about again all also am an and any are as at be but can completion continue do does doing done
+everything finish first fix for from get go good great had has have he her him his i i'm if im in is it it's its just keep
+let me more my need no not now of off ok okay on one or other our out please proceed rest right same she should so start
+still sure telling than that that's the their them then these they thing things this those to too until up us want was we
+what when will with work yeah yes you your'''.split())
+
+
 def conversational(item):
-    """A chat question or a few-word ask ("tldr", "is it safe?") the orchestrator answers in its reply: surfaced,
-    never handed to a worker."""
+    """A chat question, a few-word ask ("tldr", "is it safe?") or a reply that names no task of its own: the
+    orchestrator that holds the conversation answers it. Surfaced, never handed to a worker."""
     text = re.sub(r'https?://\S+', '', str(item.get('item') or '')).strip()
-    return not item.get('merge_order') and (text.endswith('?') or len(text.split()) <= 4)
+    return not item.get('merge_order') and (text.endswith('?') or len(text.split()) <= 4 or names_no_task(item))
+
+
+def names_no_task(item):
+    """True for "ok then finish it all": only the session holding the conversation knows what it means."""
+    words = re.findall(r"[^\W_]+(?:'[a-z]+)?", str(item.get('item') or '').lower())
+    return not item.get('merge_order') and all(w in NO_SUBJECT for w in words)
 
 
 def is_ask(item):
@@ -162,9 +178,30 @@ def merge_brief(item):
 
 
 def ask_brief(item):
-    return ('Open obligation %s: %s. Next: %s. Close it only on delivered evidence (merged sha, sent permalink, '
-            'landed sha or a verdict report). Report to your parent with hc send; never address Simon.'
-            % (item['id'], item.get('item', ''), item.get('next', '')))
+    """The one brief for a worker on an obligation. It says where the ask came from: a worker on another machine
+    cannot read that session, so it asks its parent instead of tracing the subject."""
+    came = [('from', item.get('from')), ('session', item.get('session')), ('owner', item.get('owner')),
+            ('PR', item.get('pr') and '#%s' % item['pr']),
+            ('at', item.get('since') and time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(item['since'])))]
+    return ('Open obligation %s: %s. Next: %s. Source: %s. If these words do not name their subject, or a live worker '
+            'already has it, ask your parent before any work. Close it only on delivered evidence (merged sha, sent '
+            'permalink, landed sha or a verdict report). Report to your parent with hc send; never address Simon.'
+            % (item['id'], item.get('item', ''), item.get('next', ''),
+               ', '.join('%s %s' % (k, v) for k, v in came if v) or 'not recorded'))
+
+
+def tried_out(row, item, pr):
+    """True while LAUNCH_LIMIT workers have ended on this row and neither its next step nor its PR head has changed."""
+    if row.get('state', 'queued') != 'queued' or row.get('attempts', 0) < LAUNCH_LIMIT:
+        return False
+    step, head = item.get('next'), pr.get('headRefOid')
+    tried = row.setdefault('tried_on', [step, head])
+    if tried[0] == step and (not head or tried[1] in (None, head)):   # an unread PR is not a new head
+        tried[1] = tried[1] or head
+        return True
+    for key in ('attempts', 'tried_on', 'discovery_hold'):
+        row.pop(key, None)
+    return False
 
 
 def repair(item, rows, matched, ts, ctx):
@@ -213,6 +250,7 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             if pr_state == 'gone':
                 continue    # merged or closed: obligations.py closes the order on its evidence
         matched = ask_rows(item, rows)
+        spent = next((r for r in matched if tried_out(r, item, pr)), None)
         fp = fingerprint(item, matched, pr)
         key = item['id']
         seen.add(key)
@@ -228,6 +266,9 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             continue
         if conversational(item):
             action = 'answer it in your next reply, then close it with its evidence'
+        elif spent:
+            action = ('%d workers ended without closing it; read the last one (%s), then answer it or give it a new next step'
+                      % (spent['attempts'], (spent.get('last_claim') or {}).get('worker') or 'never bound'))
         elif apply and repairs < MAX_REPAIRS:
             action, launch, reclaim = repair(item, rows, matched, ts, ctx)
             repairs += 1

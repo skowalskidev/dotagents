@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import machine_allocator as alloc  # noqa: E402
+import ask_watch  # noqa: E402
 import pr_status  # noqa: E402
 import ci_checks  # noqa: E402
 
@@ -332,12 +333,21 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
     hit = [r for r in rows if r.get('state') == 'running'
            and ((label and r.get('label') == label and r.get('worker') in (None, worker))
                 or (not label and worker and r.get('worker') == worker))]
+    # Its terminal ended first, so settle_rows requeued the row and a newer claim can already hold it. A worker with a
+    # running row of its own reports on that one: Herdr reuses addresses.
+    own = any(worker and r.get('worker') == worker for r in hit)
+    late = {id(r): r['last_claim'] for r in rows if worker and not own and r.get('state') in ('queued', 'running') and not r.get('worker')
+            and label in (None, r.get('label')) and (r.get('last_claim') or {}).get('worker') == worker}
+    if len(late) > 1:   # one report answers one claim: the last one that address held
+        late = dict([max(late.items(), key=lambda kv: kv[1].get('started_at') or 0)])
+    hit += [r for r in rows if id(r) in late and r not in hit]
     if status == 'done' and not hit and (worker in workers or not worker_alive):
         if not worker_alive:
             workers.pop(worker, None)
         return [], rows, workers  # Its completion was already consumed.
     lines = []
-    for r in hit:
+    for row in hit:
+        r = dict(row, **late.get(id(row), {}))   # the claim this report answers, not a newer source generation
         machine = machine or r.get('to') or r.get('machine')
         if r.get('decision_id'):
             loads = None
@@ -347,10 +357,12 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
                 append(dict(t='queue-report', decision_id=r['decision_id'], at=alloc.now(), label=r['label'], source_id=r.get('source_id'), source_generation=r.get('source_generation'),
                             status=status, actual_machine=r.get('to'), worker=worker, load_observed=loads,
                             claim=claim_key(r), actual_s=max(0, ts - r.get('started_at', ts))))
+        if r.get('source_generation') != row.get('source_generation'):
+            continue    # the source has moved on since that worker's claim, so the row is new work
         if status == 'done':
-            rows = [x for x in rows if x is not r]
+            rows = [x for x in rows if x is not row]
         else:
-            r.update(state='waiting-human', on=on, waiting_since=ts)
+            row.update(state='waiting-human', on=on, waiting_since=ts)
             lines.append('waiting: %s on Simon: %s' % (r['label'], on))
     machine = machine or machine_of(worker, machines)
     if not worker_alive:
@@ -375,6 +387,8 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 # and is logged, never retried in the same prompt. The fix for a Codex server whose PAT cannot read check statuses:
 # every `gh pr list` there failed after 7-11 s, so three prompts in a row ended "Blocked by hook" (2026-12-11).
 PROMPT_BUDGET_S = 5.0
+PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
+PR_UNREAD = 'fresh project PR read unavailable'
 PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
 
 
@@ -419,7 +433,7 @@ def open_prs(root, timeout=20, fresh=False):
     held = read_pr_cache(root, repo)
     if not fresh and held and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', []) if held.get('ok') else []
-    why = ''
+    why, failed = '', 0 if held.get('ok', True) else held.get('failures', 1)
     try:
         if not repo:
             raise ValueError("no verified GitHub origin")
@@ -447,15 +461,25 @@ def open_prs(root, timeout=20, fresh=False):
     except (OSError, ValueError, RuntimeError) as e:
         why = str(e)[:160]
     if why:
-        log_line('open_prs %s: GitHub PR inventory %s; holding cached facts (%d PRs) for %d s'
-                 % (root, why, len(held.get('prs', [])), PR_CACHE_TTL_S))
-        held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo)
+        if not failed:   # one line per outage; the recovery line counts the rest
+            log_line('open_prs %s: GitHub PR inventory %s; holding cached facts (%d PRs), PR rows wait and each '
+                     'later read retries' % (root, why, len(held.get('prs', []))))
+        held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo, failures=failed + 1)
+    elif failed:
+        log_line('open_prs %s: GitHub PR inventory readable again after %d failed read(s)' % (root, failed))
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(held))
     except OSError:
         pass
     return held['prs'] if held['ok'] else (None if fresh else [])
+
+
+def prs_unread(root):
+    """True when the last PR read failed: open_prs then answers a turn boundary with [], which is not an empty repo."""
+    import monitoring_only
+    return os.environ.get('WORK_QUEUE_PRS') is None and not read_pr_cache(
+        root, monitoring_only.origin_slug(root)).get('ok')
 
 
 def check_window(prs):
@@ -568,9 +592,9 @@ def open_work(root, sid='', prs=None, obligation_rows=None):
             out.append(assignment[:2])
     for r in obligation_rows:
         if (r.get('kind') != 'simon' and str(r.get('pr')) not in holds
-                and r.get('status') in ('overdue', 'worker')):
-            out.append(('ob %s' % r['id'], 'Open obligation %s: %s. Next: %s. Report to your parent with hc send; '
-                        'never address Simon.' % (r['id'], r.get('item', ''), r.get('next', ''))))
+                and r.get('status') in ('overdue', 'worker') and not needs_triage(r, now_ts())):
+            if not chat_reply(r):
+                out.append(('ob %s' % r['id'], ask_watch.ask_brief(r)))
     return out
 
 
@@ -918,8 +942,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                        '--label "%s" --status blocked --on "<step>") or requeue it' % (r['label'], r['label']))
     for r in rows:
         if r.get('state', 'queued') in alloc.FILLABLE and brief_hold(r, ts):
-            out.append('BRIEF REFUSED: %s skipped for %d min; fix its brief now: %s' % (
-                r['label'], BRIEF_RETRY_S // 60, r['brief_refused']['reason'][:200]))
+            out.append('BRIEF REFUSED: %s skipped after %d refusal(s); fix its brief now: %s' % (
+                r['label'], r['brief_refused'].get('tries', 1), r['brief_refused']['reason'][:200]))
     queued = sum(1 for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r))
     for machine in (machines or {}).values():
         line = alloc.setup_stall(machine, queued, ts)
@@ -1374,6 +1398,7 @@ def cmd_launch(args):
                 if not row or row.get('state') != 'running' or row.get('worker') or row.get('launch_attempted'):
                     raise ValueError('claim changed before launch')
                 row['launch_attempted'] = True
+                row.pop('gone_since', None)   # the grace period restarts with the launch
                 write(rows)
         try:
             options={'placement':placement,'before_start':before_start}
@@ -1410,25 +1435,34 @@ def clear_claim_reservation(row):
 
 def release_claim(rows, row, reason):
     decision_id = row['decision_id']
-    path = alloc.reservations_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path) + '.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        clear_claim_reservation(row)
+    drop_reservation(row)
     with alloc.migration_log() as (_, append):
         append(dict(t='queue-requeued', at=alloc.now(), decision_id=decision_id, label=row['label'], reason=reason))
-    row.update(state='queued', worker=None)
-    for key in ('decision_id', 'started_at', 'to', 'launch_attempted', 'event_headroom'):
-        row.pop(key, None)
+    clear_claim(row)
     if brief_guard(reason):
         # Its brief fails the same check on every machine: retrying it first would hold every free slot.
-        row['brief_refused'] = {'at': now_ts(), 'reason': str(reason)[:300]}
+        prior = row.get('brief_refused') or {}
+        same = prior.get('brief') == brief_digest(row)
+        row['brief_refused'] = {'at': now_ts(), 'reason': str(reason)[:300], 'brief': brief_digest(row),
+                                'tries': prior.get('tries', 1) + 1 if same else 1}
     write(rows)
     print(f'{row["label"]} returned to queue: {reason}')
     return 1
 
 
+def clear_claim(row):
+    row.update(state='queued', worker=None)
+    for key in ('decision_id', 'started_at', 'to', 'launch_attempted', 'event_headroom', 'hand_claim', 'gone_since',
+                'bound_at', 'bound_by'):
+        row.pop(key, None)
+
+
+def brief_digest(row):
+    return hashlib.sha256((row.get('brief') or '').encode()).hexdigest()[:16]
+
+
 BRIEF_RETRY_S = 30 * 60
+BRIEF_RETRY_MAX_S = 8 * 3600   # the same refused brief doubles its wait up to this (54 refusals on 21-22 Dec 2026)
 BRIEF_GUARDS = ('Connector-first:',)
 
 
@@ -1440,7 +1474,10 @@ def brief_guard(reason):
 def brief_hold(row, ts):
     """The skip reason while a refused brief waits for its fix, or None once it is retried."""
     refused = row.get('brief_refused') or {}
-    if refused and ts - refused.get('at', 0) < BRIEF_RETRY_S:
+    if refused.get('brief') and refused['brief'] != brief_digest(row):
+        return None
+    wait = min(BRIEF_RETRY_MAX_S, BRIEF_RETRY_S * 2 ** (min(refused.get('tries', 1), 10) - 1))
+    if refused and ts - refused.get('at', 0) < wait:
         return 'brief refused at launch; fix the brief (work_queue.py check names the guard): ' + refused['reason'][:120]
     return None
 
@@ -1529,7 +1566,6 @@ def owns_row(row, name='', labels=None, brief=None):
     if labels.get('queue.label') and slug(str(labels['queue.label'])) == key:
         return 'label queue.label=%s' % labels['queue.label']
     if label.lower().startswith('merge') or re.search(r'\bmerge\b', label, re.I):
-        import ask_watch
         pr = next(iter(ask_watch.PR_RE.findall(label)), '')
         if ask_watch.merge_terminal(pr, name, labels):
             return 'merge PR #%s' % pr
@@ -1716,6 +1752,228 @@ def reclaim_all_absent():
     return 0 if not counts['unverified'] else 1
 
 
+# A row's state follows its source (Kubernetes owner references: a dependent goes when its owner is confirmed gone,
+# and an unreadable owner deletes nothing) and its worker (a lease: a claim outlives its holder by one grace period).
+# WHY: 2026-12-22, 694 rows: 73 named a merged or closed PR, 230 an ended obligation, and 386 of 389 running rows
+# had no live worker, because a merged PR was only absent from the open list and an ended worker only a finding.
+TRIAGE_S = ask_watch.WINDOW_S    # older work is triaged, never relaunched in bulk
+TRIAGE_HOLD = 'over 24 h old; triage it in obligations.py open, an update there releases it'
+UNLISTED_HOLD = 'its ask is not in the open list; look it up with obligations.py open, an update there releases it'
+RESULT_HOLD = 'no done report; check what it left, then machine_allocator.py unpark it, or park it again to run it'
+PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, or park it again to run the rest'
+LIMIT_HOLD = '%d workers ended without closing it; a new next step or PR head releases it' % ask_watch.LAUNCH_LIMIT
+SENDER_HOLD = 'its sender is gone; nobody is left to answer'
+CHAT_HOLD = 'a chat message that names no task on its own; answer it in your reply, then close it'
+LOOK_HOLDS = (CHAT_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
+NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
+MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
+HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)
+AFTER_MERGE = re.compile(r'\b(?:verify|watch|smoke|re-?check|deploy|monitor(?:ing)?|after|post-?merge|revert|rollback)\b', re.I)
+
+
+def needs_triage(item, ts):
+    return bool(item.get('since')) and ts - item['since'] > TRIAGE_S and not item.get('merge_order')
+
+
+def chat_reply(item):
+    """A message Simon typed that only the session holding the conversation can answer."""
+    return item.get('source') == 'request' and ask_watch.names_no_task(item)
+
+
+def row_obligation(row):
+    """The obligation id this row was made for, or None."""
+    source = re.search(r'/ob/(.+)$', row.get('source_id') or '')
+    label = re.match(r'ob (\S+)$', row.get('label') or '')
+    return source[1] if source else label[1] if label else row.get('ask_id')
+
+
+def ob_row(row):
+    return bool(re.match(r'ob \S+$', row.get('label') or ''))
+
+
+def row_pr(row):
+    """The PR whose open work is this row's whole job, or None: a generated PR row or an exact merge-N label."""
+    source = re.search(r'/(?:pr|repair)/(\d+)$', row.get('source_id') or '')
+    made = generated_repair(row)
+    named = MERGE_ROW.fullmatch(row.get('label') or '')
+    return source[1] if source else made[2] if made else named[1] if named else None
+
+
+def hand_pr(row):
+    """The one PR a hand-written label starts with, or None. Its brief can hold more than that PR (a backfill, a
+    second PR), so its end never retires the row. A label naming post-merge work (verify, watch, smoke) is exempt."""
+    label = row.get('label') or ''
+    named = HAND_PR.match(label)
+    if row.get('source_id') or generated_repair(row) or row_obligation(row) or not named or len(set(PR_IN_NAME.findall(label))) != 1 \
+            or AFTER_MERGE.search(label):
+        return None
+    return named[1]
+
+
+def worker_gone(row, hc_state, machines):
+    """True only when the machine that would hold this row's worker answered and the worker is not on it."""
+    import obligations
+    terms = hc_state.get('terminals')
+    if not isinstance(terms, list):
+        return False
+    up = {m.get('name') for m in hc_state.get('machines') or [] if m.get('state') == 'connected'}
+    worker = row.get('worker')
+    if worker:
+        if '/' in worker and worker.split('/', 1)[0] not in up:
+            return False
+        return obligations.owner_alive(worker, terms) is False
+    if not row.get('launch_attempted'):
+        return True     # never started; the grace period in settle_rows covers a launch in progress
+    target = machines.get(row.get('to')) or {}
+    host = target.get('herdr')
+    if not target.get('local') and host not in up:
+        return False
+    here = [t for t in terms if ('/' not in (t.get('address') or '') if target.get('local')
+                                 else (t.get('address') or '').startswith(host + '/'))]
+    # Every queue launch is named, so an unnamed terminal is someone's own session, never this claim's worker.
+    return not claim_present(row, row.get('decision_id') or '', [t for t in here if t.get('name')])
+
+
+def names_pr(row):
+    """True for work that needs a PR read before it goes out; an obligation row's own PR is read with its item."""
+    return '/ob/' not in (row.get('source_id') or '') and bool(
+        row_pr(row) or NAMES_PR.search(row['label'] + ' ' + (row.get('brief') or '')))
+
+
+def launching(row):
+    """True while this claim's own launcher runs: its terminal can be up before any inventory lists it."""
+    if not row.get('decision_id') or row.get('worker'):
+        return False
+    try:
+        with launch_lock(row['decision_id']):
+            return False    # the caller holds the queue lock, so no launcher can start this claim meanwhile
+    except BlockingIOError:
+        return True
+
+
+def settle_rows(rows, root, hc_state, prs, items, ts):
+    """(rows, notes): retire each row whose source is confirmed finished, and requeue each running row whose worker
+    is confirmed gone while its source is still open. prs is the open list just read, or None; items are this
+    project's open obligations by id. Only this project's rows are matched to its PRs and journal. Confirmed means the
+    PR itself reads MERGED or CLOSED, or the obligation journal ended the item; absence, a failed read and an
+    unreachable machine all change nothing. Every change is journalled (queue-retired, queue-requeued)."""
+    import monitoring_only
+    import obligations
+    root, project = str(root), project_key(root)
+    common = project_checkout(root)
+    machines = machines_by_name()
+    ended, reports = obligations.settled(root)
+    parked = ' '.join(r['label'] for r in rows if r.get('kind') == 'resume')
+    open_now = {str(p['number']) for p in prs or []}
+    slug = monitoring_only.origin_slug(root).lower()
+
+    def mine(row):      # another repository can hold the same PR number and the same relayed ask
+        return row['project_key'] == project if row.get('project_key') else row.get('project_root') == common or bool(
+            row.get('cwd') and {row['cwd'], str(Path(row['cwd']).resolve())} & {root, common})
+
+    def journalled_here(row):   # worktrees of one repository keep separate journals that can hold the same relayed ask
+        home = row.get('journal') or row.get('cwd')
+        return mine(row) and (not home or str(Path(home).resolve()) == str(Path(root).resolve())
+                              or not (Path(home) / obligations.STORE).exists())
+
+    def source_pr(row):
+        made = generated_repair(row)
+        if not mine(row) or made and made[1] and made[1].lower() != slug:
+            return None
+        ident = row_obligation(row) if journalled_here(row) else None
+        order = re.match(r"Open obligation o-\S+: Simon's merge order #(\d+)", row.get('brief') or '')
+        return (reports.get(ident) if ident else None) or (order[1] if order else None) or row_pr(row) or hand_pr(row)
+
+    numbers = {id(r): source_pr(r) for r in rows}
+    states = obligations.pr_states(root, sorted({n for n in numbers.values() if n and n not in open_now}), complete=True)
+    kept, journal, retired, requeued = [], [], 0, 0
+    for row in rows:
+        ident, number = row_obligation(row), numbers[id(row)]
+        # The open list is read fresh, a state can be 10 minutes old: with no list, a reopened PR would look finished.
+        over = prs is not None and bool(number) and number not in open_now and states.get(number) in ('MERGED', 'CLOSED')
+        by_hand = number is not None and number == hand_pr(row) or row.get('state') == 'waiting-human'
+        item = items.get(ident) if mine(row) else None
+        why = (ended.get(ident) if ident and not item and journalled_here(row) else None) or (
+            'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None)
+        running = row.get('state') == 'running'
+        started = row.get('started_at') or row.get('at') or ts
+        gone = (running and ts - started >= HAND_CLAIM_S and not (
+            row.get('worker') and re.search(r'\bresume %s\b' % re.escape(row['worker']), parked))
+            and worker_gone(row, hc_state, machines) and not launching(row))
+        fact = dict(at=alloc.now(), label=row['label'], decision_id=row.get('decision_id'),
+                    source_id=row.get('source_id'), worker=row.get('worker'), brief=row.get('brief'), on=row.get('on'))
+        if why and (gone or not running):
+            journal.append(dict(fact, t='queue-retired', reason=why))
+            retired += 1
+            drop_reservation(row)
+            continue
+        kept.append(row)
+        if by_hand and number:
+            # A row parked after its PR ended is new work: only one that saw the PR open, or is over a day old, waits.
+            if number in open_now or states.get(number) == 'OPEN':
+                row['pr_seen_open'] = True
+                if row.get('discovery_hold') == PR_DONE_HOLD:
+                    row.pop('discovery_hold')
+            elif over and not running and (row.get('pr_seen_open') or ts - (row.get('at') or ts) > TRIAGE_S):
+                row['discovery_hold'] = PR_DONE_HOLD
+        if row.get('state') == 'queued' and mine(row):   # check --apply dispatches with no discovery pass
+            if item and needs_triage(item, ts):
+                row['discovery_hold'] = TRIAGE_HOLD
+            elif ident and not item:
+                row.setdefault('discovery_hold', UNLISTED_HOLD)   # the list covers 48 h, so this is old or not actionable
+            elif not ident and prs is None and names_pr(row):
+                row.setdefault('discovery_hold', PR_UNREAD)
+            elif row.get('discovery_hold') in ((TRIAGE_HOLD, UNLISTED_HOLD) if item else (PR_UNREAD,) if prs is not None else ()):
+                row.pop('discovery_hold', None)
+        if not gone:
+            row.pop('gone_since', None)
+        elif ts - row.setdefault('gone_since', ts) >= HAND_CLAIM_S:   # a done report can still be on its way
+            reason = 'no live worker' + (' (%s ended)' % row['worker'] if row.get('worker') else ' ever started')
+            journal.append(dict(fact, t='queue-requeued', reason=reason))
+            requeued += 1
+            drop_reservation(row)
+            claim = dict({k: row.get(k) for k in ('worker', 'decision_id', 'to', 'source_generation')}, started_at=started)
+            ran = row.get('worker') or row.get('launch_attempted')
+            # The ask's age: a relaunch does not make it new.
+            old = needs_triage(item, ts) if item else ts - (row.get('at') or started) > TRIAGE_S
+            clear_claim(row)
+            if claim['worker']:
+                row['last_claim'] = claim
+            if ran:
+                row['attempts'] = row.get('attempts', 0) + 1
+            hold = ((PR_DONE_HOLD if over and by_hand else RESULT_HOLD if ran or old else None)
+                    if not row.get('source_id') and not ident else
+                    TRIAGE_HOLD if old else LIMIT_HOLD if row.get('attempts', 0) >= ask_watch.LAUNCH_LIMIT else None)
+            if hold:
+                row['discovery_hold'] = hold
+    alloc.log_rows(journal)
+    return kept, ([f'SETTLED: {retired} finished row(s) retired, {requeued} row(s) without a live worker requeued'
+                   ] if journal else [])
+
+
+def held_line(rows):
+    """One line for the rows that wait for a look rather than a machine, or None."""
+    held = {}
+    for r in rows:
+        if r.get('state') in ('queued', 'waiting-human') and r.get('discovery_hold') in LOOK_HOLDS:
+            held.setdefault(r['discovery_hold'], []).append(r['label'])
+    def part(hold, labels):    # a row with no obligation is listed nowhere else, so it is named here
+        named = ' [%s]' % ', '.join(labels) if hold in (RESULT_HOLD, PR_DONE_HOLD) else ''
+        return '%d %s%s' % (len(labels), hold, named)
+    return held and 'WAITS FOR A LOOK: %d row(s), none launched: %s' % (
+        sum(map(len, held.values())), '; '.join(part(*kv) for kv in held.items())) or None
+
+
+def drop_reservation(row):
+    if not row.get('decision_id'):
+        return
+    path = alloc.reservations_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        clear_claim_reservation(row)
+
+
 def project_key(root):
     import boundaries
     import monitoring_only
@@ -1727,7 +1985,10 @@ def project_key(root):
 
 
 def discover_event_work(rows, root, project, boundary, prs, obligations_rows, terms, ts, completed=(), notes=None):
-    """Refresh this project's actionable sources without replacing receipts, running claims or human waits."""
+    """Refresh this project's actionable sources without replacing receipts, running claims or human waits.
+    prs None means the PR read failed: rows that depend on a PR wait, everything else goes on."""
+    unread, prs = prs is None, prs or []
+    waiting = {}    # source id -> why its row waits this pass
     import obligations
     root = str(root)
     common = project_checkout(root)
@@ -1738,7 +1999,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
                 or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing = [r for r in rows if local_row(r)]
     eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
-                and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')]
+                and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')
+                and not ob_row(r)]
     added = []
     def offer(key, label, brief, generation, constraints, owner=None):
         source_id = project + '/' + key
@@ -1754,7 +2016,14 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             row = matches[0]
             if row.get('state') != 'queued' or (row.get('owner') and row['owner'] != owner):
                 return
-            if not row.get('refilled') and not row.get('source_id') and not row.get('stalled_followup'):
+            if (not row.get('refilled') and not row.get('source_id') and not row.get('stalled_followup')
+                    and not row_obligation(row)):
+                return
+            if row.get('source_generation') not in (None, generation):
+                row.pop('attempts', None)   # a new head or next step is new work
+            elif row.get('attempts', 0) >= ask_watch.LAUNCH_LIMIT:
+                row['source_generation'] = generation   # what a later next step is compared with
+                waiting[source_id] = LIMIT_HOLD
                 return
         else:
             row = dict(label=label, state='queued', priority='normal', at=ts, worker=None,
@@ -1763,7 +2032,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             existing.append(row)
             added.append(label)
         row.pop('discovery_hold', None)
-        row.update(source_id=source_id, source_generation=generation, project_key=project, brief=brief, owner=owner)
+        row.update(source_id=source_id, source_generation=generation, project_key=project, brief=brief, owner=owner,
+                   journal=root)
         if constraints:
             if constraints.get('brief'):
                 row['brief'] = with_source_brief(row['brief'],constraints['brief'])
@@ -1822,6 +2092,13 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
                 or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
                 or (o.get('pr') and str(o['pr']) in set(sources) | human_prs)):
             continue
+        hold = (PR_UNREAD if unread and o.get('pr') else CHAT_HOLD if chat_reply(o) else
+                SENDER_HOLD if o.get('worker_request') and o.get('from')
+                and obligations.owner_alive(o['from'], terms) is False else
+                TRIAGE_HOLD if needs_triage(o, ts) else None)
+        if hold:
+            waiting[project + '/ob/' + str(o['id'])] = hold
+            continue
         # obligations.collect uses kind for the owner class (self, worker, simon).
         constraints = {k: o[k] for k in PLACEMENT_FIELDS if k != 'kind' and k in o}
         constraints.update({k: v for k, v in (o.get('queue_constraints') or {}).items() if k in PLACEMENT_FIELDS})
@@ -1840,15 +2117,20 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             notes.append(f'obligation {o["id"]}: recorded project or credential boundary differs')
             continue
         offer('ob/' + str(o['id']), 'ob ' + str(o['id']),
-              f'Open obligation {o["id"]}: {o.get("item", "")}. Next: {o.get("next", "")}',
+              ask_watch.ask_brief(o),
               str(o.get('item', '')) + '/' + str(o.get('next', '')), constraints, owner)
     # Native active and human holds apply equally to matching previously parked PR rows.
     held_numbers = human_prs | set(sources)
     eligible = [r for r in eligible if r.get('source_id') or
                 not any((r['label'] + ' ').startswith('#' + n + ' ') for n in held_numbers)]
+    if unread:
+        eligible = [r for r in eligible if not names_pr(r)]
     for r in existing:
-        if r.get('source_id') and r.get('state') == 'queued' and r not in eligible:
-            r['discovery_hold'] = 'source no longer confirmed actionable in this project'
+        source = r.get('source_id') or (project + '/ob/' + row_obligation(r) if ob_row(r) else None)
+        if source and r.get('state') == 'queued' and r not in eligible:
+            r['discovery_hold'] = (waiting.get(source) or
+                                   (PR_UNREAD if unread and '/ob/' not in source else
+                                    'source no longer confirmed actionable in this project'))
     return eligible, added
 
 
@@ -1876,21 +2158,31 @@ def prepare_reconcile(args):
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
     if quota_hold():
         return {'held': 'subscription quota'}
-    inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+    hc_state = worker_liveness.hc_json(['ls'], timeout=3)
+    inventory = hc_state.get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
         return {'held': 'native ownership inventory unavailable', 'retryable': True}
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
-    prs = [] if unknown else open_prs(root, timeout=5, fresh=True)
-    if prs is None:
-        unknown = 'fresh project PR read unavailable'
+    shared = getattr(args, 'pass_facts', None)
+    shared = {} if shared is None else shared   # one read serves every claim of a drain, which ends within 55 s
+    if not unknown and 'prs' not in shared:
+        shared['prs'] = open_prs(root, timeout=PR_READ_S, fresh=True)
+    prs = None if unknown else shared['prs']
     # The background reconciler already journals its result. Retain only its actual
     # fresh read for comparison after the queue lock and dispatch have finished.
-    if (not unknown and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
+    if (prs is not None and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
         args.check_snapshot[:] = prs
-    notes = [unknown] if unknown else []
+    notes = [unknown] if unknown else [PR_UNREAD] if prs is None else []
     rows, workers = alloc.read_parked(), read_workers()
     notes += bind_live_owners(rows, terms, now_ts())
+    ledger = obligations._ledger_text(root)
+    obligation_rows, _ = obligations.collect(root, ledger, args.session)
+    if not shared.get('settled'):
+        rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
+        shared['settled'] = True
+        notes += settled
+        write(rows)   # every return below keeps what this pass settled
     # Only queue-pick receipts identify unstarted manual claims. A native name or completed
     # receipt excludes recovery even if a queue writer missed the worker-address update.
     picked = {(r.get('decision_id'), r.get('label'), r.get('to')) for r in history
@@ -1929,12 +2221,10 @@ def prepare_reconcile(args):
                     or not r.get('cwd') or project_key(r['cwd']) != project):
                 continue
             assignment = r['label'] + ' ' + (r.get('brief') or '')
-            if re.search(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', assignment, re.I):
+            if NAMES_PR.search(assignment):
                 continue
             eligible.append(r)
     else:
-        ledger = obligations._ledger_text(root)
-        obligation_rows, _ = obligations.collect(root, ledger, args.session)
         prior_ids = {}
         for r in pending:
             sid = r.get('event_session')
@@ -1956,7 +2246,7 @@ def prepare_reconcile(args):
         eligible = [r for r in eligible if r.get('decision_id') not in probes]
         if not eligible:
             write(rows)
-            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work', 'retryable': bool(unknown)}
+            return {'added': added, 'held': '; '.join(notes) or 'no eligible project work', 'retryable': bool(unknown) or prs is None}
         machines = machines_by_name()
         if not machines:
             write(rows)
@@ -1999,6 +2289,7 @@ def cmd_reconcile(args):
     started_at = time.monotonic()
     passes = []
     args.check_snapshot = []
+    args.pass_facts = {}
     sleep_pending = False
     previous = signal.signal(signal.SIGALRM, deadline)
     try:
@@ -2071,18 +2362,22 @@ def cmd_check(args):
         boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
     except ValueError:
         boundary = None
-    terms = agent_terminals()
+    import worker_liveness
+    hc_state = worker_liveness.hc_json(['ls'], timeout=30)
+    terms = agent_terminals(inventory=hc_state.get('terminals') or [])
     # A live worker already doing a row owns it before anything is handed out (no second copy).
     bound = bind_live_owners(rows, terms, now_ts(), apply=args.apply)
+    if args.apply:
+        rows, settled = settle_rows(rows, root, {} if hold else hc_state, None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts())
+        bound += settled
     found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=alloc.merge_order_prs(root))
-    found = bound + found + queue_findings
+    found = bound + found + queue_findings + [line for line in [held_line(rows)] if line]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
-    import ask_watch
     watch_state = ask_watch.read_state()
     ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
         items, rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,

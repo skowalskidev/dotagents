@@ -890,6 +890,299 @@ class ProactiveReconciliation(unittest.TestCase):
             launch.assert_not_called()
 
 
+class SourceSettlesRow(unittest.TestCase):
+    """2026-12-22: 694 rows, 73 for merged or closed PRs, 230 for ended obligations, 386 running with no live
+    worker, and 267 queued rows held by PR reads that missed a 5 s limit. SHAPES are that snapshot's groups."""
+    setUp = ClaimedLaunch.setUp
+    NOW, DAY = 1797934800.0, 86400
+    UP = {'machines': [{'name': 'box', 'state': 'connected'}], 'terminals': [
+        {'address': 'box/t1', 'name': 'live', 'agent': 'codex', 'state': 'live'},
+        {'address': 't2', 'name': 'here', 'agent': 'codex', 'state': 'live'}]}
+    SHAPES = [   # (count, state, source, worker, source is finished)
+        (34, 'queued', 'pr/100', None, True), (4, 'queued', 'pr/101', None, True), (6, 'queued', 'pr/200', None, False),
+        (130, 'queued', 'ob/closed1', None, True), (90, 'queued', 'ob/open1', None, False),
+        (58, 'running', 'ob/closed1', 'box/t9', True), (264, 'running', 'ob/open1', 'box/t9', False),
+        (2, 'running', 'pr/101', 't9', True), (2, 'running', 'pr/200', 'box/t9', False),
+        (1, 'running', 'pr/200', 'box/t1', False), (1, 'running', 'pr/100', 'box/t1', False)]
+
+    def rows(self):
+        root, project = self.row['cwd'], wq.project_key(self.row['cwd'])
+        made = []
+        for count, state, source, worker, finished in self.SHAPES:
+            for _ in range(count):
+                kind, ident = source.split('/')
+                r = dict(row(('#%s work' if kind == 'pr' else 'ob %s') % ident, state=state, at=self.NOW - 3600),
+                         source_id=project + '/' + source, project_key=project, cwd=root, refilled=True, finished=finished)
+                if state == 'running':
+                    r.update(worker=worker, to='box', started_at=self.NOW - 3600, launch_attempted=True, decision_id='d' * 32)
+                made.append(r)
+        return made
+
+    def settle(self, rows, hc_state=None, states=None, ended=None, ts=None, prs=(), reports=None, items=None):
+        states = {'100': 'MERGED', '101': 'CLOSED', '200': 'OPEN'} if states is None else states
+        ended = {'closed1': 'obligation closed'} if ended is None else ended
+        with patch('obligations.settled', return_value=(ended, reports or {})), \
+                patch('obligations.pr_states', return_value=states):
+            return wq.settle_rows(rows, self.row['cwd'], self.UP if hc_state is None else hc_state, prs, items or {},
+                                  self.NOW if ts is None else ts)
+
+    def journal(self):
+        return [json.loads(x) for x in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+
+    def test_snapshot_shapes_retire_finished_rows_and_requeue_open_ones(self):
+        rows = self.rows()
+        kept, notes = self.settle(rows)
+        self.assertEqual(len(rows) - len(kept), 34 + 4 + 130 + 58 + 2)
+        self.assertFalse([r for r in kept if r['finished']])
+        self.assertIn('228 finished row(s) retired', notes[0])
+        reasons = {r['reason'] for r in self.journal() if r['t'] == 'queue-retired'}
+        self.assertEqual(reasons, {'PR #100 merged', 'PR #101 closed', 'obligation closed'})
+        self.assertEqual(sum(r['state'] == 'running' for r in kept), 264 + 2 + 2)   # one grace period first
+        kept, _ = self.settle(kept, ts=self.NOW + wq.HAND_CLAIM_S)
+        running = [r for r in kept if r['state'] == 'running']
+        self.assertEqual({r['worker'] for r in running}, {'box/t1'})   # a live worker keeps even a merged PR's row
+        back = next(r for r in kept if r.get('last_claim'))
+        self.assertEqual((back['state'], back['worker'], back['attempts']), ('queued', None, 1))
+        self.assertNotIn('decision_id', back)
+
+    def test_failed_and_partial_reads_retire_nothing(self):
+        rows = self.rows()
+        listed = {i: dict(id=i, since=self.NOW) for i in ('open1', 'closed1')}
+        for hc_state in ({}, {'terminals': None}):
+            kept, notes = self.settle(rows, hc_state, states={}, ended={}, items=listed, prs=None)
+            self.assertEqual((len(kept), notes), (len(rows), []))
+        self.assertFalse(any(r.get('discovery_hold') for r in rows if '/ob/' in r['source_id']))
+        self.assertEqual({r['discovery_hold'] for r in rows if '/pr/' in r['source_id'] and r['state'] == 'queued'},
+                         {wq.PR_UNREAD})
+        self.settle(rows, {}, states={}, ended={}, items=listed)   # the next read succeeds
+        self.assertFalse(any(r.get('discovery_hold') for r in rows))
+
+    def test_unreachable_machine_never_proves_its_worker_gone(self):
+        rows = self.rows()
+        for machines in ([], [{'name': 'box', 'state': 'reconnecting'}]):
+            state = dict(self.UP, machines=machines)
+            kept, _ = self.settle(rows, state, ended={})
+            kept, _ = self.settle(kept, state, ended={}, ts=self.NOW + 9999)
+            self.assertEqual(sum(r['state'] == 'running' and '/' in r['worker'] for r in kept), 58 + 264 + 2 + 2)
+
+    def test_unbound_launch_needs_its_own_machine_read(self):
+        claim = dict(self.row, label='#200 work', worker=None, launch_attempted=True, started_at=self.NOW - 3600, at=self.NOW - 3600)
+        name = wq.worker_name(claim['label'], claim['decision_id'])
+        machines = {'box': dict(BOX, herdr='box')}
+        present = dict(self.UP, terminals=[{'address': 'box/t5', 'name': name, 'agent': 'codex', 'state': 'live'}])
+        own = dict(self.UP, terminals=[{'address': 'box/t5', 'agent': 'codex', 'state': 'live'}])
+        self.assertFalse(wq.worker_gone(claim, present, machines))
+        self.assertTrue(wq.worker_gone(claim, own, machines))   # an unnamed terminal is someone's own session
+        self.assertFalse(wq.worker_gone(claim, dict(self.UP, machines=[]), machines))
+        self.assertTrue(wq.worker_gone(claim, self.UP, machines))
+
+    def test_another_projects_pr_number_and_post_merge_work_stay(self):
+        root = self.row['cwd']
+        keep = [dict(row('merge-100'), cwd='/elsewhere', project_key='other'), row('merge-101'),
+                dict(row('ob closed1'), cwd='/elsewhere'), dict(row('verify-100-return'), cwd=root),
+                dict(row('sim checks #100 #101'), cwd=root), dict(row('pr100-deploy-smoke'), cwd=root),
+                dict(row('finish 100 tax imports'), cwd=root)]
+        ordered = dict(row('merge-101'), cwd=root, ask_id='o-1', brief="Simon's merge order for #101")
+        kept, _ = self.settle(keep + [dict(row('finish-100'), cwd=root), dict(row('merge-100'), cwd=root), ordered])
+        self.assertEqual([r['label'] for r in kept], [r['label'] for r in keep])
+        self.assertFalse(any(r.get('discovery_hold') for r in kept))
+        made = dict(row('#100 title'), cwd=root, refilled=True, brief='Continue PR #100 (title) in its checkout')
+        self.assertEqual(self.settle([made])[0], [])     # a generated row, even with no source id
+        other = dict(made, brief='Repair PR https://github.com/other/app/pull/100 in its checkout')
+        with patch('monitoring_only.origin_slug', return_value='org/app'):
+            self.assertEqual(len(self.settle([other])[0]), 1)     # another repository's #100
+        self.assertEqual(len(self.settle([dict(made)], prs=None)[0]), 1)     # no open list: a cached state may be stale
+
+    def test_hand_work_naming_a_finished_pr_waits_by_name_and_is_never_deleted(self):
+        root = self.row['cwd']
+        job = dict(row('#200 backup email', at=self.NOW - 60), cwd=root, brief='do it in #201, then close #200')
+        wait = dict(row('#200 backfill', state='waiting-human', at=self.NOW - 60), cwd=root, on='approve the backfill')
+        fresh = dict(row('#100 follow-up: refund test', at=self.NOW - 60), cwd=root)
+        self.settle([job, wait, fresh])                                   # seen open
+        kept, _ = self.settle([job, wait, fresh], states={'100': 'MERGED', '200': 'CLOSED'})
+        self.assertEqual([r.get('discovery_hold') for r in kept], [wq.PR_DONE_HOLD, wq.PR_DONE_HOLD, None])
+        self.assertIn('[#200 backup email, #200 backfill]', wq.held_line(kept))
+        kept, _ = self.settle(kept, prs=[{'number': 200}])
+        self.assertFalse(any(r.get('discovery_hold') for r in kept))
+
+    def test_a_claim_whose_launcher_is_running_is_left_alone(self):
+        claim = dict(self.row, label='#200 work', worker=None, launch_attempted=True, decision_id='e' * 32, state='running',
+                     to='gone', started_at=self.NOW - 3600, at=self.NOW - 3600, gone_since=self.NOW - 3600)
+        with patch.object(wq, 'worker_gone', return_value=True):
+            with wq.launch_lock('e' * 32):
+                self.assertEqual(self.settle([claim])[0][0]['state'], 'running')
+            claim['gone_since'] = self.NOW - 3600
+            self.assertEqual(self.settle([claim])[0][0]['state'], 'queued')
+
+    def test_a_sibling_worktrees_journal_never_ends_this_ones_ask(self):
+        with tempfile.TemporaryDirectory() as other:
+            (Path(other) / '.context').mkdir()
+            mine = dict(row('ob closed1'), cwd=other, project_key=wq.project_key(self.row['cwd']))
+            self.assertEqual(len(self.settle([mine])[0]), 0)      # no journal of its own, so this one speaks for it
+            (Path(other) / '.context' / 'obligations.jsonl').write_text('{}')
+            self.assertEqual(len(self.settle([mine])[0]), 1)
+
+    def test_a_late_report_never_closes_the_newer_claim(self):
+        claim = dict(worker='box/t9', decision_id='a' * 32, to='box', started_at=self.NOW - 60, source_generation='A')
+        r = dict(row('ob ask1', state='running'), worker=None, decision_id='b' * 32, source_id='p/ob/ask1',
+                 source_generation='B', to='box', started_at=self.NOW, last_claim=claim)
+        _, rows, _ = wq.apply_report([r], {}, 'box/t9', 'done', label='ob ask1', machines=MACHINES, worker_alive=False, defer=True)
+        self.assertEqual(rows, [r])
+        with wq.alloc.migration_log() as (history, _):
+            self.assertEqual([h['source_generation'] for h in history if h.get('t') == 'queue-report'], ['A'])
+        waiting = dict(r, state='queued', decision_id=None)
+        other = dict(row('job B', state='running'), worker='box/t9', to='box', started_at=self.NOW)   # the address, reused
+        _, rows, _ = wq.apply_report([waiting, other], {}, 'box/t9', 'done', machines=MACHINES, worker_alive=False, defer=True)
+        self.assertEqual(rows, [waiting])
+
+    def test_an_existing_old_ask_row_is_held_before_any_dispatch(self):
+        unlisted = dict(row('ob open1', at=self.NOW - 3 * self.DAY), cwd=self.row['cwd'])
+        self.assertEqual(self.settle([unlisted])[0][0]['discovery_hold'], wq.UNLISTED_HOLD)
+        old = dict(row('ob open1'), cwd=self.row['cwd'])
+        item = dict(id='open1', since=self.NOW - 2 * self.DAY)
+        self.assertEqual(self.settle([old], items={'open1': item})[0][0]['discovery_hold'], wq.TRIAGE_HOLD)
+        self.assertNotIn('discovery_hold', self.settle([old], items={'open1': dict(item, since=self.NOW)})[0][0])
+
+    def test_reopened_pr_and_a_report_for_a_merged_pr(self):
+        rows = [dict(row('merge-101'), cwd=self.row['cwd']), dict(row('ob relay1'), cwd=self.row['cwd'])]
+        self.assertEqual(self.settle(rows, prs=None, states={})[0], rows)
+        rows[0].pop('discovery_hold')
+        kept, _ = self.settle(rows, prs=[{'number': 101}], reports={'relay1': '100'})
+        self.assertEqual([r['label'] for r in kept], ['merge-101'])
+
+    def gone(self, **fields):
+        r = dict(row('hand job', state='running', at=self.NOW - 3600), worker='box/t9', to='box', cwd=self.row['cwd'],
+                 gone_since=self.NOW - wq.HAND_CLAIM_S, **fields)     # no started_at: old rows lack it
+        back = self.settle([r])[0][0]
+        self.assertEqual(back['last_claim']['started_at'], r['at'])
+        return back
+
+    def test_requeued_work_that_may_be_finished_or_keeps_ending_waits_for_a_look(self):
+        self.assertEqual(self.gone()['discovery_hold'], wq.RESULT_HOLD)
+        self.assertNotIn('discovery_hold', self.gone(source_id='p/pr/200'))
+        self.assertEqual(self.gone(source_id='p/pr/200', attempts=1)['discovery_hold'], wq.LIMIT_HOLD)
+        old = self.gone(source_id='p/ob/open1')
+        old = self.settle([dict(old, label='ob open1', state='running', worker='box/t9', at=self.NOW - 5 * self.DAY, attempts=0,
+                                started_at=self.NOW - 3600, gone_since=self.NOW - 3600)])[0][0]
+        self.assertEqual(old['discovery_hold'], wq.TRIAGE_HOLD)   # relaunched an hour ago, asked five days ago
+        self.assertIn('WAITS FOR A LOOK: 1 row(s)', wq.held_line([old]))
+
+    def test_late_done_report_closes_the_requeued_row_and_a_parked_worker_keeps_its_row(self):
+        back = self.gone()
+        _, rows, _ = wq.apply_report([back], {}, 'box/t9', 'done', machines=MACHINES, worker_alive=False, defer=True)
+        self.assertEqual(rows, [])
+        project = wq.project_key(self.row['cwd'])
+        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='x', next='y', since=self.NOW - 60)
+        rows = []
+        self.discover(rows, [], [ask])
+        rows[0].update(state='running', worker='box/t9', to='box', decision_id='f' * 32, started_at=self.NOW - 3600,
+                       at=self.NOW - 3600, gone_since=self.NOW - 3600)
+        rows = self.settle(rows, items={'ask1': ask})[0]
+        self.assertEqual(rows[0]['state'], 'queued')
+        moved = [dict(rows[0], source_generation='newer')]
+        self.assertEqual(wq.apply_report(moved, {}, 'box/t9', 'done', machines=MACHINES, worker_alive=False, defer=True)[1], moved)
+        _, rows, _ = wq.apply_report(rows, {}, 'box/t9', 'done', machines=MACHINES, worker_alive=False, defer=True)
+        with wq.alloc.migration_log() as (history, _):
+            done = {(h.get('source_id'), h.get('source_generation')) for h in history if h.get('t') == 'queue-report'}
+        self.assertIn(project + '/ob/ask1', {s for s, _ in done})
+        again = wq.discover_event_work(rows, self.row['cwd'], project, 'work', [], [ask], [], self.NOW, completed=done)
+        self.assertEqual((rows, again[0]), ([], []))   # finished work is not offered a second time
+        r = dict(row('hand job', state='running'), worker='box/t9', started_at=self.NOW - 3600, gone_since=0)
+        note = dict(row('resume box/t9 space abcd1234', state='waiting-human'), kind='resume')
+        self.assertEqual(self.settle([r, note])[0][0]['state'], 'running')
+
+    def discover(self, rows, prs, items, terms=()):
+        return wq.discover_event_work(rows, self.row['cwd'], wq.project_key(self.row['cwd']), 'work', prs, items,
+                                      list(terms), self.NOW)
+
+    def test_failed_pr_read_holds_pr_rows_only(self):
+        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='Compare vendors', next='Report',
+                   since=self.NOW - 60)
+        relay = dict(ask, id='relay1', pr='200')
+        pr = dict(number=200, title='x', isDraft=True, headRefOid='a')
+        rows = [dict(row('Research packaging'), cwd=self.row['cwd']), dict(row('merge-300'), cwd=self.row['cwd'], brief='Finish'),
+                dict(row('pip fixes', at=1), cwd=self.row['cwd'], brief='Fix PR 200 copy')]
+        self.discover(rows, [pr], [ask, relay])
+        eligible, _ = self.discover(rows, None, [ask, relay])
+        self.assertEqual({r['label'] for r in eligible}, {'Research packaging', 'ob ask1'})
+        holds = {r['label']: r.get('discovery_hold') for r in rows}
+        self.assertEqual((holds['#200 x'], holds['ob relay1'], holds['ob ask1']), (wq.PR_UNREAD, wq.PR_UNREAD, None))
+        self.discover(rows, [pr], [ask, relay])
+        self.assertFalse([r for r in rows if r.get('discovery_hold')])
+
+    def test_old_unanswerable_and_exhausted_asks_are_not_launched(self):
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='x', next='y', since=self.NOW - 60)
+        items = [dict(base, id='old', since=self.NOW - 2 * self.DAY), dict(base, id='order', since=self.NOW - 2 * self.DAY, merge_order=True),
+                 dict(base, id='orphan', worker_request=True, **{'from': 'box/t9'}), dict(base, id='tried')]
+        rows = [dict(row('ob old'), cwd=self.row['cwd'], ask_id='old')]
+        self.discover(rows, [], items, self.UP['terminals'])
+        tried = next(r for r in rows if r['label'] == 'ob tried')
+        tried['attempts'] = 2
+        tried.pop('source_generation')   # as ask_watch.repair creates it
+        eligible, _ = self.discover(rows, [], items, self.UP['terminals'])
+        self.assertEqual([r['label'] for r in eligible], ['ob order'])
+        self.assertEqual({r['label']: r.get('discovery_hold') for r in rows}['ob tried'], wq.LIMIT_HOLD)
+        items[3]['next'] = 'a new step'
+        self.assertIn('ob tried', [r['label'] for r in self.discover(rows, [], items, self.UP['terminals'])[0]])
+
+    def test_a_chat_reply_that_names_no_task_never_goes_to_a_worker(self):
+        base = dict(state='open', owner='t1', kind='self', status='overdue', next='y', since=self.NOW - 60, source='request')
+        rows = []
+        self.discover(rows, [], [dict(base, id='task', item='write the refund test for members')])
+        chat = dict(base, id='chat', item='ok then finish it all to completion')
+        rows.append(dict(row('ob chat'), cwd=self.row['cwd']))
+        eligible, _ = self.discover(rows, [], [chat, dict(base, id='task', item='write the refund test for members')])
+        self.assertEqual([r['label'] for r in eligible], ['ob task'])
+        self.assertEqual(next(r for r in rows if r['label'] == 'ob chat')['discovery_hold'], wq.CHAT_HOLD)
+
+    def test_one_outage_logs_once_and_names_its_recovery(self):
+        from unittest.mock import Mock
+        scope = Mock(login='me', authored_prs=Mock(return_value=[]))
+        failing = subprocess.TimeoutExpired('gh', 15)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ), patch.object(wq, 'log_line') as log, \
+                patch('monitoring_only.origin_slug', return_value='org/app'), \
+                patch.object(wq, '_pr_cache', return_value=Path(temp) / 'cache'), \
+                patch('guarded_rollback.github', side_effect=[failing, failing, failing, scope, scope]) as reads:
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            got = [wq.open_prs(temp, fresh=True) for _ in range(5)]
+        self.assertEqual(got, [None, None, None, [], []])
+        self.assertEqual(reads.call_count, 5)
+        self.assertEqual(log.call_count, 2)
+        self.assertIn('readable again after 3 failed', log.call_args.args[0])
+
+    def test_a_drain_reads_prs_once_with_the_deferred_limit(self):
+        import argparse
+        args = argparse.Namespace(root=self.row['cwd'], session='s', event_id=None, pass_facts={})
+        with patch('worker_launch.repo_boundary', return_value='work'), patch.object(wq, 'quota_hold', return_value=False), \
+                patch('worker_liveness.hc_json', return_value=self.UP), patch.object(wq, 'terminal_labels', return_value={}), \
+                patch('obligations.collect', return_value=([], 0)), patch('obligations._ledger_text', return_value=''), \
+                patch.object(wq, 'open_prs', return_value=None) as read:
+            for _ in range(3):
+                self.assertTrue(wq.prepare_reconcile(args)['retryable'])
+        read.assert_called_once_with(Path(args.root).resolve(), timeout=wq.PR_READ_S, fresh=True)
+        self.assertGreaterEqual(wq.PR_READ_S, 15)
+
+    def test_a_refused_brief_waits_longer_each_time_until_it_changes(self):
+        r = dict(self.row, brief='call the service')
+        for tries, wait in ((1, 1800), (2, 3600), (3, 7200)):
+            with redirect_out(), patch.object(wq, 'now_ts', return_value=self.NOW):
+                wq.release_claim([r], dict_claim(r), 'Connector-first: route')
+            self.assertEqual(r['brief_refused']['tries'], tries)
+            self.assertTrue(wq.brief_hold(r, self.NOW + wait - 1))
+            self.assertIsNone(wq.brief_hold(r, self.NOW + wait))
+        self.assertIsNone(wq.brief_hold(dict(r, brief='fixed'), self.NOW))
+
+
+def dict_claim(r):
+    r.update(state='running', decision_id='c' * 32)
+    return r
+
+
+def redirect_out():
+    from contextlib import redirect_stdout
+    return redirect_stdout(io.StringIO())
+
+
 class WorkerName(unittest.TestCase):
     def test_every_claim_name_is_a_valid_herdr_name(self):
         import re
@@ -1482,6 +1775,19 @@ class NoDuplicateLaunch(unittest.TestCase):
                 patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', out):
             wq.cmd_check(args)
         return out.getvalue(), started
+
+    def test_a_failed_pr_read_never_releases_a_held_pr_row_at_a_turn_boundary(self):
+        held = dict(row('#2339 t', at=990), cwd=str(self.root), brief='Continue PR #2339', discovery_hold=wq.PR_UNREAD)
+        cache = self.root / 'prs.json'
+        for ok in (False, True):    # open_prs answers [] in both cases
+            wq.write([dict(held)])
+            cache.write_text(json.dumps({'repo': 'org/app', 'ok': ok, 'prs': []}))
+            with patch.object(wq, '_pr_cache', return_value=cache), patch('monitoring_only.origin_slug', return_value='org/app'), \
+                    patch.dict(os.environ):
+                os.environ.pop('WORK_QUEUE_PRS', None)
+                output, _ = self.check([])
+            r = wq.alloc.read_parked()[0]
+            self.assertEqual((r['state'] == 'queued' and r.get('discovery_hold') == wq.PR_UNREAD), not ok, output)
 
     def test_hand_launch_claims_the_parked_row_and_check_never_launches_a_second(self):
         wq.write([self.parked])
