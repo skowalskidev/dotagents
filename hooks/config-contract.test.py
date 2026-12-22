@@ -5161,6 +5161,13 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         chosen = [cid for cid, _ in affected_criteria(['bin/boundaries.py'], {'runs_setup': runs_setup_test})]
         check(chosen == ['runs-setup', 'naming-no-pre-dotagents-names'],
               f'a module a run test copies into its fixture, and the repo-wide naming scan, must be selected: {chosen}')
+    # ef354a64 (17 Dec 2026): obligations.py starts session-reaper.py, no test names it, and only the full run noticed.
+    def runs_obligations_test():
+        return 'run(["python3", str(ROOT / "bin" / "obligations.test.py")])'
+    with patch.dict(globals(), CRITERIA=[('runs-obligations', 'asks resurface'), ('runs-setup', 'setup regression')]):
+        started = [cid for cid, _ in affected_criteria(['bin/session-reaper.py'],
+                                                       {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test})]
+        check(started == ['runs-obligations'], f'a program the tested module starts must select its criterion, and only that: {started}')
     cheap ="structure-rules-stay-within-budget"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
@@ -5772,7 +5779,7 @@ def affected_criteria(files: list[str], checks: dict) -> list:
         tokens.add(p.name)
         if len(p.stem) >= 5:
             tokens.add(p.stem)
-    chosen = []
+    chosen, names = [], {Path(f).name for f in files} - set(SHARED_NAMES)
     for cid, statement in CRITERIA:
         fn = checks.get(cid.replace("-", "_"))
         try:
@@ -5782,6 +5789,8 @@ def affected_criteria(files: list[str], checks: dict) -> list:
         if any(a in cid for a in always) or any(t in src or t in statement for t in tokens):
             chosen.append((cid, statement))
         elif any(t in _run_test_text(src) for t in tokens):  # a module a run test copies into its fixture
+            chosen.append((cid, statement))
+        elif _started_programs(src) & names:  # a program the tested module starts, which its test never names
             chosen.append((cid, statement))
     return chosen
 
@@ -5797,6 +5806,19 @@ def _run_test_text(src: str) -> str:
                 out.append(f.read_text(errors="replace"))
                 break
     return "\n".join(out)
+
+
+def _started_programs(src: str) -> set:
+    """The quoted script names inside the modules a criterion's tests cover (bin/<x>.py beside bin/<x>.test.py):
+    one level, whole file names only (the fix for ef354a64, reverted by 304487f7: obligations.py starts
+    session-reaper.py, and only the full run after the landing noticed)."""
+    started = set()
+    for name in set(TEST_FILE_RE.findall(src)):
+        for folder in ("bin", "hooks"):
+            module = ROOT / folder / re.sub(r"\.test\.(py|sh)$", r".\1", Path(name).name)
+            if module.is_file():
+                started |= set(re.findall(r"""["'/]([\w-]+\.(?:py|sh))["']""", module.read_text(errors="replace")))
+    return started
 
 
 def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[list, str]:
