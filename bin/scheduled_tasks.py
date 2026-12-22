@@ -482,12 +482,17 @@ def hook_reading(now):
         if size>65536:
             stream.readline()
         recent = [json.loads(line) for line in stream if line.endswith(b'\n')]
-    failures = [outcome_verification.event_time(e) for e in recent if e.get('kind')=='hook_error' and e.get('source_ref')]
-    active = [t for t in failures if t is not None and now-FLEET_PERIOD<=t<=now]
+    failures = [(outcome_verification.event_time(e),str(e.get('component') or 'unnamed hook')) for e in recent
+                if e.get('kind')=='hook_error' and e.get('source_ref')]
+    failures = [(t,name) for t,name in failures if t is not None and now-FLEET_PERIOD<=t<=now]
+    active = [t for t,_ in failures]
+    # Names without counts: fleet_incident stays quiet while the reason is unchanged, so a count would re-alert.
+    names = sorted({name for _,name in failures})
+    reason = 'failures in '+', '.join(names[:5])+(' and %d more' % (len(names)-5) if len(names)>5 else '') if names else None
     covered = (size<=65536 or any((outcome_verification.event_time(e) or now)>0 and
                                   (outcome_verification.event_time(e) or now)<=now-FLEET_PERIOD for e in recent))
     result = 'fail' if active else 'pass' if fresh and covered else 'unknown'
-    return dict(part='hooks',source='config-events',result=result,failed_at=min(active,default=None),
+    return dict(part='hooks',source='config-events',result=result,reason=reason,failed_at=min(active,default=None),
                 values=dict(recent_native_errors=len(active),last_clean_at=latest or None))
 
 
