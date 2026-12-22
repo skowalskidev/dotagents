@@ -3,6 +3,7 @@
 a stale session's old failure and a one-session blip stay silent. Transcript failures arrive through the event log
 (bin/config_events.py, state under the throwaway HOME), so they outlive a deleted transcript and age out of the
 window; a failing extractor is itself reported. Runs in a throwaway HOME."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -18,6 +19,7 @@ def run(home, *args, launchctl=""):
     fake = Path(home) / "launchctl.txt"
     fake.write_text(launchctl)
     env = dict(os.environ, CONFIG_HEALTH_HOME=str(home), CONFIG_HEALTH_LAUNCHCTL=str(fake),
+               CONFIG_HEALTH_CLAUDE="/usr/bin/false", CONFIG_HEALTH_QUEUE=str(Path(home) / "queue"),
                CLAUDE_MODEL_CATALOG_DIR=str(Path(home) / "catalog"))
     p = subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout + p.stderr
@@ -93,6 +95,142 @@ def make_home(tmp):
     return home
 
 
+# Hook kills per UTC day and the sessions they hit, from the real event log of 11-22 Dec 2026.
+RECORDED = {
+    ("hooks/connector-first-guard.py", "Stop"): {15: (140, 2), 16: (600, 2), 17: (499, 3), 18: (58, 2), 19: (2, 2),
+                                                 20: (19, 3), 21: (307, 2), 22: (2, 1)},
+    ("hooks/config-status.sh", "SessionStart"): {11: (8, 8), 12: (19, 17), 13: (4, 4), 14: (30, 28), 15: (11, 11),
+                                                 16: (35, 32), 17: (47, 47), 18: (3, 3), 20: (1, 1), 21: (2, 2)},
+    ("bin/quota_resume.py", "PreToolUse"): {12: (8, 4), 14: (2, 1), 15: (5, 2), 16: (3, 2), 17: (21, 6), 20: (6, 1),
+                                            21: (18, 9)},
+    ("hooks/orchestrator-walk-guard.py", "PreToolUse"): {12: (6, 3), 17: (17, 5), 20: (6, 1), 21: (12, 6)},
+}
+PR_READ_FAILURES = {11: 11, 12: 72, 13: 19, 14: 10, 15: 15, 16: 1003, 17: 2582, 18: 683, 19: 48, 20: 918, 21: 1351}
+DAY0 = 1796860800  # 2026-12-10T00:00:00Z
+
+
+def module(home):
+    """config_health loaded on a throwaway home, for checks that need its clock."""
+    env = {"CONFIG_HEALTH_HOME": str(home), "CONFIG_HEALTH_QUEUE": str(Path(home) / "queue"),
+           "CONFIG_HEALTH_LAUNCHCTL": str(Path(home) / "launchctl.txt")}
+    old = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    (Path(home) / "launchctl.txt").write_text("")
+    try:
+        spec = importlib.util.spec_from_file_location("config_health_under_test", TOOL)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        for k, v in old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    return mod
+
+
+def replay(check):
+    """The checks run at the end of each recorded day: every real failure on its first day, no load peak."""
+    with tempfile.TemporaryDirectory() as tmp:
+        h = module(tmp)
+        events = [{"kind": "hook_error", "outcome": "timed_out", "component": comp, "hook_event": ev, "reason": "ran 10041 ms",
+                   "ts": iso(DAY0 + (day - 10) * 86400 + 60 + i), "session_id": f"s{i % sessions}"}
+                  for (comp, ev), days in RECORDED.items() for day, (n, sessions) in days.items() for i in range(n)]
+        h.config_events.update = lambda **_: None
+        h.config_events.freshness = lambda *_: ""
+        h.config_events.hook_ok = lambda *_: {}
+        h.config_events.query = lambda kinds, since, state: [e for e in events if h.config_events.parse_ts(e["ts"]) >= since]
+        (Path(tmp) / "queue").mkdir()
+        with open(Path(tmp) / "queue" / "work-queue-hook.log", "w") as fh:
+            for day, n in PR_READ_FAILURES.items():
+                for i in range(n):
+                    at = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(DAY0 + (day - 10) * 86400 + 60 + i * 30))
+                    fh.write(f"{at} open_prs /r: GitHub PR inventory timed out after 5.0 s; holding cached facts (15 PRs)\n")
+        got = {}
+        whole = h._tail
+        h._tail = lambda path, limit: whole(path, 8 << 20)  # the day under test is not the log's end here
+        for day in range(11, 23):
+            now = DAY0 + (day - 10) * 86400 + 86399
+            h._now = lambda now=now: now
+            got[day] = {f["part"].split("/")[-1] for f in h.transcript_findings() + h.outcome_findings(now)}
+        guard, status, prs = "connector-first-guard.py timeout", "config-status.sh timeout", "work_queue.py PR read"
+        want = {11: set(), 12: set(), 13: set(), 14: {status}, 15: {guard}, 16: {guard, status, prs},
+                17: {guard, status, prs}, 18: {guard, prs}, 19: set(), 20: {prs}, 21: {guard, prs}, 22: set()}
+        for day in want:
+            check(f"replay {day} Dec", got[day] == want[day], f"want {sorted(want[day])}, got {sorted(got[day])}")
+
+
+def outcomes(check):
+    """Parts that exit 0 and still miss their outcome, and the life of a repair item."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home, now = Path(tmp), time.time()
+        h = module(tmp)
+        (home / "queue").mkdir()
+        (home / ".agents" / "bin").mkdir(parents=True)
+        (home / ".agents" / "state").mkdir()
+        rows = [{"state": "running", "started_at": now - 2 * 86400}] * 11 + [{"state": "queued", "at": now - 9 * 86400}]
+        (home / "queue" / "parked.json").write_text(json.dumps(rows))
+        sample = lambda part, result: json.dumps({"t": "observation-sample", "part": part, "result": result, "at": iso(now - 60)})
+        (home / ".agents" / "state" / "orchestrator-log.jsonl").write_text(
+            "\n".join([sample("deploys", "unknown")] * 30 + [sample("queue", "unknown")] * 29 + [sample("queue", "pass")]) + "\n")
+        kpi = home / ".agents" / "bin" / "kpi.py"
+        kpi.write_text("raise TypeError('float and str')\n")
+        fails = [{"kind": "mcp_failed", "outcome": "failed", "component": "mcp:gate", "reason": "Connection closed",
+                  "error_class": "CONNECTION_CLOSED", "ts": iso(now - 600), "session_id": f"s{i}"} for i in range(3)]
+        h.config_events.update = lambda **_: None
+        h.config_events.freshness = lambda *_: ""
+        h.config_events.query = lambda *_: fails
+        answer = [False]
+        h.probe_mcp = lambda name: answer[0]
+        parts = h.scan(deep=True)["parts"]
+        check("rows running for days are a missed outcome", "bin/work_queue.py rows" in parts, str(sorted(parts)))
+        check("a part that never returns a reading is broken", "observation:deploys" in parts and "observation:queue" not in parts, str(sorted(parts)))
+        log = home / ".agents" / "state" / "orchestrator-log.jsonl"
+        fresh = log.read_text()
+        silent = lambda: any("observer" in f["part"] for f in h.outcome_findings())
+        check("an observer that ticked a minute ago is running", not silent())
+        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 1800)}) + "\n")
+        check("a 30-minute gap is quiet", not silent())
+        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 6000)}) + "\n"
+                       + json.dumps({"t": "observation-stop", "at": iso(now - 5900)}) + "\n")
+        check("an observer stopped and never restarted is broken", silent())
+        log.write_text((json.dumps({"t": "other", "at": iso(now - 9000), "pad": "x" * 990}) + "\n") * 4500)
+        check("a last reading older than the log tail is broken", silent())
+        log.write_text(json.dumps({"t": "other", "at": iso(now - 9000)}) + "\n")
+        check("a machine that never ran the observer is quiet", not silent())
+        log.write_text(fresh)
+        check("a crashing status command is broken", "TypeError" in parts.get("bin/kpi.py units", {}).get("why", ""), str(parts.get("bin/kpi.py units")))
+        check("a server that does not connect now is broken", "mcp:gate" in parts, str(sorted(parts)))
+        check("a quick scan keeps the deep findings", {"observation:deploys", "bin/kpi.py units"} <= set(h.scan()["parts"]))
+        answer[0] = True
+        check("a server that connects when probed is not broken", "mcp:gate" not in h.scan(deep=True)["parts"])
+        check("a quick scan trusts the last probe", "mcp:gate" not in h.scan()["parts"])
+        fails *= 1
+        fails += [dict(fails[0], session_id=f"t{i}") for i in range(9)]
+        flaky = h.scan(deep=True)["parts"].get("mcp:gate", {})
+        check("a server failing many session starts is broken though it connects", "12 sessions" in flaky.get("why", ""), str(flaky))
+        # the repair item: unowned, owned, still open after a claim, lapsed, closed by its check, back again
+        state = json.loads(h.STATE_JSON.read_text())
+        check("new items have no owner", "bin/kpi.py units" in h.unowned(state))
+        h.own("bin/kpi.py units", "t9", "read the epoch row")
+        state = h.scan(deep=True)
+        check("a claim survives a scan and does not close the item", "bin/kpi.py units" in state["parts"]
+              and "bin/kpi.py units" not in h.unowned(state) and "owned by t9" in h._line(state["parts"]["bin/kpi.py units"]))
+        real = h._now
+        h._now = lambda: real() + 49 * 3600
+        check("a claim lapses, so a dead owner's item returns", "bin/kpi.py units" in h.unowned(state))
+        h._now = real
+        for bad in (("nope", "t9", "x"), ("bin/kpi.py units", " ", "x"), ("bin/kpi.py units", "t9", "")):
+            try:
+                h.own(*bad)
+                check(f"own refuses {bad}", False)
+            except SystemExit:
+                check("own refuses an unknown item or an empty field", True)
+        kpi.write_text("print('ok')\n")
+        state = h.scan(deep=True)
+        check("only a passing check closes an item", "bin/kpi.py units" not in state["parts"] and "bin/kpi.py units" in state["closed"])
+        kpi.write_text("raise SystemExit(3)\n")
+        back = h.scan(deep=True)["parts"]["bin/kpi.py units"]
+        check("an item that returns is marked and needs a new owner", back.get("recurred") == 1 and not h.owned(back), str(back))
+
+
 def main():
     failures, passes = [], 0
 
@@ -103,6 +241,8 @@ def main():
         else:
             failures.append(f"{label}: {detail[:400]}")
 
+    replay(check)
+    outcomes(check)
     with tempfile.TemporaryDirectory() as tmp:
         home = make_home(tmp)
         rc, out = run(home, "scan")

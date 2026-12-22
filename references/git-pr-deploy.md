@@ -1590,6 +1590,10 @@ before reporting done.** "Merged" is not "live".
    after every switch flip.
 4. **Verdict.** Report pass or fail with the evidence (run url, build id, smoke output). On a fail,
    report it with the PR's `Rollback:` line and diagnose per step 3 above.
+   Record it, or the PR stays open: `python3 ~/.agents/bin/obligations.py product-smoke <PR> --result
+   pass|fail --evidence "<what was read on production and what it showed>"`, run in the project's checkout.
+   The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
+   failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
 
 **DO hand Simon only the step that needs a device or account only he has** (e.g. a real phone), after
 running every mechanically checkable step, with that step's expected result.

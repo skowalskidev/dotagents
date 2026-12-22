@@ -2232,6 +2232,83 @@ def product_plan_waiver_contract():
 product_plan_waiver_contract()
 
 
+def delivery_contract():
+    """A merged PR without a frozen plan is verified from its own Deploy TLDR: the deploy that carried its merge
+    succeeded and its Smoke was recorded. Replays the PR of 22 Dec 2026 whose smoke reads the next scheduled run."""
+    import guarded_rollback
+    from unittest.mock import patch
+    day=ob.DELIVERY_FROM
+    sha=lambda n: f'{n:040x}'  # noqa: E731
+    iso=lambda v: dt.datetime.fromtimestamp(v,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # noqa: E731
+    body=('## Deploy TLDR\n\n1. Merge. The deploy applies the migration.\n   - Check: the job table lists five jobs.\n'
+          '2. Smoke, the next day from 17:08 UTC: the logs show each step twice.\n3. Rollback: revert.\n\n## Summary\n\nSmoke text outside the steps.\n')
+    check(ob.tldr_smokes(body)==['Smoke, the next day from 17:08 UTC: the logs show each step twice.'],'the Smoke step was not read from the Deploy TLDR alone')
+    check(ob.tldr_smokes('## Deploy TLDR\n\n- **Smoke:** open the screen\n')==['Smoke: open the screen'],'a bold Smoke line was missed')
+    check(ob.tldr_smokes('Smoke: no deploy section')==[] and ob.tldr_smokes(None)==[],'a body without a Deploy TLDR produced a smoke')
+    run=lambda n,at,result='success',status='completed': dict(id=n*10,name='deploy',path='.github/workflows/deploy.yml',  # noqa: E731
+        head_sha=sha(n),status=status,conclusion=result,created_at=iso(at),updated_at=iso(at+300))
+    merged=day+17*3600
+    runs={1:[run(1,merged)],2:[run(2,merged,'failure')],3:[],4:[run(4,merged,None,'in_progress')],5:[run(5,merged)],6:[]}
+    bodies={5:'no deploy section'}
+    def route(args):
+        path=args[1]
+        if '/pulls/' in path:
+            return dict(body=bodies.get(int(path.rsplit('/',1)[1]),body))
+        if 'head_sha=' in path:
+            return dict(workflow_runs=runs[int(path.split('head_sha=')[1][:40],16)])
+        if '/compare/' in path:
+            base,head=path.split('/compare/')[1].split('?')[0].split('...')
+            return dict(status='ahead' if (int(base,16),int(head,16))==(3,4) else 'diverged')
+        return dict(workflow_runs=[run(4,merged+60),dict(run(9,merged+60),name='tests',path='tests.yml')])
+    with tempfile.TemporaryDirectory() as raw:
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        pr=lambda n,at: dict(number=n,headRefOid=sha(n+100),mergeCommit={'oid':sha(n)},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(at))  # noqa: E731
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[pr(n,merged) for n in range(1,7)]+[pr(8,day-60)])
+        def tick(at):
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=at):
+                return ob.observe_due_products(root,time.monotonic()+30)
+        states=lambda: {r['pr']:r['state'] for r in ob.store_state(root)[0].values()}  # noqa: E731
+        ids=lambda reading: sorted(i['why'] for i in reading['incidents'])  # noqa: E731
+        first=tick(merged+1800)
+        check(ids(first)==['#2 deploy failed'] and first['result']=='fail','a failed deploy was not reported at once')
+        check(first['values']['not_observed']==1 and states()['8']=='not-observed','an older merge was backfilled or still counts as work')
+        check(first['values']['observed']==0,'a merge with no recorded smoke was counted as observed')
+        saved={r['pr']:r.get('delivery') for r in ob.store_state(root)[0].values()}
+        check(saved['3']['deploy']==dict(state='success',run=40,sha=sha(4),at=merged+360),'a merge batched into a later push lost its deploy')
+        check(saved['4']['deploy']['state']=='pending','a running deploy was not pending')
+        runs[4]=[run(4,merged)]
+        later=tick(merged+3*3600)
+        check(ids(later)==['#2 deploy failed','#6 has no deploy result'],f'missing deploy result: {ids(later)}')
+        try:
+            ob.product_smoke(root,6,'pass','the logs show each step twice',merged+4*3600)
+            check(False,'a smoke passed before any successful deploy')
+        except ValueError:
+            pass
+        for number,evidence in ((5,'the screen opened and showed the list'),(1,'ok')):
+            try:
+                ob.product_smoke(root,number,'pass',evidence,merged+4*3600)
+                check(False,f'#{number} passed without a Smoke line or without evidence')
+            except ValueError:
+                pass
+        ob.product_smoke(root,1,'pass','edge logs 17:08 UTC show each of the five steps twice',merged+8*3600)
+        check(states()['1']=='closed','a recorded passing smoke left the merge open')
+        ob.product_smoke(root,3,'fail','edge logs 17:08 UTC show no deal step',merged+8*3600)
+        end=tick(merged+37*3600)
+        check(ids(end)==['#2 deploy failed','#3 smoke failed','#4 smoke not recorded','#5 has no Smoke line','#6 has no deploy result'],f'overdue merges: {ids(end)}')
+        check(end['values']['observed']==1 and end['values']['missing']==5,f"open merges were not counted: {end['values']}")
+        ob.product_smoke(root,1,'fail','edge logs 18:08 UTC show one step missing',merged+38*3600)
+        check(states()['1']=='open','a later failing smoke did not reopen the merge')
+        quiet=[r for r in ob.store_rows(root) if r['t']=='product-delivery']
+        tick(merged+39*3600)
+        check([r for r in ob.store_rows(root) if r['t']=='product-delivery']==quiet,'an unchanged reading was written again')
+
+
+delivery_contract()
+
 conditional_promise_isolation()
 
 needs_you_contract()

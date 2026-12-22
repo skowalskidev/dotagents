@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Find config parts that are broken right now, before anyone has to notice.
 
-  config_health.py scan [--hours 24] [--json]   full check; writes state/config-health.json and state/config-health.md
+  config_health.py scan [--hours 24] [--json] [--quick]
+                                                full check; writes state/config-health.json and state/config-health.md
   config_health.py session-line                 one SessionStart block when a part is broken, else nothing
+  config_health.py own <part> --owner <session or worker> --next "<repair, or the blocker>"
+                                                take a repair item; it stays open until its check passes
+  config_health.py open                         the repair items; exits 1 while one has no owner
 
 WHY: a Homebrew Python upgrade on 2026-11-21 broke two virtualenvs. A metrics hook stopped writing for 21
 days and an MCP server (`pal`) failed to start in every session for 19 days (2,021 failure records) until a
 session happened to rebuild it. Nothing reported either, because a hook that exits non-zero (not 2) is a
 non-blocking error: the action goes ahead and nothing is stored or alerted (code.claude.com/docs/en/hooks).
 
-WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
+Second gap, 2026-12-22: a part can exit 0 and still not do its job. A Stop hook hit its 10 s limit 1,627 times in a
+week, the queue's PR read failed 6,932 times and `kpi.py units` crashed for days, all on record and none reported.
+So the checks below test the outcome a part must keep producing, not only its exit code.
+
+WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s; `deep` checks only in `scan`):
   static     every hook command in settings.json (+ settings.local.json) and every stdio MCP server command in
              ~/.claude.json resolves to an existing executable (symlinks followed, so a venv whose interpreter
              vanished fails), each script's shebang interpreter exists, and each Python hook compiles.
@@ -21,6 +29,12 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
              the repair). A hook that ran clean on every event it crashed on, after its newest crash, is
              repaired and drops out. The extractor failing or stalling (config_events.py freshness) is a broken
              part too.
+  timeouts   a hook the host killed at its limit TIMEOUTS_PER_DAY times in the window, in 2+ sessions.
+  outcomes   LOG_OUTCOMES: a part whose own log records more failures in 24 h than its outcome allows; and the
+             work queue holding more than STALE_ROWS_MAX rows marked running for over a day.
+  deep       COMMANDS: a status command that no longer exits 0; an observation part that returned no pass or fail
+             reading in 24 h; and `claude mcp get` on each server the event log names, because a server that failed
+             some session starts but connects now is not broken (below MCP_FLAKY_SESSIONS a day).
   effort     every current model in Claude Code's catalog has a modelSettings effort entry in the tracked
              settings.json (agent_setup.effort_gaps): user settings ignore the global effortLevel on newer models,
              so a release with no entry silently runs at the vendor default (2026-12-22: Opus 5.6 at medium).
@@ -29,7 +43,9 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s):
              each session start runs both, and every nightly run starts with this scan, so each watches the other.
 
 OUTPUT: state/config-health.json keeps each broken part's streak (first seen, last seen, count); a part that
-passes drops out. state/config-health.md lists the open parts in the config-lessons shape that
+passes drops out and is listed under `closed`; one that returns within REOPEN_DAYS is marked recurred. Each part is a
+repair item: `own` names who repairs it and the next step, a claim lapses after CLAIM_HOURS, and `open` exits 1
+while one has no owner. state/config-health.md lists the open parts in the config-lessons shape that
 bin/nightly_learning.py reads, so the nightly run repairs them unattended; session-line prints them for the
 running session. A part under ~/.agents is `config` (repair under rules/self-healing-config.md); anything
 else is `outside` (a tool's own install, a project hook) and gets its fix named for Simon.
@@ -68,6 +84,24 @@ SESSION_BUDGET_S = 1.0  # session-start scans extract at most this long; the res
 CLAUDE_JSON = HOME / ".claude.json"
 HOURS = 24
 MIN_SESSIONS, MIN_COUNT = 2, 3
+# Thresholds replayed on the 11-22 Dec 2026 record (config_health.test.py replay): each real failure is named on the
+# day it started, and a day whose only signal is a load peak stays silent.
+TIMEOUTS_PER_DAY = 25  # over one an hour; machine-load peaks stayed at 21 or fewer per hook
+STALE_ROWS_MAX, STALE_ROW_S = 10, 24 * 3600
+MCP_FLAKY_SESSIONS = 10
+MIN_SAMPLES = 24
+OBSERVER_SILENT_S = 3600  # it ticks every 5 minutes; no gap over 30 minutes in 17-22 Dec 2026 before it stopped
+DEEP_KEEP_S = 36 * 3600  # a deep finding or probe holds until the next nightly run had its chance
+CLAIM_HOURS, REOPEN_DAYS = 48, 14
+QUEUE = Path(os.environ.get("CONFIG_HEALTH_QUEUE", str(HOME / ".config" / "agents")))
+LOG_OUTCOMES = [  # part, log, failure text, failures allowed in 24 h, the outcome it must keep producing
+    {"part": "bin/work_queue.py PR read", "log": QUEUE / "work-queue-hook.log", "max": 200,  # about one read in seven
+     "fail": re.compile(r"open_prs .*(?:timed out|holding cached|last good list)"),
+     "outcome": "the queue reads the open PRs, so a finished row can leave it"},
+]
+COMMANDS = [("bin/kpi.py", ["units", "--days", "1"]), ("bin/outcome_verification.py", ["status"]),
+            ("bin/config_land_queue.py", ["status"])]
+COMMAND_LIMIT_S = 100
 SCAN_STALE_S = 6 * 3600  # session-line refreshes a scan older than this
 INTERPRETERS = {"bash", "sh", "zsh", "python", "python3", "node", "uv", "uvx", "deno", "bun", "npx"}
 PART_RE = re.compile(r"((?:\$HOME/|~/|/)[^\s'\"]*?(?:hooks|bin)/[\w.@-]+|\.claude/hooks/[\w.@-]+)")
@@ -207,8 +241,10 @@ def _add(parts, key, kind, why, owner, ts, session, fix=None):
 def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> list[dict]:
     """Failures derived from the event log (bin/config_events.py), brought up to date first; the extractor's own
     failure or stall is a finding too, so this check cannot go quiet by losing its input."""
-    since = _now() - hours * 3600
+    now = _now()
+    since = now - hours * 3600
     parts: dict[str, dict] = {}
+    slow: dict[str, dict] = {}
     extractor = None
     try:
         config_events.update(projects=PROJECTS, state=EVENTS, home=HOME, budget_s=budget_s)
@@ -218,12 +254,18 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
     last_error: dict = {}  # (part, hook event) -> newest crash
     for e in config_events.query(("hook_error", "mcp_failed"), since, EVENTS):
         ts = config_events.parse_ts(e.get("ts") or "")
-        if ts is None:
+        if ts is None or ts > now:
             continue
         comp, session = e.get("component") or "unknown hook", e.get("session_id") or e["source_ref"]["file"]
         if e["kind"] == "hook_error":
+            if e.get("outcome") == "timed_out":
+                config = "/" not in comp or config_events.is_config_component(comp)  # a bare event name is ours too
+                _add(slow, f"{comp} timeout", f"hook timeout ({e.get('hook_event')})",
+                     f"killed at its time limit, so its work never finished ({(e.get('reason') or '')[:60]})",
+                     "config" if config else "outside", ts, session)
+                continue
             if e.get("outcome") != "error":
-                continue  # timeouts and cancels are kept in the log; a crash is what this check reports
+                continue  # a cancel is the user's or the host's own stop
             key = config_events.part_key(comp, e.get("cwd_project"))
             slot = (key, e.get("hook_event"))
             last_error[slot] = max(last_error.get(slot, 0), ts)
@@ -249,11 +291,130 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
     out = [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
            for p in parts.values()
            if len(p["sessions"]) >= MIN_SESSIONS or (p["count"] >= MIN_COUNT and not p["part"].startswith("mcp:"))]
+    out += [{k: v for k, v in p.items() if k != "sessions"} | {"sessions": len(p["sessions"])}
+            for p in slow.values() if p["count"] >= TIMEOUTS_PER_DAY and len(p["sessions"]) >= MIN_SESSIONS]
     if extractor:
         out.append({"part": "bin/config_events.py", "kind": "event extractor", "why": extractor, "owner": "config"})
     return out
 
 
+def _tail(path: Path, limit: int):
+    """The complete lines in the last `limit` bytes of a log."""
+    with open(path, "rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - limit))
+        lines = fh.read().split(b"\n")
+    return [x.decode("utf-8", "replace") for x in (lines[1:] if size > limit else lines) if x]
+
+
+def _epoch(value) -> float | None:
+    """Epoch seconds from a number, an ISO-Z string or a log's `2026-12-22T17:15:28+0700`."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", str(value or "").replace("Z", "+00:00"))
+    try:
+        return dt.datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return None
+
+
+def outcome_findings(now: float | None = None) -> list[dict]:
+    """Parts that run and still miss the outcome they exist for, read from their own log or state."""
+    now, out = now or _now(), []
+    for spec in LOG_OUTCOMES:
+        try:
+            lines = _tail(spec["log"], 256 << 10)
+        except OSError:
+            continue  # never ran on this machine
+        hits = [ts for ts in (_epoch(x.split(" ", 1)[0]) for x in lines if spec["fail"].search(x))
+                if ts and now - 86400 <= ts <= now]
+        if len(hits) > spec["max"]:
+            out.append({"part": spec["part"], "kind": "missed outcome", "owner": "config", "first": min(hits),
+                        "last": max(hits), "why": f"{len(hits)} failures in 24 h (at most {spec['max']}); "
+                                                  f"outcome: {spec['outcome']}"})
+    try:
+        rows = json.loads((QUEUE / "parked.json").read_text())
+    except (OSError, ValueError):
+        rows = []
+    log = REPO / "state" / "orchestrator-log.jsonl"
+    try:
+        lines, whole = _tail(log, 4 << 20), log.stat().st_size <= 4 << 20
+    except OSError:
+        lines, whole = [], True
+    stamp = re.compile(r'"at": ?"([^"]+)"')
+    stamps = [_epoch(m[1]) for m in (stamp.search(x) for x in lines if '"observation-sample"' in x) if m]
+    if not stamps and not whole:  # the last reading is older than everything in the tail
+        stamps = [_epoch(m[1]) for m in (stamp.search(x) for x in lines[:5]) if m]
+    last = max((t for t in stamps if t), default=None)
+    if last and now - last > OBSERVER_SILENT_S:
+        out.append({"part": "bin/scheduled_tasks.py observer", "kind": "missed outcome", "owner": "config", "first": last,
+                    "last": now, "why": f"no reading for {(now - last) / 3600:.0f} h; outcome: queue, workers, hooks and "
+                                        "deploys are read every five minutes; restart it from the orchestrator session"})
+    old = [ts for ts in (_epoch(r.get("started_at") or r.get("at")) for r in rows
+                         if isinstance(r, dict) and r.get("state") == "running") if ts and now - ts > STALE_ROW_S]
+    if len(old) > STALE_ROWS_MAX:
+        out.append({"part": "bin/work_queue.py rows", "kind": "missed outcome", "owner": "config",
+                    "why": f"{len(old)} rows marked running for over a day (at most {STALE_ROWS_MAX}); "
+                           "outcome: a row whose work ended leaves the queue"})
+    return out
+
+
+def observation_findings(now: float | None = None) -> list[dict]:
+    """Observation parts sampled all day that never returned a pass or fail: nobody is watching them."""
+    now, seen = now or _now(), {}
+    try:
+        lines = _tail(REPO / "state" / "orchestrator-log.jsonl", 48 << 20)
+    except OSError:
+        return []
+    for line in lines:
+        if '"observation-sample"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        ts = _epoch(row.get("at"))
+        if ts and now - 86400 <= ts <= now:
+            seen.setdefault(str(row.get("part")), []).append(row.get("result"))
+    return [{"part": f"observation:{part}", "kind": "no reading", "owner": "config",
+             "why": f"{len(results)} samples in 24 h and none returned pass or fail; repair its reader"}
+            for part, results in sorted(seen.items())
+            if len(results) >= MIN_SAMPLES and not {"pass", "fail"} & set(results)]
+
+
+def command_findings() -> list[dict]:
+    """Status commands other parts and people rely on, run for real: one that crashes reports nothing itself."""
+    runs = []
+    for part, args in COMMANDS:
+        if (REPO / part).is_file():
+            runs.append((part, args, subprocess.Popen(
+                [sys.executable, str(REPO / part), *args], cwd=str(REPO), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")))
+    out, stop = [], time.monotonic() + COMMAND_LIMIT_S
+    for part, args, proc in runs:
+        try:
+            err = proc.communicate(timeout=max(1.0, stop - time.monotonic()))[1]
+            why = "" if proc.returncode == 0 else f"exit {proc.returncode}: " + (err.strip().splitlines() or ["no error text"])[-1]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            why = f"still running after {COMMAND_LIMIT_S} s"
+        if why:
+            out.append({"part": f"{part} {args[0]}", "kind": "status command", "owner": "config",
+                        "why": config_events.scrub(why)[:140]})
+    return out
+
+
+def probe_mcp(name: str) -> bool | None:
+    """True when Claude Code's own check connects to the server now, False when it does not, None when unknown."""
+    claude = os.environ.get("CONFIG_HEALTH_CLAUDE") or shutil.which("claude") or str(HOME / ".local/bin/claude")
+    try:
+        text = subprocess.run([claude, "mcp", "get", name], capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL, cwd=str(HOME)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    status = re.search(r"Status:\s*(.+)", text)
+    return None if not status else bool(re.search(r"\bConnected\b", status[1]))
 def effort_findings() -> list[dict]:
     """A current model with no saved effort level: its sessions run at the vendor default, with no error."""
     try:
@@ -283,33 +444,93 @@ def job_findings() -> list[dict]:
     return out
 
 
-def scan(hours: float = HOURS, budget_s: float | None = None) -> dict:
-    found = {f["part"]: f for f in static_findings() + effort_findings() + transcript_findings(hours, budget_s) + job_findings()}
+def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False) -> dict:
+    """Every check; `deep` adds the ones that start a process (seconds, so never at session start)."""
     try:
         prev = json.loads(STATE_JSON.read_text())
     except (OSError, ValueError):
         prev = {}
-    now = _now()
+    now, was = _now(), prev.get("parts") or {}
+    found = {f["part"]: f for f in static_findings() + effort_findings() + transcript_findings(hours, budget_s) + outcome_findings()
+             + job_findings()}
+    probes = {k: v for k, v in (prev.get("probes") or {}).items() if now - v.get("at", 0) < DEEP_KEEP_S}
+    if deep:
+        for f in observation_findings() + command_findings():
+            found[f["part"]] = f
+        for key, f in found.items():
+            if key.startswith("mcp:") and f.get("count"):
+                ok = probe_mcp(key[4:])
+                if ok is None:
+                    probes.pop(key, None)
+                else:
+                    probes[key] = {"at": now, "ok": ok}
+    else:
+        for key, old in was.items():
+            if old.get("kind") in ("no reading", "status command") and now - old.get("lastSeen", 0) < DEEP_KEEP_S:
+                found.setdefault(key, {**old, "last": old["lastSeen"]})
+    for key, probe in probes.items():
+        f = found.get(key)
+        if not f or not probe["ok"] or not f.get("count"):
+            continue
+        if f["sessions"] < MCP_FLAKY_SESSIONS:
+            del found[key]  # it connects: a few failed session starts are not a broken server
+        else:
+            f["why"] = f"connects when probed, yet failed at the start of {f['sessions']} sessions: {f['why']}"[:140]
+    closed = {k: v for k, v in (prev.get("closed") or {}).items() if now - v.get("closedAt", 0) < REOPEN_DAYS * 86400}
     parts = {}
     for key, f in found.items():
-        old = (prev.get("parts") or {}).get(key) or {}
+        old = was.get(key) or {}
         first = min(x for x in (old.get("firstSeen"), f.get("first"), now) if x)
         parts[key] = {**{k: v for k, v in f.items() if k not in ("first", "last")},
                       "firstSeen": first, "lastSeen": f.get("last", now)}
-    state = {"scannedAt": now, "hours": hours, "parts": parts,
-             "resolvedThisScan": sorted(set(prev.get("parts") or {}) - set(parts))}
+        for k in ("claimedBy", "claimedAt", "next", "recurred"):
+            if k in old:
+                parts[key][k] = old[k]
+        if key in closed:
+            parts[key]["recurred"] = closed.pop(key).get("recurred", 0) + 1
+    for key in set(was) - set(parts):
+        closed[key] = {"closedAt": now, "firstSeen": was[key].get("firstSeen"), "recurred": was[key].get("recurred", 0)}
+    state = {"scannedAt": now, "hours": hours, "parts": parts, "closed": closed, "probes": probes,
+             "resolvedThisScan": sorted(set(was) - set(parts))}
+    _save(state)
+    return state
+
+
+def _save(state: dict) -> None:
     STATE_JSON.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE_JSON.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
     os.replace(tmp, STATE_JSON)
-    _write_lessons(parts)
-    return state
+    _write_lessons(state["parts"])
+
+
+def owned(p: dict) -> bool:
+    """A repair item someone took within CLAIM_HOURS. A lapsed claim counts as none, so a dead worker's item returns."""
+    return bool(p.get("claimedBy")) and _now() - (p.get("claimedAt") or 0) < CLAIM_HOURS * 3600
+
+
+def unowned(state: dict) -> list[str]:
+    return sorted(k for k, p in (state.get("parts") or {}).items() if not owned(p))
+
+
+def own(part: str, owner: str, step: str) -> str:
+    """Take one open item. Only its check passing closes it, never this record."""
+    state = json.loads(STATE_JSON.read_text())
+    if part not in state["parts"]:
+        raise SystemExit(f"config_health: no open item `{part}`; open: {', '.join(sorted(state['parts'])) or 'none'}")
+    if not owner.strip() or not step.strip():
+        raise SystemExit("config_health: --owner and --next must both say something")
+    state["parts"][part].update(claimedBy=owner.strip()[:80], claimedAt=_now(), next=config_events.scrub(step)[:160])
+    _save(state)
+    return f"{part}: owned by {owner} until its check passes"
 
 
 def _line(p: dict) -> str:
     extra = f", {p['count']} failures in {p['sessions']} sessions" if p.get("count") else ""
     fix = f"; fix: {p['fix']}" if p.get("fix") and p["owner"] == "outside" else ""
-    return f"{p['part']} [{p['kind']}, {p['owner']}]: {p['why']} (since {_iso(p['firstSeen'])[:10]}{extra}){fix}"
+    back = f", back {p['recurred']}x" if p.get("recurred") else ""
+    who = f"; owned by {p['claimedBy']}, next: {p.get('next')}" if owned(p) else "; NO OWNER"
+    return f"{p['part']} [{p['kind']}, {p['owner']}]: {p['why']} (since {_iso(p['firstSeen'])[:10]}{extra}{back}){fix}{who}"
 
 
 def _write_lessons(parts: dict) -> None:
@@ -334,7 +555,7 @@ def session_line() -> str:
     if _now() - (state.get("scannedAt") or 0) > SCAN_STALE_S:
         state = scan(budget_s=SESSION_BUDGET_S)
     else:  # static and job checks are cheap and definitive: always fresh at session start
-        for f in static_findings() + effort_findings() + job_findings():
+        for f in static_findings() + effort_findings() + outcome_findings() + job_findings():
             state.setdefault("parts", {}).setdefault(f["part"], {**f, "firstSeen": _now(), "lastSeen": _now()})
     parts = sorted((state.get("parts") or {}).values(), key=lambda p: (p["owner"] != "config", p["part"]))
     if not parts:
@@ -342,8 +563,8 @@ def session_line() -> str:
     lines = "\n".join(f"- {_line(p)}" for p in parts)
     return (f"CONFIG BROKEN ({len(parts)} part{'s' if len(parts) != 1 else ''}; bin/config_health.py, KPIS.md: "
             f"config parts broken past 24 h = 0):\n{lines}\n"
-            "Repair each `config` part under rules/self-healing-config.md (at session end, or now when it blocks "
-            "this task); the nightly run also repairs them. Give Simon one line per `outside` part with its fix.")
+            "Repair each `config` part with NO OWNER under rules/self-healing-config.md (at session end, or now when it "
+            "blocks this task), taking it first with `config_health.py own`; the nightly run also repairs them. Give Simon one line per `outside` part with its fix.")
 
 
 def main(argv=None) -> int:
@@ -352,10 +573,27 @@ def main(argv=None) -> int:
     s = sub.add_parser("scan")
     s.add_argument("--hours", type=float, default=HOURS)
     s.add_argument("--json", action="store_true")
+    s.add_argument("--quick", action="store_true", help="skip the checks that start a process")
     sub.add_parser("session-line")
+    o = sub.add_parser("own")
+    o.add_argument("part")
+    o.add_argument("--owner", required=True)
+    o.add_argument("--next", required=True, dest="step")
+    sub.add_parser("open")
     a = ap.parse_args(argv)
+    if a.cmd == "own":
+        print(own(a.part, a.owner, a.step))
+        return 0
+    if a.cmd == "open":
+        try:
+            state = json.loads(STATE_JSON.read_text())
+        except (OSError, ValueError):
+            print("no scan yet: run config_health.py scan")
+            return 1
+        print("\n".join(f"- {_line(p)}" for p in state["parts"].values()) or "no open repair items")
+        return 1 if unowned(state) else 0
     if a.cmd == "scan":
-        state = scan(a.hours)
+        state = scan(a.hours, deep=not a.quick)
         if a.json:
             print(json.dumps(state, indent=1, sort_keys=True))
         else:

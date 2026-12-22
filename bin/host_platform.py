@@ -11,7 +11,7 @@ is skipped with the reason printed, and an iOS check is handed to a Mac host, ne
 
 Capabilities: macos, ios-simulator (macOS + xcrun simctl), android-emulator (VM-x/AMD-V or /dev/kvm),
 launchd, lockf (/usr/bin/lockf), homebrew, apt, zsh-login (zsh present), taskpolicy, chrome, playwright,
-chrome-for-testing, headless-browser (any of those three), docker, android-sdk.
+node-playwright (node plus a globally installed package), uv, chrome-for-testing, headless-browser (any of those three), docker, android-sdk.
 AGENT_HOST_PLATFORM_FIXTURE=<json file> replaces the probe for tests (keys as in --json).
 Cost: file and PATH lookups only, no subprocess, no network.
 
@@ -49,6 +49,8 @@ REASONS = {
     # Tooling the allocator places by (machine_allocator.py place --needs / --kind web-e2e): file and PATH lookups.
     'chrome': 'needs Google Chrome or Chromium installed',
     'playwright': 'needs Playwright browsers installed (npx playwright install)',
+    'node-playwright': 'needs node on PATH and a Node Playwright package (npm install -g playwright)',
+    'uv': 'needs uv (Python Playwright runs through it)',
     'chrome-for-testing': 'needs Chrome for Testing (npx @puppeteer/browsers install chrome)',
     'headless-browser': 'needs a headless browser: Playwright browsers, Chrome for Testing or Chrome',
     'docker': 'needs Docker (local dev stacks)',
@@ -83,7 +85,9 @@ def tooling():
         shutil.which(b) for b in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'))
     playwright = _any_child(PLAYWRIGHT_CACHES, 'chromium')
     cft = _any_child(CFT_CACHES, 'chrome')
-    return {'chrome': chrome, 'playwright': playwright, 'chrome-for-testing': cft,
+    import node_playwright
+    node = playwright and node_playwright.installed_globally()
+    return {'chrome': chrome, 'playwright': playwright, 'node-playwright': node, 'uv': bool(shutil.which('uv')), 'chrome-for-testing': cft,
             'headless-browser': chrome or playwright or cft, 'docker': bool(shutil.which('docker')),
             'android-sdk': bool(shutil.which('adb') or os.environ.get('ANDROID_HOME'))}
 

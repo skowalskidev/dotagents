@@ -725,6 +725,10 @@ CONTRACTS: dict[str, dict] = {
             "Finds a part the event log records failing in the last 24 h, after bringing the log up to date (at most 1 s at session start): a hook_error with outcome error in 2+ sessions or 3+ times, an mcp_failed in 2+ sessions; skips an ENOENT whose command exists now; never parses a transcript itself.",
             "Reports bin/config_events.py as a broken config part when its update raises or its freshness line fires.",
             "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
+            "Reports a hook the host killed at its time limit 25+ times in 24 h across 2+ sessions, a LOG_OUTCOMES part with more failures in 24 h than its row allows, and more than 10 queue rows marked running for over a day; the recorded days of 11-22 Dec 2026 replay in the test, each failure named on its first day and load-peak days silent.",
+            "Reports the five-minute observer when its newest reading is over an hour old, and stays quiet on a machine that never ran it.",
+            "scan also starts the COMMANDS status commands and reports one that exits non-zero, reports an observation part with 24+ samples and no pass or fail in 24 h, and drops an MCP server that `claude mcp get` connects to now unless 10+ sessions failed in 24 h; session-line starts none of these.",
+            "Every finding is a repair item: `own` records its owner and next step for 48 h, only a passing check closes it, and one that returns within 14 days is marked recurred with no owner.",
             "Reports effort:<model> as a broken config part when agent_setup.effort_gaps finds a current model with no saved effort level, on every scan and session start.",
             "Marks a part under ~/.agents as config and anything else as outside with a named fix; prints part names and failing paths only, never a command's arguments or environment.",
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
@@ -1003,6 +1007,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Search in order: MOCKUP_SHOTS_NODE_MODULES, NODE_PATH, node_modules in the current directory and its parents, beside every tracked package.json of the current git repo, npm root -g, the same package dirs in the repo's other worktrees (at most 60 dirs), ~/.agents/node_modules; accept playwright, playwright-core or @playwright/test; install nothing.",
             "On a miss, print a message starting 'SETUP: Node Playwright not found' that lists each searched group with its dirs and names the fix: first the documented global install `npm install -g playwright && npx playwright install chromium` (README.md § Agent setup step 4), then npm install in a checkout that lists playwright, or MOCKUP_SHOTS_NODE_MODULES.",
+            "The lookup covers every fnm-installed Node, newest first, so a new default Node never hides a Playwright installed under an older one; installed_globally() answers the same by file lookup only.",
             "LAUNCH_JS tries each found copy until Chromium launches and exits 2 listing every copy's launch error.",
             "SCREENSHOT_MAX_PIXELS is an area measured in Chromium (527 Mpx passed, 536 Mpx failed; 66000 px tall passed), never a per-side cap; BUDGET_PIXELS (250 Mpx) is the builders' warning line. Verify the lookup in bin/visual-check.test.py.",
             "Python 3.9+, standard library only.",
@@ -2248,6 +2253,7 @@ CONTRACTS: dict[str, dict] = {
             "A worker message is stored as a request unless it has a known status shape and asks nothing: a status line, a READY report naming its PR and sha, and a subagent hand-back open no request; a PR of another repository is never matched to this one; the READY report keeps its PR so the merge drops it (bin/obligations.test.py).",
             "The Stop check refuses, once per turn, a reply to Simon that mentions a merge and offers to ship a feature switched off (bin/ship_on.py); delegated workers and quoted text are exempt.",
             "Keep one existing-ledger observation obligation per merged original PR. Merged status alone cannot close its smoke and real-use checks. Join independent inventory to actual source-offset observations, preserving missing and unknown entries.",
+            "A merged PR without a frozen plan closes only on a successful deploy that carried its merge commit plus a passing product-smoke record with evidence. A failed deploy or smoke, no deploy result after 2 h, no Smoke line, or no smoke record after 36 h is reported by PR number. Merges before 22 Dec 2026 read not-observed: neither work nor a pass.",
             "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
             "Changed-view presentation fingerprints include the empty state and acknowledge delivery only after a native human turn; a footer shown in an uncorrected final before a wake is recorded as shown and stays quiet on later wakes until it changes or Simon writes. The Stop handler blocks a final that repeats the last shown Questions, Your call or Needs you block unchanged with no human message since (bin/obligations.test.py repeated_ask_contract, the 40-wake replay). Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",
             "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
@@ -2468,7 +2474,12 @@ CONTRACTS: dict[str, dict] = {
             "The agent prompt keeps the run config-only (no production, project repo, PR or message), treats "
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
-            "in state/nightly-learning/proposals.md.",
+            "in state/nightly-learning/proposals.md, except a hook repair that the health check or event log "
+            "records as failing, that a test reproduces, and that leaves every refusal, approval and permission as it was.",
+            "The morning line starts with OK only when the run succeeded and a fresh full config_health scan leaves "
+            "no repair item without an owner; otherwise it names the unowned items, and a crashed scan counts as one.",
+            "A queued remote record whose host left the machine registry moves to remote-writeback-retired.jsonl; an "
+            "unreadable registry moves nothing.",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
@@ -4263,7 +4274,7 @@ CONTRACTS: dict[str, dict] = {
             "probe() and hardware() use file and PATH lookups only, no subprocess and no network; load() reads /proc on Linux (stat, vmstat, pressure) and on macOS makes one `ps -axo comm=`, one iostat (mac_idle_percent, the one macOS idle reader local-capacity also uses) and two `vm_stat` calls; AGENT_HOST_PLATFORM_FIXTURE, AGENT_HOST_HARDWARE_FIXTURE and AGENT_HOST_LOAD_FIXTURE replace them for tests.",
             "`--audit-json` adds hardware (cores, ram_gib, disk_free_gib, gpu) to the probe and `--load-json` prints load_per_core, cpu_idle_percent, swap_io_mib_s, psi_cpu_some10, psi_memory_some10, mem_available_gib, steal_percent and agents, null meaning not measured on this OS; probe()'s keys never change.",
             "`has <cap>` exits 0 when present and 1 with a 'not available on this host' reason when absent; an iOS reason names a Mac host.",
-            "probe() also reports tooling by file and PATH lookup: chrome, playwright, chrome-for-testing, headless-browser (any of the three), docker and android-sdk; `--audit-json` adds inventory() (CLI logins by a non-empty credential file or folder, never contents; Chrome profiles with a cookie store, null when macOS privacy hides the folder; the connector capabilities from one `connector_registry.py list --json` call) and AUDIT_VERSION (bin/host_platform.test.py).",
+            "probe() also reports tooling by file and PATH lookup: chrome, playwright, node-playwright, uv, chrome-for-testing, headless-browser (any of the three), docker and android-sdk; `--audit-json` adds inventory() (CLI logins by a non-empty credential file or folder, never contents; Chrome profiles with a cookie store, null when macOS privacy hides the folder; the connector capabilities from one `connector_registry.py list --json` call) and AUDIT_VERSION (bin/host_platform.test.py).",
             "Every consumer (config-contract REQUIRES, the SessionStart capacity note, the simulator references) reads this probe, never its own uname or xcrun check.",
         ],
     },

@@ -572,7 +572,8 @@ def remote_suite(root, host, extra, timeout):
         note(f'remote suite on {host}: {"reuse existing head, no transfer" if present else "transfer bundle"} {target[:12]}')
         args = " ".join(shlex.quote(a) for a in extra)
         transfer = '' if present else 'b=$(mktemp) && cat > "$b" && git fetch -q --no-write-fetch-head "$b" HEAD && '
-        script = ('set -u; b=; w=; cd ~/.agents || exit 1; '
+        # A non-login SSH shell has no ~/.local/bin, where node, uv and hc live: their checks would fail or skip.
+        script = ('set -u; b=; w=; export PATH="$HOME/.local/bin:$PATH"; cd ~/.agents || exit 1; '
                   'cleanup() { rc=$?; trap - EXIT; [ -z "$w" ] || { git worktree remove --force "$w" 2>/dev/null || rmdir "$w"; }; '
                   '[ -z "$b" ] || rm -f "$b"; exit "$rc"; }; trap cleanup EXIT; '
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '

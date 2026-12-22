@@ -250,6 +250,7 @@ def big_case():
     guard._TYPED_CACHE.clear()
     guard.typed_messages(str(path))  # the first read builds the index (once per session, then incremental)
     rc.missed(str(path))
+    sm.check(str(path))  # builds the connector receipt index, the other fold a Stop reads
     readers = {
         "typed_messages typed_messages": lambda: (guard._TYPED_CACHE.clear(), guard.typed_messages(str(path))),
         "transcript_index last_assistant_text": lambda: ti.last_assistant_text(str(path)),

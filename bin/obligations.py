@@ -1148,6 +1148,101 @@ def product_observe(root, ident, criterion, offset, *, native=None, background=F
             end=end,inode=stat.st_ino,device=stat.st_dev,promoted_sha=sha,evidence='broker:'+digest))
 
 
+DELIVERY_FROM = 1797872400  # 2026-12-22T00:00+07:00: older merges without a plan stay `not_observed`, never backfilled
+DEPLOY_WAIT_S = 2*3600     # a merge whose deploy has no result by then is reported
+SMOKE_WAIT_S = 36*3600     # covers a Smoke line that reads the next day's scheduled run
+DELIVERY_READS = 6         # GitHub deploy reads per tick; the rest wait for the next one
+
+
+def tldr_smokes(body):
+    """The Smoke lines of a PR's Deploy TLDR, in order; [] when it has none."""
+    section=_sibling('pr_landing_gate','pr-landing-gate.py').sections(body or '')[0].get('Deploy TLDR','')
+    lines=(re.sub(r'^[\s>*\-\d.)]+','',line).replace('**','').strip() for line in section.splitlines())
+    return [line[:300] for line in lines if re.match(r'smoke\b',line,re.I)]
+
+
+def merge_deploy(route,repo,sha,merged_at):
+    """The production deploy that carried a merge: its own push run, else the first later one containing it (a merge
+    queue pushes a batch once). {'state': success|failure|pending|none, 'run', 'sha', 'at'}."""
+    def deploys(query):
+        runs=route(['api',f'repos/{repo}/actions/runs?event=push&{query}&per_page=50']).get('workflow_runs',[])
+        return [r for r in runs if 'deploy' in (str(r.get('name'))+' '+str(r.get('path'))).lower()]
+    def fact(state,run):
+        return dict(state=state,run=run['id'],sha=run['head_sha'],at=_local(run.get('updated_at')))
+    own=deploys('head_sha='+sha)
+    bad=next((r for r in own if r.get('conclusion') in ('failure','timed_out','startup_failure','action_required')),None)
+    if bad:
+        return fact('failure',bad)
+    if any(r.get('status')!='completed' for r in own):
+        return dict(state='pending')
+    if own and all(r.get('conclusion')=='success' for r in own):
+        return fact('success',own[0])
+    since=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(merged_at))
+    later=sorted((r for r in deploys('created=%3E%3D'+since) if r.get('conclusion')=='success' and r['head_sha']!=sha),
+                 key=lambda r:r['created_at'])
+    for run in later[:3]:
+        if route(['api',f"repos/{repo}/compare/{sha}...{run['head_sha']}?per_page=1"]).get('status')=='ahead':
+            return fact('success',run)
+    return dict(state='none')
+
+
+def observe_delivery(root,item,route,now,read):
+    """(state, incident) of one merged PR without a frozen plan, from its deploy and its recorded smoke.
+    States: observed, waiting, open. Only a successful deploy plus a passing smoke is observed."""
+    delivery=item.get('delivery') or {}
+    if (delivery.get('deploy') or {}).get('state') not in ('success','failure') and read:
+        repo=item['repo']
+        found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'])
+        fresh=dict(deploy=found,smokes=tldr_smokes(route(['api',f"repos/{repo}/pulls/{item['pr']}"]).get('body')))
+        if fresh!={k:delivery.get(k) for k in fresh}:
+            with store_lock(root,blocking=False,attempts=1):
+                append_locked(root,dict(t='product-delivery',id=item['id'],**fresh))
+        delivery=dict(delivery,**fresh)
+    deploy=(delivery.get('deploy') or {}).get('state')
+    smoke=delivery.get('smoke') or {}
+    age=now-item['landed_at']
+    def incident(what,at):
+        return dict(id=f"{item['repo']}#{item['pr']}:{what}",why=f"#{item['pr']} {what}",failed_at=at,detected_at=now)
+    if deploy=='failure':
+        return 'open',incident('deploy failed',delivery['deploy'].get('at') or item['landed_at'])
+    if smoke.get('result')=='fail':
+        return 'open',incident('smoke failed',smoke['at'])
+    if delivered(dict(delivery=delivery)):
+        return 'observed',None
+    if deploy!='success' and age>DEPLOY_WAIT_S:
+        return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
+    if deploy=='success' and age>SMOKE_WAIT_S:
+        what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
+        return 'open',incident(what,item['landed_at']+SMOKE_WAIT_S)
+    return 'waiting',None
+
+
+def delivered(item):
+    """A merged PR is done only when its deploy succeeded and its latest recorded smoke passed."""
+    delivery=item.get('delivery') or {}
+    return (delivery.get('deploy') or {}).get('state')=='success' and (delivery.get('smoke') or {}).get('result')=='pass'
+
+
+def product_smoke(root,number,result,evidence,now=None):
+    """Record what a merged PR's Smoke lines showed on production. A pass needs its deploy to have succeeded."""
+    common=product_root(root)
+    now=time.time() if now is None else now
+    if len(evidence.split())<4:
+        raise ValueError('evidence must say what was read on production and what it showed')
+    with store_lock(common):
+        item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
+                   and r.get('landed_at')),None)
+        if not item:
+            raise ValueError(f'#{number} is not a recorded merge of this repository')
+        deploy=(item.get('delivery') or {}).get('deploy') or {}
+        if result=='pass' and deploy.get('state')!='success':
+            raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
+        if result=='pass' and not item['delivery'].get('smokes'):
+            raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, then record what it showed')
+        append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now))
+    return f"#{number} smoke {result} recorded"
+
+
 def note_product_merges(root, merged_prs, *, blocking=True):
     """Retain unknown external deliveries as agent-owned evidence work on the same product ledger."""
     import monitoring_only
@@ -1175,7 +1270,8 @@ def note_product_merges(root, merged_prs, *, blocking=True):
                 continue
             item = dict(t='open',id='product-missing-'+number+'-'+pr['headRefOid'],source='product',session='',
                         repo=repo,pr=number,head=pr['headRefOid'],owner='orchestrator',criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,
-                        item='Verify externally merged PR #'+number,next='Recover acceptance criteria, run production smoke and real-use checks; premerge evidence unknown')
+                        item='Verify merged PR #'+number+' on production',next='After its deploy succeeds, run the Smoke lines of its Deploy TLDR, then: '
+                             'obligations.py product-smoke '+number+' --result pass|fail --evidence "<what was read and what it showed>"')
             append_locked(common,item)
             items.append(item)
     if any(r.get('source')=='product' for r in items):
@@ -1372,23 +1468,44 @@ def observe_due_products(root, deadline):
             route=guarded_rollback.github(root,'github.read',deadline=deadline)
         return route(list(args))
     now=time.time()
-    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0)
+    values=dict(due=0,observed=0,missing=0,real_use_verified=0,deferred=0,superseded=0,overflow=0,waiting=0,not_observed=0)
+    deliveries=[]
     incidents=[]
     unknown=False
     due=[]
     for item in store_state(root)[0].values():
-        if item.get('source')!='product' or item.get('state')!='open' or not item.get('landed_at'):
+        if item.get('source')!='product' or not item.get('landed_at'):
             continue
         if not item.get('criteria'):
-            values['due']+=1
-            values['missing']+=1
-            unknown=True
+            if item['state']=='not-observed':
+                values['not_observed']+=1
+            elif item['state']=='open' or now-item['landed_at']<14*86400:
+                deliveries.append(item)
+            continue
+        if item.get('state')!='open':
+            continue
         for c in item.get('criteria',[]):
             history=[r for r in item.get('checks',[]) if r['criterion']==c['id']]
             if item.get('verified',{}).get(c['id']):
                 continue
             if now >= min(item['landed_at']+c['deadline_seconds'],max((r['at'] for r in history),default=item['landed_at'])+c['cadence_seconds']):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
+    reads=0
+    settled=lambda i:((i.get('delivery') or {}).get('deploy') or {}).get('state') in ('success','failure')  # noqa: E731
+    for item in sorted(deliveries,key=lambda i:(settled(i),(i.get('delivery') or {}).get('ts') or '',i['landed_at'])):
+        read=bool(item.get('merge_sha')) and not settled(item) and reads<DELIVERY_READS and time.monotonic()<deadline-1
+        reads+=read
+        try:
+            if read and route is None:
+                route=guarded_rollback.github(root,'github.read',deadline=deadline)
+            state,incident=observe_delivery(root,item,route,now,read)
+        except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            state,incident,unknown='waiting',None,True
+        values['waiting' if state=='waiting' else 'due']+=1
+        values['observed']+=state=='observed'
+        values['missing']+=state=='open'
+        if incident:
+            incidents.append(incident)
     for _,item,c in sorted(due,key=lambda t:(t[0],t[1]['id'],t[2]['id'])):
         values['due']+=1
         hit=False
@@ -1581,6 +1698,14 @@ def store_state(root):
                 if r['result'] == 'recurred':
                     item['recurrence'] = r['ts']
             item.update(offset=r['offset'], since=r['ts'])
+        elif t in ('product-delivery','product-smoke'):
+            item = items.get(r['id'],{})
+            if item.get('source')!='product':
+                continue
+            if t=='product-delivery':
+                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'])
+            else:
+                item.setdefault('delivery',{})['smoke']=dict(result=r['result'],evidence=r['evidence'],at=r['at'])
         elif t in ('product-arm','product-check','product-recovery','product-landed','product-scan'):
             item = items.get(r['id'],{})
             if item.get('source')!='product':
@@ -1642,6 +1767,12 @@ def store_state(root):
             if t == "update" and target in overrides and overrides[target]["t"] == "update":
                 r = {**r, "changes": {**overrides[target].get("changes", {}), **r.get("changes", {})}}
             overrides[target] = r  # also a ledger thread, an order or a scheduled task: applied in collect()
+    for item in items.values():
+        if item.get('source')=='product' and item.get('landed_at') and not item.get('criteria') and item.get('state')=='open':
+            if item['landed_at']<DELIVERY_FROM:
+                item['state']='not-observed'  # merged before this reading existed: no work, and never a pass
+            elif delivered(item):
+                item['state']='closed'
     return items, overrides
 
 
@@ -1923,6 +2054,15 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                            f"signal {c['signal']}. If the deployment provider lacks a verified adapter, recover native "
                            "release evidence with the smoke owner. Preserve write and spend approvals.")
                 push(d,'overdue' if now>=due_at else 'waiting')
+            elif o.get('landed_at') and not o.get('criteria'):
+                delivery=o.get('delivery') or {}
+                state=(delivery.get('deploy') or {}).get('state')
+                smokes=' / '.join(delivery.get('smokes') or [])
+                d['when']='its production deploy' if state!='success' else 'its Smoke line'
+                if smokes:
+                    d['next']+=' Smoke lines: '+smokes
+                late=now-o['landed_at']>(SMOKE_WAIT_S if state=='success' else DEPLOY_WAIT_S)
+                push(d,'overdue' if late or state in ('success','failure') else 'waiting')
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
             continue
@@ -5093,6 +5233,11 @@ def main(argv):
     live.add_argument("--criterion",required=True)
     live.add_argument("--offset",required=True,type=int)
     live.add_argument("--root")
+    smoke = sub.add_parser("product-smoke", help="record what a merged PR's Deploy TLDR Smoke lines showed on production")
+    smoke.add_argument("pr",type=int)
+    smoke.add_argument("--result",required=True,choices=('pass','fail'))
+    smoke.add_argument("--evidence",required=True)
+    smoke.add_argument("--root")
     symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
     symptom.add_argument("item")
     symptom.add_argument("--surface", required=True)
@@ -5180,11 +5325,13 @@ def main(argv):
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
-    if a.cmd in ('product-plan','product-observe'):
+    if a.cmd in ('product-plan','product-observe','product-smoke'):
         try:
             root = Path(a.root).resolve() if a.root else _root(None)
             if a.cmd=='product-plan':
                 print(product_plan(root,json.loads(Path(a.file).read_text()),a.session,a.recover))
+            elif a.cmd=='product-smoke':
+                print(product_smoke(root,a.pr,a.result,a.evidence))
             else:
                 print(json.dumps(product_observe(root,a.id,a.criterion,a.offset)))
             return 0
