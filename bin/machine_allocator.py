@@ -1357,7 +1357,8 @@ def busy_reason(machine, load):
 
 def thrash_reason(load, machine=None):
     """Past the throughput peak: memory thrash, read from the kernel's own pressure signal first (macOS
-    kern.memorystatus_vm_pressure_level warn/critical, Linux PSI memory), then active swap paging or available RAM under
+    kern.memorystatus_vm_pressure_level critical always; warn only beside paging at the line, available RAM under the
+    floor or RAM unmeasured; Linux PSI memory), then active swap paging or available RAM under
     a slot (an extreme run queue is overload_reason's and local-capacity's CPU lines). Swap IN USE is never a reason on its own: both kernels leave old pages
     in swap for hours after a squeeze ends (2026-12-16: a 24 GiB Mac at 9.6/11 GiB swap, pressure normal, 6.5 GiB
     available and 54% free was deferred for over 2 hours by a swap-percent line).
@@ -1374,8 +1375,22 @@ def thrash_reason(load, machine=None):
     if physical is not None and (type(physical) not in (float,int) or not math.isfinite(physical) or physical < 0):
         return 'invalid native available RAM sample; refresh native load'
     level = load.get('memory_pressure_level') or 0
+    if level >= 4:
+        return 'macOS memory pressure critical; queue heavy work'
+    reason = _memory_line_reason(load, machine, physical, t)
     if level >= 2:
-        return 'macOS memory pressure %s; queue heavy work' % ('critical' if level >= 4 else 'warn')
+        # warn alone is the kernel compressing, not thrash: 2026-12-21/22 a 24 GiB Mac at warn with 5.2-5.4 GiB
+        # available, 39-44% free and 0.6 MiB/s paging refused simulator and walk boots for hours.
+        if reason:
+            return 'macOS memory pressure warn and %s; queue heavy work' % reason
+        if load.get('mem_available_gib') is None:
+            return 'macOS memory pressure warn with available RAM unmeasured; queue heavy work'
+    return reason
+
+
+def _memory_line_reason(load, machine, physical, t):
+    """The measured memory lines thrash_reason applies at every non-critical kernel level: Linux PSI memory, swap
+    paging at the thrash line, available RAM under the machine's floor. None when every measured line is clear."""
     psi = load.get('psi_memory_some10')
     if psi is not None and psi >= t['busy_psi_memory']:
         return 'memory stall (PSI some) %.0f%% over %d%%' % (psi, t['busy_psi_memory'])

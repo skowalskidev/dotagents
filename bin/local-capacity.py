@@ -6,7 +6,7 @@ MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A pri
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot and 1.5 load-per-core limits. CPU idle, swap PAGING and the allocator's memory guard decide admission:
-machine_allocator.thrash_reason refuses new heavy work at macOS warn/critical kernel pressure, Linux PSI
+machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel pressure (warn only beside a measured line), Linux PSI
 memory stall, swap paging or available RAM under its floor; swap in use alone never defers.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a

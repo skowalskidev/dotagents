@@ -333,8 +333,8 @@ never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`.
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DO use `host_platform.memory_capacity` and
 `machine_allocator.thrash_reason` for the shared memory guard, kernel pressure first: macOS
-`kern.memorystatus_vm_pressure_level` warn or critical (2026-12-15: a 24 GiB Mac at load 240-350 read warn),
-Linux PSI memory some avg10 at or over 20, swap paging at or over 4 MiB/s, or available RAM below the machine's
+`kern.memorystatus_vm_pressure_level` critical, or warn beside paging at the line, RAM under the floor or RAM unmeasured
+(2026-12-15: warn at 1.5 GiB defers; 2026-12-21/22: warn at 5.4 GiB, 0.6 MiB/s paging admits), Linux PSI memory some avg10 at or over 20, swap paging at or over 4 MiB/s, or available RAM below the machine's
 floor defers new work even with CPU headroom. DON'T defer on swap IN USE: both kernels keep old pages in swap for
 hours (2026-12-16: 9.6/11 GiB swap, pressure normal, 6.5 GiB available, deferred for 2 hours by an 80% swap line).
 `status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM, swap and the

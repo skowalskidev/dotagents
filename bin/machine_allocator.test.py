@@ -1443,7 +1443,8 @@ class HardFilters(unittest.TestCase):
         # 2026-12-15: the same Mac at load 240-350 with kernel pressure warn, 17.7/18 GiB swap.
         thrash = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=300 / 8, ram_gib=24, mem_available_gib=1.5,
                       memory_pressure_level=2, swap_io_mib_s=0.5, swap_total_gib=18.0, swap_free_gib=0.3)
-        self.assertIn('memory pressure warn', alloc.thrash_reason(thrash, MAC))
+        reason = alloc.thrash_reason(thrash, MAC)
+        self.assertIn('memory pressure warn and available RAM 1.5', reason)  # warn defers on the RAM it measured
         self.assertEqual(alloc.place([MAC], {'mac': thrash}, task(boundary='personal'))['placements'], [])
         self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1), MAC))
         self.assertIn('swap paging', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1,
@@ -1454,9 +1455,24 @@ class HardFilters(unittest.TestCase):
         self.assertIsNone(alloc.thrash_reason(dict(linux, psi_memory_some10=0.0), LINUX))
 
     def test_mac_pressure_pauses_heavy_admission(self):
-        self.assertIn('memory pressure', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))
-        self.assertIn('memory pressure', alloc.thrash_reason({'memory_pressure_level': 4}, MAC))
+        measured = {'mem_available_gib': 5.4, 'swap_io_mib_s': 0.6}
+        self.assertIn('pressure critical', alloc.thrash_reason(dict(measured, memory_pressure_level=4), MAC))
+        self.assertIn('pressure critical', alloc.thrash_reason({'memory_pressure_level': 4}, MAC))
+        self.assertIn('RAM unmeasured', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))
+        self.assertIn('warn and swap paging', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
+                                                                        swap_io_mib_s=4.0), MAC))
+        self.assertIn('warn and available RAM 3.9', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
+                                                                              mem_available_gib=3.9), MAC))
         self.assertIsNone(alloc.thrash_reason({'memory_pressure_level': 1}, MAC))
+
+    def test_warn_with_ram_and_no_paging_is_go(self):
+        # 2026-12-21/22: 24 GiB Mac at kernel warn, 5.2-5.4 GiB available, 39-44% free, 0.6 MiB/s paging. Warn alone
+        # refused a walk boot twice (~1 h each) and a simulator claim.
+        today = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=0.9, ram_gib=24, mem_available_gib=5.4,
+                     memory_pressure_level=2, swap_io_mib_s=0.6, swap_total_gib=7.0, swap_free_gib=1.5)
+        self.assertIsNone(alloc.thrash_reason(today, MAC))
+        self.assertIsNone(alloc.thrash_reason(dict(today, swap_io_mib_s=None), MAC))  # paging unmeasured, RAM read
+        self.assertTrue(alloc.place([MAC], {'mac': today}, task(boundary='personal'))['placements'])
 
     def test_ios_task_on_linux_only_fleet_is_refused_with_a_reason(self):
         result = alloc.place([LINUX], {'box': IDLE_LINUX}, task(kind='ios'))
