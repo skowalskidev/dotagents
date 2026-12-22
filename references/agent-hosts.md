@@ -137,12 +137,20 @@ TEST: change a fixture rule/hook/connector once; the next read/event/launch obse
 
 ## Reasoning effort: high by default on every machine
 
-DO keep `"effortLevel": "high"` in the tracked `settings.json`, which every machine links as
-`~/.claude/settings.json`, and `model_reasoning_effort = "high"` in `dotfiles/codex/config.toml`
-(Simon, 2026-12-02: "why is the effort low? The default should be high"). An explicit `--effort` still
-wins (the Haiku judge runs at low). DON'T set `CLAUDE_CODE_EFFORT_LEVEL` globally: it overrides
-`--effort` ([model config](https://code.claude.com/docs/en/model-config)). TEST: a fresh Claude session's
-header reads "with high effort" (checked 2026-12-02 on Opus 5.5, where the default is medium).
+DO keep one `modelSettings.<model>.effortLevel` entry per current Claude model in the tracked `settings.json`,
+which every machine links as `~/.claude/settings.json`, and `model_reasoning_effort = "high"` in
+`dotfiles/codex/config.toml` (Simon, 2026-12-02: "why is the effort low? The default should be high").
+The top-level `"effortLevel": "high"` only declares the policy: in user settings Claude Code ignores it for
+Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 and newer, whose own default is medium
+([model config § Adjust effort level](https://code.claude.com/docs/en/model-config#adjust-effort-level)).
+DO add the entries a model release needs with `python3 bin/agent_setup.py effort --settings
+<worktree>/settings.json --apply` and land them. `bin/config_health.py` compares the live model catalog with
+the entries at every session start and lists each uncovered model as `effort:<model>` under `CONFIG BROKEN`.
+An explicit `--effort` still wins (the Haiku judge runs at low). DON'T set `CLAUDE_CODE_EFFORT_LEVEL`
+globally: it overrides `--effort`. A running session keeps the level it started with.
+TEST: `agent_setup.py effort` exits 0, and a fresh session's transcript records `"effort":"high"` on its
+assistant rows (WHY: Opus 5.6 workers on two servers ran at medium on 2026-12-22, the day it became the
+default, because only Opus 5.5 had an entry).
 
 ## Image generation
 
