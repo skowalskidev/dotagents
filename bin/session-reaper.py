@@ -759,11 +759,11 @@ def known_repos(swept: str) -> dict:
     return {Path(root).name.lower(): root for root in [*machine_repos(), swept]}
 
 
-def live_folder_slugs(repos: dict) -> set:
+def live_folder_slugs(roots: list) -> set:
     """Slugs of every folder a per-worktree stack could belong to: each known repo's worktrees and
     `.claude/worktrees/*`, and every folder up to two levels under WORKTREE_ROOT, `.context/*` included."""
     names = set()
-    for root in repos.values():
+    for root in roots:  # paths, not folder names: two repos can share a name
         names.add(Path(root).name)
         names |= {Path(w["worktree"]).name for w in worktrees(root)}
         names |= {p.name for p in Path(root).glob(".claude/worktrees/*") if p.is_dir()}
@@ -861,7 +861,7 @@ def docker_sweep(swept: str, dry: bool, now: float) -> dict:
             continue
         folder = slug(pid[len(prefix) + 1:pid.rfind("-")])
         if live is None:
-            live = live_folder_slugs(repos)
+            live = live_folder_slugs([*machine_repos(), swept])
         if folder in live:
             continue  # its folder still exists
         if docker("ps", "-a", "-q", "--filter", f"volume={name}")[1]:

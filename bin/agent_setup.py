@@ -135,13 +135,21 @@ def model_policy(path=None):
     return json.loads(Path(path or POLICY_FILE).read_text())
 
 
+OUT_OF_SCOPE = re.compile(r"(?i)\b(never|not|don't|without)\s+(?:to\s+)?(?:touch|chang|edit|modify|alter)\w*\s[^.\n]{0,40}$")
+NO_CHANGE = re.compile(r'(?i)\b(no|without|zero)\s+(?:[\w-]+(?:,| and| or)?\s+){0,4}$')
+CHANGE_NOUN = re.compile(r'(?i)(?:,?\s+(?:(?:and|or)\s+)?[\w-]+){0,3}?\s+(?:changes?|edits?|writes?)\b')
+
+
 def deep_text(text, policy=None):
     """The first phrase naming money, access or stored-data work (the Deep triggers), or None.
 
-    A phrase the text rules out ("no price change", "never touch the paywall") does not count."""
+    A phrase the text puts out of scope ("no price change", "never touch the paywall") does not count. A bug report
+    that only contains a "not" ("the app does not restore purchases") does."""
     for m in re.finditer((policy or model_policy())['deep']['text'], text or ''):
-        if not re.search(r"(?i)\b(no|not|never|don't|without|zero)\b[^.\n]{0,40}$", text[max(0, m.start() - 60):m.start()]):
-            return m[0]
+        before, after = text[max(0, m.start() - 80):m.start()], text[m.end():m.end() + 60]
+        if OUT_OF_SCOPE.search(before) or (NO_CHANGE.search(before) and CHANGE_NOUN.match(after)):
+            continue
+        return m[0]
     return None
 
 

@@ -226,6 +226,15 @@ check(role_of(gh_files(0, 'src/legend.ts\ntests/billing.test.ts')[0]) == ('imple
 check(role_of(gh_files(1, err='HTTP 502')[0])[0] == 'lead', 'an unreadable PR must count as deep')
 check(role_of(gh_files(1, err='GraphQL: Could not resolve to a PullRequest')[0])[0] == 'implementer',
       'a number that is no PR lifted the launch')
+for origin, brief, cmd in ((dict(repo='own/app'), 'Continue PR #412', ['412', '-R', 'own/app']),
+                           (dict(project_origin='git@github.com:own/app.git'), 'Rework PR 412', ['412', '-R', 'own/app'])):
+    gh, gh_calls = gh_files(0, 'app/billing/renew.ts')
+    check(role_of(gh, cwd=None, brief=brief, **origin)[0] == 'lead' and gh_calls[0][3:6] == cmd, f'read another repository: {gh_calls}')
+gh, gh_calls = gh_files(0, 'src/legend.ts')
+check(role_of(gh, cwd='/gone')[0] == 'lead' and not gh_calls, 'a PR in an unknown repository was read from the launcher checkout')
+check(role_of(gh, name='fix-2630', brief='Continue the rework') == ('implementer', None) and gh_calls[0][3] == '2630',
+      'the PR in a worker name was not read')
+check(role_of(gh, brief='Check ' + ' '.join(f'#{n}' for n in range(400, 407)))[0] == 'lead', 'PRs past the read limit were ignored')
 gh, gh_calls = gh_files(0)
 check(role_of(gh, task_tier='deep')[0] == 'lead' and role_of(gh, role='implementer') == ('implementer', None) and not gh_calls,
       '--task-tier deep must lead, an explicit --role must win, and neither reads the PR')

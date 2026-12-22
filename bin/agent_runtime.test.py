@@ -1181,8 +1181,11 @@ class RuntimeTests(unittest.TestCase):
     def test_launcher_excludes_root_wrapper_and_fails_when_no_native_remains(self):
         wrapper = self.stub_binary(self.base / 'wrapper/codex')
         with patch.dict(os.environ, {'PATH':str(wrapper.parent), 'AGENT_CODEX_WRAPPER_BIN':str(wrapper)}):
-            with self.assertRaisesRegex(ValueError, 'Codex executable not found'):
+            with patch.object(runtime, 'FIXED_CODEX', ()), self.assertRaisesRegex(ValueError, 'Codex executable not found'):
                 runtime.executable()
+            fixed = self.stub_binary(self.base / 'homebrew/codex')
+            with patch.object(runtime, 'FIXED_CODEX', (str(fixed),)):
+                self.assertEqual(runtime.executable(), str(fixed.resolve()))
             native = self.stub_binary(self.home / '.local/share/fnm/node-versions/v24/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64/bin/codex')
             self.assertEqual(runtime.executable(),str(native.resolve()))
 

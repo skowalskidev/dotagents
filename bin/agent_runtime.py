@@ -623,6 +623,9 @@ def retired_overrides(cwd, home):
     return result
 
 
+FIXED_CODEX = ('/opt/homebrew/bin/codex', '/usr/local/bin/codex')  # Homebrew's links: a plain ssh PATH has neither
+
+
 def executable():
     own = (ROOT / 'bin/codex-launch.py').resolve()
     excluded = {own}
@@ -640,7 +643,7 @@ def executable():
         for root in (home / '.npm-global/lib', Path('/usr/local/lib'), Path('/usr/lib')):
             vendored += root.glob('node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
         vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-        candidates = [str(path) for path in vendored] + candidates
+        candidates = [str(path) for path in vendored] + candidates + list(FIXED_CODEX)
     for name in candidates:
         if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded:
             return str(Path(name).resolve())

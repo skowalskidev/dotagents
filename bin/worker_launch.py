@@ -711,7 +711,8 @@ def recover_dispatch(address, message, run=subprocess.run):
              'existing results before repeating any step. Latest instruction: ' + message)
     args = argparse.Namespace(name=saved['name'] + '-resume-' + str(time.time_ns()), cwd=saved['cwd'],
                               on=saved.get('on'), parent=parent, boundary=None, brief=brief, wait=5,
-                              recovery_root=recovery_root, placement_needs=needs)
+                              recovery_root=recovery_root, placement_needs=needs,
+                              role=saved.get('role'), task_tier=saved.get('task_tier'))
     rc, result = launch(args, run=run)
     return {'relaunched': rc == 0, 'successor': result.get('name'), 'next': 'observe successor progress and update the obligation owner'}
 
@@ -883,7 +884,9 @@ def ship_off_problem(brief):
     return None
 
 
-PR_NAMED = re.compile(r'https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|(?<![\w/#])#\d{2,5}\b')
+PR_NAMED = re.compile(r'https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|(?<![\w/#])#\d{2,5}\b|\bPR[ -]?\d{2,5}\b')
+PR_IN_NAME = re.compile(r'(?<=-)\d{3,5}\b')
+PR_READS = 6
 STORED_DATA_PATH = re.compile(r'(^|/)(migrations?|db)/|\.sql$', re.I)
 
 
@@ -891,15 +894,23 @@ def deep_pr(args, text, run):
     """'<PR>: <path>' for a PR the task names that changes money, access or stored-data code, else None.
 
     The path patterns are the landing gate's own. A PR gh cannot read counts as deep: quality comes before cost.
-    A number that is no PR in this repository does not."""
+    A number that is no PR in this repository does not. The repository is the launch's own, never the launcher's
+    checkout: --repo and a remote launch have no local folder."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('pr_landing_gate', Path(__file__).resolve().parent / 'pr-landing-gate.py')
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
     cwd = args.cwd if args.cwd and Path(args.cwd).is_dir() else None
-    for pr in list(dict.fromkeys(PR_NAMED.findall(text)))[:3]:
+    slug = repo_slug(getattr(args, 'repo', None)) or repo_slug(getattr(args, 'project_origin', None))
+    named = [pr if '/' in pr else '#' + re.sub(r'\D', '', pr)
+             for pr in PR_NAMED.findall(text) + PR_IN_NAME.findall(args.name or '')]
+    named = list(dict.fromkeys(named))
+    for pr in named[:PR_READS]:
+        if '/' not in pr and not cwd and not slug:
+            return f'{pr}: files unread (no repository to read it from)'
+        where = ['-R', slug] if slug and '/' not in pr else []
         try:
-            got = run(['gh', 'pr', 'view', pr.lstrip('#'), '--json', 'files', '--jq', '.files[].path'],
+            got = run(['gh', 'pr', 'view', pr.lstrip('#'), *where, '--json', 'files', '--jq', '.files[].path'],
                       capture_output=True, text=True, timeout=15, cwd=cwd)
         except (OSError, subprocess.SubprocessError) as exc:
             return f'{pr}: files unread ({type(exc).__name__})'
@@ -911,7 +922,13 @@ def deep_pr(args, text, run):
             if not gate.NOT_SERVED.search(path) and (
                     gate.PAYMENT_PATH.search(path) or gate.AUTH_PATH.search(path) or STORED_DATA_PATH.search(path)):
                 return f'{pr}: {path}'
-    return None
+    return f'{len(named)} PRs named: files unread past the first {PR_READS}' if len(named) > PR_READS else None
+
+
+def repo_slug(value):
+    """'owner/repo' from a GitHub origin URL or an owner/repo argument; None for a registered project name."""
+    m = re.fullmatch(r'(?:(?:https://|ssh://)?(?:[^@/\s]+@)?github\.com[:/])?([\w.-]+/[\w.-]+?)(?:\.git)?/?', value or '')
+    return m[1] if m else None
 
 
 def worker_role(args, run):

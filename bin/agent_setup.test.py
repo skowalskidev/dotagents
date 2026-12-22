@@ -508,7 +508,10 @@ class RolePolicyTests(unittest.TestCase):
                 ('fix-refund-rounding', '', 'lead'), ('t9', 'Fix the double charge on renewals', 'lead'),
                 ('t9', 'Add the sign-in retry', 'lead'), ('t9', 'Backfill the new column', 'lead'),
                 ('verify-checkout', '', 'lead'), ('t9', 'Move the chart legend. No price change.', 'implementer'),
-                ('t9', 'Rename a label; never touch the paywall', 'implementer'), ('mockup-paywall', '', 'designer')):
+                ('t9', 'Rename a label; never touch the paywall', 'implementer'),
+                ('t9', 'Copy only, no payment or access changes', 'implementer'),
+                ('t9', 'The app does not restore purchases after reinstall. Find and fix it.', 'lead'),
+                ('t9', 'Do not forget to fix the refund bug', 'lead'), ('t9', "People can't sign in", 'lead'), ('mockup-paywall', '', 'designer')):
             with self.subTest(name=name, brief=brief):
                 self.assertEqual(agent_setup.infer_role(name, brief), want)
 
