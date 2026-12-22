@@ -19,7 +19,8 @@ def run(home, *args, launchctl=""):
     fake = Path(home) / "launchctl.txt"
     fake.write_text(launchctl)
     env = dict(os.environ, CONFIG_HEALTH_HOME=str(home), CONFIG_HEALTH_LAUNCHCTL=str(fake),
-               CONFIG_HEALTH_CLAUDE="/usr/bin/false", CONFIG_HEALTH_QUEUE=str(Path(home) / "queue"))
+               CONFIG_HEALTH_CLAUDE="/usr/bin/false", CONFIG_HEALTH_QUEUE=str(Path(home) / "queue"),
+               CLAUDE_MODEL_CATALOG_DIR=str(Path(home) / "catalog"))
     p = subprocess.run([sys.executable, str(TOOL), *args], capture_output=True, text=True, env=env)
     return p.returncode, p.stdout + p.stderr
 
@@ -274,6 +275,26 @@ def main():
         check("ignores other launchd jobs", "com.other.x" not in out, out)
         rc, out = run(home, "scan", "--hours", "0.001", launchctl=jobs.replace("78", "0"))
         check("clean jobs pass", rc == 0, out)
+        # a new model release: the global effortLevel does not reach it, so a missing entry is a broken part
+        def catalog(*ids):
+            (home / "catalog").mkdir(exist_ok=True)
+            (home / "catalog" / "a-cc.json").write_text(json.dumps({"catalog": {"config": {"models": [
+                {"id": i, "section": "main", "runtime": {"default_effort": "medium"}} for i in ids]}}}))
+        settings = home / ".agents" / "settings.json"
+        kept = json.loads(settings.read_text())
+        settings.write_text(json.dumps(dict(kept, effortLevel="high", modelSettings={
+            "claude-opus-9-1": {"effortLevel": "high"}})))
+        catalog("claude-opus-9-1")
+        rc, out = run(home, "scan", "--hours", "0.001")
+        check("a model with an effort entry passes", rc == 0, out)
+        catalog("claude-opus-9-2")
+        rc, out = run(home, "scan", "--hours", "0.001")
+        check("a new model with no effort entry is broken", rc == 1 and "effort:claude-opus-9-2" in out
+              and "instead of high" in out, out)
+        rc, line = run(home, "session-line")
+        check("session start names the missing effort entry", "effort:claude-opus-9-2" in line, line)
+        settings.write_text(json.dumps(kept))
+        (home / "catalog" / "a-cc.json").unlink()
         # the extractor itself: an update that cannot write is a broken part, never a silent gap
         events = home / ".agents" / "state" / "config-events"
         events.chmod(0o500)

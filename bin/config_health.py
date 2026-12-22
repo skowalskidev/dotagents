@@ -35,6 +35,9 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s; `dee
   deep       COMMANDS: a status command that no longer exits 0; an observation part that returned no pass or fail
              reading in 24 h; and `claude mcp get` on each server the event log names, because a server that failed
              some session starts but connects now is not broken (below MCP_FLAKY_SESSIONS a day).
+  effort     every current model in Claude Code's catalog has a modelSettings effort entry in the tracked
+             settings.json (agent_setup.effort_gaps): user settings ignore the global effortLevel on newer models,
+             so a release with no entry silently runs at the vendor default (2026-12-22: Opus 5.6 at medium).
   jobs       every launchd job named com.agents.* whose last exit was non-zero. The nightly run's own dead man's
              switch (no success in STALE_DAYS) stays with bin/nightly_learning.py session-line, its one owner;
              each session start runs both, and every nightly run starts with this scan, so each watches the other.
@@ -68,6 +71,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_setup  # noqa: E402  the model catalog and effort policy
 import config_events  # noqa: E402  the event log every transcript finding is derived from
 
 HOME = Path(os.environ.get("CONFIG_HEALTH_HOME", str(Path.home())))
@@ -396,6 +400,17 @@ def probe_mcp(name: str) -> bool | None:
         return None
     status = re.search(r"Status:\s*(.+)", text)
     return None if not status else bool(re.search(r"\bConnected\b", status[1]))
+def effort_findings() -> list[dict]:
+    """A current model with no saved effort level: its sessions run at the vendor default, with no error."""
+    try:
+        settings = json.loads((REPO / "settings.json").read_text())
+        gaps = agent_setup.effort_gaps(settings)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []  # an unparsable settings.json is already a static finding
+    level = agent_setup.effort_policy(settings)
+    return [{"part": f"effort:{name}", "kind": "model effort", "owner": "config",
+             "why": f"no modelSettings entry, so it runs at the vendor default instead of {level}; "
+                    "land `agent_setup.py effort --settings <worktree>/settings.json --apply`"} for name in gaps]
 
 
 def job_findings() -> list[dict]:
@@ -421,7 +436,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
     except (OSError, ValueError):
         prev = {}
     now, was = _now(), prev.get("parts") or {}
-    found = {f["part"]: f for f in static_findings() + transcript_findings(hours, budget_s) + outcome_findings()
+    found = {f["part"]: f for f in static_findings() + effort_findings() + transcript_findings(hours, budget_s) + outcome_findings()
              + job_findings()}
     probes = {k: v for k, v in (prev.get("probes") or {}).items() if now - v.get("at", 0) < DEEP_KEEP_S}
     if deep:
@@ -525,7 +540,7 @@ def session_line() -> str:
     if _now() - (state.get("scannedAt") or 0) > SCAN_STALE_S:
         state = scan(budget_s=SESSION_BUDGET_S)
     else:  # static and job checks are cheap and definitive: always fresh at session start
-        for f in static_findings() + outcome_findings() + job_findings():
+        for f in static_findings() + effort_findings() + outcome_findings() + job_findings():
             state.setdefault("parts", {}).setdefault(f["part"], {**f, "firstSeen": _now(), "lastSeen": _now()})
     parts = sorted((state.get("parts") or {}).values(), key=lambda p: (p["owner"] != "config", p["part"]))
     if not parts:
