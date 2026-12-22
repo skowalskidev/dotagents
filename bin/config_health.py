@@ -59,7 +59,9 @@ Never prints a command's arguments or environment: only a part's name and the pa
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -346,9 +348,12 @@ def outcome_findings(now: float | None = None) -> list[dict]:
     if not stamps and not whole:  # the last reading is older than everything in the tail
         stamps = [_epoch(m[1]) for m in (stamp.search(x) for x in lines[:5]) if m]
     last = max((t for t in stamps if t), default=None)
-    if last and now - last > OBSERVER_SILENT_S:
+    # Silence matters only while work goes on: a closed laptop or a finished day logs nothing else either.
+    work = max((t for t in (_epoch(m[1]) for m in (stamp.search(x) for x in lines[-200:] if '"observation-' not in x) if m)
+                if t and t <= now), default=0)
+    if last and work - last > OBSERVER_SILENT_S:
         out.append({"part": "bin/scheduled_tasks.py observer", "kind": "missed outcome", "owner": "config", "first": last,
-                    "last": now, "why": f"no reading for {(now - last) / 60:.0f} minutes; outcome: queue, workers, hooks and "
+                    "last": now, "why": f"no reading for {(now - last) / 60:.0f} minutes while work went on; outcome: queue, workers, hooks and "
                                         "deploys are read every five minutes; restart it from the orchestrator session: "
                                         "scheduled_tasks.py fleet-notify"})
     old = [ts for ts in (_epoch(r.get("started_at") or r.get("at")) for r in rows
@@ -446,44 +451,68 @@ def job_findings() -> list[dict]:
 
 
 def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False) -> dict:
-    """Every check; `deep` adds the ones that start a process (seconds, so never at session start)."""
-    try:
-        prev = json.loads(STATE_JSON.read_text())
-    except (OSError, ValueError):
-        prev = {}
-    now, was = _now(), prev.get("parts") or {}
-    found = {f["part"]: f for f in static_findings() + effort_findings() + transcript_findings(hours, budget_s) + outcome_findings()
-             + job_findings()}
-    probes = {k: v for k, v in (prev.get("probes") or {}).items() if now - v.get("at", 0) < DEEP_KEEP_S}
+    """Every check; `deep` adds the ones that start a process (seconds, so never at session start). The checks run
+    unlocked; the result is merged under the lock, so a claim made or an item found meanwhile is kept."""
+    now = _now()
+    found = {f["part"]: f for f in _quick_findings() + transcript_findings(hours, budget_s)}
+    probed = {}
     if deep:
         for f in observation_findings() + command_findings():
             found[f["part"]] = f
         for key, f in found.items():
             if key.startswith("mcp:") and f.get("count"):
                 ok = probe_mcp(key[4:])
-                if ok is None:
-                    probes.pop(key, None)
-                else:
-                    probes[key] = {"at": now, "ok": ok}
-    else:
-        for key, old in was.items():
-            if old.get("kind") in ("no reading", "status command") and now - old.get("lastSeen", 0) < DEEP_KEEP_S:
-                found.setdefault(key, {**old, "last": old["lastSeen"]})
+                probed[key] = None if ok is None else {"at": _now(), "ok": ok}
+    with _locked():
+        state = _merge(_load(), found, probed, now, hours, deep)
+        _save(state)
+        return state
+
+
+def _quick_findings() -> list[dict]:
+    """The checks that read only files and one job list: cheap and definitive, so fresh at every session start."""
+    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + job_findings()]
+
+
+@contextlib.contextmanager
+def _locked():
+    STATE_JSON.parent.mkdir(parents=True, exist_ok=True)
+    with open(STATE_JSON.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _load() -> dict:
+    try:
+        return json.loads(STATE_JSON.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _merge(prev: dict, found: dict, probed: dict, now: float, hours: float, deep: bool) -> dict:
+    was = prev.get("parts") or {}
+    probes = {k: v for k, v in {**(prev.get("probes") or {}), **probed}.items() if v and now - v.get("at", 0) < DEEP_KEEP_S}
+    for key, old in was.items():
+        kept = not deep and old.get("kind") in ("no reading", "status command") and now - old.get("lastSeen", 0) < DEEP_KEEP_S
+        if kept or old.get("savedAt", 0) > now:  # a deep check's item, or one another scan saved after this one began
+            found.setdefault(key, {**old, "last": old["lastSeen"]})
     for key, probe in probes.items():
         f = found.get(key)
-        if not f or not probe["ok"] or not f.get("count"):
+        if not f or not probe["ok"] or not f.get("count") or "savedAt" in f:  # savedAt: carried over, judged before
             continue
-        if f["sessions"] < MCP_FLAKY_SESSIONS:
+        if f.get("last", now) > probe["at"]:
+            f["why"] = f"failed again after it connected at {_iso(probe['at'])[11:16]} UTC: {f['why']}"[:140]
+        elif f["sessions"] < MCP_FLAKY_SESSIONS:
             del found[key]  # it connects: a few failed session starts are not a broken server
         else:
             f["why"] = f"connects when probed, yet failed at the start of {f['sessions']} sessions: {f['why']}"[:140]
     closed = {k: v for k, v in (prev.get("closed") or {}).items() if now - v.get("closedAt", 0) < REOPEN_DAYS * 86400}
-    parts = {}
+    parts, saved = {}, _now()
     for key, f in found.items():
         old = was.get(key) or {}
         first = min(x for x in (old.get("firstSeen"), f.get("first"), now) if x)
         parts[key] = {**{k: v for k, v in f.items() if k not in ("first", "last")},
-                      "firstSeen": first, "lastSeen": f.get("last", now)}
+                      "firstSeen": first, "lastSeen": f.get("last", now), "savedAt": saved}
         for k in ("claimedBy", "claimedAt", "next", "recurred"):
             if k in old:
                 parts[key][k] = old[k]
@@ -491,10 +520,8 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
             parts[key]["recurred"] = closed.pop(key).get("recurred", 0) + 1
     for key in set(was) - set(parts):
         closed[key] = {"closedAt": now, "firstSeen": was[key].get("firstSeen"), "recurred": was[key].get("recurred", 0)}
-    state = {"scannedAt": now, "hours": hours, "parts": parts, "closed": closed, "probes": probes,
-             "resolvedThisScan": sorted(set(was) - set(parts))}
-    _save(state)
-    return state
+    return {"scannedAt": now, "hours": hours, "parts": parts, "closed": closed, "probes": probes,
+            "resolvedThisScan": sorted(set(was) - set(parts))}
 
 
 def _save(state: dict) -> None:
@@ -516,13 +543,15 @@ def unowned(state: dict) -> list[str]:
 
 def own(part: str, owner: str, step: str) -> str:
     """Take one open item. Only its check passing closes it, never this record."""
-    state = json.loads(STATE_JSON.read_text())
-    if part not in state["parts"]:
-        raise SystemExit(f"config_health: no open item `{part}`; open: {', '.join(sorted(state['parts'])) or 'none'}")
     if not owner.strip() or not step.strip():
         raise SystemExit("config_health: --owner and --next must both say something")
-    state["parts"][part].update(claimedBy=owner.strip()[:80], claimedAt=_now(), next=config_events.scrub(step)[:160])
-    _save(state)
+    with _locked():
+        state = _load()
+        parts = state.get("parts") or {}
+        if part not in parts:
+            raise SystemExit(f"config_health: no open item `{part}`; open: {', '.join(sorted(parts)) or 'none'}")
+        parts[part].update(claimedBy=owner.strip()[:80], claimedAt=_now(), next=config_events.scrub(step)[:160])
+        _save(state)
     return f"{part}: owned by {owner} until its check passes"
 
 
@@ -549,15 +578,17 @@ def _write_lessons(parts: dict) -> None:
 
 
 def session_line() -> str:
-    try:
-        state = json.loads(STATE_JSON.read_text())
-    except (OSError, ValueError):
-        state = {}
+    state = _load()
     if _now() - (state.get("scannedAt") or 0) > SCAN_STALE_S:
         state = scan(budget_s=SESSION_BUDGET_S)
-    else:  # static and job checks are cheap and definitive: always fresh at session start
-        for f in static_findings() + effort_findings() + outcome_findings() + job_findings():
-            state.setdefault("parts", {}).setdefault(f["part"], {**f, "firstSeen": _now(), "lastSeen": _now()})
+    else:  # the last scan's log and deep findings stand; the quick checks are read again, so a repair closes its item
+        now, quick = _now(), _quick_findings()
+        with _locked():
+            state = _load()
+            found = {k: {**p, "last": p["lastSeen"]} for k, p in (state.get("parts") or {}).items() if not p.get("quick")}
+            found.update({f["part"]: f for f in quick})
+            state = {**_merge(state, found, {}, now, state.get("hours", HOURS), False), "scannedAt": state["scannedAt"]}
+            _save(state)
     parts = sorted((state.get("parts") or {}).values(), key=lambda p: (p["owner"] != "config", p["part"]))
     if not parts:
         return ""

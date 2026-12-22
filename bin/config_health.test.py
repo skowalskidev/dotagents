@@ -190,8 +190,12 @@ def outcomes(check):
         check("a 10-minute gap is quiet", not silent())
         log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 6000)}) + "\n"
                        + json.dumps({"t": "observation-stop", "at": iso(now - 5900)}) + "\n")
-        check("an observer stopped and never restarted is broken", silent())
-        log.write_text((json.dumps({"t": "other", "at": iso(now - 9000), "pad": "x" * 990}) + "\n") * 4500)
+        check("a stopped observer with no work since is quiet", not silent())
+        with log.open("a") as fh:
+            fh.write(json.dumps({"t": "placement", "at": iso(now - 60)}) + "\n")
+        check("an observer stopped and never restarted while work goes on is broken", silent())
+        log.write_text((json.dumps({"t": "other", "at": iso(now - 9000), "pad": "x" * 990}) + "\n") * 4500
+                       + json.dumps({"t": "placement", "at": iso(now - 60)}) + "\n")
         check("a last reading older than the log tail is broken", silent())
         log.write_text(json.dumps({"t": "other", "at": iso(now - 9000)}) + "\n")
         check("a machine that never ran the observer is quiet", not silent())
@@ -202,6 +206,18 @@ def outcomes(check):
         answer[0] = True
         check("a server that connects when probed is not broken", "mcp:gate" not in h.scan(deep=True)["parts"])
         check("a quick scan trusts the last probe", "mcp:gate" not in h.scan()["parts"])
+        early = [dict(f) for f in fails]
+        fails[:] = [dict(f, ts=iso(time.time() + 1)) for f in early]
+        clock = h._now
+        h._now = lambda: clock() + 5
+        again = h.scan()["parts"].get("mcp:gate", {})
+        check("a server that fails after its good probe is broken again", "failed again after" in again.get("why", ""), str(again))
+        h.session_line()
+        kept = json.loads(h.STATE_JSON.read_text())["parts"]["mcp:gate"]["why"]
+        check("a session start does not rewrite a carried item", kept == again["why"], kept)
+        h._now = clock
+        fails[:] = early
+        h.scan(deep=True)
         fails *= 1
         fails += [dict(fails[0], session_id=f"t{i}") for i in range(9)]
         flaky = h.scan(deep=True)["parts"].get("mcp:gate", {})
@@ -223,6 +239,20 @@ def outcomes(check):
                 check(f"own refuses {bad}", False)
             except SystemExit:
                 check("own refuses an unknown item or an empty field", True)
+        # a claim made while a long scan runs is kept; a session start saves what it adds and drops what was repaired
+        slow_query = h.config_events.query
+        def claimed_meanwhile(*args):
+            h.own("observation:deploys", "t8", "read the observer")
+            return slow_query(*args)
+        h.config_events.query = claimed_meanwhile
+        check("a claim made during a scan is kept", h.scan(deep=True)["parts"]["observation:deploys"].get("claimedBy") == "t8")
+        h.config_events.query = slow_query
+        rows_file = home / "queue" / "parked.json"
+        rows_file.write_text("[]")
+        check("a session start drops a repaired quick item", "work_queue.py rows" not in h.session_line())
+        rows_file.write_text(json.dumps(rows))
+        check("a session start shows and saves a new quick item", "work_queue.py rows" in h.session_line()
+              and "owned by t7" in h.own("bin/work_queue.py rows", "t7", "read the rows"))
         kpi.write_text("print('ok')\n")
         state = h.scan(deep=True)
         check("only a passing check closes an item", "bin/kpi.py units" not in state["parts"] and "bin/kpi.py units" in state["closed"])
