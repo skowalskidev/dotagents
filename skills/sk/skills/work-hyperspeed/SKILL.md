@@ -115,7 +115,7 @@ this order:
 4. **The git ritual** — the branch-off-START ritual from `references/parallelization.md` § "The hand-run
    session handoff" step 3, with `<harness>` = `hyperspeed`. Whichever branch you land on, REPORT its
    EXACT name (item 6) — the orchestrator cleans up by the reported name, never by an `hs/` pattern,
-   because Conductor names its workspace branch itself.
+   because a worktree may already carry its own branch name.
 5. **The repo setup ritual — reproduce the project's fresh-worktree section VERBATIM**, lifted from its
    `CLAUDE.md` / `CLAUDE.local.md`: EVERY step it lists (node pin, `yarn install`, the prebuild of shared
    packages, any native/`go` build), not just `install`. A missing step fails CRYPTICALLY — an omitted
@@ -149,7 +149,7 @@ this order:
    branch-off-START ritual (item 4) it writes `<STATUS_DIR>/<part-name>.json` =
    `{"status":"working","part":"<name>","branch":"<the branch it just landed on>"}` — recording the
    branch NOW, not only at done, so that even a mid-work death leaves the branch name for the orchestrator
-   to find and clean, since a Conductor branch name cannot be reconstructed by pattern. As its LAST actions it
+   to find and clean, since a worktree's own branch name cannot be reconstructed by pattern. As its LAST actions it
    (a) tears down everything it started — its harness dev servers, its port lane, and any inner
    `/sk:work-superspeed` `claude -p` slices — per `rules/process.md` § "Clean up after yourself" and
    `references/dev-server-hygiene.md`, so the finished session holds no live processes and archiving only
@@ -197,7 +197,7 @@ natively, so the copy-state affordance needs nothing built; don't spin up a sepa
 that. TEST: for every part, the session's auto-name, its header label, and its report block's `part:`
 all name the same direction.
 
-Open one session per part — a separate Conductor workspace is the intended home, so each part gets its
+Open one session per part — a separate Herdr worktree space is the intended home, so each part gets its
 own worktree and branch off START without fighting the others over the checkout (and its own port lane
 when its harness boots a server). Paste the part, forget it — that is Simon's ONLY action per part. Each
 session runs the full harness on its slice (Step 3, item 3) and writes its status to `$STATUS_DIR`; the
@@ -226,7 +226,7 @@ assemble what did report; a `blocked` part is the design working, handled in Ste
 
 **Before the orchestrator finishes a STUCK part ITSELF — editing, building, committing or pushing in
 its worktree — run a live-session check there and YIELD if one is running.** A part that didn't report
-`done` is often not dead: the OUTER layer is hand-run, so Simon can re-open that part's Conductor session
+`done` is often not dead: the OUTER layer is hand-run, so Simon can re-open that part's session
 to finish it, and two actors mutating one worktree corrupt the WIP. Detect the owner with
 `lsof -a -d cwd -c claude | grep <worktree>` (a claude process cwd'd there) or a build/test running in it;
 if present, touch NOTHING in that worktree — name it for Simon and let its own session finish and push (it
@@ -263,7 +263,7 @@ round, per `rules/process.md` § "Clean up after yourself" and `references/dev-s
   Keep every vetoed item and report its disposition.
 - **Branches — delete each part branch BY ITS REPORTED NAME, local and remote.** Read the `branch` field
   from every `$STATUS_DIR/*.json` (Step 5 already has them). Do NOT glob `hs/<run>/*`: the parts run in
-  Conductor workspaces, which NAME the branch themselves (`skowalskidev/<workspace>`, not `hs/...`), so a
+  worktrees that may carry their own branch name (`<user>/<workspace>`, not `hs/...`), so a
   name pattern matches nothing and the branches pile up unseen — and a shell glob cannot expand branch
   names anyway. For each reported branch, prove it merged into the assembly branch
   (`git merge-base --is-ancestor <part-branch> <assembly-branch>`), then `git branch -D <part-branch>`
@@ -278,21 +278,18 @@ round, per `rules/process.md` § "Clean up after yourself" and `references/dev-s
 - **Worktrees — remove each part's worktree, then prune.** `git worktree remove` any worktree the
   orchestrator itself created — it deletes the worktree's `node_modules` (tens of thousands of files) and
   runs for MINUTES, so give it a long timeout; a short cap kills it mid-delete and leaves the worktree
-  `prunable` with the dir on disk (finish with `git worktree prune` then `rm -rf`). NAME each Conductor
-  workspace (the default, Conductor-managed home) for Simon to archive, identifying it by its branch name
-  (what the session shorthand shows) — archiving removes the worktree AND reaps that session's idle
-  process. Then `git worktree prune` and reconcile `git worktree list` against what should remain.
+  `prunable` with the dir on disk (finish with `git worktree prune` then `rm -rf`). Close
+  each part's Herdr space once its agent is done (`references/parallelization.md` § Herdr spaces), which
+  also ends that session's idle process. Then `git worktree prune` and reconcile `git worktree list` against what should remain.
 - **Processes — sweep the machine for what the run left.** Each part self-cleans its servers, port lane
   and inner `claude -p` slices at finish (Step 3, item 6); at reconciliation run
   `bin/kill-orphan-workers.sh` for any BURNING dev-server orphan a killed session left, release held
   port lanes (`bin/port-registry.sh`), and check recorded owned slice PIDs/groups with names-only
-  inspection and ownership proof under `rules/process.md`. The
-  orchestrator cannot close an interactive session, so it NAMES each idle session for Simon to archive
-  BY ITS BRANCH NAME (the `branch` field from its status file) — that branch is what the Conductor session
-  shorthand shows, so it is how Simon matches the archive action to the right session. Archiving is the
-  one action that reaps the session's own `claude` process.
-- **Backstop — sweep anything a run leaks with `/sk:meta-cleanup-worktrees`.** A Conductor workspace that
-  Simon archives leaves its branch behind, and a session that dies before self-cleaning leaves a worktree;
+  inspection and ownership proof under `rules/process.md`. A
+  session Simon opened by hand outside Herdr is his to close: NAME it BY ITS BRANCH NAME (the `branch`
+  field from its status file). Closing it is what ends the session's own `claude` process.
+- **Backstop — sweep anything a run leaks with `/sk:meta-cleanup-worktrees`.** A removed worktree
+  leaves its branch behind, and a session that dies before self-cleaning leaves a worktree;
   that skill discovers merged branch-only orphans and idle worktrees for this repo and clears them safely.
   Run it if the TEST below still shows residue after the per-part cleanup. **If the ORCHESTRATOR itself
   died mid-run**, the run's `.context/hyperspeed/<run-id>/status/*.json` still names every part's branch

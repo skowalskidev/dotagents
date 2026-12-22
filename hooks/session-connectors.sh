@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SessionStart hook: connector precheck. Harness-agnostic (Claude app, CLI, Conductor). EVENT-DRIVEN —
+# SessionStart hook: connector precheck. Harness-agnostic (Claude app, CLI). EVENT-DRIVEN —
 # runs at session start; NO timers, NO cron, NO `claude mcp list` (slow). Fast (<100ms), no-network.
 #
 # Two things, scoped to THIS project's effective connector set (bin/connector_registry.py), and CAREFUL

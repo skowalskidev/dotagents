@@ -87,7 +87,7 @@ if [ "$HAS_GENERAL" -gt 0 ] && [ "$AGENT_SETUP" != full-claude ]; then
   }
 fi
 if [ "$HAS_DESIGN" -gt 0 ] || { [ "$HAS_GENERAL" -gt 0 ] && [ "$AGENT_SETUP" = full-claude ]; }; then
-  (cd "$REPO" && CONDUCTOR_WORKSPACE_PATH="$REPO" "$SCRIPT_DIR/claude-launch.py" --version >/dev/null) || {
+  (cd "$REPO" && "$SCRIPT_DIR/claude-launch.py" --version >/dev/null) || {
     if [ "$HAS_DESIGN" -gt 0 ]; then
       echo "superspeed: Claude Fable launcher is unavailable; no OpenAI fallback for design slices." >&2
     else
@@ -466,13 +466,13 @@ RULES
         "$SCRIPT_DIR/codex-launch.py" -p "$PROMPT" --model "$SLICE_MODEL" --cd "$REPO" --output-format json \
         --events-file "$SD/events.jsonl" > "$SD/result.json" 2> "$SD/stderr.txt" &
     elif [ "$MODEL_ROUTE" = design ]; then
-      CONDUCTOR_WORKSPACE_PATH="$REPO" AGENT_SETUP="$SLICE_SETUP" AGENT_MODEL_PROVIDER="$SLICE_PROVIDER" AGENT_ALLOW_CROSS_PROVIDER=1 \
+      AGENT_SETUP="$SLICE_SETUP" AGENT_MODEL_PROVIDER="$SLICE_PROVIDER" AGENT_ALLOW_CROSS_PROVIDER=1 \
         AGENT_DELEGATED_WORKER=1 env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \
         -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY "$SCRIPT_DIR/claude-launch.py" -p "$PROMPT" \
         --model "$SLICE_MODEL" --output-format json --permission-mode acceptEdits \
         > "$SD/result.json" 2> "$SD/stderr.txt" &
     else
-      CONDUCTOR_WORKSPACE_PATH="$REPO" AGENT_SETUP="$SLICE_SETUP" AGENT_MODEL_PROVIDER="$SLICE_PROVIDER" AGENT_DELEGATED_WORKER=1 "$SCRIPT_DIR/claude-launch.py" -p "$PROMPT" \
+      AGENT_SETUP="$SLICE_SETUP" AGENT_MODEL_PROVIDER="$SLICE_PROVIDER" AGENT_DELEGATED_WORKER=1 "$SCRIPT_DIR/claude-launch.py" -p "$PROMPT" \
         --model "$SLICE_MODEL" --output-format json --permission-mode acceptEdits \
         > "$SD/result.json" 2> "$SD/stderr.txt" &
     fi

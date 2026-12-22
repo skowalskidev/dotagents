@@ -350,15 +350,7 @@ class LauncherTests(unittest.TestCase):
             launcher.launch()
         self.assertNotIn('AGENT_DELEGATED_WORKER', execute.call_args.args[2])
 
-    def test_binary_selection_prefers_stable_conductor_and_skips_self(self):
-        directory = self.base / 'conductor'
-        for version in ('2.1.1', '2.2.0-alpha.1', '2.1.2'):
-            path = directory / 'claude' / version / 'claude'
-            path.parent.mkdir(parents=True)
-            path.write_text('fixture')
-            path.chmod(0o700)
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory)}):
-            self.assertEqual(launcher.executable(), str((directory / 'claude/2.1.2/claude').resolve()))
+    def test_binary_selection_skips_itself(self):
         with patch.dict(os.environ, {'AGENT_CLAUDE_BIN': str(SOURCE)}):
             with self.assertRaisesRegex(ValueError, 'not found'):
                 launcher.executable()
@@ -387,24 +379,22 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual([c.args for c in setpriority.call_args_list], [a[0] for a in expected],
                              'worker marker %r at nice %d' % (marker, current))
 
-    def test_binary_selection_takes_the_newer_of_bundle_and_active_native_build(self):
-        directory, home = self.base / 'conductor', self.base / 'home'
-        versions = home / '.local/share/claude/versions'
-        for path in (directory / 'claude/2.1.331/claude', versions / '2.1.353', versions / '2.1.360'):
+    def test_binary_selection_takes_the_active_native_build(self):
+        home = self.base / 'home'
+        versions, path_dir = home / '.local/share/claude/versions', self.base / 'path'
+        for path in (path_dir / 'claude', versions / '2.1.353', versions / '2.1.360'):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('fixture')
             path.chmod(0o700)
         (home / '.local/bin').mkdir(parents=True)
         (home / '.local/bin/claude').symlink_to(versions / '2.1.353')
-        env = {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory), 'HOME': str(home)}
+        env = {'HOME': str(home), 'PATH': str(path_dir)}
         with patch.dict(os.environ, env):
             os.environ.pop('AGENT_CLAUDE_BIN', None)
-            # the installer's active 2.1.353 beats the stale bundle; the cached, inactive 2.1.360 is never run
+            # the installer's active 2.1.353 beats PATH; the cached, inactive 2.1.360 is never run
             self.assertEqual(launcher.executable(), str((versions / '2.1.353').resolve()))
-            (directory / 'claude/2.1.370/claude').parent.mkdir(parents=True)
-            (directory / 'claude/2.1.370/claude').write_text('fixture')
-            (directory / 'claude/2.1.370/claude').chmod(0o700)
-            self.assertEqual(launcher.executable(), str((directory / 'claude/2.1.370/claude').resolve()))
+            (home / '.local/bin/claude').unlink()
+            self.assertEqual(launcher.executable(), str((path_dir / 'claude').resolve()))
         with patch.dict(os.environ, dict(env, AGENT_CLAUDE_BIN=str(versions / '2.1.360'))):
             self.assertEqual(launcher.executable(), str((versions / '2.1.360').resolve()))
 

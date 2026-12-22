@@ -128,8 +128,8 @@ pid_alive() { [ -n "$1" ] && [ "$1" != "-" ] && kill -0 "$1" 2>/dev/null; }
 # Matched on the BASENAME of the command, never on its arguments. Both halves of that are load-bearing
 # and both were found by testing rather than reasoning:
 #
-#   * `pgrep -x claude` is WRONG. `ps -o comm=` reports the full path for a Conductor-launched session
-#     (`/Users/…/com.conductor.app/agent-binaries/claude/<ver>/claude`), so -x matched 3 of the
+#   * `pgrep -x claude` is WRONG. `ps -o comm=` reports the full path for a session started by
+#     absolute path (`/Users/…/.local/share/claude/versions/<ver>/claude`), so -x matched 3 of the
 #     sessions on this machine and missed the rest, including the one running this code. A sweep built
 #     on it would reap LIVE lanes, which is the worst thing this file could do.
 #   * `pgrep -f claude` is also wrong, in the other direction: it matches the Claude DESKTOP app's
@@ -538,7 +538,7 @@ cmd_claim() {
   [ -n "$what" ] || what="unspecified"
   # Outside a git worktree the label falls back to the folder's own name, so a claim made after the
   # shell drifted to a parent folder lands under a session nobody else will release from (the fix for
-  # a claim filed under the Conductor repo folder that a later release from the worktree never matched).
+  # a claim filed under the repo's parent folder that a later release from the worktree never matched).
   if [ -z "${AGENT_PORT_SESSION:-}" ] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
     echo "port-registry: $(pwd) is not inside a git worktree; cd into the workspace that will bind the port, or set AGENT_PORT_SESSION" >&2
     return 2

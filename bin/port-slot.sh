@@ -11,8 +11,7 @@
 # straight into ports real projects have already spoken for — in your work monorepo, 3100 is the
 # landing app's dev default and both 3100 and 3200 are in its scripts/kill_ports.sh, so four of
 # the ten lanes were broken before anyone used them. A 10 step collided with nothing there. It is
-# also the increment the parallel-worktree write-ups converge on, and what Conductor itself does:
-# "Conductor allocates ten ports to each workspace: CONDUCTOR_PORT through CONDUCTOR_PORT+9."
+# also the increment the parallel-worktree write-ups converge on.
 #
 # What this script is NOT. It does not decide which env var carries a port into which service, and it
 # does not boot anything. That is judgement about a specific project, and it belongs to
@@ -63,7 +62,7 @@ BASE_OVERRIDE=""
 workspace_root() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 
 WS="$(workspace_root)"
-WS_NAME="${CONDUCTOR_WORKSPACE_NAME:-${WS##*/}}"
+WS_NAME="${WS##*/}"
 BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
 [ "$BRANCH" = "HEAD" ] && BRANCH="$(git rev-parse --short HEAD 2>/dev/null || echo detached)"
 STATE_FILE="$WS/$STATE_NAME"
@@ -89,10 +88,9 @@ die() { printf 'port-slot: %s\n' "$*" >&2; exit "${2:-2}"; }
 # Discovered, never hardcoded. Order: --base, then a cached map this worktree wrote earlier, then a
 # mechanical scan. Anything the scan cannot see is the skill's job to find and record.
 #
-# The cache is REJECTED unless its `workspace` field matches this worktree. Conductor copies files
-# matching `.env*` and CLAUDE.local.md into every new workspace, so inheriting a neighbour's port map
-# is a real event, not a hypothetical, and a silently inherited map is how a fresh workspace boots on
-# another lane's ports.
+# The cache is REJECTED unless its `workspace` field matches this worktree. Worktree setup copies
+# machine-local files into a new checkout, so inheriting a neighbour's port map is a real event, not a
+# hypothetical, and a silently inherited map is how a fresh workspace boots on another lane's ports.
 discover_from_state() {
   [ -f "$STATE_FILE" ] || return 1
   /usr/bin/python3 - "$STATE_FILE" "$WS" <<'PY' 2>/dev/null
@@ -305,7 +303,7 @@ log_run() {
   mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || return 0
   iline="$(jq -n -c \
     --arg ts "$(TZ=UTC date +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg session "${CONDUCTOR_SESSION_ID:-${CLAUDE_SESSION_ID:-unknown}}" \
+    --arg session "${CLAUDE_SESSION_ID:-unknown}" \
     --arg cwd "$WS" \
     --arg repo "$WS_NAME" \
     --arg boundary "$BOUNDARY" \
@@ -480,19 +478,6 @@ while [ "$i" -lt "$SLOT_COUNT" ]; do
   fi
   i=$((i + 1))
 done
-
-# Every pretty lane is held. Conductor already reserved ten ports for this workspace and guarantees
-# they are unique across workspaces, so it is a sound last resort — just an ugly bookmark, which is
-# why it is not the primary.
-if [ "$GRANTED" -lt 0 ] && [ -n "${CONDUCTOR_PORT:-}" ]; then
-  awk -F"$TAB" -v base="$CONDUCTOR_PORT" '{ split($1, kv, "="); printf "%s\t%d\t%s\n", kv[1], base + NR - 1, $2 }' "$BASES" > "$LANE"
-  ports="$(awk -F"$TAB" '{ printf "%s ", $2 }' "$LANE")"
-  # shellcheck disable=SC2086
-  if $REGISTRY_SH check $ports >/dev/null 2>&1; then
-    GRANTED=99
-    say "every slot 0..$((SLOT_COUNT - 1)) is held; using Conductor's reserved range from $CONDUCTOR_PORT"
-  fi
-fi
 
 if [ "$GRANTED" -lt 0 ]; then
   say "no lane available. Who holds what:"

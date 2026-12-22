@@ -152,7 +152,6 @@ def _files(pattern: str) -> list:
 
 
 LESSON_GLOBS = (".agents/.claude/worktrees/*/.context/config-lessons.md",
-                "conductor/workspaces/*/*/.context/config-lessons.md",
                 "dev/*/.context/config-lessons.md", "dev/*/*/.context/config-lessons.md",
                 "dev/*/*/.claude/worktrees/*/.context/config-lessons.md",
                 ".herdr/worktrees/*/*/.context/config-lessons.md",

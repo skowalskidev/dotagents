@@ -714,10 +714,10 @@ TEST: forty bare PRs flag forty mentions. Forty linked PRs pass. A bare repeat a
 **DO name the new local path, and what to repoint, in the same reply as any change that moves
 something Simon opens himself** (a repo, an app, a folder): the absolute path, plus each tool that
 bookmarked the old one (Sourcetree, an editor, a terminal tab). Before the hand-back, search each
-app's own settings store for the old path, not only dotfiles: Conductor keeps executable paths and
-repository roots in its app settings (`bin/agent_runtime.py install --conductor` checks them). TEST:
+app's own settings store for the old path, not only dotfiles: a desktop app keeps executable paths and
+repository roots in its own settings. TEST:
 the hand-back of a move holds the new absolute path and every app that still stored the old one (the
-fix for "where is the repo?", "what dir do I open in Sourcetree?", and Conductor's "native binary not
+fix for "where is the repo?", "what dir do I open in Sourcetree?", and an app's "native binary not
 found" after the `~/.claude` to `~/.agents` move).
 
 **DO put every finished file deliverable (a PDF, report, handoff doc, image) in front of Simon in the

@@ -32,7 +32,7 @@ Use `references/agent-hosts.md` for native Codex configuration. Both hosts consu
 Claude uses native local registration, while the Codex launcher reads the current definitions before
 starting the process. Codex has no manually maintained mirror of the registry. The native adapter's
 ownership receipt stores server names only, so deleted entries cannot fall back to old registrations.
-Keep host-specific authentication separate. A Conductor workspace does not merge the hosts' MCP stores.
+Keep host-specific authentication separate. A shared worktree does not merge the hosts' MCP stores.
 
 ## Why this layout (research, 2026-11-06)
 
@@ -603,8 +603,7 @@ Cleanest form: nothing to leak. Everything above lives outside every project rep
 no project's committed `.gitignore` is ever touched. If some tool genuinely forces a personal file to sit inside a
 project repo, ignore it in a NON-committed local layer teammates never see — `.git/info/exclude` (that
 repo only) or the global `core.excludesFile` (`~/.gitignore_global`, all repos) — never in the shared
-`.gitignore`. (Simon already has `core.excludesFile = ~/.gitignore_global` configured, and Conductor's
-`.conductor/settings.local.toml` is already handled this way via `.git/info/exclude`.)
+`.gitignore`. (Simon already has `core.excludesFile = ~/.gitignore_global` configured.)
 DO commit the shared behavior and ignore the personal parts (settings, credentials), which teammates
 never see. DO keep them uncommitted, not just ignored: `~/.gitignore_global` ignores the secret patterns
 (`*serviceAccountKey*.json`, `.firebase/`, `.env.op`) so a stray whole-tree add never stages them; gitleaks or

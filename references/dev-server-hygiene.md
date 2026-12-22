@@ -67,11 +67,8 @@ this. `/sk:work-isolate-environment` is the skill that drives it and decides the
 **Why 10 and not 100.** `3000/3100/3200` reads better and was the first design. It walks into ports
 real projects have already spoken for: in one work monorepo 3100 is `LANDING_URL`'s dev
 default and both 3100 and 3200 are in `scripts/kill_ports.sh`, so four of ten lanes were broken before
-anyone used one. A 10 step collided with nothing there, is the increment the parallel-worktree
-write-ups converge on, and matches Conductor, which documents "ten ports to each workspace:
-`CONDUCTOR_PORT` through `CONDUCTOR_PORT+9`". `CONDUCTOR_PORT` is the last-resort lane when all ten
-slots are held: its uniqueness is documented, but no port column exists in Conductor's own database,
-so the number is derived per launch and makes a poor bookmark.
+anyone used one. A 10 step collided with nothing there, and is the increment the parallel-worktree
+write-ups converge on. With all ten slots held, `port-slot.sh` exits 3 and lists who holds each lane.
 
 **Offset the HOST side only.** In a containerised project the container-internal port never changes
 (`ports: ["${API_PORT:-4000}:4000"]`), which is what lets app config hardcoding `localhost:4000` keep
@@ -100,7 +97,7 @@ DO recheck a port cleanup candidate with `port-registry.sh can-reap-workspace <w
 signalling. TEST: only exit 0 permits cleanup; inaccessible paths, broken links and deleted children
 of live parent checkouts remain held.
 The session check matches only `claude` and `codex` process NAME basenames, never arguments: `pgrep -x
-claude` misses Conductor-launched sessions because `ps -o comm=` reports their full path, and `pgrep -f
+claude` misses sessions started by absolute path because `ps -o comm=` reports their full path, and `pgrep -f
 claude` matches the Claude desktop app and any shell whose argv mentions a `~/.claude` path.
 
 | Workspace exists | Listener | Live session | Verdict |
@@ -855,7 +852,7 @@ LaunchAgent runs it on macOS, an hourly systemd user timer (`install-timer`) on 
 2026-12-10: "I asked you to do it automatically but you haven't". It also ends each finished worker terminal
 whose PRs are merged or closed and whose worktrees are gone (`hc kill`), and closes each Herdr space whose
 folder is gone with no agent working. It removes only what the gates in its header pass: merged, clean,
-idle ordinary worktrees and their merged refs (never Conductor-managed), merged `worktree-agent-*` refs,
+idle ordinary worktrees and their merged refs, merged `worktree-agent-*` refs,
 worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
 `gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,
 is kept), the ended session's own PR-proven worktree at hand-back with no idle wait,

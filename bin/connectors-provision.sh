@@ -3,8 +3,8 @@
 #
 # Reads this project's effective connector set from the ONE loader, bin/connector_registry.py (the
 # registry lives outside ~/.agents, one root per boundary; see references/connectors-setup.md), and
-# registers its MCP servers at LOCAL scope (claude mcp add-json -s local). Runnable by hand, by
-# hooks/session-connectors.sh, or by a Conductor scripts.setup. Never hard-codes a project. Fast (no
+# registers its MCP servers at LOCAL scope (claude mcp add-json -s local). Runnable by hand or by
+# hooks/session-connectors.sh. Never hard-codes a project. Fast (no
 # `claude mcp list` / no network for the registration check). Designed to be safe in a hook: never
 # exits non-zero, never blocks.
 #
@@ -65,7 +65,7 @@ esac
 [ -d "$dir" ] || dir="$PWD"
 
 top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$dir")"
-# In a linked git worktree (a Conductor workspace), `claude mcp ... -s local` records the server under the
+# In a linked git worktree, `claude mcp ... -s local` records the server under the
 # MAIN worktree's path in ~/.claude.json, not the linked worktree's. Reading only "$top" therefore reports
 # every already-registered server as "missing" forever, and the SessionStart precheck cries "NOT SET UP"
 # about connectors that are loaded and working. Resolve the main worktree root so the read side matches the

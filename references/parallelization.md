@@ -1378,11 +1378,10 @@ pointers stay intact and a trusted global driver still works. Native guarantees:
 [Git config scopes](https://git-scm.com/docs/git-config#SCOPES) and
 [Git execution environment](https://git-scm.com/docs/git#_environment_variables).
 Rejected, with reasons: city or random names (say nothing about the task), in-repo `.claude/worktrees`
-for spaces (Herdr's dialog and the remote machine do not use it), Conductor as the only root (one app's
-folder, absent on the server), a cap on worktree count (port lanes and leases already bound the load),
+for spaces (Herdr's dialog and the remote machine do not use it), a cap on worktree count (port lanes and leases already bound the load),
 devcontainers (a second runtime per task for no isolation the lanes lack).
 Sources: git-scm `git worktree`; code.claude.com worktrees and hooks (WorktreeCreate); OpenAI Codex
-worktrees; conductor.build docs; Herdr configuration docs; worktrunk; Linear branch format; Conventional
+worktrees; Herdr configuration docs; worktrunk; Linear branch format; Conventional
 Branch (conventional-branch.github.io).
 TEST: `git worktree list` on each machine shows new checkouts only under `~/.herdr/worktrees/<repo>/`,
 each folder name equal to its branch and space name; no branch has a checkout on two machines.
@@ -1530,12 +1529,12 @@ block loads must be VERIFIED installed first (`find -L ~/.claude/skills ~/.agent
 derails every session at once.
 ```bash
 git fetch origin
-git switch -c <harness>/<run-id>/<name> <START-SHA>   # a Conductor workspace already has its own branch,
+git switch -c <harness>/<run-id>/<name> <START-SHA>   # a prepared worktree already has its own branch,
 # usually off the DEFAULT tip, NOT START — so ALWAYS `git reset --hard <START-SHA>` first (the worktree is
 # fresh + clean, so it is safe), then ASSERT `git rev-parse HEAD` == <START-SHA> before any work; do not
 # trust that it sits on START. THEN assert every owned file EXISTS at START (`git cat-file -e <START-SHA>:<path>`
 # per file): a part whose owns were deleted upstream is DEAD ON ARRIVAL — report it covered-by-absorption and
-# stop, never rebuild the deleted files. REPORT the exact branch name (Conductor names its own) so the
+# stop, never rebuild the deleted files. REPORT the exact branch name (a worktree may carry its own) so the
 # orchestrator cleans up by the reported name, never by a pattern.
 # …do the work…
 git add -- <owned-paths> && git diff --cached --name-only   # only paths this worker changed; git-pr-deploy.md

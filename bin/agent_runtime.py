@@ -500,7 +500,7 @@ def subscription_alerts(env=None, machine=None):
 
 
 def launch_cwd(args):
-    cwd = Path(os.environ.get('CONDUCTOR_WORKSPACE_PATH') or os.getcwd())
+    cwd = Path.cwd()
     for index, arg in enumerate(args):
         if arg == '--':
             break
@@ -631,12 +631,6 @@ def executable():
     explicit = os.environ.get('AGENT_CODEX_BIN')
     candidates = [explicit] if explicit else [str(Path(part) / 'codex') for part in os.get_exec_path()]
     if not explicit:
-        directory = Path(os.environ.get('CONDUCTOR_AGENT_BINARIES_DIR') or
-                         Path.home() / 'Library/Application Support/com.conductor.app/agent-binaries')
-        bundled = [path for path in (directory / 'codex').glob('*/codex')
-                   if re.fullmatch(r'\d+\.\d+\.\d+', path.parent.name)]
-        bundled.sort(key=lambda path: tuple(int(part) for part in path.parent.name.split('.')),
-                     reverse=True)
         # npm installs (fnm, nvm, a global prefix): the vendored native binary, which needs no node on PATH
         # (the fix for a server whose Herdr spaces ran fnm's codex the launcher could not find).
         home = Path.home()
@@ -646,7 +640,7 @@ def executable():
         for root in (home / '.npm-global/lib', Path('/usr/local/lib'), Path('/usr/lib')):
             vendored += root.glob('node_modules/@openai/codex/node_modules/@openai/codex-*/vendor/*/bin/codex')
         vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-        candidates = [str(path) for path in bundled] + [str(path) for path in vendored] + candidates
+        candidates = [str(path) for path in vendored] + candidates
     for name in candidates:
         if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded:
             return str(Path(name).resolve())
@@ -724,8 +718,8 @@ SHA_WORD = re.compile(r'(?<![0-9a-f])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f
 def review_guard(args, cwd):
     """Pin `codex review` to the change's checkout (references/research.md § Independent judges).
 
-    A review reads the launch directory, which defaults to the Conductor workspace root rather than the
-    shell's cwd, so an unpinned review reads another checkout. Refuse a review with no explicit -C/--cd,
+    A review reads the launch directory, and an agent's tool shell often sits in another checkout than
+    the change, so an unpinned review can read the wrong one. Refuse a review with no explicit -C/--cd,
     and one whose inline brief names shas none of which is that checkout's HEAD or its --commit.
     """
     head = args[:args.index('--')] if '--' in args else args
@@ -740,8 +734,8 @@ def review_guard(args, cwd):
     if words[:1] != ['review']:
         return
     if not any(arg in ('-C', '--cd') or arg.startswith('--cd=') for arg in head):
-        raise ValueError('codex review reads the launch directory (default: the Conductor workspace root, '
-                         'not the shell cwd); pass -C <the change\'s checkout>. No review was started.')
+        raise ValueError('codex review reads the launch directory (default: the shell cwd, '
+                         'often another checkout); pass -C <the change\'s checkout>. No review was started.')
     probe = subprocess.run(['git', '-C', str(cwd), 'rev-parse', 'HEAD'], capture_output=True, text=True)
     if probe.returncode != 0:
         raise ValueError(f'codex review: {cwd} is not a git checkout; pass -C <the change\'s checkout>.')
@@ -1089,49 +1083,6 @@ def install(home, replace=False):
     link.symlink_to(target)
 
 
-# Conductor keeps user settings in its own store and edits them only in the app: it imported
-# ~/.conductor/settings.toml once and no longer reads it (conductor.build docs, Settings files). So this
-# step reads the store, never writes it, and names the exact Settings fields to change.
-CONDUCTOR_DB = Path('Library/Application Support/com.conductor.app/conductor.db')
-CONDUCTOR_WANTS = (
-    ('claude_executable_path', 'Settings → Advanced → Claude Code executable path', 'claude-launch.py'),
-    ('codex_executable_path', 'Settings → Advanced → Codex executable path', 'codex-launch.py'),
-    ('archive_on_merge', 'Settings → Git → Archive on merge (on)', None),
-)
-
-
-def conductor_settings():
-    """Conductor's stored values for the keys this config needs, read-only; {} when unreadable."""
-    import sqlite3
-    db = Path.home() / CONDUCTOR_DB
-    if not db.is_file():
-        return {}
-    try:
-        with sqlite3.connect('file:' + str(db) + '?mode=ro', uri=True) as connection:
-            rows = connection.execute('select key, value from settings where key in (?, ?, ?)',
-                                      tuple(key for key, _, _ in CONDUCTOR_WANTS)).fetchall()
-        return dict(rows)
-    except sqlite3.Error:
-        return {}
-
-
-def conductor_steps(stored=None):
-    """Lines naming each Conductor setting this config needs, its current value and whether it matches."""
-    stored = conductor_settings() if stored is None else stored
-    lines, todo = [], 0
-    for key, where, script in CONDUCTOR_WANTS:
-        want = str(ROOT / 'bin' / script) if script else 'true'
-        have = stored.get(key)
-        ok = have == want
-        todo += not ok
-        state = 'ok' if ok else ('set it to ' + want + (' (now ' + have + ')' if have else ''))
-        lines.append(('  ok    ' if ok else '  TODO  ') + where + ': ' + state)
-    head = ('Conductor is configured for this config.' if not todo else
-            'Conductor: change these in the app, then restart each affected chat '
-            '(Conductor ignores ~/.conductor/settings.toml after its one-time import):')
-    return [head] + lines
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
@@ -1144,13 +1095,10 @@ def main():
     sub.add_parser('codex-defaults')
     setup = sub.add_parser('install')
     setup.add_argument('--replace', action='store_true')
-    setup.add_argument('--conductor', action='store_true')
     args = parser.parse_args()
     try:
         if args.action == 'install':
             install(subscription_home(), args.replace)
-            if args.conductor:
-                print('\n'.join(conductor_steps()))
         elif args.action == 'context':
             print(context(args.cwd))
         elif args.action == 'policy':

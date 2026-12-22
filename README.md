@@ -204,7 +204,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `hooks/prompt-intake.sh`, `bin/prompt_hook.py`, `bin/intent_intake.py`, `contracts/prompt_hooks.json` | Single bounded UserPromptSubmit entry. The catalog separates durable intake from deferred work. Run `python3 bin/prompt_hook.test.py` to exercise the deadline, context delivery and transcript locks. |
 | `bin/transcript_index.py` | Incremental transcript reader (log-shipper offsets, event-sourcing folds): each hook reads only the bytes a session appended since its last read, from `<session>/index/` beside the transcript, or from the file's end. Keeps a multi-day orchestrator's merge check under 5 s. `stat <transcript>` / `rebuild <transcript>`. Checks: `python3 bin/transcript_index.test.py` |
 | `bin/state_retention.py` | Bounds state growth (logrotate/journald-style windows and caps, Kafka-style compaction): moves closed intent-ledger entries, closed decisions and done plan sections to a gzip archive in `~/.agents/state/ledger-archive/`, deletes idle generated caches under `.context` and idle session scratch, rotates config logs over 4 MB. Run by every reaper sweep; `measure --root <repo>` and `compact --root <repo> [--machine] [--dry-run]`. Checks: `python3 bin/state_retention.test.py` |
-| `bin/session-reaper.py` | SessionStart + SessionEnd hook (`hook`) — starts one detached, one-shot run; also on a PR merge/close (`kick`, from `bin/decision_ledger.py` and `bin/obligations.py`), and with no event (`tick`) from the nightly LaunchAgent on macOS and an hourly systemd user timer on Linux (`install-timer`, run by `dotfiles/cloud-setup.sh`). Ends finished worker terminals (`hc kill`) with process-bound Claude/Codex transcripts and no open work or leases; clean merged worktrees may remain, breaking the process-cwd deletion cycle. Open PR resume points stay; explicitly completed helpers or superseded sources with a live replacement may close, and closes Herdr spaces whose folder is gone. Removes only gated leftovers of ended sessions, learn-first: merged, clean, idle ordinary worktrees and their merged refs (never Conductor-managed, never `--force`, never a remote), merged `worktree-agent-*` refs, empty `session-env` dirs, per-session config state, simulators a session created (not `agent`, not `<purpose> for <name>`), and idle rebuildable Docker data (its `docker_sweep` is the one Docker cleanup policy). `sweep --repo <root> --dry-run` prints every verdict; log in `~/.agents/state/session-reaper/`. Checks: `python3 bin/session-reaper.test.py`, `python3 bin/session-reaper-workers.test.py` |
+| `bin/session-reaper.py` | SessionStart + SessionEnd hook (`hook`) — starts one detached, one-shot run; also on a PR merge/close (`kick`, from `bin/decision_ledger.py` and `bin/obligations.py`), and with no event (`tick`) from the nightly LaunchAgent on macOS and an hourly systemd user timer on Linux (`install-timer`, run by `dotfiles/cloud-setup.sh`). Ends finished worker terminals (`hc kill`) with process-bound Claude/Codex transcripts and no open work or leases; clean merged worktrees may remain, breaking the process-cwd deletion cycle. Open PR resume points stay; explicitly completed helpers or superseded sources with a live replacement may close, and closes Herdr spaces whose folder is gone. Removes only gated leftovers of ended sessions, learn-first: merged, clean, idle ordinary worktrees and their merged refs (never `--force`, never a remote), merged `worktree-agent-*` refs, empty `session-env` dirs, per-session config state, simulators a session created (not `agent`, not `<purpose> for <name>`), and idle rebuildable Docker data (its `docker_sweep` is the one Docker cleanup policy). `sweep --repo <root> --dry-run` prints every verdict; log in `~/.agents/state/session-reaper/`. Checks: `python3 bin/session-reaper.test.py`, `python3 bin/session-reaper-workers.test.py` |
 | `bin/session_learning.py` | One record per session that the end-of-session learning covers it (`~/.agents/state/session-learning/<sid>.json`), copied from the ledger's learning note by `hooks/intent-ledger.sh`. Every cleanup path gates on `covered`; `pending` lists ended sessions still unlearned; `prune-state` owns `.intent-ledger` / `.session-root` / `.session-intake` pruning (age AND learned) |
 | `bin/nightly_learning.py` (+ `bin/nightly_learning.test.py`) | The nightly config learning: a launchd LaunchAgent (`com.agents.nightly-learning`, 03:30 local, plus at wake/login after a miss) learns from every transcript and log newer than the bookmark `~/.agents/state/learning-bookmark.json`, capped per run, advancing only on success; lands only durable config fixes; morning summary under `~/.agents/state/nightly-learning/`, shown once by `hooks/config-status.sh`. Also starts a read-only fleet health pass before launchd learning. CLI: `status`, `run --dry-run`, `install`, `uninstall`, `schedule-catch-up` |
 | `.githooks/pre-commit` + `dotfiles/secret-scan.sh` | Secret gate (gitleaks + grep fallback) — blocks any commit staging a secret |
@@ -277,7 +277,7 @@ want the work/personal boundary in the cloud (never commit real accounts).
 
 ## Native Codex setup
 
-Codex (including GPT models run through Codex in Conductor) uses the same private configuration as
+Codex uses the same private configuration as
 Claude Code. Keep editing the canonical files in this repo. Skills and native instructions are linked;
 the launcher reads the connector registry and hook wiring directly. No manual copy or sync step exists
 between the agents. Standalone ChatGPT conversations do not load files from your Mac.
@@ -295,16 +295,10 @@ between the agents. Standalone ChatGPT conversations do not load files from your
    `~/.agents/bin/codex-launch.py`; its `claude` function uses `~/.agents/bin/claude-launch.py`.
    Direct launcher invocation works without shell initialization. Start a fresh chat after changing
    `ignoreProjectInstructions`; a running chat retains text it already loaded.
-4. For Conductor, run `python3 ~/.agents/bin/agent_runtime.py install --conductor`. It reads Conductor's
-   stored settings (read-only) and prints each one this config needs with ok or the exact fix:
-   Settings → Advanced → Claude Code executable path and Codex executable path (the absolute paths of
-   `~/.agents/bin/claude-launch.py` and `codex-launch.py`), and Settings → Git → Archive on merge (a
-   workspace archives itself when its PR merges). Change them in the app, then restart each affected
-   chat: Conductor imported `~/.conductor/settings.toml` once and no longer reads it.
-5. Fully restart Conductor after initial wiring. In each Codex profile, open `/hooks` in the Codex
+4. In each Codex profile, open `/hooks` in the Codex
    terminal UI to review and trust the native dispatcher definitions. Do not bypass hook trust.
    The linked AGENTS.md provides the shared instruction entrypoint even before hooks are trusted.
-6. From your project, run `~/.agents/bin/codex-launch.py mcp list`. If an OAuth connector says
+5. From your project, run `~/.agents/bin/codex-launch.py mcp list`. If an OAuth connector says
    `Not logged in`, run `~/.agents/bin/codex-launch.py mcp login <server-name>` and select the correct
    account in the browser. Claude's OAuth session does not authenticate Codex.
 
@@ -358,7 +352,7 @@ registration still exists. On-demand write connectors stay disabled. Unmanaged n
 their own settings. Project-specific metadata stays outside team repos; credentials stay in native stores.
 
 Restart the **process**, not just a thread, after connector changes. An existing Codex app-server keeps
-its initial MCP configuration; restart Conductor when necessary. Review changed hook definitions when
+its initial MCP configuration. Review changed hook definitions when
 Codex asks. Claude SessionEnd transcript metrics are not ported to Codex, and Claude's permission and
 sandbox settings are not copied into another host.
 
@@ -373,7 +367,7 @@ python3 ~/.agents/bin/agent_runtime.test.py
 The doctor prints the matched registry project and expected credential home without exposing secret values.
 Check authentication through the launcher's `mcp list`; declared/registered is not authenticated.
 If instructions are missing, check for `AGENTS.override.md`, verify the native instruction link, and confirm
-Conductor uses the launcher. If hooks are absent, check `/hooks` trust. If CLI results differ from the
+the session was started through the launcher. If hooks are absent, check `/hooks` trust. If CLI results differ from the
 agent, check its credential home and restart the process through the launcher.
 
 The tests use temporary homes and fake executables. They verify rule, hook and connector changes,
@@ -434,7 +428,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    ```
    The SessionStart hook `hooks/config-status.sh` runs `agents-link.sh repair` on every session, so a
    new or renamed skill, or a `settings.json` Claude Code rewrote as a real file, is relinked and named.
-   Restart open Codex or Conductor sessions after first wiring so their skill catalogs refresh.
+   Restart open Codex sessions after first wiring so their skill catalogs refresh.
    Ensure this exact line is present in **both** `~/.zprofile` and `~/.zshrc` (append if missing — ask the user before editing their shell files):
    ```bash
    [ -f "$HOME/.zsh-work-codex.zsh" ] && source "$HOME/.zsh-work-codex.zsh"

@@ -334,7 +334,7 @@ CRITERIA: list[tuple[str, str]] = [
     # --- Shared machine and one record per session --------------------------------------
     ("session-cleanup-learns-first",
      "Finished sessions clean up after themselves, learn-first: SessionStart and SessionEnd start bin/session-reaper.py, "
-     "which removes only gated, merged, idle leftovers (never a Conductor workspace, a remote or --force) and only "
+     "which removes only gated, merged, idle leftovers (never a remote or --force) and only "
      "once bin/session_learning.py records that the session was learned from. Done work is proven by its pull "
      "request too (squash merges): a worktree or branch-only ref at a MERGED or CLOSED PR head is removed, one "
      "backing an OPEN PR never; a PR merge/close command (PostToolUse Bash) and the hand-back SessionEnd of the "
@@ -3887,9 +3887,9 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
           'Recovery migration lost existing authority, private preservation or restoration proof')
     check(all(text in cleanup for text in ('current, main, default, detached HEAD',
           'backup/recovery refs', 'explicit keep-list', 'no process except',
-          'Conductor-managed workspace', 'OWN opt-in question',
+          'OWN opt-in question',
           'repo-wide remote purge')),
-          'Closure weakened protected refs, live work, Conductor or remote-write safeguards')
+          'Closure weakened protected refs, live work or remote-write safeguards')
     check(all(text in ' '.join(process.split()) for text in ('local-ref, remote-ref and workspace dispositions',
           'Remote deletion alone never completes cleanup', 'task-owned ref-only closure')),
           'Task hand-back still permits remote-only success or blanket current-ref retention')
@@ -3901,7 +3901,7 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
     check(all(text in closure for text in ('authorized cleanup', 'recorded ownership',
           'no other active session', 'clean tracked/index state', "entire tip's merge proof",
           'git switch --detach <recorded-head>', 'verify HEAD is unchanged',
-          'ignored/untracked data', 'Git worktree', 'registration', 'Conductor app metadata/lifecycle',
+          'ignored/untracked data', 'Git worktree', 'registration',
           'If the ref moved or ownership changed', 'fresh branch from current')),
           'Ref-only closure lost its ownership, merge, unchanged-HEAD or preservation gate')
     check(all(text in git_rules for text in ('`baseRefName`, `headRefOid`', '`mergeCommit`',

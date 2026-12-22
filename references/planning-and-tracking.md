@@ -747,7 +747,7 @@ tree rather than refusing, because that repo is pushed and its allowlist `.gitig
 
 **Append these sections with `intent-ledger.sh note <kind> <scratch.md>`, never with
 Edit or Write.** The hook is the sole writer, so a whole-file rewrite from a second chat in the same
-Conductor workspace cannot delete an ask appended since it read the file.
+workspace cannot delete an ask appended since it read the file.
 
 - `sources` — every source this work is judged against, each as a **link**, written at the start and
   appended to whenever another is named. A ticket goes in as its full URL, so all of them stay

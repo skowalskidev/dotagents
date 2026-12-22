@@ -39,7 +39,7 @@ worktree (skills/sk/skills/agent-config-update Step 5). So a target under the li
 `.claude/worktrees/` and NOT git-ignored there is denied, with the worktree command to run instead.
 A deny, not an ask: the redirect is always available, so the agent re-routes with no prompt to Simon.
 Ignored paths stay open (auto-memory under projects/, the untracked work/ and sk-work skills,
-.context, plans, settings.local.json), and so does every worktree or Conductor workspace of the repo.
+.context, plans, settings.local.json), and so does every worktree of the repo.
 
 SEATBELT, NOT A WALL
 
