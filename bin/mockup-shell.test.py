@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -144,6 +145,10 @@ def main():
                 return active().content_frame.locator('#state-label').inner_text()
             def fits():
                 return page.evaluate('''() => {const s=document.getElementById('mock-stage').getBoundingClientRect();return [...document.querySelectorAll('.mock-frame-wrap')].every(h=>{const r=h.getBoundingClientRect(),f=h.querySelector('iframe').getBoundingClientRect();return f.left>=s.left-.5&&f.top>=s.top-.5&&f.right<=s.right+.5&&f.bottom<=s.bottom+.5&&f.right<=r.right+.5&&f.bottom<=r.bottom+.5})}''')
+            def soon(check):  # a busy machine redraws later than any fixed wait (23 Dec 2026: a landing was reverted for it)
+                end=time.monotonic()+5
+                while not check() and time.monotonic()<end: page.wait_for_timeout(50)
+                return check()
             assert 'system-ui' in page.locator('body').evaluate('(el)=>getComputedStyle(el).fontFamily')
             assert page.locator('[data-pick-persona="duplicate"]').count()==0
             assert page.locator('[data-pick-persona="native"]').count()==1
@@ -173,13 +178,13 @@ def main():
             page.select_option('#frame-theme','dark');page.click('#mock-rail-toggle-btn');page.click('#open-controls')
             assert active().get_attribute('data-marker')=='kept', 'theme and sidebar never remount'
             assert active().evaluate('(el)=>getComputedStyle(el).colorScheme')=='light'
-            assert fits()
+            assert soon(fits)
             page.click('#mock-view-compare');page.wait_for_timeout(120)
             assert page.locator('.mock-pane').evaluate_all('(els)=>els.map(e=>e.dataset.variant)')==['alpha','beta']
-            assert fits(), 'two current panes fit both axes'
+            assert soon(fits), 'two current panes fit both axes'
             page.evaluate("document.querySelectorAll('#mock-stage iframe').forEach(f=>f.dataset.marker='compare')")
             page.set_viewport_size({'width':1024,'height':520});page.wait_for_timeout(100)
-            assert fits() and active().get_attribute('data-marker')=='compare', 'resize refits without reload'
+            assert soon(fits) and active().get_attribute('data-marker')=='compare', 'resize refits without reload'
             page.click('#mock-history summary');page.click('[data-history-variant="gamma"]');page.wait_for_timeout(100)
             assert page.locator('#mock-stage iframe').count()==1 and page.locator('.history-banner').count()==1
             assert page.locator('#mock-view-compare').is_disabled()
@@ -198,7 +203,7 @@ def main():
             page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(100)
             if page.locator('#open-controls').is_visible():page.click('#open-controls')
             assert page.locator('#mock-rail').evaluate('(el)=>el.scrollWidth<=el.clientWidth'), 'narrow sidebar no overflow'
-            page.click('#mock-rail-toggle-btn');assert fits(), 'phone fits on mobile'
+            page.click('#mock-rail-toggle-btn');assert soon(fits), 'phone fits on mobile'
             # Earlier versions remain viewable; field-diff metadata stays hidden.
             multi=copy.deepcopy(fixture)
             multi['variants']['delta']=copy.deepcopy(multi['variants']['beta'])

@@ -388,7 +388,8 @@ machine, so no session prunes by hand and nothing runs on a timer.
 - A multi-day session (an orchestrator with no learning record yet): an ask entry with no word Simon typed
   (a worker relay, a notification) is a note once a later reconcile exists and leaves after its window; closed
   obligation rows leave after 14 days when the replay of open and blocked items is unchanged; an idle session's
-  typed-message index is copied to `state/ledger-archive/typed/` and kept. His typed asks and
+  typed-message index is copied to `state/ledger-archive/typed/` and kept, and its PR question index stays
+  while the transcript does, because each status answer reads 45 days of them. His typed asks and
   `decisions.jsonl` orders follow the windows above, never these.
 - Deleted, never archived: generated caches under `.context` (Xcode derived data, `node_modules`,
   `.next`) with nothing under them changed for 24 h and no process cwd in their top `.context` folder,
