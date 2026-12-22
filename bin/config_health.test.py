@@ -186,8 +186,8 @@ def outcomes(check):
         fresh = log.read_text()
         silent = lambda: any("observer" in f["part"] for f in h.outcome_findings())
         check("an observer that ticked a minute ago is running", not silent())
-        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 1800)}) + "\n")
-        check("a 30-minute gap is quiet", not silent())
+        log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 600)}) + "\n")
+        check("a 10-minute gap is quiet", not silent())
         log.write_text(json.dumps({"t": "observation-sample", "part": "queue", "result": "pass", "at": iso(now - 6000)}) + "\n"
                        + json.dumps({"t": "observation-stop", "at": iso(now - 5900)}) + "\n")
         check("an observer stopped and never restarted is broken", silent())

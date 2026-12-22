@@ -2394,7 +2394,7 @@ def _declared_config_parts() -> set[str]:
     example) is not tracked config and carries no contract — only the tracked template does.
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
-    for pattern in ("rules/*.md", "references/*.md", "connectors/*.json",
+    for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
