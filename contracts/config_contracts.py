@@ -237,6 +237,7 @@ CONTRACTS: dict[str, dict] = {
             "split moves only top-level keys the committed settings.json lacks into ~/.config/agents/claude-settings.local.json "
             "(mode 600, merged), restores the tracked file to HEAD and commits nothing; a changed or removed committed key "
             "is reported with the exact fix and nothing moves.",
+            "activate and session-start restore a working settings.json only when upstream already holds every edit made to it, removals included; any other edit stays and is reported (bin/settings_split.test.py).",
             "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
         ],
@@ -403,6 +404,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Starts a worker as a native Herdr terminal on the first provider in workerProviderOrder, falling back to the next.",
         "criteria": [
             "Starts every Claude worker with the --model and --effort of its role in contracts/model_policy.json (--role, else inferred from name and brief) and stores role, setting and change tier in the launch receipt; a Codex worker keeps its native config.",
+            "Gives money, access and stored-data work the lead role with no flag: from the task's name, brief or brief file, from --task-tier deep, or from the changed files of a PR it names; an unreadable PR counts as deep, an explicit --role wins, and the receipt keeps the reason (bin/worker_launch.test.py).",
             "Refuses to launch a brief, or a brief file it names, that ships a new feature switched off without Simon's quoted ask (bin/ship_on.py), before placement.",
             "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
             "A remote placement appends the full text of each .md/.txt file under the dispatcher's $HOME that the brief names, once, marked as inlined; a local placement sends the brief unchanged; a file over 48 KiB refuses the launch before any start; platform inference reads those files' text too (bin/worker_launch.test.py).",

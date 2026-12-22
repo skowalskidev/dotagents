@@ -547,9 +547,10 @@ def remember_launch(args, provider, run):
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
                    session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                    recovery_root=getattr(args, 'recovery_root', args.name))
-    receipt['role'] = worker_role(args)
+    receipt['role'] = getattr(args, 'role', None) or agent_setup.infer_role(args.name, task_brief(args.brief))
+    receipt['deep'] = getattr(args, 'deep', None)
     receipt['setting'] = agent_setup.model_policy()['roles'][receipt['role']] if provider == 'anthropic' else None
-    receipt['task_tier'] = getattr(args, 'task_tier', None)
+    receipt['task_tier'] = getattr(args, 'task_tier', None) or ('deep' if receipt['deep'] else None)
     path = receipt_path(address)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(path, json.dumps(receipt), mode=0o600)
@@ -882,13 +883,60 @@ def ship_off_problem(brief):
     return None
 
 
-def worker_role(args):
-    """The launch's role: --role, else inferred from its name and brief (contracts/model_policy.json)."""
-    return getattr(args, 'role', None) or agent_setup.infer_role(args.name, task_brief(args.brief))
+PR_NAMED = re.compile(r'https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|(?<![\w/#])#\d{2,5}\b')
+STORED_DATA_PATH = re.compile(r'(^|/)(migrations?|db)/|\.sql$', re.I)
+
+
+def deep_pr(args, text, run):
+    """'<PR>: <path>' for a PR the task names that changes money, access or stored-data code, else None.
+
+    The path patterns are the landing gate's own. A PR gh cannot read counts as deep: quality comes before cost.
+    A number that is no PR in this repository does not."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('pr_landing_gate', Path(__file__).resolve().parent / 'pr-landing-gate.py')
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    cwd = args.cwd if args.cwd and Path(args.cwd).is_dir() else None
+    for pr in list(dict.fromkeys(PR_NAMED.findall(text)))[:3]:
+        try:
+            got = run(['gh', 'pr', 'view', pr.lstrip('#'), '--json', 'files', '--jq', '.files[].path'],
+                      capture_output=True, text=True, timeout=15, cwd=cwd)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f'{pr}: files unread ({type(exc).__name__})'
+        if got.returncode:
+            if 'Could not resolve to a PullRequest' in (got.stderr or ''):
+                continue
+            return f'{pr}: files unread'
+        for path in got.stdout.splitlines():
+            if not gate.NOT_SERVED.search(path) and (
+                    gate.PAYMENT_PATH.search(path) or gate.AUTH_PATH.search(path) or STORED_DATA_PATH.search(path)):
+                return f'{pr}: {path}'
+    return None
+
+
+def worker_role(args, run):
+    """(role, deep reason). --role wins; else name and brief decide (contracts/model_policy.json), and money, access
+    or stored-data work goes to the lead tier by itself: named in the text or a brief file, by --task-tier deep, or
+    by the files of a PR the task names."""
+    if getattr(args, 'role', None):
+        return args.role, None
+    text = task_brief(args.brief).replace(FILESYSTEM_BRIEF, '')
+    try:
+        text += ''.join('\n' + body for _, body in brief_files(args.brief))
+    except ValueError:
+        pass  # an oversized brief file: the launch itself refuses or keeps it local
+    policy = agent_setup.model_policy()
+    role = agent_setup.named_role(args.name, text, policy)
+    lifted = agent_setup.deep_role(role, policy)
+    if lifted == role:
+        return role, None
+    reason = ('--task-tier deep' if getattr(args, 'task_tier', None) == 'deep'
+              else agent_setup.deep_text(f'{args.name}\n{text}', policy) or deep_pr(args, text, run))
+    return (lifted, reason) if reason else (role, None)
 
 
 def launch_worker(args, run, sleep, placement, before_start):
-    args.role = worker_role(args)
+    args.role, args.deep = worker_role(args, run)
     args.placement_needs = platform_need(args)
     try:
         dark = ship_off_problem(args.brief)
@@ -1073,7 +1121,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'boundary': boundary,
-                      'profile': profile, 'role': args.role,
+                      'profile': profile, 'role': args.role, 'deep': args.deep,
                       'fallback_from': tried}
             result['address'] = native['address']
             if result['address']:

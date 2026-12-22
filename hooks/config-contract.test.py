@@ -3724,6 +3724,8 @@ def check_config_repair_timing_has_one_owner() -> None:
 
 def check_automatic_config_repair_lifecycle() -> None:
     """A clean start still queues repair; reporting never mutates owned or foreign work."""
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "settings_split.test.py")])
+    check(result.returncode == 0, "bin/settings_split.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
     hook = ROOT / 'hooks/config-status.sh'
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)

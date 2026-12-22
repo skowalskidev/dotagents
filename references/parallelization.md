@@ -1766,6 +1766,14 @@ and Reviewer. The role is `--role <role>`, else inferred from the worker's name 
 | `designer` | design discovery and mockups | design |
 | `mechanic` | one unambiguous rule applied many times | small |
 
+**Money, access and stored-data work leads by itself.** The launcher gives a would-be `implementer`, `verifier` or
+`mechanic` the `lead` role when its name, brief or brief file names such work (`deep.text` in the policy; "no price
+change" does not count), when `--task-tier deep` is set, or when a PR it names changes a payment, auth, migration or
+SQL file (the landing gate's own path patterns). A PR `gh` cannot read counts as deep. The receipt's `deep` field
+keeps the reason. An explicit `--role` wins. TEST: a brief that only numbers a PR touching a billing file starts on
+the top tier (measured 2026-12-22 on 60 real launches: 27 of 47 mid-tier launches move up, most for a SQL file).
+Every Claude launch names the exact current model ID from the live catalog, never the bare alias.
+
 DO pass `--role lead` when an implementing task also has to choose the approach, and `--task-tier
 <hotfix|light|standard|deep>` so runs compare like with like. A Codex worker keeps its native config
 (`bin/agent_setup.py` holds it at the mid tier, high effort).
