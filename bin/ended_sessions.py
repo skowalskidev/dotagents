@@ -90,6 +90,8 @@ RELEASED = False  # the first real sweep waits for the reviewed dry-run lists (2
 def held() -> str:
     """Why this machine may not sweep, '' when it may."""
     import config_home
+    if not RELEASED:
+        return "waiting for its dry run to be reviewed"
     try:
         if config_home.is_home()[0]:
             import machine_allocator

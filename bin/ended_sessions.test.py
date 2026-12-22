@@ -283,6 +283,12 @@ class Trigger(unittest.TestCase):
                 self.assertEqual(bool(remote), reached)
             self.assertIn("ended-sessions-sweep.pass", remote[0][-1], "a machine in use gets its pass with the wake")
             own = {"machines": [{"name": "home", "local": True, "runs": ["none"]}]}
+            for home in (True, False):
+                with patch.object(e, "RELEASED", False), patch.object(config_home, "is_home", return_value=(home, "test")):
+                    self.assertIn("dry run", e.held(), "no machine sweeps before its list is reviewed")
+            hold = patch.object(e, "RELEASED", True)
+            hold.start()
+            self.addCleanup(hold.stop)
             with patch.object(config_home, "is_home", return_value=(True, "test")):
                 for reg, want in ((registry(None), ""), (own, "ruled out in the registry")):
                     with patch.object(ma, "read_registry", return_value=reg):
