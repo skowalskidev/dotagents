@@ -215,6 +215,22 @@ def checkpoint_case():
           "recovery duplicated or lost a native record after an interrupted stream append")
 
 
+def budget_case():
+    """A caller killed by its own time budget continues where it stopped; it never restarts from byte 0."""
+    path = TMP / "budget" / "session.jsonl"
+    path.parent.mkdir()
+    path.write_text("".join(json.dumps({"seq": i, "text": "v" * 100}) + "\n" for i in range(14)))
+    offsets, state = [], None
+    for _ in range(40):
+        try:
+            state = ti.fold(path, "budget", 1, int, lambda s, r, o: s + 1, checkpoint_bytes=250, budget_s=0)[0]
+            break
+        except ti.Deferred:
+            offsets.append(json.loads((ti.key_dir(path) / "budget.json").read_text())["offset"])
+    check(len(offsets) > 2 and offsets == sorted(set(offsets)), "each spent budget must leave the offset further on")
+    check(state == 14, "the resumed fold reads every record exactly once")
+
+
 def big_case():
     """Every hook reader of a large orchestrator transcript answers within 1 s once the index exists."""
     path = TMP / "big" / "s5.jsonl"
@@ -255,6 +271,7 @@ def big_case():
 
 def main():
     checkpoint_case()
+    budget_case()
     bounded_prompt_case()
     incremental_case()
     rewrite_case()
