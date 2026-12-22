@@ -313,8 +313,8 @@ automatic:
      compaction, or a subscription migration holds `switch.lock`.
    - A missing ack, a missing note, a hung compaction or exit stops it, records `stopped` in
      `state/quota/rotations.jsonl` and prints the resume command while the agent is down. Nothing is killed.
-   - An `hc run` worker ends with its program, so it is skipped: workers are short-lived and hand off through their
-     checkpoint (`subscription_switch.py`) instead. Claude Code's `/restart` is documented only as applying an
+   - An `hc run` worker is skipped here: workers are short-lived; § Restart the whole fleet covers them on an order.
+     Claude Code's `/restart` is documented only as applying an
      installed update (https://code.claude.com/docs/en/commands), so the rotation exits and resumes explicitly.
 3. **Workers yield the CPU.** A delegated worker (`AGENT_DELEGATED_WORKER=1`) and every process it starts run at
    nice 5 (`agent_runtime.lower_worker_priority`, both launchers; never raised from a higher value); the role
@@ -328,6 +328,36 @@ memory (https://code.claude.com/docs/en/troubleshooting#high-cpu-or-memory-usage
 trims its message list at compaction (anthropics/claude-code#111647); Anthropic's long-running-harness guidance,
 OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp all start a fresh context from a
 progress note.
+
+## Restart the whole fleet
+
+DO run `/sk:meta-restart-all-sessions` (`bin/session_rotate.py restart-all`) when a Claude update or a model change must
+reach running sessions: an installed update applies at the next start (https://code.claude.com/docs/en/setup), and a
+resumed session keeps the model it was saved on unless `--model` is passed (https://code.claude.com/docs/en/model-config).
+- **In place, both kinds.** A shell-hosted agent is signalled and its shell takes the relaunch. An `hc run` worker is
+  marked `hc keep` and killed; Herdr revives the same terminal as a shell, which takes the relaunch. Address, name,
+  parent and children stay, so no report goes to a dead address and nothing needs a repoint.
+- **Same conversation.** `--resume <id>` with the session id from `~/.claude/sessions/<pid>.json`. A working agent
+  gets 180 s to finish its step and write `.context/resume-rotate-<terminal>.md`, then is interrupted; there is no
+  deferral. An idle agent that owns a background shell or subagent is asked too; an open dialog is never typed into.
+- **Model and effort are explicit.** A worker keeps its dispatched tier's alias; every other agent takes `--model`,
+  else `settings.json` `model`; the level is `agent_setup.effort_for`.
+- **One writer per session.** The relaunch is typed only after the old Claude process is gone, into the same terminal
+  at its shell. The command is recorded before the signal, so a lost answer or a relaunch that dies is finished by a
+  re-run.
+- **No duplicate worker.** While `state/quota/restart-all.json` is live, `work_queue.py` hands out nothing and
+  `worker_launch.py` returns 75. At any time a second writer on a PR that a live worker's name or `queue.pr` holds, or
+  whose brief names a worktree or branch a live worker's brief names, is refused; a read-only helper (`verify-<n>-…`,
+  `sec-<n>`) and a migration's successor (`WORKER_SUCCEEDS`) start.
+- **Typed input carries no `<hc from>` wrapper:** hc adds it when `HC_TERMINAL_ID` is set, and a wrapped `/exit`
+  arrives as message text. `session_rotate.hc(raw=True)` drops the variable for slash and shell commands.
+- **Proof** is the first reply each new process writes to its transcript: installed version, newest release of the
+  model family, effort. The first line counts what was verified and names each machine or terminal that was not.
+  Reports stay in `state/quota/restart-reports/`.
+- **The five-minute observer** ends with the Orchestrator's old session, so the driver stops the leftover, re-arms it as
+  that terminal and waits up to 150 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
+- Codex terminals are listed and left running. Text typed in a prompt box but not sent is lost.
+TEST: `bin/session_rotate.test.py`; `restart-all --dry-run` lists every live Claude terminal on every machine.
 
 ## Verification
 

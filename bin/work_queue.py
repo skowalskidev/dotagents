@@ -636,7 +636,7 @@ LABEL_READ_BUDGET_S = 2  # aggregate added metadata time within the 10-second pr
 RECONCILE_LABEL_BUDGET_S = 20  # the deferred event owns 55 s, independent of the foreground hook
 
 
-def agent_terminals(timeout=30, inventory=None, verify_bindings=False):
+def agent_terminals(timeout=30, inventory=None, verify_bindings=False, every_label=False):
     """Live Claude and Codex terminals on every Herdr machine (hc ls), or [] when hc fails or passes `timeout`."""
     if inventory is None:
         try:
@@ -646,9 +646,10 @@ def agent_terminals(timeout=30, inventory=None, verify_bindings=False):
             return []
     terms = [t for t in inventory if t.get('agent') in ('claude-code', 'codex') and t.get('state', 'live') == 'live']
     # hc ls omits labels; get only the candidates stalled() can act on. Keep private argv/env out of results.
-    candidates = [t for t in terms if (verify_bindings or t.get('status') in ('done', 'idle')) and not isinstance(t.get('labels'), dict)]
-    deadline = time.monotonic() + (RECONCILE_LABEL_BUDGET_S if verify_bindings else LABEL_READ_BUDGET_S)
-    with ThreadPoolExecutor(max_workers=8 if verify_bindings else 4) as pool:
+    # every_label: a launch asks who holds a branch, and a working terminal's role and PR live in its labels.
+    candidates = [t for t in terms if (verify_bindings or every_label or t.get('status') in ('done', 'idle')) and not isinstance(t.get('labels'), dict)]
+    deadline = time.monotonic() + (RECONCILE_LABEL_BUDGET_S if verify_bindings or every_label else LABEL_READ_BUDGET_S)
+    with ThreadPoolExecutor(max_workers=8 if verify_bindings or every_label else 4) as pool:
         for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline, strict=True) if verify_bindings else terminal_labels(t, deadline), candidates)):
             terminal['labels'] = labels
     return terms
@@ -841,7 +842,10 @@ def quota_hold():
     rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules."""
     try:
         import quota_resume
+        import session_rotate
         import subscription_balance
+        if session_rotate.restart_running():
+            return True  # restart-all owns every terminal now; a relaunch here would duplicate a worker
         if subscription_balance.load_subs():
             return not subscription_balance.decide()['order']
         return bool(quota_resume.soft_stop('claude')) and bool(quota_resume.soft_stop('codex'))
@@ -942,8 +946,10 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                        '--label "%s" --status blocked --on "<step>") or requeue it' % (r['label'], r['label']))
     for r in rows:
         if r.get('state', 'queued') in alloc.FILLABLE and brief_hold(r, ts):
-            out.append('BRIEF REFUSED: %s skipped after %d refusal(s); fix its brief now: %s' % (
-                r['label'], r['brief_refused'].get('tries', 1), r['brief_refused']['reason'][:200]))
+            why = r['brief_refused']['reason'][:200]
+            out.append('%s waits, retried within %d min: %s' % (r['label'], BRANCH_RETRY_S // 60, why)
+                       if why.startswith('Branch held:') else 'BRIEF REFUSED: %s skipped after %d refusal(s); fix its brief now: %s'
+                       % (r['label'], r['brief_refused'].get('tries', 1), why))
     queued = sum(1 for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r))
     for machine in (machines or {}).values():
         line = alloc.setup_stall(machine, queued, ts)
@@ -1316,6 +1322,12 @@ def prepare_launch(args):
         write(rows)
         print('BOUND: "%s" to live worker %s (%s); no second launch' % (row['label'], address, why))
         return 0
+    pr = PR_ROW.match(row['label'])
+    held = writer_conflict([pr.group(1)] if pr else [], name, row.get('brief'), getattr(args, 'terms', None), row.get('cwd'),
+                           (parent, os.environ.get('HC_TERMINAL_ID')))
+    if held and not row.get('launch_attempted'):
+        # Back to the queue until that worker ends; binding a busy worker to a second row would complete both rows.
+        return release_claim(rows, row, 'Branch held: ' + held)
     if row.get('launch_attempted'):
         print(f'Check terminal {name} on {row.get("to")}. If live, bind its address with '
               f'work_queue.py started --label {shlex.quote(row["label"])} --worker ADDRESS. '
@@ -1385,7 +1397,7 @@ def cmd_launch(args):
     import worker_launch
     with launch_lock(args.claim):
         if not hasattr(args, 'terms'):
-            args.terms = agent_terminals(timeout=10)   # read before the queue lock: hc ls can take seconds
+            args.terms = agent_terminals(timeout=10, every_label=True)   # read before the queue lock: hc ls can take seconds
         with queue_lock():
             prepared = prepare_launch(args)
         if isinstance(prepared, int):
@@ -1463,7 +1475,8 @@ def brief_digest(row):
 
 BRIEF_RETRY_S = 30 * 60
 BRIEF_RETRY_MAX_S = 8 * 3600   # the same refused brief doubles its wait up to this (54 refusals on 21-22 Dec 2026)
-BRIEF_GUARDS = ('Connector-first:',)
+BRANCH_RETRY_S = 5 * 60  # a branch frees the moment its worker ends: never doubled
+BRIEF_GUARDS = ('Connector-first:', 'Branch held:')
 
 
 def brief_guard(reason):
@@ -1476,8 +1489,11 @@ def brief_hold(row, ts):
     refused = row.get('brief_refused') or {}
     if refused.get('brief') and refused['brief'] != brief_digest(row):
         return None
-    wait = min(BRIEF_RETRY_MAX_S, BRIEF_RETRY_S * 2 ** (min(refused.get('tries', 1), 10) - 1))
+    held = str(refused.get('reason')).startswith('Branch held:')
+    wait = BRANCH_RETRY_S if held else min(BRIEF_RETRY_MAX_S, BRIEF_RETRY_S * 2 ** (min(refused.get('tries', 1), 10) - 1))
     if refused and ts - refused.get('at', 0) < wait:
+        if held:
+            return refused['reason'][:160]
         return 'brief refused at launch; fix the brief (work_queue.py check names the guard): ' + refused['reason'][:120]
     return None
 
@@ -1581,6 +1597,112 @@ def owns_row(row, name='', labels=None, brief=None):
     return None
 
 
+HELPER_NAME = re.compile(r'(?:sec|security|judge|review|reviewer|verify|check|audit|capture|shots?|watch|walk|ob)-'
+                         r'(?!.*(?:fix|build|finish|rebase|merge))')  # by its first word: pr2589-review-fix writes
+# The PR a writer's name claims: pr-N, #N, or a work verb beside N. Any other number is a year, a ticket or a count.
+WORK = r'(?:finish|fix|merge|land|rebase|resume|ship|build|work|continue|repair|resolve|update|catchup|rework|address)'
+WRITER_PR = re.compile(r'(?:\bpr-?|#)(\d{3,5})(?!\d)|\b' + WORK + r'-(?!20[23]\d\b)(\d{3,5})(?!\d)|'
+                       r'(?<!\d)(?!20[23]\d\b)(\d{3,5})-' + WORK + r'\b')
+PR_ROW = re.compile(r'(?:Repair prerequisites for )?#(\d{3,5})\b')
+
+
+def repo_name(path) -> str:
+    """The repository a checkout path belongs to: a worktree's own link when readable here, else the path's shape."""
+    path = re.sub(r'/\.claude/worktrees/.*', '', str(path or '').rstrip('/'))
+    workspace = re.search(r'/conductor/workspaces/([^/]+)', path)
+    if workspace or not path:
+        return workspace.group(1) if workspace else ''
+    try:  # a linked worktree's .git file reads "gitdir: <main>/.git/worktrees/<name>"
+        path = re.sub(r'/\.git/worktrees/.*', '', (Path(path) / '.git').read_text().split('gitdir: ')[-1].strip())
+    except (OSError, ValueError):
+        pass
+    return path.rsplit('/', 1)[-1]
+
+
+def other_repo(a, b) -> bool:
+    """True when two checkout paths clearly belong to different repositories, so equal PR numbers mean nothing."""
+    a, b = repo_name(a), repo_name(b)
+    return bool(a and b) and a not in b and b not in a
+
+
+def named_prs(name) -> list:
+    return [next(filter(None, m)) for m in WRITER_PR.findall(name or '')]
+
+
+def holds_no_branch(term) -> bool:
+    """A finished or superseded terminal, or a read-only helper by native queue.role or by name."""
+    labels = term.get('labels') if isinstance(term.get('labels'), dict) else {}
+    return bool(term.get('state', 'live') not in ('live', None) or HELPER_NAME.match(term.get('name') or '')
+                or labels.get('queue.role') in ('verifier', 'reviewer', 'helper', 'capture')
+                or labels.get('queue.state') == 'superseded')
+
+
+def pr_holder(numbers, terms, cwd=None, skip=()):
+    """(address, number) of the live worker whose branch a second writer on one of these PRs would edit, or None.
+    Read-only helpers, by native queue.role or by name, and superseded workers hold no branch. WHY: 2026-12-22, seven
+    seconds after finish-2630 was relaunched, the generated row "#2630 ..." started pr-2630-...; it edited the live
+    worker's worktree and exited with uncommitted edits."""
+    for t in terms or ():
+        address, labels, name = t.get('address'), t.get('labels'), t.get('name') or ''
+        labels = labels if isinstance(labels, dict) else {}
+        if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
+            continue
+        held = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(name)
+        for number in numbers:
+            if number in held:
+                return address, number
+    return None
+
+
+CHECKOUT = re.compile(r'/\.claude/worktrees/([\w.-]+)|/conductor/workspaces/([\w.-]+/[\w.-]+)')
+WORKS_IN = re.compile(r'^\W*(?:work(?:s|ing)? in|worktree|branch)\b(?: is)?:?\s+`?([^\s`,;]+)', re.I | re.M)
+
+
+def checkouts(brief, cwd=None) -> set:
+    """The worktree or branch a launch says it works in: its directory, and an explicit "Work in", "Worktree:" or
+    "Branch:" line of the brief's own text. A path the brief only mentions ("do not edit ...") is not its checkout."""
+    import worker_launch
+    names = set()
+    for text in WORKS_IN.findall(worker_launch.task_brief(brief)) if brief else ():
+        path = CHECKOUT.search(text)
+        branch = re.fullmatch(r'[\w.-]{2,}/[\w./-]{2,}', text.rstrip('.'))
+        if path or branch and text.lower() != 'and/or':
+            names.add(next(filter(None, path.groups())) if path else text)
+    path = CHECKOUT.search(str(cwd or ''))
+    if path:
+        names.add(next(filter(None, path.groups())))
+    elif cwd and (Path(cwd) / '.git').is_file():  # a linked worktree kept anywhere
+        names.add(Path(cwd).name)
+    names = {n.strip('.').lower() for n in names}
+    return {n for n in names if n and not re.fullmatch(r'(?:origin/)?(?:main|master|dev|develop)', n)}
+
+
+def checkout_holder(brief, terms, cwd=None, skip=()):
+    """(address, checkout) of the live writer whose launch brief or directory is a worktree or branch this launch uses."""
+    wanted = checkouts(brief, cwd)
+    for t in terms or () if wanted else ():
+        address = t.get('address')
+        if not address or address in skip or holds_no_branch(t) or other_repo(cwd, t.get('cwd')):
+            continue
+        both = wanted & checkouts(launch_receipt_brief(address), t.get('cwd'))
+        if both:
+            return address, min(both)
+    return None
+
+
+def writer_conflict(numbers, name, brief, terms, cwd=None, skip=()):
+    """Why starting this writer would put two on one branch, or None. A read-only helper is never one."""
+    if HELPER_NAME.match(name or ''):
+        return None
+    holder = pr_holder(numbers, terms, cwd, skip)
+    if holder:
+        return ('live worker %s holds the branch of PR #%s; message it with hc send, or name a read-only helper '
+                'verify-%s-<what>' % (holder[0], holder[1], holder[1]))
+    holder = checkout_holder(brief, terms, cwd, skip)
+    return holder and ('live worker %s works in %s, which this launch uses; message it with hc send, give this worker '
+                       'its own worktree, or name a read-only helper verify-<what>' % holder)
+
+
 def launch_receipt_brief(address):
     """The brief a worker_launch.py receipt recorded for this terminal address (local receipts only), or None."""
     import worker_launch
@@ -1643,11 +1765,16 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
     return out
 
 
-def claim_for_hand_launch(name, label, brief, terms, ts=None):
+def claim_for_hand_launch(name, label, brief, terms, ts=None, cwd=None, succeeds=None, parent=None):
     """worker_launch.py's claim on the queue row it duplicates: (token, row label) after claiming a queued row,
-    (None, None) when no open row matches, or raises ValueError naming the existing owner."""
+    (None, None) when no open row matches, or raises ValueError naming the existing owner. succeeds is the live
+    terminal this launch replaces (subscription_switch.py starts the successor first), so it is no second writer."""
     ts = now_ts() if ts is None else ts
     live = {t.get('address') for t in terms or () if t.get('state', 'live') == 'live'}
+    terms = [t for t in terms or () if t.get('address') != succeeds]
+    held = writer_conflict(named_prs(name), name, brief, terms, cwd, (parent,))
+    if held:
+        raise ValueError(held)
     with queue_lock():
         rows = alloc.read_parked()
         matched = [r for r in rows if r.get('state', 'queued') in OPEN_ROW_STATES and
@@ -1655,7 +1782,9 @@ def claim_for_hand_launch(name, label, brief, terms, ts=None):
         if not matched:
             return None, None
         r = matched[0]
-        address, why = terminal_for_row(r, terms)
+        if succeeds and r.get('worker') == succeeds:
+            return None, None
+        address, why = terminal_for_row(r, terms, {x.get('worker') for x in rows if x is not r})
         if r.get('worker') and (r['worker'] in live or not terms):
             raise ValueError('already running as %s (queue row "%s"); message it with hc send instead'
                              % (r['worker'], r['label']))

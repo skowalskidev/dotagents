@@ -848,6 +848,10 @@ def registered_checkout(origin, ssh_on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
+    import session_rotate
+    if session_rotate.restart_running():  # every terminal keeps its own worker: a launch now is a duplicate
+        return 75, {'name': args.name, 'error': 'session_rotate.py restart-all is restarting every terminal; retry '
+                                                'when state/quota/restart-all.json is gone'}
     args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     args.parent_scope=parent_scope
@@ -1019,6 +1023,9 @@ def launch_worker(args, run, sleep, placement, before_start):
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
             if not allowed:
                 return 75, {'name':args.name,'error':'machine quiet before native start'}
+            import session_rotate
+            if session_rotate.restart_running():  # it began while this launch was choosing a machine
+                return 75, {'name': args.name, 'error': 'session_rotate.py restart-all started; retry when it ends'}
             if not admitted:
                 return 75, {'name': args.name, 'error': 'Herdr maintenance or admission unavailable; retry placement later'}
             if getattr(args,'persist_start',None):
@@ -1142,7 +1149,10 @@ def main(argv=None):
     import work_queue
     try:
         token, row = work_queue.claim_for_hand_launch(args.name, args.label, args.brief,
-                                                       work_queue.agent_terminals(timeout=10))
+                                                       work_queue.agent_terminals(timeout=10, every_label=True),
+                                                       cwd=args.cwd and os.path.abspath(os.path.expanduser(args.cwd)),
+                                                       succeeds=os.environ.get('WORKER_SUCCEEDS'),
+                                                       parent=os.environ.get('HC_TERMINAL_ID'))
     except ValueError as exc:
         print(json.dumps({'name': args.name, 'error': str(exc)}))
         return 2

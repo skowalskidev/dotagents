@@ -4,7 +4,9 @@ nonce-bound checkpoint ack, a compaction and a clean exit, keeping its launcher 
 successor touches this attempt's pickup marker; a deferral, a stale or missing ack, new input, Simon typing, a
 running migration, a busy agent or a hung exit leaves it running; an `hc run` worker is refused; nothing is ever
 killed; `due` picks agents by age or the agent process's own memory and skips workers, cooldowns and in-flight
-attempts; a test or fixture environment never rotates real terminals.
+attempts; a test or fixture environment never rotates real terminals. restart-all: every Claude terminal on every
+machine restarts in its own terminal on its own session with the configured model and effort, the Orchestrator last;
+a row is OK only from what the new process wrote; the queue and worker launches hold meanwhile.
 
 Replays the 2026-12-21 orchestrator (t1: 378 h old, zsh-hosted) with a fake `hc` and a fake process table."""
 from __future__ import annotations
@@ -16,8 +18,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parent / 'session_rotate.py'
 sys.path.insert(0, str(ENGINE.parent))
@@ -36,7 +40,9 @@ def touch(t, status):
     t['status'], t['status_ms'], t['turn'] = status, int(time.time() * 1000) + 5, t.get('turn', 0) + 1
 cmd = args[0]
 if cmd == 'ls':
-    print(json.dumps({'terminals': [{k: t[k] for k in ('address', 'agent', 'state')} for t in d['terminals']]}))
+    print(json.dumps({'terminals': [{k: t.get(k) for k in ('address', 'agent', 'state', 'name', 'cwd')} for t in d['terminals']]}))
+elif cmd == 'machine':
+    print(json.dumps({'machines': d.get('machines', [])}))
 elif cmd == 'get':
     t = term(args[1])
     ledger = os.path.join(os.environ['AGENT_HOME'], 'state', 'quota', 'rotations.jsonl')
@@ -45,12 +51,23 @@ elif cmd == 'get':
         t['interjected'] = True
         t['turn'] = t.get('turn', 0) + 1
     print(json.dumps({'address': t['address'], 'argv': t['argv'], 'created_ms': t['birth'], 'turn': t.get('turn', 0),
+                      'pid': t['pid'], 'keep': t.get('keep', False), 'labels': t.get('labels', {}),
                       'status_ms': t.get('status_ms', 0), 'foreground': {'argv': t['fg'], 'pid': t['pid']},
                       'status': {'app': t['agent'], 'state': t['status']}}))
 elif cmd == 'send':
     t, text = term(args[1]), args[2]
+    if os.environ.get('HC_TERMINAL_ID') and text.startswith(('/', 'clear && ')):
+        text = '<hc from="%s">%s</hc>' % (os.environ['HC_TERMINAL_ID'], text)  # hc 0.1.23: wrapped, so not a command
     acks = os.path.join(os.environ['AGENT_HOME'], 'state', 'quota', 'acks')
-    if text.startswith('SESSION ROTATION'):
+    text = re.sub(r'^\[from session-rotate\] (?=SESSION )', '', text)
+    if text.startswith('SESSION RESTART'):
+        nonce = re.search(r'ATTEMPT (\w+)', text).group(1)
+        if t.get('ack') != 'none':
+            os.makedirs(acks, exist_ok=True)
+            open(os.path.join(acks, t['address'].split('/')[-1]), 'w').write(
+                'ROTATE-READY %s/.context/resume-rotate-%s.md SESSION %s ATTEMPT %s\n' % (t['cwd'], t['address'].replace('/', '-'), t['session'], nonce))
+            touch(t, 'idle')
+    elif text.startswith('SESSION ROTATION'):
         nonce = re.search(r'ATTEMPT (\w+)', text).group(1)
         os.makedirs(acks, exist_ok=True)
         if t.get('ack') == 'defer':
@@ -76,19 +93,67 @@ elif cmd == 'send':
         if t.get('exit') != 'hang':
             t['fg'] = ['/bin/zsh']
     elif text.startswith('clear && '):
-        t['fg'] = ['/usr/bin/python3'] + text[len('clear && '):].split()
+        import shlex
+        line = shlex.split(text[len('clear && '):])
+        if t.get('dead_shell'):
+            line = ['/bin/zsh']
+        if t.get('dies'):
+            line = ['/bin/zsh']
+            t['fg'] = ['x', '--resume', t['session']]
+        t['fg'] = t['fg'] if t.get('dies') else line if line == ['/bin/zsh'] else ['/usr/bin/python3'] + [a for a in line if a != 'env' and '=1' not in a]
         touch(t, 'idle')
     elif text.startswith('[from session-rotate]'):
-        if t.get('pickup', True):
+        if t.get('pickup', True) and 'touch' in text:
             open(re.search(r"touch '?([^'`]+)'?`", text).group(1), 'w').close()
         touch(t, 'idle')
 elif cmd in ('read', 'wait'):
     print('')
 elif cmd == 'exec':
     sys.exit(1)
+elif cmd == 'keep':
+    if term(args[1]).get('no_keep') and '--off' not in args:
+        sys.exit(1)
+    term(args[1])['keep'] = '--off' not in args
+elif cmd == 'interrupt':
+    touch(term(args[1]), 'idle')
 elif cmd == 'kill':
     term(args[1])['killed'] = True
 save()
+'''
+
+# The restart-all machine probe: machine name, then the query.
+FAKE_PROBE = r'''
+import json, os, sys
+state = os.environ['FAKE_STATE']
+d = json.load(open(state))
+machine, q = sys.argv[1], json.loads(sys.argv[2])
+mine = [t for t in d['terminals'] if (t['address'].split('/')[0] if '/' in t['address'] else '') == machine]
+d['probes'] = d.get('probes', []) + [[machine, q]]
+if q['mode'] == 'facts':
+    out = {'installed': '2.1.355', 'home': '/home/x', 'update': 'ok', 'outside': d.get('outside', []) if not machine else [],
+           'sessions': {str(t['pid']): {'pid': t['pid'], 'session': t['session'], 'version': '2.1.331', 'busy': t.get('busy', False)}
+                        for t in mine if t['fg'] != ['/bin/zsh'] and t['pid'] in q['pids']}}
+elif q['mode'] == 'stop':
+    t = next(t for t in mine if (t['session'] == q['session'] if q.get('again') else t['pid'] == q['root']))
+    d['again'] = d.get('again', 0) + bool(q.get('again'))
+    t['held'] = os.path.exists(os.path.join(os.environ['AGENT_HOME'], 'state', 'quota', 'restart-all.json'))
+    if not q.get('again'):
+        t['stopped'], t['at_stop'] = q['kill'], dict(status=t['status'], keep=t.get('keep', False))
+    if t.get('gone'):
+        out = {'refused': True, 'error': 'the terminal no longer runs session'}
+    elif t.get('unreached'):
+        out = {'error': 'connection lost'}
+    elif t.get('lost') and not q.get('again'):
+        t['fg'], out = ['/bin/zsh'], {'error': 'connection lost'}
+    else:
+        t['fg'], out = ['/bin/zsh'], {'now': 100.0, 'size': 7}
+else:
+    t = next(t for t in mine if t['session'] == q['session'])
+    if t.get('dies'):
+        t['fg'], t['agent'] = ['/bin/zsh'], None
+    out = {} if t.get('dies') else t.get('answer', {'version': '2.1.355', 'model': 'claude-opus-5-6', 'effort': 'high'})
+json.dump(d, open(state, 'w'))
+print(json.dumps(out))
 '''
 
 PS = '''  100     1   1024 15-17:49:48
@@ -137,14 +202,20 @@ def setup(**t1):
     (tmp / 'hc').write_text('#!/bin/sh\nexec %s %s "$@"\n' % (sys.executable, tmp / 'hc.py'))
     os.chmod(tmp / 'hc', 0o755)
     (tmp / 'ps.txt').write_text(PS)
+    (tmp / 'probe.py').write_text(FAKE_PROBE)
     (tmp / 'projects').mkdir()
+    (tmp / 'catalog').mkdir()
+    (tmp / 'catalog' / 'a-cc.json').write_text(json.dumps({'catalog': {'config': {'models': [
+        {'id': 'claude-%s' % m, 'short_name': m} for m in ('opus-5-6', 'opus-5-5', 'sonnet-5-6', 'haiku-4-5-20251001')]}}}))
     return tmp, cwd
 
 
 def env_for(tmp):
     return dict(os.environ, AGENT_HOME=str(tmp / 'agents'), FAKE_STATE=str(tmp / 'state.json'),
-                SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
-                SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'))
+                SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
+                SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
+                SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
+                SESSION_ROTATE_LOCK_WAIT_S='1', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'))
 
 
 def run(tmp, *args):
@@ -154,7 +225,12 @@ def run(tmp, *args):
 
 
 def fast(*extra):
-    return ('--ack-wait', '3', '--step-wait', '3', '--pickup-wait', '3', *extra)
+    # A met step returns at once, so a long wait costs nothing and holds under load; hang() is for steps that never come.
+    return ('--ack-wait', '30', '--step-wait', '30', '--pickup-wait', '30', *extra)
+
+
+def hang():
+    return ('--ack-wait', '30', '--step-wait', '3', '--pickup-wait', '3')
 
 
 def rows(tmp):
@@ -172,9 +248,9 @@ def test_orchestrator_rotates_in_place_on_the_same_session():
     r, state = run(tmp, 'rotate', 't1', *fast())
     check(r.returncode == 0, 'rotation exits 0: ' + r.stdout + r.stderr[-300:])
     texts = sent(state, 't1')
-    check([t.split()[0] for t in texts] == ['SESSION', '/compact', '/exit', 'clear', '[from'],
+    check([t.split()[0] for t in texts] == ['[from', '/compact', '/exit', 'clear', '[from'],
           'sends checkpoint, compact, exit, relaunch, pickup in order: %s' % [t[:20] for t in texts])
-    want = 'clear && %s --model opus --resume %s' % (ENGINE.parent / 'claude-launch.py', SESSION)
+    want = 'clear && %s --model opus --effort high --resume %s' % (ENGINE.parent / 'claude-launch.py', SESSION)
     check(len(texts) > 3 and texts[3] == want, 'relaunch keeps flags, drops the prompt, resumes the SAME id: %s'
           % (texts[3:4],))
     check(len(texts) > 1 and str(cwd / '.context/resume-rotate.md') in texts[1], 'compaction names the note')
@@ -217,7 +293,7 @@ def test_a_stale_or_missing_ack_never_counts():
 
 def test_hung_exit_stops_without_killing_or_typing():
     tmp, _ = setup(exit='hang')
-    r, state = run(tmp, 'rotate', 't1', *fast())
+    r, state = run(tmp, 'rotate', 't1', *hang())
     check(r.returncode == 1 and 'did not return the terminal' in r.stdout, 'hung exit stops: ' + r.stdout)
     check(not any(c[0] == 'kill' for c in state['calls']) and not any(t.startswith('clear') for t in sent(state, 't1')),
           'hung exit: nothing killed, nothing typed into a live agent')
@@ -225,7 +301,7 @@ def test_hung_exit_stops_without_killing_or_typing():
 
 def test_busy_or_interrupted_agent_never_gets_exit():
     tmp, _ = setup(compact='hang')
-    r, state = run(tmp, 'rotate', 't1', *fast())
+    r, state = run(tmp, 'rotate', 't1', *hang())
     check(r.returncode == 1 and '/exit' not in sent(state, 't1'), 'a compaction still running never gets /exit')
     tmp, _ = setup(interject=True)
     r, state = run(tmp, 'rotate', 't1', *fast())
@@ -294,14 +370,381 @@ def test_isolated_home_never_starts_a_real_rotation():
               'isolated %s: start-due spawns nothing and calls no hc: %s %s' % (list(extra), r.stdout, calls))
 
 
+def fleet_state(tmp, **worker):
+    """The orchestrator, one Mac worker on Sonnet, one idle and one Codex terminal, plus a remote worker."""
+    path = tmp / 'state.json'
+    state = json.loads(path.read_text())
+    by = {t['address']: t for t in state['terminals']}
+    by['t1']['labels'] = {'role': 'orchestrator'}
+    by['t17n'].update(name='build-it', fg=['/usr/bin/python3', str(ENGINE.parent / 'claude-launch.py'), '--model',
+                                           'claude-sonnet-5-5', 'the brief'],
+                      answer={'version': '2.1.355', 'model': 'claude-sonnet-5-6', 'effort': 'high'})
+    remote = dict(by['t17n'], address='box/t9', name='far', pid=900, session='far-1', birth=16, status='idle',
+                  argv=['env', 'AGENT_DELEGATED_WORKER=1', 'AGENT_CLAUDE_FIRST_TASK=x:y', 'PROFILE=a', '/r/claude-launch.py',
+                        'brief'], fg=['/usr/bin/python3', '/r/claude-launch.py', 'brief'])
+    remote.pop('answer')
+    by['t17n'].update(worker)
+    state['terminals'] = [*by.values(), remote]
+    state['machines'] = [{'name': 'box', 'state': 'connected'}, {'name': 'down', 'state': 'needs_login'}]
+    path.write_text(json.dumps(state))
+
+
+def restart(tmp, *args):
+    """restart-all against the fakes; a file lock keeps their concurrent state writes whole."""
+    for file in (tmp / 'hc.py', tmp / 'probe.py'):
+        text = file.read_text()
+        if 'LOCK_EX' not in text:
+            file.write_text("import fcntl, os\nlock = open(os.environ['FAKE_STATE'] + '.lock', 'a')\n"
+                            "fcntl.flock(lock, fcntl.LOCK_EX)\n" + text)
+    r, state = run(tmp, 'restart-all', *args)
+    return r, state, {t['address']: t for t in state['terminals']}
+
+
+def test_restart_all_covers_every_machine_in_place():
+    tmp, _ = setup()
+    fleet_state(tmp)
+    r, state, by = restart(tmp, '--foreground', '--grace', '30')
+    check(r.returncode == 1 and '5 of 5 Claude terminals' in r.stdout.splitlines()[0] and 'down: machine needs_login'
+          in r.stdout.splitlines()[0], 'all five verified, the gap in the headline: ' + r.stdout + r.stderr[-400:])
+    typed = {a: next((x for x in sent(state, a) if x.startswith('clear && ')), '') for a in by}
+    check('--model opus --effort high --resume %s' % SESSION in typed['t1'] and '/sk:orchestrator-status [from session-rotate]'
+          in typed['t1'], 'the Orchestrator resumes its session with its role skill: ' + typed['t1'][:200])
+    check('AGENT_DELEGATED_WORKER=1' in typed['t17n'] and '--model sonnet ' in typed['t17n'] and 'the brief' not in
+          typed['t17n'], 'a worker keeps its tier on the current release and drops its old prompt: ' + typed['t17n'][:200])
+    check('PROFILE=a' in typed['box/t9'] and 'FIRST_TASK' not in typed['box/t9'] and '/r/claude-launch.py' in typed['box/t9'],
+          'a remote worker keeps its own environment and launcher: ' + typed['box/t9'][:200])
+    check(by['t17n']['stopped'] and by['t17n']['at_stop'] == {'status': 'idle', 'keep': True} and not by['t17n']['keep'],
+          'a working hc run worker rests, is kept, killed, revived, then unkept: %s' % by['t17n'].get('at_stop'))
+    check(by['t1']['stopped'] is False, 'a shell-hosted agent gets a plain signal, its shell stays')
+    stops = [q['session'] for _, q in state['probes'] if q['mode'] == 'stop']
+    check(stops[-1] == SESSION and len(stops) == 5, 'the Orchestrator goes last: %s' % stops)
+    check(not sent(state, 't20') and 'Codex' in r.stdout, 'a Codex terminal is named and left alone')
+    check('down: machine needs_login' in r.stdout, 'an unreachable machine is named')
+    check(all(by[a]['held'] for a in ('t1', 't17n', 'box/t9')) and
+          not (tmp / 'agents/state/quota/restart-all.json').exists(), 'the queue hold spans the restart only')
+    check(not any(c[0] in ('kill', 'read') for c in state['calls']), 'no terminal closed, no screen read')
+    check(any('restart-all finished: 5 of 5' in x for x in sent(state, 't1')), 'the Orchestrator gets the result')
+
+
+def test_restart_all_reports_only_what_the_new_process_wrote():
+    tmp, _ = setup()
+    fleet_state(tmp, answer={})
+    state = json.loads((tmp / 'state.json').read_text())
+    for t in state['terminals']:
+        if t['address'] == 't14j':
+            t['answer'] = {'version': '2.1.331', 'model': 'claude-opus-5-5', 'effort': 'medium'}
+        if t['address'] == 'box/t9':
+            t['gone'] = True
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't17n,t14j,far,t21')
+    line = {a: next((x for x in r.stdout.splitlines() if x.startswith('| %s |' % a)), '') for a in by}
+    check(r.returncode == 1 and '1 of 4' in r.stdout, 'one of four verified: ' + r.stdout)
+    check('CHECK: no reply' in line['t17n'], 'a relaunch with no answer is never called restarted: ' + line['t17n'])
+    check('version 2.1.331' in line['t14j'] and 'effort medium, wanted high' in line['t14j'], 'mismatches named: ' + line['t14j'])
+    check('FAILED' in line['box/t9'] and not any(x.startswith('clear') for x in sent(state, 'box/t9')),
+          'a terminal whose session changed is left running: ' + line['box/t9'])
+    check(not sent(state, 't1'), '--only touches nothing else')
+    check(not by['box/t9'].get('keep'), 'a refused stop leaves no keep mark behind')
+
+
+def test_restart_all_interrupts_after_the_grace_and_finishes_a_stranded_terminal():
+    tmp, _ = setup()
+    fleet_state(tmp, ack='none', dead_shell=True)
+    r, state, by = restart(tmp, '--foreground', '--grace', '2', '--relaunch-wait', '2', '--only', 't17n')
+    check(['interrupt', 't17n'] in state['calls'], 'an agent that never rests is interrupted, not deferred')
+    check(r.returncode == 1 and 'the relaunch did not start' in r.stdout and 'type in its shell: `clear && env' in r.stdout,
+          'a dead relaunch prints the exact command: ' + r.stdout)
+    for t in state['terminals']:
+        t.pop('dead_shell', None)
+        if t['address'] == 't17n':
+            t['agent'] = None
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state, by = restart(tmp, '--foreground', '--only', 't17n')
+    check(r.returncode == 0 and '| t17n | build-it | finish |' in r.stdout, 'a re-run finishes it: ' + r.stdout)
+    for t in state['terminals']:
+        if t['address'] == 't17n':
+            t['fg'], t['agent'] = ['/bin/zsh'], None
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, _, _ = restart(tmp, '--dry-run')
+    check('t17n' not in r.stdout, 'an agent closed after its restart is never brought back: ' + r.stdout)
+
+
+def test_restart_all_recovers_a_lost_stop_answer_and_a_relaunch_that_dies():
+    tmp, _ = setup()
+    fleet_state(tmp, lost=True)
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't17n')
+    check(r.returncode == 0 and '| OK |' in r.stdout and state['again'] == 1,
+          'a stop whose answer was lost is asked again, then resumed: ' + r.stdout)
+    tmp, _ = setup()
+    fleet_state(tmp, dies=True)
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't17n')
+    check(r.returncode == 1 and 'Claude exited after the relaunch' in r.stdout and 'type in its shell' in r.stdout,
+          'a relaunch that dies names its command: ' + r.stdout)
+    for t in state['terminals']:
+        t.pop('dies', None)
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state, by = restart(tmp, '--foreground', '--only', 't17n')
+    check(r.returncode == 0 and '| finish |' in r.stdout, 'and a re-run finishes it: ' + r.stdout)
+    texts = [x for x in sent(state, 't17n') if x.startswith('clear')]
+    r, state = run(tmp, 'rotate', 't17n', '--dry-run')
+    check(len(texts) == 2, 'typed once per run: %s' % len(texts))
+    import session_rotate
+    row = {'address': 't17n', 'birth': 12, 'at': 1}
+    ledger = tmp / 'agents/state/quota/rotations.jsonl'
+    with ledger.open('a') as fh:
+        fh.write(json.dumps(dict(row, step='asked')) + '\n')
+    code = 'import sys; sys.path.insert(0, %r); import session_rotate as s; print(s.latest()["t17n"]["env"])' % str(ENGINE.parent)
+    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env_for(tmp)).stdout
+    check('AGENT_DELEGATED_WORKER=1' in out, 'a later rotation row keeps the worker environment: ' + out)
+
+
+def test_restart_all_checkpoints_idle_background_work_and_reports_every_end():
+    tmp, _ = setup()
+    fleet_state(tmp)
+    state = json.loads((tmp / 'state.json').read_text())
+    for t in state['terminals']:
+        t['busy'] = t['address'] in ('t14j', 't21')
+        if t['address'] == 't21':
+            t['status'] = 'blocked'
+        if t['address'] == 't14j':
+            t['answer'] = {'version': '2.1.355', 'model': 'claude-opus-5-5', 'effort': 'high'}
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't14j,t21')
+    check(sent(state, 't14j')[0].startswith('[from session-rotate] SESSION RESTART') and 'resume-rotate-t14j.md' in r.stdout + ' '.join(sent(state, 't14j')),
+          'an idle agent with background work writes its own checkpoint: %s' % sent(state, 't14j')[:1])
+    check(sent(state, 't21')[0].startswith('clear && '), 'an open dialog is never typed into: %s' % sent(state, 't21')[:1])
+    check('model claude-opus-5-5, newest claude-opus-5-6' in r.stdout, 'an old release everywhere is no success: ' + r.stdout)
+    r, _, _ = restart(tmp, '--foreground', '--only', 'typo')
+    check(r.returncode == 1 and 'typo: not found' in r.stdout.splitlines()[0], 'a mistyped name is no success: ' + r.stdout)
+    r, _, _ = restart(tmp, '--foreground', '--model', 'gpt')
+    check(r.returncode == 2 and 'unknown model' in r.stdout, 'an unknown model is refused: ' + r.stdout)
+    with open(tmp / 'agents/state/quota/switch.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        env = dict(env_for(tmp), HC_TERMINAL_ID='t1')
+        hold = tmp / 'agents/state/quota/restart-all.json'
+        hold.write_text('{"until": 9e12}')
+        r = subprocess.run([sys.executable, str(ENGINE), 'restart-all', '--foreground'], capture_output=True, text=True, env=env)
+        check(hold.exists(), 'a refused second run never lifts the first run\'s hold')
+        hold.unlink()
+    state = json.loads((tmp / 'state.json').read_text())
+    check(r.returncode == 1 and any('nothing was restarted' in x for x in sent(state, 't1')),
+          'a run that could not start tells its caller: ' + r.stdout)
+
+
+def test_a_restart_that_does_not_happen_sends_the_agent_back_to_work():
+    for case in ({'gone': True}, {'no_keep': True}, {'unreached': True}):
+        tmp, _ = setup()
+        fleet_state(tmp, **case)
+        r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't17n')
+        texts = sent(state, 't17n')
+        check(r.returncode == 1 and 'FAILED' in r.stdout and 'restart did not happen' in texts[-1]
+              and not any(x.startswith('clear') for x in texts), '%s: the agent is told to continue: %s' % (case, [x[:60] for x in texts]))
+        check(not by['t17n'].get('keep') and 'type in its shell' not in r.stdout,
+              '%s: no keep mark and no shell command for a running agent: %s' % (case, r.stdout))
+
+
+def test_a_restart_never_loosens_a_restricted_session():
+    import session_rotate as s
+    args = ['--tools', 'Read', 'Grep', '--disallowedTools', 'Bash(git push:*)', '--settings', '{"a": 1}', '--mcp-config', 'x.json',
+            '--strict-mcp-config', '--permission-mode=plan', '--resume', 'old-id', 'the brief']
+    check(s.split_flags(args) == (args[:-3], []), 'every limit is carried, resume and prompt are not: %s' % (s.split_flags(args),))
+    check(s.split_flags(['--sandbox', 'read-only', 'go'], 'codex') == (['--sandbox', 'read-only'], []), 'codex keeps its sandbox')
+    tmp, _ = setup(fg=['/usr/bin/python3', str(ENGINE.parent / 'claude-launch.py'), '--new-limit', 'x'])
+    fleet_state(tmp)
+    r, state, _ = restart(tmp, '--foreground', '--only', 't1')
+    check(r.returncode == 1 and 'started with --new-limit' in r.stdout.splitlines()[0] and not sent(state, 't1'),
+          'an unknown option refuses the restart by name: ' + r.stdout)
+    r, state = run(tmp, 'rotate', 't1', *fast())
+    check(r.returncode == 1 and '--new-limit' in r.stdout and not sent(state, 't1'), 'and the rotation: ' + r.stdout)
+
+
+def test_a_rotation_left_at_its_shell_is_finished_on_the_right_home():
+    import session_rotate as s
+    import typed_messages
+    check(s.shell_join(['env', 'A=b c', '~/.agents/bin/claude-launch.py']) == "env 'A=b c' ~/.agents/bin/claude-launch.py",
+          'the remote shell expands its own home')
+    info = dict(argv=['/bin/bash'], foreground={'argv': ['claude']}, address='box/none')
+    check(s.relaunch_argv(info, 'claude-code', 'sid')[0] == '~/.agents/bin/claude-launch.py', 'no path of this machine is typed')
+    for text in (s.instruction('t1', 'ab12'), s.checkpoint_ask('t1', 'ab12', 9),
+                 '<command-name>/compact</command-name><command-args>%s</command-args>' % s.compact_focus('/n.md').split(' ', 1)[1]):
+        check(not typed_messages.own_text(text), 'a rotation text never counts as typed by Simon: ' + text[:60])
+    tmp, _ = setup()
+    fleet_state(tmp, agent=None, fg=['/bin/zsh'])
+    quota = tmp / 'agents/state/quota'
+    quota.mkdir(parents=True)
+    (quota / 'rotations.jsonl').write_text(json.dumps(dict(
+        address='t17n', step='exited', at=int(time.time()), birth=12, agent='claude-code', session='w1', note='/n.md',
+        command='clear && ~/.agents/bin/claude-launch.py --model sonnet --effort high --resume w1')) + '\n')
+    r, state, _ = restart(tmp, '--foreground', '--only', 't17n')
+    check(r.returncode == 0 and '| finish |' in r.stdout and '[from session-rotate]' in sent(state, 't17n')[-1],
+          'a rotation that stopped after /exit is finished: ' + r.stdout)
+
+
+def test_restart_all_keeps_its_results_when_the_second_scan_fails():
+    import session_rotate as s
+    tmp = Path(tempfile.mkdtemp(prefix='drive-test-'))
+    calls, rows, notes = [], [], []
+    boss = dict(address='t1', name='-', role='orchestrator', machine=None, session='s1', info={'cwd': '/r'}, last={})
+
+    def fleet(only, update=False):
+        calls.append(update)
+        if not update:
+            raise subprocess.TimeoutExpired('hc', 60)
+        return [boss, dict(address='t2', name='w', role=None)], []
+    with patch.multiple(s, fleet=fleet, restart_hold=lambda: tmp / 'hold', restart_one=lambda t, *a, **k: dict(
+            address=t['address'], name=t['name'], method='shell', verdict='OK', why='', model='claude-opus-5-6'),
+            isolated=lambda: False, observer_root=lambda sid, cwd: cwd + '/' + sid,
+            rearm_observer=lambda *a: 'observer dead ' + ' '.join(a)):
+        s.drive(rows, notes, None, '', 1, '', tmp / 'report.md', 1)
+    check([r['address'] for r in rows] == ['t2', 't1'] and 'second scan failed' in notes[0],
+          'a failed second scan still restarts the Orchestrator and is named: %s %s' % (rows, notes))
+    check(rows[1]['verdict'] == 'CHECK' and rows[1]['why'] == 'observer dead t1 s1 /r/s1',
+          'an Orchestrator without a live observer is not OK: %s' % rows[1])
+
+
+def test_observer_counts_as_live_only_after_a_new_reading():
+    import machine_allocator as alloc
+    import scheduled_tasks
+    import session_rotate as s
+    base = Path(tempfile.mkdtemp(prefix='observer-test-')).resolve()
+    folder = base / ('a' * 64)
+    folder.mkdir()
+    (base / 'observation-owner').write_text(folder.name)
+    log, ran, killed = base / 'log.jsonl', [], []
+    old = dict(watch='b' * 32, parent='t1', birth=1, started=True, ended=5)
+    new = dict(watch='c' * 32, parent='t1', birth=1, started=True)
+
+    def reading(watch, result):
+        with log.open('a') as fh:
+            fh.write(json.dumps(dict(t='observation-event', watch=watch, result=result, epoch=time.time() + 1)) + '\n')
+
+    def fake_run(argv, **kw):
+        ran.append((argv[2] if 'fleet-notify' in argv else argv[2:4], kw['env'].get('HC_TERMINAL_ID'),
+                    'AGENT_DELEGATED_WORKER' in kw['env']))
+        if 'fleet-notify' in argv and works:
+            (folder / 'observation.json').write_text(json.dumps(new))
+            reading('c' * 32, 'pass')
+        elif 'fleet-notify' in argv:
+            reading('b' * 32, 'pass')      # the ended watch
+            reading('c' * 32, 'unknown')   # a sampler that can read nothing
+    with patch.multiple(s, terminals=lambda: [dict(address='t9', name='obs-' + 'b' * 16), dict(address='t8', name='x')],
+                        hc=lambda *a, **k: killed.append(a), OBSERVER_WAIT_S=3), \
+            patch.object(alloc, 'event_leader', return_value=True), \
+            patch.object(alloc, 'event_session', return_value=(base, folder)), \
+            patch.object(scheduled_tasks, 'native_parent', return_value={'address': 't1'}), \
+            patch.object(s.subprocess, 'run', side_effect=fake_run), \
+            patch.dict(os.environ, {'AGENT_ORCHESTRATOR_LOG': str(log), 'AGENT_DELEGATED_WORKER': '1'}):
+        for works in (False, True):
+            log.write_text('{}\n')
+            (folder / 'observation.json').write_text(json.dumps(old))
+            why = s.rearm_observer('t1', 'sid', str(base))
+            check(bool(why) != works, 'live only with a new reading from the current watch (%s): %s' % (works, why))
+    check(killed == [('kill', 't9')] * 2, 'only the ended observer is stopped: %s' % killed)
+    check(ran[0] == (['event', '--enable'], 't1', False) and ran[1] == ('fleet-notify', 't1', False),
+          'enabled and notified as the Orchestrator terminal: %s' % ran[:2])
+
+
+def test_restart_all_dry_run_touches_nothing_and_a_restart_holds_launches():
+    tmp, _ = setup()
+    fleet_state(tmp)
+    r, state, _ = restart(tmp, '--dry-run')
+    check(r.returncode == 0 and '5 Claude terminals would restart' in r.stdout and 'box/t9 far: worker' in r.stdout
+          and not any(c[0] in ('send', 'keep', 'interrupt') for c in state['calls'])
+          and all(q['mode'] == 'facts' and not q['update'] for _, q in state['probes']), 'dry run only reads: ' + r.stdout)
+    code = ("import sys, json, argparse; sys.path.insert(0, %r); import work_queue, worker_launch, session_rotate as s; "
+            "s.restart_hold().write_text(json.dumps({'until': 9e12})); held = work_queue.quota_hold(), "
+            "worker_launch.launch(argparse.Namespace(name='dup'))[0]; s.restart_hold().write_text(json.dumps({'until': 1})); "
+            "print(held, s.restart_running())" % str(ENGINE.parent))
+    out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env_for(tmp), timeout=60)
+    check(out.stdout.strip() == '(True, 75) False', 'the queue and every launch hold, and a dead hold lapses: '
+          + out.stdout + out.stderr[-300:])
+
+
+def test_machine_probe_reads_only_lines_written_after_the_restart():
+    import session_rotate
+    tmp = Path(tempfile.mkdtemp(prefix='probe-test-'))
+    (tmp / 'sessions').mkdir()
+    (tmp / 'projects' / 'p').mkdir(parents=True)
+    child = subprocess.Popen(['sleep', '60'])
+    try:
+        (tmp / 'sessions' / ('%d.json' % child.pid)).write_text(json.dumps(
+            {'pid': child.pid, 'sessionId': 'abc', 'version': '2.1.355', 'kind': 'interactive', 'cwd': '/x'}))
+        path = tmp / 'projects' / 'p' / 'abc.jsonl'
+
+        def say(at, model, **kw):
+            with path.open('a') as fh:
+                fh.write(json.dumps(dict(type='assistant', timestamp=datetime.fromtimestamp(at, timezone.utc).isoformat(),
+                                         version='2.1.355', effort='high', message={'model': model}, **kw)) + '\n')
+
+        def ask(**q):
+            r = subprocess.run([sys.executable, '-I', '-', json.dumps(q)], input=session_rotate.PROBE, text=True,
+                               capture_output=True, env=dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp)), timeout=60)
+            return json.loads(r.stdout) if r.returncode == 0 else {'crash': r.stderr[-300:]}
+        stale = tmp / 'sessions' / ('%d.json' % child.pid)
+        os.utime(stale, (time.time() - 900, time.time() - 900))
+        check(ask(mode='facts', pids=[os.getpid()]).get('sessions') == {} and 'refused' in
+              ask(mode='stop', root=child.pid, session='abc', kill=True) and child.poll() is None,
+              'a reused pid behind an old session file is never listed or signalled')
+        os.utime(stale)
+        say(time.time() - 50, 'claude-opus-5-5')
+        got = ask(mode='facts', pids=[os.getpid()])
+        check(got.get('sessions', {}).get(str(os.getpid()), {}).get('session') == 'abc', 'session found below the terminal: %s' % got)
+        check([o['pid'] for o in ask(mode='facts', pids=[1 << 22]).get('outside', [])] == [child.pid],
+              'a Claude outside Herdr is listed')
+        check('error' in ask(mode='stop', root=child.pid, session='other', kill=False) and child.poll() is None,
+              'a pid running another session is never signalled')
+        editor = subprocess.Popen(['sleep', '60'])
+        check('refused' in ask(mode='stop', root=editor.pid, session='abc', kill=True, pid=child.pid)
+              and editor.poll() is None and child.poll() is None, 'another program in the terminal is never signalled')
+        editor.kill()
+        editor.wait()
+        stopped = ask(mode='stop', root=child.pid, session='abc', kill=False)
+        check(child.wait(5) == -15 and 'error' not in stopped and stopped.get('size') == path.stat().st_size, 'the right session is signalled: %s' % stopped)
+        check('now' in ask(mode='stop', root=0, session='abc', kill=False, pid=child.pid, again=True),
+              'a second ask after the old process is gone succeeds')
+        other = subprocess.Popen(['sleep', '60'])
+        (tmp / 'sessions' / ('%d.json' % other.pid)).write_text(json.dumps({'sessionId': 'abc', 'kind': 'interactive'}))
+        got = ask(mode='stop', root=0, session='abc', kill=False, pid=child.pid, again=True)
+        check('already runs' in got.get('error', '') and other.poll() is None, 'a session resumed elsewhere is left alone: %s' % got)
+        other.kill()
+        other.wait()
+        since = dict(mode='verify', session='abc', since=stopped.get('now'), size=stopped.get('size'), wait=1)
+        check(ask(**since) == {}, 'an old reply never verifies a restart')
+        say(time.time() + 1, '<synthetic>')
+        say(time.time() + 1, 'claude-haiku-5-5', isSidechain=True)
+        check(ask(**since) == {}, 'an error notice or a subagent never verifies a restart')
+        say(time.time() + 1, 'claude-opus-5-6')
+        check(ask(**since).get('model') == 'claude-opus-5-6', 'the new reply does')
+    finally:
+        child.kill()
+
+
 def main() -> int:
-    for test in (test_orchestrator_rotates_in_place_on_the_same_session, test_codex_agent_resumes_its_thread,
-                 test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
-                 test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,
-                 test_simon_typing_or_a_migration_holds_the_exit, test_worker_and_self_are_refused,
-                 test_due_by_age_or_agent_memory_skipping_workers_and_cooldown,
-                 test_isolated_home_never_starts_a_real_rotation):
-        test()
+    tests = [test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
+             test_a_restart_never_loosens_a_restricted_session,
+             test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
+             test_orchestrator_rotates_in_place_on_the_same_session, test_codex_agent_resumes_its_thread,
+             test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
+             test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,
+             test_simon_typing_or_a_migration_holds_the_exit, test_worker_and_self_are_refused,
+             test_due_by_age_or_agent_memory_skipping_workers_and_cooldown,
+             test_isolated_home_never_starts_a_real_rotation, test_restart_all_covers_every_machine_in_place,
+             test_restart_all_reports_only_what_the_new_process_wrote,
+             test_restart_all_interrupts_after_the_grace_and_finishes_a_stranded_terminal,
+             test_restart_all_recovers_a_lost_stop_answer_and_a_relaunch_that_dies,
+             test_restart_all_checkpoints_idle_background_work_and_reports_every_end,
+             test_restart_all_keeps_its_results_when_the_second_scan_fails,
+             test_observer_counts_as_live_only_after_a_new_reading,
+             test_restart_all_dry_run_touches_nothing_and_a_restart_holds_launches,
+             test_machine_probe_reads_only_lines_written_after_the_restart]
+    check({fn.__name__ for fn in tests} == {name for name in globals() if name.startswith('test_')}, 'main() runs every test')
+    alone = [test_observer_counts_as_live_only_after_a_new_reading,
+             test_restart_all_keeps_its_results_when_the_second_scan_fails]  # these patch shared modules
+    for fn in alone:
+        fn()
+    with ThreadPoolExecutor(6) as pool:  # each test owns its temp home and mostly waits on timeouts
+        for done in [pool.submit(fn) for fn in tests if fn not in alone]:
+            done.result()
     print('session_rotate: %s' % ('FAIL %d' % len(FAILURES) if FAILURES else 'ok'))
     return 1 if FAILURES else 0
 

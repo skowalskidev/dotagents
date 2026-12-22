@@ -176,7 +176,8 @@ def launch(term: dict, info: dict, note: str, provider: str, orchestrator: bool,
             receipt = json.loads(worker_launch.receipt_path(term['address']).read_text())
             if receipt.get('needs') == 'linux':
                 cmd[2:2] = ['--needs','linux']
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=quota_resume.child_env())
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                         env=dict(quota_resume.child_env(), WORKER_SUCCEEDS=term['address']))
     if out.returncode:
         return None
     if not fake and not orchestrator:
