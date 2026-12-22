@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""What an ended agent session leaves in the temp folders: its programs, its scratch folder and its repo clones.
+
+MISSION: a machine's memory, swap and temp space are free for the next task without a person tidying up, and nothing
+with an unknown owner or unsaved work is ever stopped or deleted.
+
+bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the machine is over LINE.
+
+  owner      Claude Code names a scratch folder after the session id (scratch_number); a session with no live process
+             has ended. A parked session or one waiting for a quota reset has not.
+  program    a process group adopted by init whose cwd is in an ended session's scratch folder or in a repo clone in
+             a temp folder that no live session's transcript names. A listening one (a preview) waits PREVIEW_H.
+  folder     goes once nothing runs or has a file open in it, no git checkout in it has uncommitted or unpushed work,
+             and it is idle: ENDED_H, or PRESSED_H over LINE. A clone with such work moves to KEEP on the main disk.
+  not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
+             folder with no known owner is only reported.
+
+It changes nothing on a machine Simon ruled out (`runs: ["none"]`, machine_allocator.ruled_out). A landing copies this
+code to every machine but the registry stays on the home machine, so a remote sweeps only with the pass the home
+machine's wake refreshes (session-reaper.py SWEEP_PASS); a ruled-out one never gets it.
+
+  ended_sessions.py sweep [--dry-run]    print what goes, moves and stays, with memory, swap and temp use around it
+  ended_sessions.py over                 the readings over LINE, one per line
+"""
+import hashlib
+import json
+import mmap
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+HOME = Path(os.path.expanduser("~"))
+PROJECTS = Path(os.environ.get("AGENT_CLAUDE_PROJECTS") or HOME / ".claude" / "projects")
+SESSIONS = Path(os.environ.get("AGENT_CLAUDE_SESSIONS_DIR") or HOME / ".claude" / "sessions")
+CODEX = HOME / ".codex" / "sessions"
+PASS = HOME / ".config" / "agents" / "ended-sessions-sweep.pass"
+PASS_S = 3 * 86400
+KEEP = Path(os.environ.get("AGENT_KEPT_DIR") or HOME / ".cache" / "agents-kept")
+ENDED_H, PRESSED_H, PREVIEW_H, FILES_H = 12, 2, 48, 48
+LINE = 0.80
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SCRATCH_PATH = re.compile(rb'"scratchpadDirectory":"[^"]*/s/(\d{12})/scratchpad"')
+DEFAULT_NAME = re.compile(r"^tmp[a-z0-9_]{8}$")  # Python tempfile's own name
+
+
+def scratch_number(sid: str) -> str:
+    """The 12-digit folder Claude Code (2.1.355) gives a session under <tmp>/claude-<uid>/s/. Checked on 639 recorded
+    pairs on three machines, 23 Dec 2026: 637 match. The other two get no owner here, so only the 7-day rule applies."""
+    return str(int.from_bytes(hashlib.sha256(sid.encode()).digest()[:8], "big") % 10 ** 12).zfill(12)
+
+
+def inside(child: str, parent: str) -> bool:
+    return child == parent or child.startswith(parent.rstrip("/") + "/")
+
+
+# ---------------------------------------------------------------- machine readings
+def usage() -> dict:
+    """{name: fraction used} for temp folders, memory and (Linux) swap; a reading that fails is left out."""
+    out = {}
+    for base in temp_roots():  # one on the main disk is the disk floor's (state_retention.below_floor)
+        try:
+            if os.stat(base).st_dev != os.stat(HOME).st_dev:
+                u = shutil.disk_usage(base)
+                out[str(base)] = (u.total - u.free) / u.total
+        except (OSError, ZeroDivisionError):
+            pass
+    try:
+        kb = {k: int(v.split()[0]) for k, v in (l.split(":", 1) for l in Path("/proc/meminfo").read_text().splitlines())}
+        out["memory"] = 1 - kb["MemAvailable"] / kb["MemTotal"]
+        if kb.get("SwapTotal"):
+            out["swap"] = 1 - kb["SwapFree"] / kb["SwapTotal"]
+    except (OSError, ValueError, KeyError):
+        try:  # macOS grows swap as it needs it, so its own pressure level (1 normal, 2 warn, 4 critical) is the reading
+            level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True,
+                                   text=True, timeout=5).stdout.strip()
+            out["memory"] = {"1": 0.5, "2": 0.85, "4": 0.95}.get(level, 0.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return {k: round(v, 3) for k, v in out.items()}
+
+
+def held() -> str:
+    """Why this machine may not sweep, '' when it may."""
+    import config_home
+    try:
+        if config_home.is_home()[0]:
+            import machine_allocator
+            registry = machine_allocator.read_registry()
+            here = {n for m in registry["machines"] if m.get("local") for n in (m.get("name"), m.get("herdr"))}
+            return "ruled out in the registry" if here & machine_allocator.ruled_out(registry) else ""
+        return "" if time.time() - PASS.stat().st_mtime < PASS_S else "its pass from the home machine expired"
+    except (Exception, SystemExit) as why:  # noqa: BLE001 - no readable permission means none
+        return f"no pass from the home machine ({type(why).__name__})"
+
+
+def over_line() -> dict:
+    return {k: v for k, v in usage().items() if v > LINE}
+
+
+# ---------------------------------------------------------------- who is alive
+def live_sessions():
+    """Session ids with a live Claude Code process, or None when the list is unreadable (then nothing has ended)."""
+    out = set()
+    try:
+        files = list(SESSIONS.iterdir())
+    except OSError:
+        return None
+    for f in files:
+        if f.suffix != ".json":
+            continue
+        try:
+            row = json.loads(f.read_text())
+            os.kill(int(row["pid"]), 0)
+        except PermissionError:
+            pass  # alive, another user's
+        except ProcessLookupError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            return None  # a half-written file may name a live session
+        out.add(str(row.get("sessionId") or ""))
+    return out - {""}
+
+
+def paused_sessions() -> set:
+    """Sessions stopped on purpose that will resume: parked ones and those waiting for a quota reset."""
+    out = set()
+    try:
+        import session_park
+        for row in session_park.parked_rows().values():
+            out |= set(UUID.findall(json.dumps(row)))
+        for f in (HOME / ".agents" / "state" / "quota" / "checkpoints").glob("*.json"):
+            row = json.loads(f.read_text())
+            if row.get("status") == "pending":
+                out |= set(UUID.findall(str(row.get("session"))))
+    except Exception:  # noqa: BLE001 - an unreadable record is handled by the caller as "keep"
+        return None
+    return out
+
+
+def transcripts() -> dict:
+    """{session id: newest transcript path} of every Claude session of this user."""
+    out = {}
+    for f in PROJECTS.glob("*/*.jsonl"):
+        if UUID.fullmatch(f.stem):
+            out[f.stem] = f
+    return out
+
+
+def live_texts(live: set, known: dict, now: float) -> list:
+    """The transcripts a live session writes: Claude's by id, Codex's by a write in the last day."""
+    out = [known[s] for s in live if s in known]
+    for day in range(3):
+        for f in (CODEX / time.strftime("%Y/%m/%d", time.localtime(now - day * 86400))).glob("*.jsonl"):
+            try:
+                if now - f.stat().st_mtime < 86400:
+                    out.append(f)
+            except OSError:
+                continue
+    return out
+
+
+def names_it(path: str, texts) -> bool:
+    """True when one of these transcripts names this folder; an unreadable one counts as naming it. A memory map
+    search: `grep` took 7 s per folder over this Mac's live transcripts, this takes 0.1."""
+    for f in texts:
+        try:
+            with open(f, "rb") as fh:
+                if os.fstat(fh.fileno()).st_size:
+                    with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as text:
+                        if text.find(path.encode()) >= 0:
+                            return True
+        except (OSError, ValueError):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- what is in use
+def open_paths():
+    """Every cwd and open file of this user's processes, or None when that cannot be read."""
+    out, proc = set(), Path("/proc/self/fd")
+    if proc.is_dir():
+        for p in Path("/proc").iterdir():
+            if not p.name.isdigit() or int(p.name) == os.getpid():
+                continue
+            try:
+                links = [p / "cwd", *(p / "fd").iterdir()]
+            except OSError:
+                continue  # ended, or another user's
+            for link in links:
+                try:
+                    out.add(os.readlink(link))
+                except OSError:
+                    continue
+        return out
+    try:
+        r = subprocess.run(["lsof", "-nP", "-u", str(os.getuid()), "-Fn"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {line[1:] for line in r.stdout.splitlines() if line.startswith("n/")} or None
+
+
+def in_use(path, opened: set) -> bool:
+    real = os.path.realpath(path)
+    return any(inside(o, real) for o in opened)
+
+
+def newest_write(path) -> float:
+    newest = os.lstat(path).st_mtime
+    for base, dirs, files in os.walk(path):
+        for name in dirs + files:
+            try:
+                newest = max(newest, os.lstat(os.path.join(base, name)).st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+# ---------------------------------------------------------------- unsaved work
+def git(cwd, *args, timeout=60):
+    try:
+        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace",
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+    return r.returncode, r.stdout.strip()
+
+
+def checkouts(path) -> list:
+    """Every git checkout at or under PATH, dependency folders aside."""
+    found = []
+    for base, dirs, files in os.walk(path):
+        if ".git" in dirs or ".git" in files:
+            found.append(base)
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules")]
+    return found
+
+
+def unsaved(repo) -> str:
+    """'' when everything in this checkout is committed and on its remote, else why not. A pull request's head on the
+    remote counts, so the clone of a merged PR whose branch was deleted is not kept for ever."""
+    rc, changes = git(repo, "--no-optional-locks", "status", "--porcelain", timeout=120)
+    if rc:
+        return "its git state is unreadable"
+    if changes:
+        return "uncommitted changes"
+    if (Path(repo) / ".git").is_dir() and git(repo, "stash", "list")[1]:  # a linked worktree shares its repo's list
+        return "a stash"
+    if not git(repo, "rev-parse", "-q", "--verify", "HEAD")[1]:
+        return ""  # a repo with no commit and no file
+    refs = ("HEAD",) if (Path(repo) / ".git").is_file() else ("HEAD", "--branches", "--tags")
+    rc, ahead = git(repo, "rev-list", *refs, "--not", "--remotes", timeout=120)
+    if rc:
+        return "its commits are unreadable"
+    if not ahead:
+        return ""
+    rc, tips = git(repo, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/tags")
+    wanted = {git(repo, "rev-parse", "HEAD")[1], *(tips.split() if len(refs) > 1 else ())} & set(ahead.split())
+    rc, remote = git(repo, "ls-remote", "origin", timeout=60)
+    known = {line.split()[0] for line in remote.splitlines()} if rc == 0 else set()
+    return "" if wanted and wanted <= known else "unpushed commits"
+
+
+def owner(path) -> str:
+    m = re.search(r"github\.com[:/]([^/]+)/[^/]+$", git(path, "config", "--get", "remote.origin.url")[1])
+    return m.group(1).lower() if m else ""
+
+
+def in_scope(repo) -> bool:
+    """Only the config owner's and the work org's repos; every other owner's clone is left alone. An unreadable
+    identity file leaves the work org out."""
+    try:
+        work = json.loads(Path(os.environ.get("AGENT_IDENTITY_FILE") or HOME / ".agents" / "identity.local.json")
+                          .read_text()).get("workOrgMatch") or ""
+    except (OSError, ValueError, AttributeError):
+        work = ""
+    return owner(repo) in {str(work).lower(), owner(os.environ.get("AGENT_CONFIG_REPO") or HOME / ".agents")} - {""}
+
+
+def drop(path, dry: bool) -> tuple:
+    """(what, reason) for one folder whose owner is gone: 'removed', 'moved' or 'kept'."""
+    path, moved = Path(path), []
+    for repo in checkouts(path):
+        if owner(repo) and not in_scope(repo):
+            return "kept", f"{repo}: another owner's repo"
+        why = unsaved(repo)
+        if why and (Path(repo) / ".git").is_file():
+            return "kept", f"{repo}: {why}"  # a linked worktree: its repo's own sweep decides
+        if why:
+            moved.append((repo, why))
+    for repo, why in moved:
+        dest = KEEP / f"{time.strftime('%Y%m%d%H%M%S')}-{hashlib.sha1(repo.encode()).hexdigest()[:6]}-{Path(repo).name}"
+        if not dry and os.path.isdir(repo):
+            try:
+                KEEP.mkdir(mode=0o700, parents=True, exist_ok=True)
+                shutil.copytree(repo, dest, symlinks=True)
+            except (OSError, shutil.Error) as failed:
+                return "kept", f"{repo}: not copied to the main disk ({type(failed).__name__})"
+            if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
+                return "kept", f"{repo}: its copy on the main disk differs"
+    if not dry:
+        for repo in checkouts(path):
+            if (Path(repo) / ".git").is_file():
+                git(repo, "worktree", "remove", "--force", repo)  # clean and pushed: also clears the main repo's record
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            return "kept", "could not be removed"
+    return ("moved", "; ".join(f"{Path(r).name}: {w}" for r, w in moved)) if moved else ("removed", "")
+
+
+# ---------------------------------------------------------------- folders
+def temp_roots() -> list:
+    given = os.environ.get("AGENT_TEMP_ROOTS")
+    bases = given.split(os.pathsep) if given is not None else ["/tmp", "/var/tmp"]
+    return sorted({Path(os.path.realpath(b)) for b in bases if b and os.path.isdir(b)})
+
+
+def scratch_roots() -> list:
+    given = os.environ.get("AGENT_SCRATCH_ROOTS")
+    bases = given.split(os.pathsep) if given is not None else [str(b / f"claude-{os.getuid()}") for b in temp_roots()]
+    return sorted({Path(os.path.realpath(b)) for b in bases if b and os.path.isdir(b)})
+
+
+def scratch_folders(live: set, paused: set, known: dict) -> list:
+    """[(folder, session id)] of ended sessions."""
+    kept = set(live | paused)
+    numbers = {scratch_number(s): s for s in known}
+    used = {scratch_number(s) for s in kept}
+    for sid in kept & set(known):  # a forked session writes where its own transcript says, whatever the rule gives
+        try:
+            with open(known[sid], "rb") as fh:
+                used |= {m.decode() for m in SCRATCH_PATH.findall(fh.read(400_000))}
+        except OSError:
+            continue
+    out = []
+    for base in scratch_roots():
+        for proj in base.iterdir():
+            if proj.is_symlink() or not proj.is_dir():
+                continue
+            for d in proj.iterdir():
+                sid = numbers.get(d.name) if proj.name == "s" else d.name
+                if (d.is_symlink() or not d.is_dir() or sid not in known or sid in kept
+                        or proj.name == "s" and d.name in used):
+                    continue
+                out.append((d, sid))
+    return out
+
+
+def clones() -> list:
+    """Repo clones of our own repos directly in a temp folder."""
+    out = []
+    for base in temp_roots():
+        for e in os.scandir(base):
+            try:
+                if (e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_uid == os.getuid()
+                        and not DEFAULT_NAME.match(e.name) and os.path.lexists(os.path.join(e.path, ".git"))
+                        and in_scope(e.path)):
+                    out.append(Path(e.path))
+            except OSError:
+                continue
+    return out
+
+
+def leftovers_of_tools(opened: set, now: float, dry: bool) -> dict:
+    """Linux agent boxes only: Python's default temp names. One with no file in it goes after PRESSED_H, one with
+    files after FILES_H; a git repo or anything open stays. Every program's `tempfile` promises to remove its own."""
+    out = {"removed": 0, "bytes": 0}
+    if sys.platform == "darwin" and "AGENT_TEMP_ROOTS" not in os.environ:
+        return out
+    busy = {o for o in opened if any(inside(o, str(b)) for b in temp_roots())}
+    for base in temp_roots():
+        for e in list(os.scandir(base)):
+            try:
+                if (not DEFAULT_NAME.match(e.name) or not e.is_dir(follow_symlinks=False)
+                        or e.stat(follow_symlinks=False).st_uid != os.getuid() or in_use(e.path, busy)):
+                    continue
+                size, files, repo = 0, 0, False
+                for where, dirs, names in os.walk(e.path):
+                    repo = repo or ".git" in dirs or ".git" in names
+                    files += len(names)
+                    size += sum(os.lstat(os.path.join(where, n)).st_size for n in names)
+                if repo or now - newest_write(e.path) < (FILES_H if files else PRESSED_H) * 3600:
+                    continue
+                if not dry:
+                    shutil.rmtree(e.path)
+                out["removed"] += 1
+                out["bytes"] += size
+            except OSError:
+                continue
+    return out
+
+
+# ---------------------------------------------------------------- programs
+def etimes() -> dict:
+    """{pid: seconds since start} from ps's [[dd-]hh:]mm:ss, the form both systems print."""
+    out = {}
+    for line in subprocess.run(["ps", "-A", "-o", "pid=,etime="], capture_output=True, text=True, timeout=20).stdout.splitlines():
+        pid, _, text = line.strip().partition(" ")
+        days, _, clock = text.strip().rpartition("-")
+        parts = [int(x) for x in clock.split(":")] if re.fullmatch(r"[\d:]+", clock) else []
+        if pid.isdigit() and parts:
+            out[int(pid)] = int(days or 0) * 86400 + sum(v * 60 ** i for i, v in enumerate(reversed(parts)))
+    return out
+
+
+def listening() -> dict:
+    """{pid: {ports}} of this user's TCP listeners; None when unreadable (then every program is kept)."""
+    try:
+        r = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out, pid = {}, None
+    for line in r.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid:
+            out.setdefault(pid, set()).add(line.rsplit(":", 1)[-1])
+    return out
+
+
+def phone_ports() -> set:
+    """Ports the shared registry holds for a phone preview; None when it cannot be read."""
+    try:
+        r = subprocess.run(["bash", str(Path(__file__).resolve().parent / "port-registry.sh"), "list", "--tsv"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return None
+    return {line.split("\t")[0] for line in r.stdout.splitlines() if "phone" in line.lower()}
+
+
+def started_by(folder: str, since: float, live: set, known: dict) -> bool:
+    """True when an ended session of one of our repos named this folder after `since`: the record of who started a
+    program in a temp folder that is no clone. Its folder may hold unsaved files, so only the program goes."""
+    for sid, f in known.items():
+        if sid in live or f.stat().st_mtime < since or not names_it(folder, [f]):
+            continue
+        with open(f, "rb") as fh:
+            cwd = re.search(rb'"cwd":"([^"]+)"', fh.read(400_000))
+        if cwd and os.path.isdir(cwd[1].decode()) and in_scope(cwd[1].decode()):
+            return True
+    return False
+
+
+def programs(reaper, homes: dict, known_homes: list, now: float, pressed: bool, dry: bool, live=frozenset(),
+             known=None, texts=()) -> dict:
+    """Stop the programs left in HOMES ({folder: newest write}); report, never stop, one whose owner is unknown."""
+    import session_park
+    import supervisor
+    procs, cwds = supervisor.ps_table(), reaper.pid_cwds()
+    ports, phones = listening(), phone_ports()
+    if not procs or cwds is None or ports is None or phones is None:
+        return {"skipped": "process, cwd, port or preview list unavailable"}
+    try:
+        leases, held = session_park.capacity_holds()
+    except Exception as e:  # noqa: BLE001 - unreadable capacity state stops nothing
+        return {"skipped": f"capacity state unreadable: {type(e).__name__}"}
+    age, homes = etimes(), dict(homes)
+    top = {p["pid"] for p in procs.values() if p["name"] in reaper.INIT_NAMES} | {1}
+    loose = {}  # pid -> temp folder of an adopted program outside every known folder
+    for p in procs.values():
+        cwd = cwds.get(p["pid"], "")
+        base = next((str(b) for b in temp_roots() if inside(cwd, str(b)) and cwd != str(b)), "")
+        if base and p["ppid"] in top and not any(inside(cwd, w) for w in (*homes, *known_homes)):
+            loose[p["pid"]] = os.path.join(base, os.path.relpath(cwd, base).split(os.sep)[0])
+    import state_retention
+    ours = tuple(state_retention.temp_prefixes())  # the folder names our own test files make
+    for pid, folder in list(loose.items()):
+        if folder not in homes and names_it(folder, texts):
+            del loose[pid]  # a live session's
+        elif (folder in homes or os.path.basename(folder).startswith(ours)
+              or started_by(folder, now - age.get(pid, 0) - 3600, set(live), known or {})):
+            homes[folder] = newest_write(folder)
+            del loose[pid]
+    listed = sorted(map(str, homes), key=len, reverse=True)
+    stop, kept = reaper.orphan_server_groups("/", procs, cwds, listed, held, leases, lambda w: 0, now)
+    ready = []
+    for g in stop:
+        mine = set().union(*(ports.get(p, set()) for p in g["members"]))
+        limit = PREVIEW_H if mine else PRESSED_H if pressed else ENDED_H
+        idle = min([now - homes[g["worktree"]], *(age.get(p, 0) for p in g["members"])]) / 3600
+        if mine & phones:
+            kept[g["pgid"]] = f"{g['worktree']}: a phone preview"
+        elif idle < limit:
+            kept[g["pgid"]] = f"{g['worktree']}: {'preview' if mine else 'program'} idle {idle:.0f} h of {limit} h"
+        else:
+            ready.append(g)
+    out = reaper.stop_groups(ready, kept, dry)
+    unknown = {str(pid): f"{procs[pid]['name']} in {cwds[pid]}" for pid in loose}
+    if unknown:
+        out["unknown_owner"] = unknown
+    return out
+
+
+# ---------------------------------------------------------------- the sweep
+def sweep(reaper, dry: bool = False, now: float = None) -> dict:
+    now = time.time() if now is None else now
+    if not dry and held():
+        return {"held": held()}
+    out = {"before": usage(), "programs": {}, "removed": [], "moved": {}, "kept": {}, "bytes": 0}
+    live, paused = live_sessions(), paused_sessions()
+    if live is None or paused is None:
+        return {**out, "skipped": "the list of live or paused sessions is unreadable"}
+    pressed, known = bool(over_line()), transcripts()
+    texts = live_texts(live, known, now)
+    folders, claimed = {}, []
+    for d, sid in scratch_folders(live, paused, known):
+        folders[str(d)] = max(newest_write(d), known[sid].stat().st_mtime)
+    for d in clones():
+        if names_it(str(d), texts):
+            claimed.append(str(d))
+            out["kept"][str(d)] = "a live session names it"
+        else:
+            folders[str(d)] = newest_write(d)
+    homes = {os.path.realpath(p): t for p, t in folders.items()}
+    own = [str(d) for b in scratch_roots() for d in b.iterdir()]  # a live session's scratch folder is never loose
+    out["programs"] = programs(reaper, homes, claimed + own, now, pressed, dry, live | paused, known, texts)
+    opened = open_paths()
+    if opened is None:
+        return {**out, "skipped": "open files unreadable, so no folder was removed"}
+    limit = (PRESSED_H if pressed else ENDED_H) * 3600
+    for path, last in folders.items():
+        if now - last < limit:
+            continue
+        if in_use(path, opened):
+            out["kept"][path] = "a program runs or has a file open in it"
+            continue
+        size = sum(os.lstat(os.path.join(b, f)).st_size for b, _, fs in os.walk(path) for f in fs
+                   if os.path.lexists(os.path.join(b, f)))
+        what, why = drop(path, dry)
+        if what == "removed":
+            out["removed"].append(path)
+        else:
+            out[what][path] = why
+        out["bytes"] += size if what != "kept" else 0
+    out["tool_temp"] = leftovers_of_tools(opened, now, dry)
+    out["after"] = usage()
+    return out
+
+
+def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["over"]:
+        print("\n".join(f"{k} {v:.0%}" for k, v in over_line().items()))
+        return 0
+    if args[:1] != ["sweep"]:
+        print(__doc__.strip())
+        return 2
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_session_reaper", Path(__file__).resolve().parent / "session-reaper.py")
+    reaper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reaper)
+    print(json.dumps(sweep(reaper, "--dry-run" in args), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

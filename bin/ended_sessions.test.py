@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""bin/ended_sessions.py on real processes and real git clones in a throwaway temp root. Every case names what a wrong
+sweep would cost: a live session's server, unpushed work, another owner's folder, or a machine that stays full."""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))
+import ended_sessions as e  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("_session_reaper", BIN / "session-reaper.py")
+reaper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reaper)
+ENDED, LIVE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+HOUR = 3600
+
+
+def git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+
+class Sweep(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="ended-sessions-test-")))
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.tmp, self.scratch, self.home = self.base / "tmp", self.base / "tmp" / "claude-1", self.base / "home"
+        self.projects, self.sessions = self.home / "projects", self.home / "sessions"
+        for d in (self.scratch / "s", self.projects / "p", self.sessions):
+            d.mkdir(parents=True)
+        for sid in (ENDED, LIVE):
+            (self.projects / "p" / f"{sid}.jsonl").write_text(json.dumps({"cwd": str(self.base)}) + "\n")
+        (self.sessions / "1.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": LIVE}))
+        (self.home / "id.json").write_text(json.dumps({"workOrgMatch": "our-org"}))
+        env = {"AGENT_TEMP_ROOTS": str(self.tmp), "AGENT_SCRATCH_ROOTS": str(self.scratch),
+               "AGENT_IDENTITY_FILE": str(self.home / "id.json"), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
+        for p in (patch.dict(os.environ, env), patch.object(e, "PROJECTS", self.projects),
+                  patch.object(e, "SESSIONS", self.sessions), patch.object(e, "CODEX", self.home / "codex"),
+                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "held", return_value=""),
+                  patch.object(e, "paused_sessions", return_value=set()), patch.object(e, "phone_ports", return_value=set()),
+                  patch.object(e, "over_line", return_value={})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def clone(self, name, owner="our-org", pushed=True, where=None):
+        """A clone whose origin reads github.com/<owner>/app, served by a local bare repo."""
+        bare = self.base / "remotes" / owner / "app"
+        if not bare.exists():
+            bare.mkdir(parents=True)
+            git(bare, "init", "-q", "--bare", "-b", "main")
+        path = (where or self.tmp) / name
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "-b", "main")
+        git(path, "config", f"url.{bare}.insteadOf", f"https://github.com/{owner}/app")
+        git(path, "remote", "add", "origin", f"https://github.com/{owner}/app")
+        (path / "a.txt").write_text(name)
+        git(path, "add", ".")
+        git(path, "commit", "-qm", name)
+        if pushed:
+            git(path, "push", "-q", "-f", "origin", f"main:{name}")
+        return path
+
+    def orphan(self, cwd, code="import http.server as h; h.test(h.SimpleHTTPRequestHandler, port=0, bind='127.0.0.1')"):
+        """A program its starter left behind: its own process group, adopted by init."""
+        out = subprocess.run([sys.executable, "-c", "import subprocess,sys;print(subprocess.Popen([sys.executable,'-c',"
+                              "sys.argv[1]],start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).pid)",
+                              code], cwd=str(cwd), capture_output=True, text=True, check=True)
+        pid = int(out.stdout)
+        self.addCleanup(self.end, pid)
+        for _ in range(100):
+            if pid in (e.listening() or {}) or "sleep" in code:
+                break
+            time.sleep(0.05)
+        return pid
+
+    @staticmethod
+    def end(pid):
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+
+    @staticmethod
+    def alive(pid):
+        return subprocess.run(["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z")
+
+    def sweep(self, hours, dry=False):
+        """The sweep as it would run HOURS from now, programs that much older too."""
+        real = e.etimes
+        with patch.object(e, "etimes", lambda: {p: s + hours * HOUR for p, s in real().items()}):
+            return e.sweep(reaper, dry, time.time() + hours * HOUR)
+
+    def test_the_old_preview_in_a_temp_clone_is_closed_and_its_folder_goes(self):
+        # 17 Dec 2026: a preview served from a temp clone ran 5 days with 1.4 GB behind it; no worktree listed it.
+        folder = self.clone("poi-safari")
+        pid = self.orphan(folder)
+        import supervisor
+        self.assertEqual(reaper.orphan_server_groups("/", supervisor.ps_table(), reaper.pid_cwds(), [], set(), set(),
+                                                     lambda w: 0, time.time())[0], [], "the worktree rule never saw it")
+        kept = self.sweep(47)
+        self.assertTrue(self.alive(pid), "a preview he may still look at stays 48 h")
+        self.assertIn("preview", str(kept["programs"]["kept"]))
+        out = self.sweep(49)
+        self.assertFalse(self.alive(pid), out)
+        self.assertFalse(folder.exists(), out)
+
+    def test_a_program_that_serves_nothing_goes_sooner(self):
+        pid = self.orphan(self.clone("watcher"), "import time; time.sleep(600)")
+        self.sweep(11)
+        self.assertTrue(self.alive(pid))
+        self.sweep(13)
+        self.assertFalse(self.alive(pid))
+
+    def test_a_live_sessions_server_a_phone_preview_and_an_unknown_program_are_never_stopped(self):
+        named = self.clone("live-preview")
+        with (self.projects / "p" / f"{LIVE}.jsonl").open("a") as fh:
+            fh.write(json.dumps({"cmd": f"cd {named}"}) + "\n")
+        phone, unknown = self.clone("for-phone"), self.tmp / "someone-elses"
+        unknown.mkdir()
+        pids = [self.orphan(d) for d in (named, phone, unknown)]
+        port = next(iter(e.listening()[pids[1]]))
+        with patch.object(e, "phone_ports", return_value={port}):
+            out = self.sweep(400)
+        self.assertTrue(all(map(self.alive, pids)), out)
+        self.assertTrue(named.exists() and phone.exists() and unknown.exists())
+        self.assertIn("someone-elses", str(out["programs"]["unknown_owner"]), "an unknown owner is reported")
+        self.assertIn("phone preview", str(out["programs"]["kept"]))
+
+    def test_an_unknown_program_named_by_an_ended_session_of_our_repo_is_stopped_and_its_files_stay(self):
+        folder, home = self.tmp / "plain-copy", self.clone("checkout", where=self.home)
+        folder.mkdir()
+        (folder / "notes.txt").write_text("not in git")
+        (self.projects / "p" / f"{ENDED}.jsonl").write_text(json.dumps({"cwd": str(home), "cmd": f"cd {folder}"},
+                                                                            separators=(",", ":")) + "\n")
+        pid = self.orphan(folder)
+        out = self.sweep(49)
+        self.assertFalse(self.alive(pid), out)
+        self.assertTrue((folder / "notes.txt").exists(), "files nobody can prove saved stay")
+
+    def test_unpushed_and_uncommitted_work_moves_to_the_disk_and_is_listed(self):
+        ahead, dirty, ours = self.clone("ahead", pushed=False), self.clone("dirty"), self.clone("clean")
+        (dirty / "new.txt").write_text("unsaved")
+        out = self.sweep(49)
+        self.assertEqual({Path(p).name: w.split(": ")[1] for p, w in out["moved"].items()},
+                         {"ahead": "unpushed commits", "dirty": "uncommitted changes"})
+        self.assertFalse(ours.exists())
+        copies = {p.name.split("-", 2)[2]: p for p in e.KEEP.iterdir()}
+        self.assertEqual((copies["dirty"] / "new.txt").read_text(), "unsaved")
+        self.assertEqual(e.unsaved(copies["ahead"]), "unpushed commits")
+
+    def test_a_clone_whose_copy_fails_stays_where_it_is(self):
+        ahead = self.clone("ahead", pushed=False)
+        with patch.object(e.shutil, "copytree", side_effect=OSError("disk full")):
+            out = e.sweep(reaper, False, time.time() + 49 * HOUR)
+        self.assertTrue((ahead / "a.txt").exists(), out)
+
+    def test_another_owners_repo_is_left_alone_alone_or_inside_our_scratch(self):
+        theirs = self.clone("theirs", owner="someone")
+        scratch = self.scratch / "s" / e.scratch_number(ENDED)
+        inner = self.clone("lib", owner="someone", where=scratch)
+        out = self.sweep(400)
+        self.assertTrue(theirs.exists() and inner.exists(), out)
+        self.assertIn("another owner's repo", str(out["kept"]))
+
+    def test_scratch_goes_by_session_and_never_a_live_paused_unknown_or_open_one(self):
+        def folder(sid, where="s"):
+            d = self.scratch / where / (e.scratch_number(sid) if where == "s" else sid)
+            (d / "scratchpad").mkdir(parents=True)
+            (d / "scratchpad" / "big").write_text("x" * 1000)
+            return d
+        gone, tasks, live, unknown = folder(ENDED), folder(ENDED, "p"), folder(LIVE), self.scratch / "s" / "123456789012"
+        unknown.mkdir()
+        self.sweep(11)
+        self.assertTrue(gone.exists(), "an ended session's files stay 12 h")
+        with patch.object(e, "paused_sessions", return_value={ENDED}):
+            self.sweep(400)
+        self.assertTrue(gone.exists(), "a session waiting for its quota reset has not ended")
+        tail = subprocess.Popen(["tail", "-f", str(gone / "scratchpad" / "big")], stdout=subprocess.PIPE)
+        tail.stdout.read(1)  # it holds the file now
+        self.sweep(13)
+        self.assertEqual((gone.exists(), tasks.exists()), (True, False), "an open file keeps its folder")
+        tail.kill()
+        tail.wait()
+        tail.stdout.close()
+        out = self.sweep(13)
+        self.assertEqual((gone.exists(), tasks.exists(), live.exists(), unknown.exists()), (False, False, True, True), out)
+        self.assertEqual(out["bytes"], 1000)
+
+    def test_a_full_machine_shortens_the_wait(self):
+        d = self.scratch / "s" / e.scratch_number(ENDED)
+        d.mkdir()
+        self.sweep(3)
+        self.assertTrue(d.exists())
+        with patch.object(e, "over_line", return_value={"/tmp": 0.9}):
+            self.sweep(3)
+        self.assertFalse(d.exists())
+
+    def test_unreadable_lists_and_a_machine_that_is_not_switched_on_change_nothing(self):
+        folder = self.clone("clean")
+        (self.sessions / "2.json").write_text("{half")
+        self.assertIn("unreadable", self.sweep(400)["skipped"])
+        (self.sessions / "2.json").unlink()
+        with patch.object(e, "open_paths", return_value=None):
+            self.assertIn("skipped", self.sweep(400))
+        with patch.object(e, "held", return_value="ruled out"):
+            self.assertEqual(self.sweep(400), {"held": "ruled out"})
+            self.assertEqual(self.sweep(400, dry=True)["removed"], [str(folder)], "a dry run still lists")
+        self.assertTrue(folder.exists())
+
+    def test_default_named_temp_folders_go_by_content(self):
+        empty, files, repo = (self.tmp / n for n in ("tmpaaaaaaaa", "tmpbbbbbbbb", "tmpcccccccc"))
+        for d in (empty, files, repo):
+            d.mkdir()
+        (files / "state.json").write_text("{}")
+        (repo / ".git").mkdir()
+        self.sweep(3)
+        self.assertEqual((empty.exists(), files.exists()), (False, True))
+        self.sweep(49)
+        self.assertEqual((files.exists(), repo.exists()), (False, True))
+
+    def test_the_folder_number_is_claude_codes_own(self):
+        self.assertEqual(e.scratch_number("d09fd4f3-6d82-4d17-8f94-5ee3740dc15a"), "027699948789")
+
+
+class Trigger(unittest.TestCase):
+    def test_a_full_machine_starts_one_sweep_from_any_command_and_a_calm_one_none(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(reaper, "STATE", Path(tmp)), \
+                patch.object(reaper, "detach") as detach, patch.object(e, "held", return_value="") as held:
+            def command():
+                (Path(tmp) / "pressure-look.stamp").unlink(missing_ok=True)
+                payload = json.dumps({"hook_event_name": "PostToolUse", "tool_input": {"command": "ls"}})
+                with patch.object(reaper.sys, "stdin", __import__("io").StringIO(payload)):
+                    reaper.hook()
+                return detach.call_count
+            with patch.object(e, "usage", return_value={"/tmp": 0.79, "swap": 0.8}):
+                self.assertEqual(command(), 0)
+            with patch.object(e, "usage", return_value={"swap": 0.81}):
+                self.assertEqual(command(), 1)
+                self.assertIn("ended", detach.call_args.args[0])
+                (Path(tmp) / "ended-sessions.stamp").touch()
+                self.assertEqual(command(), 1, "a sweep under 10 min ago is not repeated")
+                (Path(tmp) / "ended-sessions.stamp").unlink()
+                held.return_value = "ruled out"
+                self.assertEqual(command(), 1, "a ruled-out machine starts nothing")
+
+    def test_one_registry_switch_rules_a_machine_out_everywhere(self):
+        import config_home
+        import machine_allocator as ma
+        def registry(runs):
+            return {"machines": [{"name": "home", "local": True, "runs": None},
+                                 {"name": "box-1", "herdr": "box", "local": False, "runs": runs}]}
+        self.assertEqual((ma.ruled_out(registry(["none"])), ma.ruled_out(registry(None))), ({"box", "box-1"}, set()))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(reaper, "STATE", Path(tmp)), patch.object(reaper, "log"), \
+                patch.object(reaper, "relay_handoffs", return_value=[]):
+            for runs, reached in ((["none"], False), (None, True)):
+                started = []
+                with patch.object(ma, "read_registry", return_value=registry(runs)):
+                    reaper.fleet(now=time.time() + 1e6 * (1 + reached), popen=lambda argv, **_: started.append(argv))
+                remote = [a for a in started if a[:2] == ["hc", "exec"]]
+                self.assertEqual(bool(remote), reached)
+            self.assertIn("ended-sessions-sweep.pass", remote[0][-1], "a machine in use gets its pass with the wake")
+            own = {"machines": [{"name": "home", "local": True, "runs": ["none"]}]}
+            with patch.object(config_home, "is_home", return_value=(True, "test")):
+                for reg, want in ((registry(None), ""), (own, "ruled out in the registry")):
+                    with patch.object(ma, "read_registry", return_value=reg):
+                        self.assertEqual(e.held(), want)
+            with patch.object(config_home, "is_home", return_value=(False, "test")), patch.object(e, "PASS", Path(tmp) / "pass"):
+                self.assertIn("no pass", e.held(), "a machine that never got a pass sweeps nothing")
+                e.PASS.touch()
+                self.assertEqual(e.held(), "")
+                os.utime(e.PASS, (time.time() - e.PASS_S - 1,) * 2)
+                self.assertIn("expired", e.held())
+
+    def test_workers_keep_big_temp_files_off_a_memory_tmp(self):
+        import agent_runtime
+        for memory, env, want in ((True, {}, "/var/tmp"), (False, {}, None), (True, {"TMPDIR": "/x"}, "/x")):
+            with patch.object(agent_runtime, "memory_backed", return_value=memory):
+                self.assertEqual(agent_runtime.worker_environment([], dict(env)).get("TMPDIR"), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

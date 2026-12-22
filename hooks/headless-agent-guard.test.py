@@ -2,6 +2,7 @@
 """Both directions for hooks/headless-agent-guard.py, driven the way the harness drives it."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,8 @@ FAILS = []
 
 def decision(command, cwd):
     p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
-                       input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}))
+                       input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}),
+                       env={**os.environ, "AGENT_MACHINE_REGISTRY": str(Path(cwd) / "machines.json")})
     return "deny" if '"deny"' in p.stdout else "allow"
 
 
@@ -25,6 +27,9 @@ def check(name, cond):
 
 with tempfile.TemporaryDirectory() as d:
     t = Path(d)
+    (t / "machines.json").write_text(json.dumps({"machines": [
+        {"name": "home", "local": True}, {"name": "asus", "herdr": "asus", "runs": None},
+        {"name": "box-1", "herdr": "box", "runs": ["none"]}, {"name": "vps", "herdr": "vps", "runs": None}]}))
     (t / "matrix.py").write_text("import subprocess\nsubprocess.run(['claude', '-p', '--output-format', 'json', 'ok'])\n")
     (t / "marked.py").write_text("import os,subprocess\nsubprocess.run(['claude','-p','ok'], env={**os.environ, 'AGENT_DELEGATED_WORKER': '1'})\n")
     (t / "probe.sh").write_text("#!/bin/sh\nfor i in 1 2; do claude --print hi; done\n")
@@ -89,6 +94,21 @@ with tempfile.TemporaryDirectory() as d:
         ("a pipe into hc exec --stdin", "cat f | hc exec --stdin --on asus -- tee /tmp/f"),
         ("hc exec with no stdin, piped onward", "hc exec --on asus -- cat /tmp/f | head -3"),
         ("hc exec whose program takes -i", "hc exec --on asus -- grep -i foo /tmp/f"),
+    ]
+    must_fire += [
+        ("hc exec on a machine Simon ruled out", "hc exec --on box -- ls"),
+        ("its registry name, with other flags first", "cat f | hc exec --timeout 9 -i --on=box-1 python3 -"),
+        ("the incident: a loop over machines that names it (23 Dec 2026)",
+         "for m in vps box; do (hc exec --on $m -i sh -c 'x' < f) & done; wait"),
+        ("hc put beside one of its terminals", "hc put box/t5 notes.md"),
+        ("hc file write on it", "hc file write --on box /home/u/f"),
+    ]
+    must_pass += [
+        ("another machine", "hc exec --on vps -- ls"),
+        ("a loop that leaves it out", "for m in vps asus; do hc exec --on $m -- ls; done"),
+        ("a longer name that only starts the same", "hc exec --on box-2 -- ls"),
+        ("its name inside the program's own words", "hc exec --on vps -- grep box notes.md"),
+        ("a message to a worker there, and the list", "hc send box/t5 'stop now' && hc ls --all"),
     ]
     login = {'machine':'box','folder':'/home/test/.agents','name':'Login box','tab':'claude-login',
              'argv':['claude','/login'],'focus':True}

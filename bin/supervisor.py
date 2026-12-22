@@ -114,7 +114,7 @@ def tasks_roots() -> list:
         return [Path(os.environ["AGENT_SUPERVISOR_TASKS_ROOT"])]
     uid = os.getuid()
     seen, out = set(), []
-    for base in ("/private/tmp", "/tmp", os.environ.get("TMPDIR", "")):
+    for base in ("/private/tmp", "/tmp", "/var/tmp", os.environ.get("TMPDIR", "")):
         if base:
             p = Path(base) / f"claude-{uid}"
             if p.is_dir() and os.path.realpath(p) not in seen:

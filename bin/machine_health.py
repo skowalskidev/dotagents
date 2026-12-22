@@ -213,8 +213,12 @@ def obligation(root, owner, issues):
 
 def cleanup_machines(rows):
     """Only delegate to the reaper's existing gates. No name/age matching or direct signals."""
-    results = {}
+    import machine_allocator
+    results, out_of_bounds = {}, machine_allocator.ruled_out()
     for name, row in rows.items():
+        if name in out_of_bounds:
+            results[name] = 'skipped: ruled out in the registry'
+            continue
         if row.get('unknown'):
             results[name] = 'skipped: machine not measured'
             continue

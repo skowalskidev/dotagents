@@ -37,7 +37,7 @@ MAX_LINE = 100_000          # a typed message longer than this is a paste of con
 SNIPPETS = 3
 REFUSAL = re.compile(r"^(Error: )?\S*(PreToolUse|PostToolUse|Stop|UserPromptSubmit|SubagentStop)\S* hook (error|blocking)|hook blocking error|"
                      r"^Permission to use \S+ has been denied", re.I)
-SCRATCH = ("/private/tmp/", "/tmp/", "/private/var/folders/")
+SCRATCH = ("/private/tmp/", "/tmp/", "/var/tmp/", "/private/var/folders/")
 
 
 def _ts(value):

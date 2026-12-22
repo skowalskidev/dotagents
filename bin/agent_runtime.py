@@ -399,7 +399,19 @@ def worker_environment(args, environment=None, provider='openai'):
             break
     if headless and env.get('AGENT_SESSION_RESUMED') != '1':
         env['AGENT_DELEGATED_WORKER'] = '1'
+    if 'TMPDIR' not in env and memory_backed('/tmp'):
+        env['TMPDIR'] = '/var/tmp'
     return env
+
+
+def memory_backed(path):
+    """True when `path` is a memory file system (Linux tmpfs). An agent's big temp files there use up the machine's
+    memory (23 Dec 2026: 4 GB on one box), and systemd's own guidance puts them in /var/tmp, on the disk."""
+    try:
+        mounts = [line.split()[1:3] for line in Path('/proc/self/mounts').read_text().splitlines()]
+    except (OSError, IndexError):
+        return False
+    return [path, 'tmpfs'] in mounts
 
 
 def check_subscription_auth(args):

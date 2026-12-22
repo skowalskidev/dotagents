@@ -1062,6 +1062,9 @@ def hook() -> int:
     if event == "PostToolUse":
         m = PR_DONE_CMD.search(str((payload.get("tool_input") or {}).get("command", "")))
         if not m:
+            over = pressed()  # any session's next command is the "at once" of a machine that filled up
+            if over:
+                detach([sys.executable, str(Path(__file__).resolve()), "ended", "--event", json.dumps(over)])
             return 0
         pr = m.group(3) or "0"
     cwd = payload.get("cwd") or os.getcwd()
@@ -1071,9 +1074,13 @@ def hook() -> int:
     if root:
         argv += ["--repo", root]
     STATE.mkdir(parents=True, exist_ok=True)
+    detach(argv)
+    return 0
+
+
+def detach(argv: list) -> None:
     subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
-    return 0
 
 
 def remotes() -> list:
@@ -1213,7 +1220,8 @@ def fixture_repo(root: str) -> bool:
     if os.environ.get("AGENT_SESSION_REAPER_STATE"):
         return False
     real = os.path.realpath(root)
-    temps = {os.path.realpath(tempfile.gettempdir()), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"}
+    temps = {os.path.realpath(tempfile.gettempdir()), "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
+             "/var/folders", "/private/var/folders"}
     return any(inside(real, t) for t in temps)
 
 
@@ -1890,7 +1898,7 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
 
 INIT_NAMES = {"systemd", "launchd", "init"}  # the user manager adopts an orphan as a child subreaper
 AGENT_NAMES = {"claude", "codex", "hc", "herdr", "herdr-app"}
-ORPHAN_SERVER_QUIET_H = float(os.environ.get("AGENT_SESSION_REAPER_ORPHAN_SERVER_H", "24"))
+ORPHAN_SERVER_QUIET_H = float(os.environ.get("AGENT_SESSION_REAPER_ORPHAN_SERVER_H", "48"))  # an unanswered preview's wait
 
 
 def pid_cwds():
@@ -1949,7 +1957,7 @@ def orphan_server_groups(root: str, procs: dict, cwds: dict, listed: list, held:
     return stop, kept
 
 
-def orphan_servers(root: str, dry: bool, grace_s: float = 10.0) -> dict:
+def orphan_servers(root: str, dry: bool) -> dict:
     """Stop dev servers and shells an ended session left in a task worktree (2026-12-21: wrangler dev servers 11 and
     19 days old on a server, adopted by systemd, still bound to ports and keeping their worktrees from removal).
     SIGTERM the group, then SIGKILL only the members with the same birth after grace_s; ports close with them."""
@@ -1968,6 +1976,20 @@ def orphan_servers(root: str, dry: bool, grace_s: float = 10.0) -> dict:
         gitdir = git(w, "rev-parse", "--absolute-git-dir")[1].strip()
         return newest_activity(w, gitdir) if gitdir else time.time()  # unknown counts as active
     stop, kept = orphan_server_groups(root, procs, cwds, listed, held, lease_pids, activity, time.time())
+    if stop:
+        import ended_sessions
+        ports, phones = ended_sessions.listening(), ended_sessions.phone_ports()
+        if ports is None or phones is None:
+            return {"skipped": "port or preview list unavailable"}
+        for g in [g for g in stop if any(ports.get(p, set()) & phones for p in g["members"])]:
+            stop.remove(g)
+            kept[g["pgid"]] = f"{g['worktree']}: a phone preview"
+    return stop_groups(stop, kept, dry)
+
+
+def stop_groups(stop: list, kept: dict, dry: bool, grace_s: float = 10.0) -> dict:
+    """Stop each process group a decision above chose, unless it changed since; {stopped, kept}."""
+    import supervisor
     out = {"stopped": [], "kept": {str(k): v for k, v in kept.items()}}
     for g in stop:
         label = f"pgid {g['pgid']} {'/'.join(g['names'])} in {g['worktree']}"
@@ -2075,6 +2097,38 @@ def machine_repos() -> list:
                   if os.path.isdir(os.path.join(r, ".git")) and not fixture_repo(r))
 
 
+def sweep_ended() -> dict:
+    """What ended sessions left in the temp folders (bin/ended_sessions.py), one pass at a time; {} when another runs."""
+    import ended_sessions
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "ended-sessions.lock", "a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {}
+        (STATE / "ended-sessions.stamp").touch()
+        try:
+            return ended_sessions.sweep(sys.modules[__name__])
+        except Exception as e:  # noqa: BLE001 - one failed pass never stops the tick
+            return {"skipped": f"{type(e).__name__}: {e}"[:200]}
+
+
+def pressed() -> dict:
+    """The readings over 80% (memory, swap, a memory-backed temp folder), read at most once a minute; {} while a
+    sweep ran in the last FLOOR_DEBOUNCE_S."""
+    def age(name):
+        try:
+            return time.time() - (STATE / name).stat().st_mtime
+        except OSError:
+            return float("inf")
+    if age("pressure-look.stamp") < 60 or age("ended-sessions.stamp") < FLOOR_DEBOUNCE_S:
+        return {}
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / "pressure-look.stamp").touch()
+    import ended_sessions
+    return {} if ended_sessions.held() else ended_sessions.over_line()
+
+
 def tick(event: str = "Timer") -> list:
     """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
     systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
@@ -2104,6 +2158,9 @@ def tick(event: str = "Timer") -> list:
             report["orphan_servers"] = {"skipped": type(e).__name__}
         fh.close()
         reports.append(report)
+    ended = sweep_ended()
+    if ended:
+        reports.append({"event": event, "repo": "", "ended_sessions": ended})
     spaces = stale_spaces(False)
     parked = pressure_park(event)
     if parked:
@@ -2120,6 +2177,9 @@ def tick(event: str = "Timer") -> list:
     return reports
 
 
+# The registry lives on the home machine, so a remote learns from this file that it is not ruled out: the sweep of
+# bin/ended_sessions.py runs there only while the last wake refreshed it (ended_sessions.PASS_S).
+SWEEP_PASS = '; mkdir -p "$HOME/.config/agents" && touch "$HOME/.config/agents/ended-sessions-sweep.pass"'
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
@@ -2144,11 +2204,15 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
         machines = machine_allocator.read_registry().get("machines") or []
     except (Exception, SystemExit):  # noqa: BLE001 - an unreadable registry still sweeps this machine
         machines = []
+    out_of_bounds = machine_allocator.ruled_out({"machines": machines}) if machines else set()
     if not any(m.get("local") for m in machines):
         machines = [*machines, {"name": "local", "local": True}]
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
+        if name in out_of_bounds:
+            out["skipped"][name] = "ruled out in the registry"
+            continue
         stamp = STATE / ("fleet-%s.stamp" % re.sub(r"[^A-Za-z0-9_.-]", "_", name))
         try:
             age = now - stamp.stat().st_mtime
@@ -2161,7 +2225,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
             argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
         else:
             argv = ["hc", "exec", "--on", str(m.get("herdr") or name), "sh", "-c",
-                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)}]
+                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + SWEEP_PASS]
         try:
             popen(argv, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL)
@@ -2323,6 +2387,8 @@ def main(argv=None) -> int:
     r.add_argument("--event", default="")
     r.add_argument("--sid", default="")
     r.add_argument("--pr", default="")
+    e = sub.add_parser("ended")
+    e.add_argument("--event", default="Manual")
     t = sub.add_parser("tick")
     t.add_argument("--event", default="Timer")
     f = sub.add_parser("fleet")
@@ -2358,6 +2424,10 @@ def main(argv=None) -> int:
         pass
     if a.cmd == "run":
         run_once(a.repo, a.exclude, a.event, a.sid, a.pr)
+        return 0
+    if a.cmd == "ended":
+        os.nice(10)
+        log({"event": "Pressure", "repo": "", "over": a.event, "ended_sessions": sweep_ended()})
         return 0
     if a.cmd == "tick":
         tick(a.event)

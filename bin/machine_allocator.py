@@ -1198,6 +1198,13 @@ def memory_floor_gib(machine, load):
     return dedicated_reserve_gib(ram)
 
 
+def ruled_out(registry=None):
+    """Every name (`hc`'s and the registry's) of a machine Simon ruled out: `runs` is ["none"]. The one switch: no task
+    is placed there, no agent command or background job reaches it, and it gets no cleanup pass."""
+    rows = (read_registry() if registry is None else registry).get('machines', [])
+    return {str(n) for m in rows if 'none' in (m.get('runs') or []) for n in (m.get('herdr'), m.get('name')) if n}
+
+
 def allowed_boundaries(machine):
     default = {'work': {'work'}, 'personal': {'personal', 'work'},
                'shared': {'personal', 'work'}}[machine['boundary']]

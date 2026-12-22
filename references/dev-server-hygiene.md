@@ -864,7 +864,14 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 `system prune -a --volumes`, so the next stack start downloads nothing. Every path is learn-first: it
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
-each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`. Under 15% free it sweeps at once (`references/session-performance.md` § State retention).
+each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+**What an ended session leaves in a temp folder goes the same way** (`bin/ended_sessions.py`, Simon, 23 Dec 2026:
+"auto close those because sometimes i forget"): its programs after 12 h idle, a preview after 48 h, then its
+scratch folder and repo clones; unsaved work moves to `~/.cache/agents-kept`, an unknown owner is only listed. Over
+80% of memory, swap or a memory-backed `/tmp` the wait is 2 h and any session's next command starts the sweep.
+systemd-tmpfiles (10 days) keeps the rest: it knows neither an ended session nor an unpushed commit, and a
+`systemd-run --scope` per worker would end the previews that are meant to outlive it. On Linux the launchers set
+`TMPDIR=/var/tmp` when `/tmp` is memory (systemd's own guidance for big files). Under 15% free it sweeps at once (`references/session-performance.md` § State retention).
 
 
 **The RULE is owned by `~/.agents/rules/process.md` § "Clean up after yourself"**, which is always-on

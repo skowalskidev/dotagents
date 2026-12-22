@@ -578,7 +578,9 @@ def fleet(previous=None):
         except (ValueError, KeyError):
             machines, error = [], "Herdr machine discovery unreadable"
     now = time.time()
-    tasks = [("local", None)] + [(m["name"], m) for m in machines]
+    import machine_allocator
+    out_of_bounds = machine_allocator.ruled_out()
+    tasks = [("local", None)] + [(m["name"], m) for m in machines if m["name"] not in out_of_bounds]
     source = Path(__file__).read_text()
     def probe(item):
         name, machine = item
@@ -595,6 +597,9 @@ def fleet(previous=None):
             return name, {"machine": name, "unknown": "probe failed: " + type(exc).__name__}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         rows = dict(pool.map(probe, tasks))
+    for m in machines:
+        if m["name"] in out_of_bounds:
+            rows[m["name"]] = {"machine": m["name"], "unknown": "ruled out in the registry, not measured"}
     if error:
         rows["discovery"] = {"machine": "discovery", "unknown": error}
     return rows

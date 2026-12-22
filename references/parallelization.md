@@ -577,6 +577,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     missing Mac.
   - Boundary: a personal task runs on personal or shared machines; a work task runs on work, shared
     or personal machines. A machine's `runs` list only narrows that default, never widens it.
+    `runs: ["none"]` rules the machine out: nothing is placed there, `hc exec`, `hc put` and `hc file` to it are
+    refused, and no wake, relay, probe or cleanup reaches it. Removing it lifts all of that at once.
   - Subscription: the machine must hold a login of the task's agent (claude or codex) on the task's own
     boundary. Work logins never run personal tasks and personal logins never run work tasks, because
     billing stays separate even on a machine that runs both. Each placement names the login

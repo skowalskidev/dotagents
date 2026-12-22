@@ -4440,6 +4440,7 @@ CONTRACTS: dict[str, dict] = {
                    "an agent launch with no Herdr parent; and a pipe or redirect into hc exec without -i/--stdin, "
                    "which hc exec would drop.",
         "criteria": [
+            "Denies `hc exec`, `hc put` and `hc file` to a machine Simon ruled out (registry runs none), by either of its names and through a shell loop that names it; passes other machines, hc send and hc ls (hooks/headless-agent-guard.test.py).",
             "Denies text piped or redirected into `hc exec` without `-i`/`--stdin` (the program would read an empty stdin and a staged file lands empty) and passes `hc exec -i`, `--stdin`, an hc exec piped onward and a program's own -i flag (hooks/headless-agent-guard.test.py).",
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "
             "text spawns claude -p/--print or codex exec in an argv list, a shell string or a command line.",
@@ -4610,6 +4611,7 @@ CONTRACTS: dict[str, dict] = {
             "A fresh below-threshold post-tool cache starts no worker. Past the threshold (default 95), PostToolUse schedules a coalesced per-session notice for the next tool result or prompt to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes. Each launch is judged on the subscription it spends: codex exec on a live Codex reading, else on the session's own meter.",
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",
             "A StopFailure rate_limit checkpoints the session at the reset from the message or reading; other errors write nothing.",
+            "A live chat that finished its turn (done, idle or unknown) gets the resume prompt; one still working or blocked, or that refused it, stays pending and is tried again after 5 min; only a model turn after the reset in a chat still working or gone counts as continued, never the transcript's file time.",
             "resume resumes each due checkpoint exactly once under a lock, skips one Claude Code already continued, defers one whose window is still full to that reset, strips API-key variables from every child and removes the timer after the last.",
             "read takes both meters with zero model calls (claude -p /usage, Codex app-server account/rateLimits/read), sends no other app-server method, and never uses a reset credit or buys credits; prompts refresh meters older than 30 minutes in a detached child.",
             "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
@@ -4670,6 +4672,18 @@ CONTRACTS: dict[str, dict] = {
             "Runs from a local-capacity memory deferral, an explicit call, or the reaper's worker pass (each tick and swept session event), which parks an idle open-item worker; no daemon, cron or LaunchAgent.",
             "Candidates go lowest queue priority first (the worker's running row in parked.json, none counts as normal), then longest idle; protected_reason is the one protected-role rule (role label, name, pin, or a top-level terminal in a space of that name), so a child launched into the Reviewer's tab is parkable (bin/session_park.test.py).",
             "park, only after hc kill succeeds, writes state/resume-notes/<address>-<session>.md (the exact session id, quoted folder) and, for an open item, one waiting-human resume row in parked.json before reporting; a failed hc kill writes no queue row; pressure_reason reports memory thrash (machine_allocator.thrash_reason) or a run queue at BUSY_LOAD_PER_CORE, and an unreadable machine is not pressure (bin/session_park.test.py).",
+        ],
+    },
+    "bin/ended_sessions.py": {
+        "mission": "A machine's memory, swap and temp space are free for the next task without Simon tidying up, and nothing with an unknown owner or unsaved work is stopped or deleted.",
+        "purpose": "What ended agent sessions leave in the temp folders: their programs, scratch folders and repo clones. "
+                   "bin/session-reaper.py runs it on every tick, and from any session's next command while memory, swap "
+                   "or a memory-backed temp folder is over 80%.",
+        "criteria": [
+            "Stops a process group adopted by init only when its folder belongs to an ended session (Claude Code's folder number, an own-repo clone no live transcript names, a test prefix, or an ended session's transcript naming it) and it is idle 12 h, 2 h over 80%, or 48 h when it listens on a port; an unknown owner is listed, a phone preview and a leased stack stay (bin/ended_sessions.test.py real processes).",
+            "Removes an ended session's folder or a clone only when no process has a file or cwd in it and every git checkout in it is committed and on its remote (a pull request head counts); one with unsaved work is copied to ~/.cache/agents-kept, compared, and listed; a failed copy keeps the original.",
+            "Leaves every repo of an owner other than the config's and the work org's alone, inside a scratch folder too; a live, parked or quota-paused session's folders stay; an unreadable session, open-file, port or capacity list stops and removes nothing.",
+            "Changes nothing on a machine whose registry row says runs none: the home machine reads the registry, a remote needs the pass that only the home machine's wake refreshes (3 days), and a missing pass allows a dry run only.",
         ],
     },
     "bin/session-reaper.py": {

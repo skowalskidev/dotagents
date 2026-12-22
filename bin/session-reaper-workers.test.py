@@ -567,6 +567,20 @@ class OrphanServers(unittest.TestCase):
         stop, kept = self.decide(procs, cwds={100: self.W + "/site", 200: self.W + "/site/web"})
         self.assertEqual(sorted(g["pgid"] for g in stop), [100, 200])
 
+    def test_a_phone_preview_in_a_worktree_is_never_stopped(self):
+        import ended_sessions
+        import session_park
+        import supervisor
+        group = {"pgid": 100, "worktree": self.W, "members": [100, 101], "names": ["node"]}
+        for phones, stopped in ((set(), 1), ({"3104"}, 0)):
+            with patch.object(supervisor, "ps_table", return_value=self.procs()), patch.object(r, "pid_cwds", return_value={}), \
+                    patch.object(session_park, "capacity_holds", return_value=(set(), set())), \
+                    patch.object(r, "worktrees", return_value=[]), \
+                    patch.object(r, "orphan_server_groups", return_value=([dict(group)], {})), \
+                    patch.object(ended_sessions, "listening", return_value={101: {"3104"}}), \
+                    patch.object(ended_sessions, "phone_ports", return_value=phones):
+                self.assertEqual(len(r.orphan_servers("/r", True)["stopped"]), stopped)
+
     def test_main_checkout_or_outside_any_worktree_is_ignored(self):
         self.assertEqual(self.decide(cwds={100: "/r", 101: "/r/site"}), ([], {}))
         self.assertEqual(self.decide(cwds={100: "/home/u"}), ([], {}))

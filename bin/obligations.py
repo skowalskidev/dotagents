@@ -2732,7 +2732,7 @@ def _fresh_tasks(sid, now):
     if not sid:
         return 0
     import tempfile
-    roots = {Path("/private/tmp"), Path("/tmp"), Path(tempfile.gettempdir())}
+    roots = {Path("/private/tmp"), Path("/tmp"), Path("/var/tmp"), Path(tempfile.gettempdir())}
     n = 0
     for r in roots:
         for f in r.glob(f"claude-{os.getuid()}/*/{sid}/tasks/*.output"):

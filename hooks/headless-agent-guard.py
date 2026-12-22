@@ -243,6 +243,27 @@ def hc_exec_without_stdin(command):
     return False
 
 
+HC_REACH = re.compile(r"(?:^|[;&|(`]\s*|\s)hc\s+(exec|put|file)\b([^;&|`]*)")
+
+
+def reaches_ruled_out(command):
+    """The ruled-out machine an `hc exec`, `hc put` or `hc file` in this command would reach, else "". A target held in
+    a shell variable counts when the command names the machine (23 Dec 2026: `for m in <vps> <box>; do hc exec --on
+    $m` ran on a machine Simon had ruled out, because the switch covered only placement)."""
+    flat = unquoted(command)
+    calls = [m.group(2).split(" -- ")[0] for m in HC_REACH.finditer(flat)]
+    if not calls:
+        return ""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
+    import machine_allocator
+    for name in sorted(machine_allocator.ruled_out()):
+        word = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
+        if any(re.search(r"--on[= ]\s*['\"]?" + re.escape(name) + r"(?![\w.-])|(?:^|\s)['\"]?" + re.escape(name) + r"/t\w+", c)
+               or ("$" in c and word.search(command)) for c in calls):
+            return name
+    return ""
+
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": reason}}))
@@ -263,6 +284,12 @@ def main() -> int:
                 "redirect delivers nothing (a staged file lands empty, exit 0). Add `-i` (`... | hc exec -i --on <m> "
                 "-- <cmd>`), or copy the file with `hc file write --on <machine> <absolute path>` "
                 "(references/parallelization.md § Herdr spaces).")
+        machine = reaches_ruled_out(command)
+        if machine:
+            return deny(
+                f"Blocked: Simon ruled out {machine} (\"runs\": [\"none\"] in ~/.config/agents/machines.json), so nothing "
+                "runs there, a dry run included. Leave that machine out and use another, or report the step as not done "
+                "there. Only Simon's word changes the registry row; that lifts every block at once.")
         role = role_launch(command)
         if role:
             return deny(
