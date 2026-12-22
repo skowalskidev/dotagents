@@ -148,12 +148,17 @@ class Sweep(unittest.TestCase):
     def test_unpushed_and_uncommitted_work_moves_to_the_disk_and_is_listed(self):
         ahead, dirty, ours = self.clone("ahead", pushed=False), self.clone("dirty"), self.clone("clean")
         (dirty / "new.txt").write_text("unsaved")
+        noted = self.clone("noted")
+        (noted / ".git" / "info" / "exclude").write_text(".context\n")
+        (noted / ".context").mkdir()
+        (noted / ".context" / "plan.md").write_text("the only copy")
         out = self.sweep(49)
         self.assertEqual({Path(p).name: w.split(": ")[1] for p, w in out["moved"].items()},
-                         {"ahead": "unpushed commits", "dirty": "uncommitted changes"})
+                         {"ahead": "unpushed commits", "dirty": "uncommitted changes", "noted": "notes in .context"})
         self.assertFalse(ours.exists())
         copies = {p.name.split("-", 2)[2]: p for p in e.KEEP.iterdir()}
         self.assertEqual((copies["dirty"] / "new.txt").read_text(), "unsaved")
+        self.assertEqual((copies["noted"] / ".context" / "plan.md").read_text(), "the only copy")
         self.assertEqual(e.unsaved(copies["ahead"]), "unpushed commits")
 
     def test_a_clone_whose_copy_fails_stays_where_it_is(self):
@@ -161,6 +166,16 @@ class Sweep(unittest.TestCase):
         with patch.object(e.shutil, "copytree", side_effect=OSError("disk full")):
             out = e.sweep(reaper, False, time.time() + 49 * HOUR)
         self.assertTrue((ahead / "a.txt").exists(), out)
+
+    def test_a_folder_written_to_during_the_sweep_stays(self):
+        folder = self.clone("clean")
+        real = e.open_paths
+        def late():
+            os.utime(folder / "a.txt", (time.time() + 48 * HOUR,) * 2)
+            return real()
+        with patch.object(e, "open_paths", side_effect=late):
+            out = self.sweep(49)
+        self.assertTrue(folder.exists(), out)
 
     def test_another_owners_repo_is_left_alone_alone_or_inside_our_scratch(self):
         theirs = self.clone("theirs", owner="someone")

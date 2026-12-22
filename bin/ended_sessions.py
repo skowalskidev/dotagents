@@ -250,6 +250,8 @@ def unsaved(repo) -> str:
         return "uncommitted changes"
     if (Path(repo) / ".git").is_dir() and git(repo, "stash", "list")[1]:  # a linked worktree shares its repo's list
         return "a stash"
+    if any(files for _, _, files in os.walk(Path(repo) / ".context")):
+        return "notes in .context"  # git ignores the folder, so its plans and evidence show in no status
     if not git(repo, "rev-parse", "-q", "--verify", "HEAD")[1]:
         return ""  # a repo with no commit and no file
     refs = ("HEAD",) if (Path(repo) / ".git").is_file() else ("HEAD", "--branches", "--tags")
@@ -297,7 +299,7 @@ def drop(path, dry: bool) -> tuple:
         if not dry and os.path.isdir(repo):
             try:
                 KEEP.mkdir(mode=0o700, parents=True, exist_ok=True)
-                shutil.copytree(repo, dest, symlinks=True)
+                shutil.copytree(repo, dest, symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
             except (OSError, shutil.Error) as failed:
                 return "kept", f"{repo}: not copied to the main disk ({type(failed).__name__})"
             if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
@@ -532,6 +534,9 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
             continue
         size = sum(os.lstat(os.path.join(b, f)).st_size for b, _, fs in os.walk(path) for f in fs
                    if os.path.lexists(os.path.join(b, f)))
+        if newest_write(path) > last:
+            out["kept"][path] = "written to during the sweep"
+            continue
         what, why = drop(path, dry)
         if what == "removed":
             out["removed"].append(path)
