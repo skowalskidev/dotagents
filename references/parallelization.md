@@ -842,7 +842,14 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   run `settle_rows` first. A generated or `merge-N` row retires when its PR itself reads MERGED or CLOSED, or
   the obligation journal ended its item. A hand-written row that names a finished PR waits for a look, because
   its brief can hold more than that PR. A running row whose worker stayed gone for 10 minutes on a machine that answered returns to
-  the queue. Absence from a list, a failed read and an unreachable machine change nothing. A failed PR read
+  the queue. Absence from a list, a failed read and an unreachable machine change nothing.
+  **A machine silent for 5 minutes is the exception** (`bin/lost_machine.py`, in the same passes): each open PR a
+  high-priority worker held there (its recorded class or Simon's merge order) is queued to restart elsewhere from its
+  pushed head, unless a live worker already has it. When the machine answers again, a restart that has not started is
+  cancelled; otherwise the old worker is told to stop and report the commits the PR lacks. It is never ended, because
+  its disk may hold the only copy. Kubernetes waits the same 300 seconds
+  ([taints](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)).
+  A failed PR read
   holds PR rows only, retries on the next event and logs one line per outage. Act on the `WAITS FOR A LOOK`
   line by its reason; none of these rows launches by itself:
   - over 24 h old: triage it in `obligations.py open`; an update there releases it.

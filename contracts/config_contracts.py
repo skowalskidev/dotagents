@@ -2298,6 +2298,15 @@ CONTRACTS: dict[str, dict] = {
             "A live terminal named merge-<N> or labelled queue.pr=<N> (or carrying the ask id) owns the ask though no queue row is bound to it, so a hand-relaunched worker is never duplicated (bin/ask_watch.test.py test_live_terminal_named_for_the_pr_owns_it).",
         ],
     },
+    "bin/lost_machine.py": {
+        "mission": "A pull request Simon ordered never waits for a dead machine, and never has two workers writing to it.",
+        "purpose": "Queues the high-priority PRs of a machine silent for 5 minutes to restart from their pushed heads, and stops the old worker's writes when the machine returns.",
+        "criteria": [
+            "Queues one restart per open PR only after two looks 300 s apart, for a worker seen working within 900 s before the silence, at high priority by its recorded class or Simon's merge order, with no live worker elsewhere on that PR (bin/work_queue.test.py LostMachine).",
+            "When the machine answers again: an unstarted restart is removed; after a started one the old worker is sent one delivered stop message and is never ended; an undelivered message is sent again on the next pass.",
+            "An unreadable PR list, a finished worker, a closed PR or a failure in the pass changes nothing in the queue.",
+        ],
+    },
     "bin/work_queue.py": {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",

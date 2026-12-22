@@ -54,6 +54,100 @@ def row(label, priority='normal', where='any', at=0, state='queued', owner=None,
             'brief': 'Simon: "%s"' % label, 'owner': owner, 'where': where, 'boundary': boundary}
 
 
+class LostMachine(unittest.TestCase):
+    """22 Dec 2026: a server went silent with five PR workers on it, and came back with all of them alive."""
+
+    def setUp(self):
+        import lost_machine
+        self.lm = lost_machine
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        p = patch.object(lost_machine, 'path', return_value=Path(folder.name) / 'lost.json')
+        p.start()
+        self.addCleanup(p.stop)
+        self.sent, self.rows, self.priority, self.holder = [], [], 'high', None
+        self.prs = [{'number': 2684, 'headRefName': 'poi-1'}]
+
+    def look(self, ts, up=True, status='working', prs=True, name='finish-2684', delivered=True):
+        terms = [{'address': 'box/t1', 'name': name, 'status': status, 'state': 'live'}] if up else []
+        hc = {'machines': [{'name': 'box', 'state': 'connected' if up else 'unreachable'}], 'terminals': terms}
+        saved = {'brief': 'Finish PR 2684.', 'boundary': 'work', 'needs': 'any', 'parent': 't1'}
+        self.rows, notes = self.lm.step(self.rows, hc, self.prs if prs else None, ts, '/repo', lambda w, s: self.priority,
+                                        lambda n, skip: self.holder, receipt_of=lambda a: saved,
+                                        send=lambda a, text: self.sent.append((a, text)) or delivered)
+        return notes
+
+    def test_five_silent_minutes_restart_the_pr_from_its_pushed_head_once(self):
+        self.look(0)
+        for ts in (60, 200, 359):
+            self.look(ts, up=False)
+            self.assertEqual(self.rows, [], 'moved too early')
+        self.look(361, up=False)
+        self.look(700, up=False)
+        self.assertEqual([(r['priority'], r['state'], r['cwd'], r['boundary']) for r in self.rows],
+                         [('high', 'queued', '/repo', 'work')])
+        self.assertIn('Finish PR 2684.', self.rows[0]['brief'])
+        self.assertIn('pushed head: fetch origin and check out branch poi-1', self.rows[0]['brief'])
+
+    def test_a_machine_that_returns_first_keeps_its_worker(self):
+        self.look(0), self.look(60, up=False), self.look(361, up=False)
+        self.assertIn('cancelled', self.look(400)[0])
+        self.assertEqual((self.rows, self.sent), ([], []))
+
+    def test_the_workers_own_queue_row_never_blocks_or_doubles_the_restart(self):
+        own = dict(row('#2684 finish'), state='running', worker='box/t1')
+        self.rows = [own]
+        self.look(0), self.look(60, up=False), self.look(361, up=False)
+        self.assertEqual([r['kind'] for r in self.rows], ['lost-machine'])
+        self.look(400)
+        self.assertEqual(self.rows, [own], 'the worker carries on, so its row is back')
+
+    def test_a_restarted_pr_never_keeps_two_writers(self):
+        self.look(0), self.look(60, up=False), self.look(361, up=False)
+        self.rows[0].update(state='running', worker='other/t9')
+        self.look(900, delivered=False)
+        self.look(960)
+        self.look(1020)
+        self.assertEqual([a for a, _ in self.sent], ['box/t1', 'box/t1'], 'an undelivered stop is sent again, a delivered one never')
+        self.assertIn('STOP work on PR #2684', self.sent[1][1])
+        self.assertIn('other/t9', self.sent[1][1])
+        self.assertEqual(len(self.rows), 1)
+
+    def test_nothing_moves_without_proof(self):
+        def silent():
+            self.look(60, up=False), self.look(361, up=False)
+            return self.rows
+        self.look(0, status='done')
+        self.assertEqual(silent(), [], 'a finished worker')
+        self.look(1000)
+        self.priority = 'normal'
+        self.look(1100, up=False), self.look(1500, up=False)
+        self.assertEqual(self.rows, [], 'normal priority waits for its machine')
+        self.priority, self.holder = 'high', ('other/t9', '2684')
+        self.look(1600, up=False)
+        self.assertEqual(self.rows, [], 'another live worker holds the PR')
+        self.holder = None
+        self.look(1700, up=False, prs=False)
+        self.assertEqual(self.rows, [], 'the PR list was unreadable')
+        self.prs = []
+        self.look(1800, up=False)
+        self.assertEqual(self.rows, [], 'the PR is no longer open')
+
+    def test_the_pr_is_read_from_the_name_else_from_a_brief_naming_one(self):
+        prs = [{'number': n} for n in (2339, 2701, 2684)]
+        def held(name, brief=''):
+            return [p['number'] for p in self.lm.held_prs({'name': name}, {'brief': brief}, prs)]
+        self.assertEqual(held('signup-split-2339'), [2339])
+        self.assertEqual(held('sre-upgrade-alert', 'Finish PR #2701 before noon.'), [2701])
+        self.assertEqual(held('sre-upgrade-alert', 'Finish #2701 after #2684 merges.'), [])
+        self.assertEqual(held('build-12339', 'no number'), [])
+
+    def test_a_failure_never_stops_the_queue(self):
+        with patch.object(self.lm, 'step', side_effect=ValueError):
+            rows, notes = wq.restart_from_lost_machines([row('a')], '/repo', {}, [], [], 1)
+        self.assertEqual((len(rows), notes), (1, ['lost-machine pass skipped: ValueError']))
+
+
 class ReadyMachine(unittest.TestCase):
     def test_setup_queue_is_handed_out_on_ready_without_a_worker_or_window(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})

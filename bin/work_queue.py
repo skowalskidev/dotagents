@@ -2144,6 +2144,27 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
                    ] if journal else [])
 
 
+def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):
+    """(rows, notes) of bin/lost_machine.py for this project: high priority is the worker's recorded class or
+    Simon's merge order on the PR. A failure here never stops the queue."""
+    try:
+        import lost_machine
+        ordered = alloc.merge_order_prs(root)
+        recorded = {r.get('worker'): r['priority'] for r in alloc.read_worker_priorities(ts)}
+
+        def priority_of(worker, number):
+            return 'high' if number in ordered else recorded.get(worker['address'])
+
+        def holder_of(number, lost):
+            return pr_holder([number], terms, cwd=str(root), skip=(lost,)) or next(
+                ((t['address'], number) for t in terms if t.get('address') not in (None, lost)
+                 and lost_machine.names(t.get('name'), number) and not holds_no_branch(t)), None)
+
+        return lost_machine.step(rows, hc_state, prs, ts, str(root), priority_of, holder_of)
+    except Exception as exc:  # noqa: BLE001
+        return rows, ['lost-machine pass skipped: ' + type(exc).__name__]
+
+
 def held_line(rows):
     """One line for the rows that wait for a look rather than a machine, or None."""
     held = {}
@@ -2374,7 +2395,8 @@ def prepare_reconcile(args):
     if not shared.get('settled'):
         rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
         shared['settled'] = True
-        notes += settled
+        rows, restarts = restart_from_lost_machines(rows, root, hc_state, prs, terms, now_ts())
+        notes += settled + restarts
         write(rows)   # every return below keeps what this pass settled
     # Only queue-pick receipts identify unstarted manual claims. A native name or completed
     # receipt excludes recovery even if a queue writer missed the worker-address update.
@@ -2565,6 +2587,9 @@ def cmd_check(args):
                                 None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts(),
                                 record=args.apply)
     bound += settled if args.apply else ['check --apply will do this: ' + line for line in settled]
+    if args.apply:
+        rows, restarts = restart_from_lost_machines(rows, root, hc_state, None if prs_unread(root) else prs, terms, now_ts())
+        bound += restarts
     found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,

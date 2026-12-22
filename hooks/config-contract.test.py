@@ -102,7 +102,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
     ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
-    ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, and each queued row is settled by its PR, obligation and worker."),
+    ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("scenario-preconditions-before-every-walk",
@@ -1622,10 +1622,11 @@ def check_existing_stack_phone_preview_is_immediate() -> None:
 def check_ready_machine_hands_queued_work_out() -> None:
     # NoDuplicateLaunch: work handed out goes to one worker; a row a live terminal already works is bound, never relaunched.
     # SourceSettlesRow: finished rows retire, dead workers' rows return, and a failed or partial read changes nothing.
+    # LostMachine: a PR on a machine silent for 5 minutes restarts elsewhere, and never keeps two writers.
     # QueueLock: no command hangs on the lock or offers finished work, and only a queue worker reports ready.
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("work_queue.test.py", "NoDuplicateLaunch"),
                        ("work_queue.test.py", "SourceSettlesRow"), ("work_queue.test.py", "QueueLock"),
-                       ("machine_allocator.test.py", "Cli")):
+                       ("work_queue.test.py", "LostMachine"), ("machine_allocator.test.py", "Cli")):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test), case])
         check(result.returncode == 0, f"{test} {case} failed:\n" + result.stdout + result.stderr)
 
