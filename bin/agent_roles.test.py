@@ -20,6 +20,19 @@ def check(cond, msg):
 
 roles = ar.load()
 
+# No case here reaches the live fleet: these addresses can be real terminals, and a label move on them would strip
+# a running orchestrator's role. The suite machine may also have no hc on its PATH.
+_hc = []
+
+
+def _fake_run(cmd):
+    _hc.append(cmd)
+    named = [{"address": "t1"}] if cmd[-1] == "role=orchestrator" else []
+    return ar.subprocess.CompletedProcess(cmd, 0, json.dumps({"terminals": named}), "")
+
+
+_live_run, ar._run = ar._run, _fake_run
+
 # An orchestrator handover re-points the old one's live workers (Herdr cannot re-parent a live terminal).
 _fleet = [{"address": "t1", "agent": "claude-code", "state": "live"},
           {"address": "t62", "agent": "claude-code", "parent": "t1", "state": "live", "status": "done"},
@@ -29,12 +42,15 @@ _fleet = [{"address": "t1", "agent": "claude-code", "state": "live"},
           {"address": "t6q", "agent": "codex", "parent": "t6g", "state": "live"}]
 _sent = []
 _res = ar.repoint("t1", "t6g", _fleet, lambda a, text: _sent.append((a, text)) or True)
+check([c for c in _hc if c[1] == "label"] == [["hc", "label", "t6g", "role=orchestrator"], ["hc", "label", "t1", "role="]],
+      f"a handover must move the role label from the old orchestrator to the new one: {_hc}")
 check([a for a, _ in _res] == ["t62", "box/t4d"],
       f"repoint must reach every live agent child of the old orchestrator, remote ones included, no shells: {_res}")
 check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
       "the repoint message must name the new address to hc send to and the old one to stop using")
 check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
       "a failed send must be reported, not dropped")
+ar._run = _live_run
 check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
 check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
