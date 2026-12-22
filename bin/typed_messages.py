@@ -522,6 +522,19 @@ def bare_merge_word(text: str) -> bool:
     return any(_verb_orders(flat, m) for m in EXPLICIT_VERB_RE.finditer(flat))
 
 
+def unnamed_order(text: str) -> bool:
+    """A whole typed message that only says to merge, with its conditions, and names nothing: "merge when ready v",
+    "ok merge", "merge it when green". Any describing word, "all", a hold or a question makes it another message."""
+    flat = " ".join(str(text or "").translate(APOSTROPHES).split())
+    words = re.findall(r"[a-z]+", flat.lower())
+    if (not flat or len(words) > 12 or "/" in flat or PR_NUMBERS_RE.search(flat) or flat.endswith("?")
+            or QUESTION_RE.match(flat) or HOLD_MERGE_RE.search(flat)
+            or re.search(r"\b(?:merge|land)\s+(?:them\s+)?(?:all|both|them|these|those|everything|each)\b", flat, re.I)
+            or any(w not in BAR_WORDS and w not in ("that", "land", "yes") and len(w) > 1 for w in words)):
+        return False
+    return any(_verb_orders(flat, m) for m in EXPLICIT_VERB_RE.finditer(flat))
+
+
 LEADING_REFS_RE = re.compile(r"(?:https?://\S+/pull/\d+\S*|(?:\bprs?\s*)?#\d+|(?<![\w.])\d{3,6}(?![\w.])|,|&|\band\b)",
                              re.I)
 

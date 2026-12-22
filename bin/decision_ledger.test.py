@@ -7,6 +7,7 @@ new process). No model call: the Haiku step runs on CLAUDE_HAIKU_JUDGE_STUB."""
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from unittest.mock import patch
 from pathlib import Path
 
@@ -1353,6 +1355,73 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_an_order_and_its_link_in_two_messages_are_one_order(dl):
+    """23 Dec 2026: "merge when ready v", then the #2709 link one second later (queued mid-turn, so no prompt hook saw
+    it), logged nothing, and the PR's worker waited for an order he had given."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/owner/repo/pull/"
+    asked = "Still open: `ours`.\n\nShould I merge PR 2709, which only changes the bot (`merge 2709`)? And should I pause Pip?"
+
+    def run(talk, before=(), again=False, at=None):
+        """The orders and [(pr, status)] after his exchange: "U" typed, "Q" typed mid-turn, "A" a reply, "H" a relay."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"):
+            root, start = Path(tmp), at or time.time() - 60
+            (root / ".context").mkdir()
+            for row in before:
+                dl.append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": "s1", "target_text": "", "exclude": [],
+                                 "condition": "now", "supersedes": [], "open_before": [], "head": "", **row})
+            path = root / "s1.jsonl"
+            rows = []
+            for i, (who, text, *gap) in enumerate(talk):
+                start += gap[0] if gap else 1
+                stamp = dt.datetime.fromtimestamp(start, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+                row = {"uuid": f"u{i}", "timestamp": stamp, "sessionId": "s1"}
+                if who == "Q":
+                    row.update(type="attachment", attachment={"type": "queued_command", "prompt": text, "origin": {"kind": "human"}})
+                else:
+                    row.update(type="assistant" if who == "A" else "user", message={"content": [{"type": "text", "text": text}]},
+                               **({"origin": {"kind": "peer"}} if who == "H" else {}))
+                rows.append(json.dumps(row))
+            logged = []
+            for n in range(1, len(rows) + 1) if again else [len(rows)]:
+                path.write_text("\n".join(rows[:n]) + "\n")
+                logged += dl.pair_orders(root, {"session_id": "s1", "transcript_path": str(path)})
+            state = [d for d in dl.replay(root).values() if d["action"] == "merge"]
+            ready = [d["pr"] for d in state if d["status"] == "pending" and d["pr"] and not dl.orders_nothing(d["quote"])]
+            return ready, state
+    order, bare = "merge when ready v", link + "2709"
+    ready, state = run([("U", order), ("Q", bare)], again=True)
+    check(ready == ["2709"] and len(state) == 1, f"the order and its link are not one order: {state}")
+    check(state[0]["condition"] == "when_ready" and state[0]["quote"] == f"{order} {bare}", f"wrong words: {state}")
+    check(run([("A", asked), ("U", order), ("Q", bare)], again=True)[0] == ["2709"], "the real exchange gave no single order")
+    check(run([("A", asked), ("U", "ok merge")])[0] == ["2709"], "an answer to a one-PR merge question gave no order")
+    ready, state = run([("A", asked), ("U", order), ("U", link + "2713")], again=True)
+    check(ready == ["2713"], f"his own link did not win over the question's PR: {state}")
+    hold = dict(action="hold", target="2709", quote="don't merge #2709")
+    none = {
+        "a link with no order before it": dict(talk=[("U", "great"), ("U", bare)]),
+        "a hold on that PR before the link": dict(talk=[("U", order), ("U", bare)], before=[hold]),
+        "a hold typed between them": dict(talk=[("U", order), ("U", "wait don't merge yet"), ("U", bare)]),
+        "a hold typed after them": dict(talk=[("U", order), ("U", bare), ("U", "don't merge #2709")]),
+        "a link much later": dict(talk=[("U", order), ("U", bare, dl.PAIR_S + 5)], at=time.time() - 2 * dl.PAIR_S),
+        "an agent's order": dict(talk=[("H", order), ("U", bare)]),
+        "another repo's link": dict(talk=[("U", order), ("U", "https://github.com/other/repo/pull/2709")]),
+        "a question about two PRs": dict(talk=[("A", "Should I merge #12 and #13?"), ("U", "ok merge")]),
+        "words that are no order": dict(talk=[("U", "should we merge when ready?"), ("U", bare)]),
+        "an order that is already carried out": dict(talk=[("U", order), ("U", bare)], before=[
+            dict(action="merge", target="2709", quote=f"merge {bare}", ts=(dt.datetime.now() + dt.timedelta(minutes=5)).isoformat(timespec="seconds"))]),
+    }
+    for name, case in none.items():
+        got = run(**case)
+        check(len([d for d in got[1] if d.get("pair_of")]) == 0, f"{name} gave an order: {got}")
+    t = dl._typed()
+    for text, want in (("merge v", True), ("ok merge it when green", True), ("yes merge", True), ("merge all", False),
+                       ("don't merge", False), ("merge the card one when ready", False), ("merge main", False),
+                       ("looks good", False), ("did you merge", False), ("merge #12", False)):
+        check(t.unnamed_order(text) == want, f"wrong reading of a bare order: {text!r}")
+
+
 def test_each_order_and_hold_reaches_the_worker_machines_once(dl):
     """Each order and hold reaches the worker machines once; a hold drafts the PR and a new order readies it."""
     from unittest.mock import patch
@@ -1861,6 +1930,7 @@ def main() -> int:
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
+    test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)

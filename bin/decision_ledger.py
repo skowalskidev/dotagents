@@ -971,7 +971,7 @@ def relay_machines(root: Path) -> list:
     except Exception:
         return []
     return [m.get("herdr") or m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
-            and m.get("boundary") in (mine, "shared")]
+            and m.get("boundary") in (mine, "shared") and "none" not in (m.get("runs") or [])]
 
 
 def _deliver(machine: str, token: dict) -> bool:
@@ -1444,6 +1444,93 @@ def explicit_orders(prompt: str) -> list:
             if sentence:
                 out.append((n, sentence, bool(g.CONDITIONAL_RE.search(sentence) or g.order_conditions(sentence))))
     return out
+
+
+PAIR_S = 900  # the bare link of an order typed in two messages follows within this
+_LINKS_ONLY = re.compile(r"(?:https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+\S*[\s,]*)+", re.I)
+
+
+def exchange(path: str) -> list:
+    """[(uuid, epoch, typed by him, text)] of the end of a session's transcript: his messages, the ones Claude Code
+    queued mid-turn included (those reach no prompt hook), and the replies between them."""
+    typed, out = _typed(), []
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(path) - 3_000_000))
+            lines = fh.read().splitlines()
+    except (OSError, TypeError):
+        return []
+    for line in lines:
+        if not any(k in line for k in (b'"user"', b'"assistant"', b"queued_command")):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        att, message = e.get("attachment") or {}, e.get("message") or {}
+        if e.get("type") == "assistant":
+            mine, text = False, typed.part_text(message.get("content")).strip()
+        elif e.get("type") == "attachment" and typed.typed_queued(att):
+            mine, text = True, typed.own_text(typed._content_text(att.get("prompt") or "")).strip()
+        elif e.get("type") == "user" and not e.get("isMeta") and typed.typed_origin(e):
+            mine, text = True, typed.own_text(typed._content_text(message.get("content"))).strip()
+        else:
+            continue
+        at = _instant(str(e.get("timestamp") or ""))
+        if text and at and not (mine and out and out[-1][2] and out[-1][3] == text):
+            out.append((str(e.get("uuid") or ""), at.timestamp(), mine, text))
+    return out
+
+
+def pair_orders(root: Path, payload: dict) -> list:
+    """Log an order he typed without a PR on the PR it means: the bare link of his next message, else the one PR the
+    reply before it asked to merge (23 Dec 2026: "merge when ready v", then the #2709 link one second later, gave no
+    order, so its worker waited). A hold on that PR, or one typed after the order, still wins. [(PR, quote)] logged."""
+    import monitoring_only
+    typed, sid = _typed(), str(payload.get("session_id") or "")
+    slug = monitoring_only.origin_slug(root).lower()
+    talk, logged = exchange(str(payload.get("transcript_path") or "")), []
+    if not slug or not sid:
+        return []
+    for i, (uid, at, mine, text) in enumerate(talk):
+        if not mine or not typed.unnamed_order(text) or time.time() - at > RELAY_TTL_H * 3600:
+            continue
+        after = [t for t in talk[i + 1:] if t[2]]
+        said = next((t[3] for t in reversed(talk[:i]) if not t[2]), "")
+        if after and _LINKS_ONLY.fullmatch(after[0][3]) and after[0][1] - at <= PAIR_S:
+            named = {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/", after[0][3])}
+            both = f"{text} {after[0][3]}"
+            meant = [(n, both) for n, _, _ in explicit_orders(both)] if named == {slug} else []
+        else:
+            asked = {(a or b).lstrip("0") for q in MERGE_QUESTION.findall(said[-1500:])
+                     for a, b in typed.PR_NUMBERS_RE.findall(q)}
+            meant = [(n, f"{text} (answers the question about #{n})") for n in asked] if len(asked) == 1 else []
+        stops = {n for t in after for n, _ in typed_holds(root, t[3])}
+        with store_lock(root):
+            state = replay(root)
+            rows = [d for d in state.values() if d.get("kind") != "standing"]
+            new = [dict(t="cancel", id=d["id"], reason="his next message named another PR") for d in rows
+                   if d.get("pair_of") == uid and d["status"] == "pending" and meant
+                   and d["pr"] not in [n for n, _ in meant]]
+            for n, quote in meant:
+                last = next((d for d in reversed(rows) if d["pr"] == n), None)
+                since = _instant(str((last or {}).get("ts") or ""))
+                if (stops & {n, ""} or any(d.get("pair_of") == uid and d["pr"] == n for d in rows)
+                        or last and (last["action"] in ("hold", "cancel") or since and since.timestamp() >= at)):
+                    continue
+                new += [dict(t="cancel", id=d["id"], reason=f"paired with #{n}") for d in rows if not d["pr"]
+                        and d["action"] == "merge" and d["status"] == "pending" and d.get("session") == sid
+                        and d.get("quote") and d["quote"] in " ".join(text.split())]
+                new.append({"t": "decision", "id": uuid.uuid4().hex[:8], "session": sid, "action": "merge",
+                            "kind": "explicit", "target": n, "target_text": "", "exclude": [], "pair_of": uid,
+                            "condition": "when_ready" if typed.CONDITIONAL_RE.search(text) else "now",
+                            "quote": quote[:300], "supersedes": [], "open_before": [], "head": ""})
+                logged.append((n, quote))
+            if new:
+                _append_many_locked(root, new)
+    return logged
 
 
 def binds_nothing(quote: str) -> bool:
@@ -2724,6 +2811,8 @@ def capture_intake(root, payload):
         receipt["prompt"] = words
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     atomic_file.write_text(directory/(ident+".json"),json.dumps({**receipt,"sig":_sig(receipt)}),mode=0o600)
+    if _typed().unnamed_order(words):
+        (directory/"open-order").touch(mode=0o600)
 
 
 def receipt_words(receipt):
@@ -2880,6 +2969,7 @@ def main(argv: list) -> int:
                 prs = open_prs(root,deadline)
                 retry_unextracted(root,budget_s=max(0,deadline-time.monotonic()))
                 drain_intakes(root,prs)
+                pair_orders(root,payload)
                 retire(root, {p["number"] for p in prs})
                 carry_sweep(root)
                 bind(root, prs) if any(
@@ -2918,6 +3008,12 @@ def main(argv: list) -> int:
                 finish_class_page(root,cursor)
                 sync_in_background(root)
             elif event == "PostToolUse" and payload.get("tool_name") == "Bash":
+                waits = root/".context"/"decision-intake"/"open-order"  # his link may be queued mid-turn
+                if waits.exists():
+                    if pair_orders(root, payload):
+                        sync_in_background(root)
+                    if time.time()-waits.stat().st_mtime > PAIR_S:
+                        waits.unlink(missing_ok=True)
                 m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):
                     append(root, {"t": "queued", "pr": m.group(1)})
