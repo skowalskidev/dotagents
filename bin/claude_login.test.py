@@ -124,7 +124,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(rc,0)
         self.assertIn(B,out.splitlines()[0])
         opened=[c for c in self.calls if c[:3]==['herdr-app','do','space.new']]
-        self.assertEqual([c[-1] for c in opened],['true','false'])
+        self.assertEqual([c[-1] for c in opened],['false','false'])  # his view stays put without --show
         self.assertEqual(self.invoke('open')[0],0)
         self.assertEqual(len(self.native),2)
         self.accounts['']=B
@@ -139,6 +139,17 @@ class Flow(unittest.TestCase):
         self.accounts['box']=B
         self.assertEqual(self.invoke('verify')[0],0)
         self.assertFalse(self.native)
+
+    def test_only_show_moves_the_view(self):
+        self.assertEqual(self.invoke('open','--account',B,'--show')[0],0)
+        opened=[c for c in self.calls if c[:3]==['herdr-app','do','space.new']]
+        self.assertEqual([c[-1] for c in opened],['true','false'])
+        self.calls.clear()
+        self.assertEqual(self.invoke('open')[0],0)
+        self.accounts['']=B
+        self.waiting=False
+        self.invoke('verify')
+        self.assertFalse([c for c in self.calls if 'space.select' in c or '"focus": true' in ' '.join(map(str,c))])
 
     def test_trust_and_ownership(self):
         self.trusted=False

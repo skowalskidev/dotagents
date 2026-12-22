@@ -982,7 +982,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   profile, 2026-12-14) TEST: `bin/agent_roles.test.py` one-per-profile and handover cases.
 - **DO put a long-idle tab away with Herdr's own `tab.settle`, never close it:** the tab leaves the lists and
   its agent keeps running; Herdr brings it back the moment an agent in it needs Simon, or when he shows it
-  (command palette, `space.select`, or `herdr-app do tab.unsettle --id <tab>`). After a Herdr restart Herdr
+  (command palette, or `herdr-app do tab.unsettle --id <tab>`). After a Herdr restart Herdr
   itself resumes Claude and Codex panes (`resume_agents_on_restore`, on by default,
   [Herdr session state](https://herdr.dev/docs/session-state/)); an agent that ended resumes with
   `claude --continue` or `claude --resume` in its folder, after `eval "$(boundaries.py env <profile>)"` for a
@@ -1053,7 +1053,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   through `python3 ~/.agents/bin/agent_roles.py send <role> --cwd <repo root> "<message>"`.** It sends to
   the live one (found by its `role=` label, its name, or a parentless agent in its role's space), or
   starts one TOP-LEVEL in its own tab of the space named for its role, with its skill and your message
-  as the brief, then shows that space. A parentless agent with a pane in a role's space is what the
+  as the brief, and leaves Simon's view where it is. A parentless agent with a pane in a role's space is what the
   Agents mod draws as its own Team row with its role mark (crown, eye), and the workers it starts with
   `hc run` nest under it; task workers keep `worker_launch.py` and nest under you.
   DON'T start a role agent with `hc run`, a template or `worker_launch.py`: they set the caller as its
@@ -1069,7 +1069,7 @@ the theme repo's `mods/roles.test.mjs` checks role marks.
   whose review item was then lost in chat). Simon: "the reviewer is already an agent ... you should have
   opened that up and given it to it".
 - **DON'T type into a role agent whose status is `blocked`** (a permission or mode dialog): `send` exits 3
-  and focuses its native tab; read the dialog and name the focused tab and input Simon needs;
+  and names its tab (Herdr has already notified him); read the dialog and tell Simon the tab and input;
   the dialog is his (the fix for a Reviewer left on two auto-mode prompts).
   TEST: `hc ls --json` shows the Reviewer agent in its own `Reviewer` tab with no `parent`, its workers
   carry its address as `parent`, and every review or preview ask in an Orchestrator turn ends in an
@@ -1187,6 +1187,13 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   field: a machine header naming the host, and a cloud badge plus the host name in the theme's blue
   `remote` colour (text plus colour, as VS Code Remote-SSH, Zed and iTerm2 badges show the host; WCAG
   1.4.1). DON'T add "☁️ ", `(server)` or another prefix: it duplicates the marker.
+- **DON'T change what Simon is looking at.** Nothing an agent runs selects a space, tab, pane or agent, or brings
+  a window forward, unless his message asks for that one ("show me the Reviewer"). Pass `focus: false` to every
+  `space.new` and `tab.new` (Herdr shows a new one at once by default) and `-g` to macOS `open`. Herdr itself plays
+  a sound and posts a toast when an agent needs him or finishes out of his sight, and goes there only when he clicks
+  ([`sounds`](https://herdr.dev/docs/), on in `dotfiles/herdr-app/settings.json`); the reply names the tab.
+  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; `hooks/view-focus-guard.py` denies the
+  rest (the fix for a view that jumped on every Orchestrator and Reviewer hand-off while he typed, 2026-12-22).
 - **DO read `herdr-app ls` first and reuse the space already holding the task**, matched by its PR
   number, branch or task name, never by folder alone (every worker in one checkout shares a folder):
   `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create a new space
@@ -1227,7 +1234,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   permission themselves: that is Simon's own action.
   - **Detect:** a worker started as a child blocks with a parent note (`hc wait --children any`, or the
     `<hc>... is blocked (permission)` note). Read its screen (`hc read <addr>`) in that turn, and tell
-    Simon the prompt text after focusing its tab with `herdr-app do agent.focus --terminal <address>`. A
+    Simon the prompt text and the space and tab it is in. A
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:

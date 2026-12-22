@@ -200,11 +200,36 @@ with _tf.TemporaryDirectory() as _td:
 
 from unittest.mock import patch
 with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={
-        'address':'box/t7','status':'blocked'}), patch.object(ar,'_herdr') as focus:
+        'address':'box/t7','status':'blocked','where':'shop / Reviewer'}), patch.object(ar,'_run') as ran:
     code, notice = ar.send(roles,'reviewer','/repo','review')
-    focus.assert_called_once_with('agent.focus',{'terminal':'box/t7'})
-    check(code==3 and 'focused' in notice and 'hc attach' not in notice,
-          'agent focuses a blocked role and leaves its permission choice to Simon')
+    check(code==3 and '"shop / Reviewer"' in notice and 'hc attach' not in notice,
+          'a blocked role is named by its tab and its permission choice is left to Simon')
+    check(not ran.called, 'a blocked role leaves the view unchanged: no command is run')
+
+# 22 Dec 2026: every hand-off ended in space.select, so Simon's view jumped while he typed. The whole hand-off runs
+# against stand-ins for Herdr that keep the selected space and tab, live role and new role alike.
+_view = {'space': 'sp-his', 'tab': 'tab-his'}
+def _herdr_run(cmd, **kw):
+    out = ''
+    if cmd[:2] == ['herdr-app', 'ls']:
+        out = json.dumps({'spaces': [{'id': 'sp-role', 'name': 'shop', 'machine': None, 'tabs': []}]})
+    elif cmd[:2] == ['herdr-app', 'do']:
+        opts = json.loads(cmd[3])
+        if cmd[2] in ('space.new', 'tab.new') and opts.get('focus') is not False or 'select' in cmd[2] or 'focus' in cmd[2]:
+            _view['space'] = opts.get('id') or opts.get('space') or 'new'
+        _live.append({'address': 't8', 'state': 'live', 'agent': 'claude'})
+    return subprocess.CompletedProcess(cmd, 0, out, '')
+import subprocess
+import worker_liveness as _wl
+for _name, _found in (('live', {'address': 't7', 'status': 'idle', 'where': 'shop / Reviewer'}), ('not yet started', None)):
+    _live = []
+    with patch.object(ar, 'profile_here', return_value=('work', True)), patch.object(ar, 'find', return_value=_found), \
+            patch.object(ar, '_run', side_effect=_herdr_run), patch.object(ar, '_terminals', side_effect=lambda *a: list(_live)), \
+            patch.object(ar, 'space_for', return_value='shop'), patch.object(ar, 'home_folder', return_value='/repo'), \
+            patch.object(_wl, 'dispatch', return_value={'delivered': True}):
+        code, address = ar.send(roles, 'reviewer', '/repo', 'review #1')
+    check((code, address) == (0, 't7' if _found else 't8') and _view == {'space': 'sp-his', 'tab': 'tab-his'},
+          f'a hand-off to a role that is {_name} arrives and leaves the selected space and tab unchanged')
 
 # 21 Dec 2026: a Reviewer forward mixed its own guess of the subject into Simon's relayed words. forward sends his
 # words verbatim (verified typed in the relayer's transcript) with the guess on its own marked line, and refuses

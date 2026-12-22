@@ -702,6 +702,20 @@ HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
                                 "detached-job-guard.py", "ready-claim-guard.py"],
                      "tool_input": {"command": "gh run watch 1 --exit-status"},
                      "decides": {"foreground-wait-guard.py": "allow"}})
+# The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
+# his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
+for case in HOOK_ROUTING:
+    if (case['event'], case['tool']) == ('PreToolUse', 'Bash'):
+        case['expect'].append('view-focus-guard.py')
+HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-resource-guard.sh", "background-process-guard.py",
+                                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+                                "formatter-scope-guard.py", "check-cache-guard.py", "headless-agent-guard.py",
+                                "detached-job-guard.py", "ready-claim-guard.py", "view-focus-guard.py"],
+                     "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
+                    for command, decision in (
+                        ("herdr-app do agent.focus --terminal t7", "deny"),
+                        ("""herdr-app do tab.new '{"name":"logs","focus":false}'""", "allow"),
+                        ("open report.pdf", "deny"), ("open -g report.pdf", "allow")))
 for case in HOOK_ROUTING:
     if ((case['event'], case['tool']) in {('PreToolUse', 'Bash'), ('PostToolUse', 'Skill')}
             or case['event'] == 'UserPromptSubmit'):

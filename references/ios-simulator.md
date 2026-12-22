@@ -181,7 +181,7 @@ DO run these stages in order, with explicit UDID and fail-fast exit handling. Wr
 | Test or hold | Run the scoped checks, or retain the owned preview until its stated deadline |
 | Cleanup | Stop exact owned service groups, shut down the owned UDID and verify Shutdown before claim release |
 
-DO open `"$sim_gui"` with `open "$sim_gui"` only inside the admitted lifecycle after the owned device
+DO open `"$sim_gui"` with `open -g "$sim_gui"` (it stays behind his work) only inside the admitted lifecycle after the owned device
 is booted and ready. Select that UDID using the installed GUI's supported controls or targeting
 options; verify the selected device and actual device list. A GUI can auto-boot its last device, so
 preflight discovery must stay read-only. If a foreign device starts, stop progression and report it;
