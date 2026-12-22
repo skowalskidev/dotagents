@@ -44,7 +44,9 @@ The hooks enforce it, so no session polls the meter:
   turn. `checkpoint` refuses a dirty tracked tree (no half-written commits) and records session,
   machine, Herdr terminal, branch, head, unpushed count, plan path and reset time.
 - PreToolUse denies new heavy work: Agent/Task, `worker_launch.py`, `claude -p`, `codex exec`,
-  `hc run`, leased builds. Finishing, committing and pushing stay allowed.
+  `hc run`, leased builds. Finishing, committing and pushing stay allowed. Each launch is judged on the
+  subscription it spends: a `codex exec` reads the Codex meter, so a full Claude week never blocks a Codex
+  read (the fix for a Slack read refused at Claude 95% with Codex at 18%).
 - An orchestrator sends `PAUSE` with `SendMessage` to any worker that runs outside this config's hooks.
 DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
 reading, read the meter page every 30 to 60 minutes of agent work.

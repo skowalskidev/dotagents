@@ -237,6 +237,32 @@ def test_pretool_meter_eligibility():
               'shared Codex credit and soft-stop eligibility reads the meter once')
 
 
+def test_a_codex_run_is_judged_on_the_codex_meter():
+    """2026-12-22: a one-shot Codex read was refused because Claude's week stood at 95% while Codex was at 18%."""
+    e = Env()
+    e.statusline(20.0, 96.0)
+    folder = e.home / 'state' / 'quota'
+
+    def codex(pct):
+        (folder / 'codex-reading.json').write_text(json.dumps(
+            {'read_at': T0, 'windows': {'primary': {'pct': pct, 'resets_at': RESET}}}))
+
+    def ask(command, tool='Bash'):
+        return decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}))
+
+    launch = 'AGENT_ALLOW_CROSS_PROVIDER=1 timeout 290 ~/.agents/bin/codex-launch.py exec -s read-only "read the thread"'
+    codex(18.0)
+    check(ask(launch) == 'allow', 'a Codex run passes at Codex 18% while the Claude week is full')
+    for command in ('claude -p "review"', 'python3 ~/.agents/bin/worker_launch.py --name x brief', 'hc run --bg claude',
+                    launch + ' && claude -p "review"'):
+        check(ask(command) == 'deny', 'a full Claude week still refuses: ' + command)
+    check(ask('', 'Agent') == 'deny', 'a full Claude week still refuses a subagent')
+    codex(96.0)
+    check(ask(launch) == 'deny', 'a Codex run is refused once Codex itself is at its threshold')
+    (folder / 'codex-reading.json').unlink()
+    check(ask(launch) == 'deny', 'with no Codex reading the session meter still holds')
+
+
 def test_post_only_submits_identity():
     import io
     from contextlib import redirect_stdout
@@ -292,7 +318,8 @@ def test_warm_post_avoids_worker_and_drains_once():
 
 if __name__ == '__main__':
     for fn in (test_soft_stop_then_resume_once, test_hard_limit_mid_turn_and_native_continue,
-               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once):
+               test_weekly_still_limited_reschedules, test_reset_message_codex_and_no_paid_env, test_pretool_meter_eligibility,
+               test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

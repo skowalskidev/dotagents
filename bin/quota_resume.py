@@ -78,6 +78,7 @@ PAID_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODE
 HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s+run|\bclaude(-launch\.py)?\s+(.*\s)?'
                    r'(-p|--print)\b|\bcodex(-launch\.py)?\s+exec\b|\bhc\s+run\b)')
 CODEX_RUN = re.compile(r'\bcodex(-launch\.py)?\s+(exec|resume|review)\b|codex_print\.py|codex-launch\.py\s+-p\b')
+CODEX_EXEC = re.compile(r'\bcodex(-launch\.py)?\s+exec\b')
 WINDOW_NAMES = {'five_hour': '5h', 'seven_day': '7d', 'primary': 'codex', 'secondary': 'codex-2'}
 
 
@@ -355,6 +356,17 @@ def soft_stop(runtime: str, windows=None):
     hits = [(name, w['pct'], w['resets_at']) for name, w in windows.items()
             if w.get('pct', 0) >= threshold(runtime) and w.get('resets_at', 0) > now()]
     return max(hits, key=lambda h: h[2]) if hits else None
+
+
+def spent_runtimes(runtime: str, tool: str, command: str, codex) -> set:
+    """The subscriptions a heavy launch spends. A `codex exec` spends Codex, so it is judged on the Codex meter; with
+    no live Codex reading, or beside any other heavy launch in the same command, the session's own meter still holds."""
+    if tool != 'Bash' or not CODEX_EXEC.search(command):
+        return {runtime}
+    live = any(w.get('resets_at', 0) > now() for w in (codex or {}).values())
+    if not live or HEAVY.search(CODEX_EXEC.sub(' ', command)):
+        return {'codex', runtime}
+    return {'codex'}
 
 
 # ------------------------------------------------------------------ status line
@@ -883,7 +895,9 @@ def cmd_hook(_args) -> int:
                                       '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
                 return 0
         if heavy:
-            hit = soft_stop(runtime, windows if runtime == 'codex' else None)
+            hits = [soft_stop(r, windows if r == 'codex' else None)
+                    for r in sorted(spent_runtimes(runtime, tool, command, windows))]
+            hit = next((h for h in hits if h), None)
             if hit:
                 print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
         return 0
