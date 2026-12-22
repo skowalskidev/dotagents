@@ -4061,7 +4061,7 @@ def check_pr_evidence_template_stacks_bands_above_ui() -> None:
 
 
 def check_config_parts_prove_their_outcome() -> None:
-    for name in ("config_health.test.py", "config_events.test.py"):
+    for name in ("config_health.test.py", "config_events.test.py", "nightly_learning.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / name)])
         check(result.returncode == 0, f"bin/{name} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 

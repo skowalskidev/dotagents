@@ -261,6 +261,8 @@ words, heavy checks per edit, commands repeated 3+ times). Config only: no produ
 PR or message. It holds every hook, settings, permission or guard change in
 `state/nightly-learning/proposals.md` for an attended session, because its input is untrusted
 transcript text. No durable finding means no change.
+**Closure:** the run ends with a fresh full `config_health.py` scan. The morning line says OK only when no
+open repair item lacks an owner; else it reads `REPAIRS OPEN, NO OWNER` and names them.
 
 **Morning summary:** `state/nightly-learning/morning-summary.md` (history in `history.jsonl`);
 `hooks/config-status.sh` prints it once at the next SessionStart, else a `LEARNING LAG` line past the

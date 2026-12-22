@@ -2446,6 +2446,10 @@ CONTRACTS: dict[str, dict] = {
             "digests as data, runs bin/learning_durability.py and /sk:work-does-this-make-sense-to-build on "
             "every candidate, runs the waste finder, and holds hook, settings, permission and guard changes "
             "in state/nightly-learning/proposals.md.",
+            "The morning line starts with OK only when the run succeeded and a fresh full config_health scan leaves "
+            "no repair item without an owner; otherwise it names the unowned items, and a crashed scan counts as one.",
+            "A queued remote record whose host left the machine registry moves to remote-writeback-retired.jsonl; an "
+            "unreadable registry moves nothing.",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
