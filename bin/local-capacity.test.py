@@ -1322,6 +1322,19 @@ class AutoReleaseTests(unittest.TestCase):
                          ("auto-release", "pending-prod-replay", 3, dead))
         self.assertIn("not running", event["reason"])
 
+    def test_deferred_row_carries_the_reading_and_never_changes_the_refusal(self):
+        import machine_allocator
+        reading = dict(available_gib=5.3, committed_gib=4, paging_mib_s=0.6, working_agents=1, idle_agents=2)
+        for effect, expected in ((dict(return_value=reading), reading), (dict(side_effect=OSError("hc gone")), {})):
+            with self.subTest(expected=expected), \
+                 mock.patch.object(gate, "sample_host", return_value=(2, 1.0, 8, 0.6)), \
+                 mock.patch.object(machine_allocator, "refusal_reading", **effect):
+                with self.assertRaisesRegex(gate.Busy, "CPU idle 2% is below"):
+                    gate.run_command(self.root, "waiter", None, ["true"], wait_seconds=0, resource="compute")
+                row = self.telemetry()[-1]
+                self.assertEqual((row["event"], row["result"]), ("deferred", gate.BUSY))
+                self.assertEqual({k: row[k] for k in reading if k in row}, expected)
+
     def test_reused_owner_pid_with_exited_group_is_released(self):
         self.fill_other_slots()
         dead = self.exited_group()

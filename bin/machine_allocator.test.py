@@ -1908,6 +1908,68 @@ class LoadAndCapacity(unittest.TestCase):
         result = alloc.place([MAC], {'mac': dict(IDLE_MAC, load_per_core=0.8)}, task(size='big'))
         self.assertEqual(result['placements'][0]['strength'], 1.0)
 
+    def reserved_replay(self, name, ram, available, statuses, turn=3):
+        """22 Dec 2026 09:3xZ: placements under RESERVE_MINUTES old, their workers in `statuses`, one new launch."""
+        machine = dict(LINUX, name=name, herdr=name, dedicated=name == 'small-server', role='worker',
+                       audit=dict(LINUX['audit'], hardware=dict(LINUX['audit']['hardware'], ram_gib=ram)))
+        data = {'machines': [machine]}
+        terminals = [dict(address='%s/t%d' % (name, i), name='ob-%d' % i, agent='claude-code', state='live',
+                          status=status, turn=turn) for i, status in enumerate(statuses) if status]
+        rows = [dict(name=name, expires=2000, task={'worker_name': 'ob-%d' % i}) for i in range(len(statuses))]
+        load = dict(IDLE_LINUX, ram_gib=ram, mem_available_gib=available, cpu_idle_percent=95, load_per_core=.05)
+        with mock.patch.object(alloc, 'probe_load', return_value=load), \
+             mock.patch.object(alloc, 'audit_stale', return_value=False), \
+             mock.patch.object(alloc, 'apply_pacing'), mock.patch.object(alloc, '_reserved', return_value=rows), \
+             tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / 'workers.json'
+            fixture.write_text(json.dumps({'terminals': terminals}))
+            with mock.patch.dict(os.environ, {'AGENT_ALLOCATOR_WORKERS_FIXTURE': str(fixture)}):
+                loads, _ = alloc.live_loads(data)
+                alloc.apply_reservations(data, loads, 1000)
+        return alloc.thrash_reason(loads[name], machine), loads[name]
+
+    def test_idle_started_workers_are_not_charged_twice(self):
+        # MemAvailable already excludes a started worker's memory; both servers refused all work on 12.0 and 4.0 GiB
+        # of bookings for workers sitting at an idle prompt.
+        for name, ram, available, count in (('server', 15.6, 13.4, 3), ('small-server', 7.1, 4.8, 1)):
+            with self.subTest(machine=name):
+                reason, load = self.reserved_replay(name, ram, available, ['done'] * count)
+                self.assertIsNone(reason)
+                self.assertEqual(load['mem_available_gib'], available)
+                self.assertEqual((load['active_workers'], load['idle_workers']), (0, count))
+
+    def test_workers_not_yet_started_keep_their_booking(self):
+        for label, statuses, turn in (('not listed yet', [None] * 3, 0), ('at first prompt', ['done'] * 3, 0),
+                                      ('turn unknown', ['done'] * 3, None)):
+            with self.subTest(label):
+                reason, _ = self.reserved_replay('server', 15.6, 13.4, statuses, turn)
+                self.assertIn('13.4 GiB measured; 12.0 GiB committed plus 4 GiB floor', reason)
+
+    def test_idle_workers_never_hide_measured_low_ram(self):
+        reason, _ = self.reserved_replay('server', 15.6, 2.0, ['done'] * 3)
+        self.assertIn('available RAM 2.0', reason)
+
+    def test_refusal_reading_records_the_measured_and_booked_split(self):
+        data = {'machines': [dict(MAC)]}
+        self.assertTrue(MAC.get('local'))
+        terminals = [dict(address='t1', name='busy', agent='claude-code', state='live', status='working', turn=0),
+                     dict(address='t2', name='watcher', agent='claude-code', state='live', status='done', turn=2)]
+        rows = [dict(name='mac', expires=2000, task={'worker_name': n}) for n in ('busy', 'watcher', 'starting')]
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / 'workers.json'
+            fixture.write_text(json.dumps({'terminals': terminals}))
+            with mock.patch.dict(os.environ, {'AGENT_ALLOCATOR_WORKERS_FIXTURE': str(fixture)}), \
+                 mock.patch.object(alloc, 'read_registry', return_value=data), \
+                 mock.patch.object(alloc, '_reserved', return_value=rows):
+                self.assertEqual(alloc.refusal_reading({'mem_available_gib': 5.31}, 4.0, 8, 0.613),
+                                 dict(available_gib=5.3, committed_gib=4, paging_mib_s=0.61,
+                                      working_agents=1, idle_agents=1))
+            with mock.patch.object(alloc, 'read_registry', return_value=data), \
+                 mock.patch.object(alloc, 'worker_census', return_value=None):
+                unread = alloc.refusal_reading({'mem_available_gib': 5.31}, 4.0, 8, None)
+                self.assertEqual((unread['available_gib'], unread['committed_gib'], unread['idle_agents']),
+                                 (5.3, None, None))
+
 
 class RemoteFirstRefusals(unittest.TestCase):
     def test_setup_or_unreachable_workers_do_not_remove_the_mac_budget(self):

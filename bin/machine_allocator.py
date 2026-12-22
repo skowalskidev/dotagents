@@ -256,7 +256,10 @@ def _held(now_ts):
 
 
 def apply_reservations(data, loads, now_ts):
-    """Add each unexpired placement's expected load, so two `place` calls never claim one slot."""
+    """Add each unexpired placement's expected load, so two `place` calls never claim one slot. A booking stands in
+    for memory the probe cannot see yet: once its worker has started, working or idle at its prompt, the live
+    reading holds its real use and charging it again counts it twice (2026-12-22: 12.0 GiB booked for idle watchers
+    refused a server with 13.4 of 15.6 GiB available)."""
     for row in _reserved(now_ts):
         load = loads.get(row['name'])
         try:
@@ -265,9 +268,27 @@ def apply_reservations(data, loads, now_ts):
             continue
         if load:
             worker = (row.get('task') or {}).get('worker_name')
-            if worker and worker in load.get('active_worker_names', []):
+            if worker and (worker in load.get('active_worker_names', []) or worker in load.get('idle_worker_names', [])):
                 continue
             charge(load, hw)
+
+
+def refusal_reading(memory, load_1m, cores, swap_io_mib_s):
+    """What a refused heavy step on this machine was judged on, for its telemetry row: measured available RAM and
+    paging, the GiB still booked for placements, and the working/idle agent split. Unreadable parts are None."""
+    data = read_registry()
+    machine = next((m for m in data.get('machines', []) if m.get('local')), None)
+    load = dict(memory, load_per_core=load_1m / cores, cores=cores)
+    census = worker_census(data) if machine else None
+    if census:
+        note_workers(load, machine['name'], census)
+        apply_reservations(data, {machine['name']: load}, time.time())
+    available = memory.get('mem_available_gib')
+    known = census is not None and available is not None
+    return dict(available_gib=None if available is None else round(available, 1),
+                committed_gib=round(load.get('reserved_workers', 0) * SLOT_RAM_GIB, 1) if known else None,
+                paging_mib_s=None if swap_io_mib_s is None else round(swap_io_mib_s, 2),
+                working_agents=load.get('active_workers'), idle_agents=load.get('idle_workers'))
 
 
 def charge(load, hw, *, reserve_ram=True):
@@ -722,7 +743,9 @@ def machine_alias(data, target):
     return hits[0] if hits else None
 
 
-def active_worker_counts(data, terminals=None):
+def worker_census(data, terminals=None):
+    """(working, idle) agent names per machine from `hc ls`, or None when it cannot be read. Idle means started
+    (a completed turn) and now waiting; an agent still at its first prompt is in neither list, so its booking stays."""
     if terminals is None:
         fixture = os.environ.get('AGENT_ALLOCATOR_WORKERS_FIXTURE')
         if fixture:
@@ -737,18 +760,32 @@ def active_worker_counts(data, terminals=None):
                 terminals = json.loads(r.stdout).get('terminals', [])
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 return None
-    rows = {m['name']: [] for m in data.get('machines', [])}
+    rows, idle = ({m['name']: [] for m in data.get('machines', [])} for _ in range(2))
     local = next((m for m in data.get('machines', []) if m.get('local')), None)
     for terminal in terminals:
         status = terminal.get('status')
         status = status.get('state') if isinstance(status, dict) else status
-        if terminal.get('state') != 'live' or status != 'working' or terminal.get('agent') not in {'claude', 'claude-code', 'codex'}:
+        if terminal.get('state') != 'live' or terminal.get('agent') not in {'claude', 'claude-code', 'codex'}:
+            continue
+        turn = terminal.get('turn')
+        if status != 'working' and not (status and type(turn) is int and turn > 0):
             continue
         address = terminal.get('address') or ''
         machine = machine_alias(data, address.split('/')[0]) if '/' in address else local
         if machine:
-            rows[machine['name']].append(terminal.get('name') or address)
-    return rows
+            (rows if status == 'working' else idle)[machine['name']].append(terminal.get('name') or address)
+    return rows, idle
+
+
+def active_worker_counts(data, terminals=None):
+    census = worker_census(data, terminals)
+    return census and census[0]
+
+
+def note_workers(load, name, census):
+    """Put one machine's working and idle agents on its live reading."""
+    active, idle = census[0][name], census[1][name]
+    load.update(active_workers=len(active), active_worker_names=active, idle_workers=len(idle), idle_worker_names=idle)
 
 
 def _fixture(machine, key):
@@ -2579,13 +2616,12 @@ def read_samples():
 
 def live_loads(data):
     loads, changed = {}, []
-    active = active_worker_counts(data)
+    census = worker_census(data)
     for machine in data['machines']:
         load = probe_load(machine)
         loads[machine['name']] = load
-        if load is not None and active is not None:
-            names = active.get(machine['name'], [])
-            load.update(active_workers=len(names), active_worker_names=names)
+        if load is not None and census is not None:
+            note_workers(load, machine['name'], census)
         hw = (machine.get('audit') or {}).get('hardware')
         if load and (not hw or hw.get('cores') != load.get('cores')
                      or abs((hw.get('ram_gib') or 0) - (load.get('ram_gib') or 0)) > 1 or audit_stale(machine)):
@@ -2680,9 +2716,10 @@ def observation_readings(root, publish=None):
     machines = {m['name']:m for m in data['machines']}
     try:
         inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
-        workers = active_worker_counts(data, inventory) if isinstance(inventory, list) else None
+        census = worker_census(data, inventory) if isinstance(inventory, list) else None
     except errors:
-        workers = None
+        census = None
+    workers = census and census[0]
     readings = [dict(part='workers', result='unknown' if workers is None else 'pass', source='hc ls',
                      values=dict(active_tasks=sum(map(len, workers.values())) if workers is not None else None))]
     if machines:
@@ -2742,9 +2779,8 @@ def observation_readings(root, publish=None):
             live = future.result() or {}
             idle = live.get('cpu_idle_percent')
             active = len(workers[name]) if workers is not None else None
-            if live and active is not None:
-                live['active_workers'] = active
-                live['active_worker_names'] = workers[name]
+            if live and census is not None:
+                note_workers(live, name, census)
             # The sleep-order registry owner supplies the annotation; its ordinary admission
             # predicate also checks expiration. Setup is independently visible on older registries.
             quiet = bool(machine.get('_quiet_order') and state_reason(machine, dict(setup=True)))
@@ -3637,7 +3673,7 @@ def migration_log():
 def load_snapshot(loads):
     fields = ('cores','load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
               'ram_sampled_at', 'reserved_workers',
-              'active_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
+              'active_workers', 'idle_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
               'swap_used_percent')
     return {name: {k: reading[k] for k in fields if k in reading} if reading else None
             for name, reading in loads.items()}

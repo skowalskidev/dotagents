@@ -3015,6 +3015,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         while True:
             try:
                 sample = sample_host()  # before the legacy lock: a refused attempt holds it only briefly
+                metrics["sample"] = sample
                 bridge = nullcontext(((), False)) if resource == "compute" else legacy_bridge(root, owner)
                 with bridge as (legacy_fds, bridge_skipped):
                     code = _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_fds,
@@ -3046,10 +3047,28 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
     except Busy as exc:
         try:
             telemetry(root, event="deferred", owner=owner, result=BUSY,
-                      wait_seconds=round(time.monotonic() - metrics["requested"], 3), reason=str(exc)[:120])
+                      wait_seconds=round(time.monotonic() - metrics["requested"], 3), reason=str(exc)[:120],
+                      **refusal_reading(metrics.get("sample")))
         except GateError:
             pass
         raise
+
+
+def refusal_reading(sample):
+    """The numbers behind a refusal, so a deferred row can be judged again later (machine_allocator.refusal_reading).
+    Read once, after the wait has already ended; any failure leaves the row without them."""
+    if sample is None:
+        return {}
+    try:
+        import machine_allocator
+        _, load, cores, *rest = sample
+        if PRESSURE_FIXTURE is not None:
+            memory = json.loads(PRESSURE_FIXTURE.read_text())
+        else:
+            memory = host_platform.memory_capacity()
+        return machine_allocator.refusal_reading(memory, load, cores, rest[0] if rest else None)
+    except (Exception, SystemExit):  # noqa: BLE001 - telemetry never changes the refusal
+        return {}
 
 
 def print_stacks(leases):

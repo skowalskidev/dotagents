@@ -581,8 +581,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
   Rank current CPU utilization from the live probe. Keep the historical CPU headline and sustained-steal measurements separate.
-  Count working Herdr agents on each registered machine once; exclude idle/done sessions and stop
-  charging a reservation once its named worker is live. Keep boundary, platform, subscription, memory,
+  Count working Herdr agents on each registered machine once; exclude idle/done sessions. Stop charging
+  a reservation once its named worker has started, working or idle after a completed turn: its memory is
+  already in the live reading. A worker still at its first prompt keeps its booking. Keep boundary, platform, subscription, memory,
   native, priority and worker-first tiers. Big-task strength still uses physical-core capacity plus RAM.
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A full-budget worker has no invented credit-estimate admission cap. CPU steal discounts both
