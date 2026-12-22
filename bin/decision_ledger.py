@@ -962,7 +962,7 @@ def relay_wants(state: dict, stamp=None) -> dict:
 
 
 def relay_machines(root: Path) -> list:
-    """Names of the registered remote machines of this repo's boundary (its own or shared)."""
+    """The names `hc` knows the registered remote machines of this repo's boundary by (its own or shared)."""
     import connector_registry
     try:
         registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
@@ -970,7 +970,7 @@ def relay_machines(root: Path) -> list:
                                                    connector_registry.read_identity(), str(root))
     except Exception:
         return []
-    return [m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
+    return [m.get("herdr") or m["name"] for m in registry.get("machines", []) if not m.get("local") and m.get("ssh")
             and m.get("boundary") in (mine, "shared")]
 
 

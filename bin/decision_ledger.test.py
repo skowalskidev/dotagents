@@ -1400,6 +1400,20 @@ def test_each_order_and_hold_reaches_the_worker_machines_once(dl):
             pass
 
 
+def test_a_relay_uses_the_name_hc_knows(dl):
+    """23 Dec 2026: the registry's own name for a server is unknown to `hc exec --on`, so no order reached it."""
+    from unittest.mock import patch
+    import connector_registry
+    with tempfile.TemporaryDirectory() as tmp, patch.object(dl.Path, "home", return_value=Path(tmp)), \
+            patch.object(connector_registry, "session_boundary", return_value="work"):
+        folder = Path(tmp) / ".config" / "agents"
+        folder.mkdir(parents=True)
+        rows = [dict(name="a", herdr="vps-a", ssh="x", boundary="work"), dict(name="b", ssh="x", boundary="shared"),
+                dict(name="c", ssh="x", boundary="personal"), dict(name="d", local=True, ssh="x", boundary="shared")]
+        (folder / "machines.json").write_text(json.dumps({"machines": rows}))
+        check(dl.relay_machines(PROJECT) == ["vps-a", "b"], "a relay went to a wrong or unknown machine name")
+
+
 def test_a_failed_sync_never_reaches_the_prompt(dl):
     """The sync starts apart from the prompt; when it cannot start, or runs under a test's home, nothing is raised or sent."""
     from unittest.mock import patch
@@ -1848,6 +1862,7 @@ def main() -> int:
     hold_binding_cases(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
+    test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
