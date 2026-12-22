@@ -37,6 +37,7 @@ SAFETY: set[str] = {
     "hooks/process-kill-guard.py",
     "hooks/capacity-timeout-guard.py",
     "hooks/foreground-wait-guard.py",
+    "hooks/view-focus-guard.py",
     "hooks/formatter-scope-guard.py",
     # Compliance / correctness gates — low fire count, high cost-of-absence
     "hooks/config-contract.test.py",

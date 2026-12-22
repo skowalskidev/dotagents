@@ -23,8 +23,8 @@ message goes).
                                  role and profile labels from the old terminal to the new one, so find returns
                                  only the new one while the old finishes; exit 1 if a send failed
   agent_roles.py send  <role> [--cwd DIR] <message...>
-                                 send to the live one, or start one with the message as its brief; then
-                                 show its space. Exit 3, typing nothing, when it is blocked on a dialog.
+                                 send to the live one, or start one with the message as its brief. Exit 3,
+                                 typing nothing, when it is blocked on a dialog. Simon's view never moves.
 
 A role agent has no parent and a pane in its role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
@@ -274,12 +274,6 @@ def move_labels(old, new, label=None, labelled=None):
     return tags
 
 
-def _select(space_name):
-    home = next((s for s in _spaces() if s.get("name") == space_name and not s.get("machine")), None)
-    if home:
-        _herdr("space.select", {"id": home["id"]})
-
-
 def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None):
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
@@ -320,22 +314,21 @@ def _state(t):
 
 
 def send(roles, role, cwd, message, argv=None):
-    """(exit code, line): the address it reached, or the blocked notice."""
+    """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22)."""
     profile, owner = profile_here(cwd)
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd)
     if not t:
         address = start(roles, role, cwd, message, argv)
     elif _state(t) == "blocked":
-        _herdr("agent.focus", {"terminal": t["address"]})
-        return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in the focused Herdr tab. "
-                   f"Read its prompt with hc read {t['address']} and tell Simon the input it needs.")
+        where = t.get("where") or f"{space_for(roles, role, profile, cwd=cwd)} / {tab_for(roles, role)}"
+        return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
+                   f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.")
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message)
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
-    _select(space_for(roles, role, profile, cwd=cwd))
     if t and result.get('pending'):
         return 2, f"PENDING {address}: delivery not yet confirmed; {result['next']}"
     return 0, address

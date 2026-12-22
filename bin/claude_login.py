@@ -460,6 +460,7 @@ def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None)
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('action',choices=['open','verify'])
+    ap.add_argument('--show',action='store_true',help='show the first login space; only when Simon asked to log in')
     ap.add_argument('--account')
     a=ap.parse_args(argv)
     subscriptions=[r for r in subscription_balance.load_subs() if r.get('provider')=='anthropic']
@@ -499,7 +500,7 @@ def main(argv=None):
         machines.update({m['name']:m['name'] for m in fleet})
         reached={m['name'] for m in fleet if m.get('state')=='connected'} | {''}
         verified=set()
-        focused=False
+        focused=not a.show  # his view moves only for a login he asked for (hooks/view-focus-guard.py)
         ready=set()
         save()
         if a.action=='verify':

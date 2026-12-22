@@ -52,7 +52,7 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
-For human input, open a visible named Herdr space on the target machine in its trusted project folder. Focus the first prompt. Focus an existing blocked agent with `herdr-app do agent.focus --terminal <address>`.
+For human input, open a visible named Herdr space on the target machine in its trusted project folder. Open it with `focus: false` and name the space and tab in the ask: Herdr's sound and toast bring him there. Name an existing blocked agent's tab the same way.
 For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
 that terminal and the input: "Type your Asus password in Herdr terminal asus-tailscale."
@@ -749,7 +749,7 @@ found" after the `~/.claude` to `~/.agents` move).
 
 **DO put every finished file deliverable (a PDF, report, handoff doc, image) in front of Simon in the
 hand-back that delivers it:** send it with the host's file tool where one exists (SendUserFile in the
-desktop app), otherwise open it (`open <file>`, or `open -R <file>` to reveal it in Finder), and name its
+desktop app), otherwise open it behind his work (`open -g <file>`; plain `open` or `open -R` only when his message asks to see it), and name its
 absolute path. DON'T hand over a relative path or a bare filename. TEST: each delivered file has a send
 or open in the same turn (the fix for "where is the pdf i want to open in finder", "open pdf in finder"
 and "open the pdf for me").
