@@ -2251,12 +2251,15 @@ def delivery_contract():
     merged=day+17*3600
     runs={1:[run(1,merged)],2:[run(2,merged,'failure')],3:[],4:[run(4,merged,None,'in_progress')],5:[run(5,merged)],6:[]}
     bodies={5:'no deploy section'}
+    flows=[dict(name='deploy',path='.github/workflows/deploy.yml')]
     reads,contains,later=[],{(3,14)},[run(14,merged+60)]
     runs[14]=[run(14,merged+60)]
     def route(args):
         path=args[1]
         if '/pulls/' in path:
             return dict(body=bodies.get(int(path.rsplit('/',1)[1]),body),base=dict(ref='main'))
+        if '/actions/workflows' in path:
+            return dict(workflows=flows)
         check('&branch=main&' in path or '/compare/' in path,f'deploys of another branch were read: {path}')
         if 'head_sha=' in path:
             reads.append(int(path.split('head_sha=')[1][:40],16))
@@ -2330,6 +2333,11 @@ def delivery_contract():
         for number in (2,5):
             ob.product_smoke(root,number,'pass','edge logs 17:08 UTC show each step twice',merged+40*3600)
             check(states()[str(number)]=='closed',f'#{number}: a repaired deploy or an added Smoke line could not close')
+        flows[:]=[dict(name='tests',path='.github/workflows/tests.yml')]
+        named=ids(tick(merged+40*3600+600))
+        check('#6 no deploy workflow in its repository' in named and '#6 has no deploy result' not in named,f'a repository without a deploy workflow: {named}')
+        flows[:]=[dict(name='deploy',path='.github/workflows/deploy.yml')]
+        check('#6 has no deploy result' in ids(tick(merged+40*3600+900)),'a repository that gained a deploy workflow was not read again')
         with patch.object(ob,'register'):
             ob.note_product_merges(root,[pr(n,merged+41*3600+n) for n in range(20,30)])
         reads.clear()

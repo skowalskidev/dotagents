@@ -1164,7 +1164,7 @@ def tldr_smokes(body):
 def merge_deploy(route,repo,sha,merged_at,branch):
     """The deploy of `branch` that carried a merge: its own push, else the first later push that contains it and whose
     deploy runs all succeeded (a merge queue pushes a batch once; a fix-forward replaces a failed deploy).
-    {'state': success|failure|pending|none, 'run', 'sha', 'at'}."""
+    {'state': success|failure|pending|none|no-workflow, 'run', 'sha', 'at'}."""
     from urllib.parse import quote
     base=quote(branch,safe='')
     def deploys(query):
@@ -1198,7 +1198,11 @@ def merge_deploy(route,repo,sha,merged_at,branch):
         if found['state']=='success':
             return found
         carried=carried or (found if found['state']!='none' else None)
-    return own if own['state']=='failure' else carried or own
+    if own['state']=='failure' or carried:
+        return own if own['state']=='failure' else carried
+    flows=route(['api',f'repos/{repo}/actions/workflows?per_page=100']).get('workflows',[])
+    has=any('deploy' in (str(w.get('name'))+' '+str(w.get('path'))).lower() for w in flows)
+    return own if has or not flows else dict(state='no-workflow')
 
 
 def observe_delivery(root,item,route,now,read):
@@ -1227,6 +1231,8 @@ def observe_delivery(root,item,route,now,read):
         return 'open',incident('smoke failed',smoke['at'])
     if delivered(dict(delivery=delivery)):
         return 'observed',None
+    if deploy=='no-workflow':
+        return 'open',incident('no deploy workflow in its repository',item['landed_at'])
     if deploy!='success' and age>DEPLOY_WAIT_S:
         return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
     if deploy=='success' and age>SMOKE_WAIT_S:
