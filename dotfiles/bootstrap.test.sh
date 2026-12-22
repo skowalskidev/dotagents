@@ -13,12 +13,12 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 ROOT="$TMP/repo"; SBHOME="$TMP/home"
 mkdir -p "$ROOT/dotfiles" "$ROOT/hooks" "$ROOT/.githooks" "$ROOT/connectors" \
   "$ROOT/skills/sk/skills/example" "$ROOT/skills/sk-work/skills/example" \
-  "$ROOT/skills/gstack" "$ROOT/bin" "$SBHOME"
+  "$ROOT/skills/gstack" "$ROOT/bin" "$SBHOME/.codex"  # Codex is installed: only an installed host gets the entry
 cp "$HERE/bootstrap.sh" "$ROOT/dotfiles/bootstrap.sh"
 cp "$HERE/../bin/agent_runtime.py" "$HERE/../bin/agent_setup.py" "$ROOT/bin/"
 cp "$HERE/../bin/connector_registry.py" "$ROOT/bin/connector_registry.py"
 cp "$HERE/../bin/agents-link.sh" "$ROOT/bin/agents-link.sh"
-cp "$HERE/codex-AGENTS.md" "$ROOT/dotfiles/codex-AGENTS.md"
+cp "$HERE/global-AGENTS.md" "$ROOT/dotfiles/global-AGENTS.md"
 cp "$HERE/../identity.example.json" "$ROOT/identity.example.json"
 cp "$HERE/gitignore_global" "$ROOT/dotfiles/gitignore_global" 2>/dev/null || printf '*.key\n' > "$ROOT/dotfiles/gitignore_global"
 cp "$HERE/zsh-work-codex.zsh" "$ROOT/dotfiles/zsh-work-codex.zsh" 2>/dev/null || printf '# stub\n' > "$ROOT/dotfiles/zsh-work-codex.zsh"

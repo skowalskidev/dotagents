@@ -4091,11 +4091,13 @@ def check_pr_evidence_template_stacks_bands_above_ui() -> None:
 
 def check_landing_runs_every_test_file() -> None:
     suite = Path(__file__).read_text()
-    names = [n for n in run(["git", "-C", str(ROOT), "ls-files", "bin", "hooks", "contracts"]).stdout.splitlines()
+    names = [n for n in run(["git", "-C", str(ROOT), "ls-files"]).stdout.splitlines()
              if TEST_FILE_RE.fullmatch(n) and Path(n).name != Path(__file__).name]
     check(len(names) > 100, f"found only {len(names)} test files, so this check read the wrong tree")
     missing = [n for n in names if not re.search(r"(?<![\w-])" + re.escape(Path(n).name), suite)]
     check(not missing, "no criterion runs: " + ", ".join(missing))
+    partly = re.findall(r"""\.test\.py"\)?,\s*"-k\"""", suite)
+    check(not partly, f"{len(partly)} criteria run only the tests a -k filter picks, so a break in the rest lands")
 
 
 def check_command_guards_pass_their_own_tests() -> None:
@@ -4115,6 +4117,9 @@ def check_session_state_parts_pass_their_own_tests() -> None:
 
 
 def check_repository_safety_parts_pass_their_own_tests() -> None:
+    for name in ("dotfiles/bootstrap.test.sh", "dotfiles/cloud-setup.test.sh", "dotfiles/secret-scan.test.sh"):
+        result = run(["bash", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
+        check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
     for name in ("bin/repo_freshness.test.py", "bin/merged_branches.test.py", "bin/public_repo_scan.test.py",
                  "bin/set_secret.test.py", "bin/settings_split.test.py", "bin/boundaries.test.py",
                  "bin/config_home.test.py"):
@@ -4424,10 +4429,10 @@ def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
     setup = " ".join(read("references/connectors-setup.md").split())
     check("Simon mints the role (the route's `auth.steps`, his one human step); agents provision, verify and record."
           in setup, "The server read-role case no longer limits Simon to the mint step")
-    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py"), "-k", "server_role"],
-                            capture_output=True, text=True, timeout=120)
-    check(result.returncode == 0 and "Ran 3 tests" in result.stderr,
-          "Server read-role fixture failed: " + result.stdout + result.stderr)
+    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py")],
+                            capture_output=True, text=True, timeout=max(120, RUN_TIMEOUT_S))
+    check(result.returncode == 0, "Connector registry, server read-role included, failed: " + result.stdout + result.stderr)
+    check(read("bin/connector_registry.test.py").count("server_role") >= 3, "the server read-role cases are gone")
     # Replay on the live work registry when this host has it: the Simon steps are the mint alone.
     import importlib.util
     spec = importlib.util.spec_from_file_location("registry_for_kpi_default", ROOT / "bin/connector_registry.py")
@@ -5753,7 +5758,7 @@ def check_host_platform_gates_native_only_work() -> None:
           "The SessionStart capacity note must read bin/host_platform.py and send iOS work to a Mac host")
 
 
-AFFECTED_ALWAYS = ("structure", "skills-frontmatter", "repro-readme",  # read many files at once
+AFFECTED_ALWAYS = ("landing-runs-every-test-file", "structure", "skills-frontmatter", "repro-readme",  # read many files at once
                    "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
 TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
