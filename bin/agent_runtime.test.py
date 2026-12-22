@@ -561,8 +561,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(output['hookSpecificOutput']['permissionDecision'], 'deny')
         self.assertFalse(marker.exists())
 
-    def test_conductor_workspace_and_explicit_cd(self):
-        with patch.dict(os.environ, {'CONDUCTOR_WORKSPACE_PATH': str(self.cwd)}):
+    def test_launch_directory_and_explicit_cd(self):
+        with patch.object(runtime.Path, 'cwd', return_value=self.cwd):
             self.assertEqual(runtime.launch_cwd(['app-server']), self.cwd.resolve())
             self.assertEqual(runtime.launch_cwd(['-C', str(self.home), 'exec']), self.home.resolve())
             self.assertEqual(runtime.launch_cwd(['--cd=' + str(self.home)]), self.home.resolve())
@@ -577,8 +577,8 @@ class RuntimeTests(unittest.TestCase):
         git('commit', '-q', '--allow-empty', '-m', 'one')
         head = git('rev-parse', 'HEAD').stdout.strip()
         other = 'deadbeef1234567'
-        with patch.dict(os.environ, {'CONDUCTOR_WORKSPACE_PATH': str(self.cwd)}):
-            # No -C: the review would read the Conductor workspace root, not the change.
+        with patch.object(runtime.Path, 'cwd', return_value=self.cwd):
+            # No -C: the review would read the shell's checkout, not the change.
             with self.assertRaisesRegex(ValueError, 'pass -C'):
                 runtime.review_guard(['review', '--base', 'main', 'check ' + head[:9]], runtime.launch_cwd(['review']))
             with self.assertRaisesRegex(ValueError, 'pass -C'):
@@ -726,39 +726,6 @@ class RuntimeTests(unittest.TestCase):
                          ['first-server', 'second-server'])
         for file, original in originals.items():
             self.assertEqual((file.read_bytes(), file.stat().st_mtime_ns), original)
-
-    def conductor_db(self, rows):
-        import sqlite3
-        db = self.home / runtime.CONDUCTOR_DB
-        db.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(db) as connection:
-            connection.execute('create table settings (key text primary key, value text not null)')
-            connection.executemany('insert into settings values (?, ?)', rows.items())
-
-    def test_conductor_step_reports_stale_paths_and_writes_nothing(self):
-        self.conductor_db({'claude_executable_path': '/old/claude-launch.py',
-                           'codex_executable_path': str(self.root / 'bin/codex-launch.py'),
-                           'archive_on_merge': 'true'})
-        lines = runtime.conductor_steps()
-        self.assertIn('change these in the app', lines[0])
-        self.assertIn('  TODO  Settings → Advanced → Claude Code executable path: set it to '
-                      + str(self.root / 'bin/claude-launch.py') + ' (now /old/claude-launch.py)', lines)
-        self.assertIn('  ok    Settings → Advanced → Codex executable path: ok', lines)
-        self.assertIn('  ok    Settings → Git → Archive on merge (on): ok', lines)
-        self.assertFalse((self.home / '.conductor').exists(), 'the step must never write settings.toml')
-
-    def test_conductor_step_confirms_a_matching_store(self):
-        self.conductor_db({'claude_executable_path': str(self.root / 'bin/claude-launch.py'),
-                           'codex_executable_path': str(self.root / 'bin/codex-launch.py'),
-                           'archive_on_merge': 'true'})
-        lines = runtime.conductor_steps()
-        self.assertEqual(lines[0], 'Conductor is configured for this config.')
-        self.assertTrue(all(line.startswith('  ok') for line in lines[1:]))
-
-    def test_conductor_step_without_conductor_lists_every_setting(self):
-        lines = runtime.conductor_steps()
-        self.assertEqual(sum(line.startswith('  TODO') for line in lines), 3)
-        self.assertIn(str(self.root / 'bin/claude-launch.py'), '\n'.join(lines))
 
     def test_session_start_matcher_checks_source(self):
         marker = self.base / 'resume-hook-ran'
@@ -1193,28 +1160,10 @@ class RuntimeTests(unittest.TestCase):
         path.chmod(0o700 if executable else 0o600)
         return path
 
-    def test_launcher_selects_newest_stable_conductor_binary_before_path(self):
-        directory = self.base / 'Conductor binaries'
-        expected = self.stub_binary(directory / 'codex/0.153.2/codex')
-        for version in ('0.99.0', '0.142.5', '0.154.0-alpha.1'):
-            self.stub_binary(directory / 'codex' / version / 'codex')
-        self.stub_binary(directory / 'codex/0.154.0/codex', executable=False)
+    def test_launcher_explicit_binary_wins_over_path(self):
         self.stub_binary(self.base / 'path/codex')
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory),
-                                     'PATH': str(self.base / 'path')}):
-            self.assertEqual(runtime.executable(), str(expected.resolve()))
-
-    def test_launcher_finds_conductor_binary_without_host_environment(self):
-        directory = self.home / 'Library/Application Support/com.conductor.app/agent-binaries'
-        expected = self.stub_binary(directory / 'codex/0.153.2/codex')
-        self.assertEqual(runtime.executable(), str(expected.resolve()))
-
-    def test_launcher_explicit_binary_wins_over_conductor(self):
-        directory = self.base / 'conductor'
-        self.stub_binary(directory / 'codex/0.153.2/codex')
         expected = self.stub_binary(self.base / 'explicit-codex')
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory),
-                                     'AGENT_CODEX_BIN': str(expected)}):
+        with patch.dict(os.environ, {'PATH': str(self.base / 'path'), 'AGENT_CODEX_BIN': str(expected)}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
     def test_launcher_invalid_explicit_binary_does_not_fall_back(self):
@@ -1224,30 +1173,26 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Codex executable not found'):
                 runtime.executable()
 
-    def test_launcher_falls_back_to_path_without_bundled_binary(self):
+    def test_launcher_resolves_the_path_install(self):
         expected = self.stub_binary(self.base / 'path/codex')
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(self.base / 'missing'),
-                                     'PATH': str(expected.parent)}):
+        with patch.dict(os.environ, {'PATH': str(expected.parent)}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
     def test_launcher_excludes_root_wrapper_and_fails_when_no_native_remains(self):
         wrapper = self.stub_binary(self.base / 'wrapper/codex')
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR':str(self.base/'missing'),
-                                     'PATH':str(wrapper.parent), 'AGENT_CODEX_WRAPPER_BIN':str(wrapper)}):
+        with patch.dict(os.environ, {'PATH':str(wrapper.parent), 'AGENT_CODEX_WRAPPER_BIN':str(wrapper)}):
             with self.assertRaisesRegex(ValueError, 'Codex executable not found'):
                 runtime.executable()
             native = self.stub_binary(self.home / '.local/share/fnm/node-versions/v24/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64/bin/codex')
             self.assertEqual(runtime.executable(),str(native.resolve()))
 
-    def test_launcher_skips_its_own_symlink_in_conductor_directory(self):
-        directory = self.base / 'conductor'
+    def test_launcher_skips_its_own_symlink_on_path(self):
         own = self.stub_binary(self.root / 'bin/codex-launch.py')
-        link = directory / 'codex/0.153.2/codex'
+        link = self.base / 'links/codex'
         link.parent.mkdir(parents=True)
         link.symlink_to(own)
         expected = self.stub_binary(self.base / 'path/codex')
-        with patch.dict(os.environ, {'CONDUCTOR_AGENT_BINARIES_DIR': str(directory),
-                                     'PATH': str(expected.parent)}):
+        with patch.dict(os.environ, {'PATH': os.pathsep.join([str(link.parent), str(expected.parent)])}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
     def test_provider_guard_distinguishes_metadata_from_inference(self):
@@ -1286,8 +1231,8 @@ class RuntimeTests(unittest.TestCase):
                   'sys.argv=["codex-launch.py","app-server","--stdio"];m.launch()\n')
         result = subprocess.run([sys.executable, '-c', runner, str(SOURCE), str(self.root)],
             env={'HOME': str(self.home), 'PATH': os.defpath, 'AGENT_CODEX_BIN': str(binary),
-                 'CONDUCTOR_WORKSPACE_PATH': str(self.cwd), 'CODEX_HOME': str(self.home / 'wrong')},
-            cwd=self.base, capture_output=True, text=True, timeout=10)
+                 'CODEX_HOME': str(self.home / 'wrong')},
+            cwd=self.cwd, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
         self.assertEqual(output['cwd'], str(self.cwd.resolve()))

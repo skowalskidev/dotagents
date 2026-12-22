@@ -33,7 +33,7 @@ Take today's date from the session context. Never shell out for it.
 
 Run all three in one batch. Each is cheap and they do not depend on each other.
 
-**Commits.** Simon runs several Conductor worktrees off one object store, so `--all` from any
+**Commits.** Simon runs several worktrees off one object store, so `--all` from any
 worktree sees every branch he touched:
 
 ```bash

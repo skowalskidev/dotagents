@@ -290,10 +290,8 @@ SCENARIOS: list[dict] = [
     {"phrase": "write my standup", "expect": "meta-report-standup-weekly"},
     {"phrase": "monday morning standup", "expect": "meta-report-standup-weekly"},
     {"phrase": "what did I do last week", "expect": "meta-report-standup-weekly"},
-    {"phrase": "delete Conductor archives", "expect": "meta-cleanup-worktrees"},
-    {"phrase": "free disk space in Conductor", "expect": "meta-cleanup-worktrees"},
-    {"phrase": "clean up archived Conductor caches", "expect": "meta-cleanup-worktrees"},
-    {"phrase": "clean up Conductor folders", "expect": "meta-cleanup-worktrees"},
+    {"phrase": "free disk space in my worktrees", "expect": "meta-cleanup-worktrees"},
+    {"phrase": "clean up worktree caches", "expect": "meta-cleanup-worktrees"},
     {"phrase": "clean up merged worktrees", "expect": "meta-cleanup-worktrees"},
     {"phrase": "remove done worktrees and branches", "expect": "meta-cleanup-worktrees"},
     {"phrase": "tidy up my worktrees", "expect": "meta-cleanup-worktrees"},
@@ -453,7 +451,7 @@ SCENARIOS: list[dict] = [
 # Which hooks must fire for a given tool call. Fully deterministic: the matcher is a regex in
 # settings.json and the tool name is a string, so this is a plain unit test with no judgement in it.
 # It catches the class of bug that cost a whole session once already: a matcher that looks right and
-# silently never matches the tool the session actually uses (`mcp__conductor__AskUserQuestion`).
+# silently never matches the tool the session actually uses (a host's own `mcp__<host>__AskUserQuestion`).
 HOOK_ROUTING: list[dict] = [
     {'event': 'WorktreeCreate', 'tool': None, 'expect': ['native_worktrees.py']},
     {'event': 'WorktreeRemove', 'tool': None, 'expect': ['native_worktrees.py']},
@@ -630,7 +628,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PreToolUse", "tool": "Write", "expect": ["memory-durability-guard.py", "worktree-path-guard.py"]},
     {"event": "PostToolUse", "tool": "AskUserQuestion", "expect": []},
     # No host-specific question callback is needed for authorization.
-    {"event": "PostToolUse", "tool": "mcp__conductor__AskUserQuestion",
+    {"event": "PostToolUse", "tool": "mcp__host__AskUserQuestion",
      "expect": []},
     {"event": "PostToolUse", "tool": "Edit", "expect": []},
     # A Bash call can be a push; the ship-gate recorder watches it, and no other tool.

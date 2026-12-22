@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SessionStart hook: load automatic repair policy and report config state for owned resumption.
-# Runs on session start and can re-fire mid-session (Conductor re-runs SessionStart between messages),
+# Runs on session start and can re-fire mid-session (a resume, /clear or compaction re-runs SessionStart),
 # event-driven, NO daemon. Fast — local git only. A rate-limited
 # fetch (at most once / 10 min, 6 s cap, in bin/settings_split.py) keeps the remote-tracking ref fresh for
 # multi-machine use; it adds at most 6 s to a session start and is not an always-on process.

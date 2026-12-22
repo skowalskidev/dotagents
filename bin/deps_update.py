@@ -2,17 +2,19 @@
 """Keep the tools and repos this config builds on current, from the existing nightly run.
 
 The manifests already exist and stay the one list each (no second inventory):
-- dotfiles/Brewfile: Homebrew formulae, read with `brew bundle list`, checked with `brew outdated`.
+- dotfiles/Brewfile: Homebrew formulae (`brew bundle list`) and casks, checked with `brew outdated`.
 - bin/install-third-party-skills.sh PACKS: the skill repos, fast-forwarded by that script itself.
 - `<name>_version=X  # deps: github <owner>/<repo>` pins in tracked files: release-pinned downloads.
-Herdr has its own updater (bin/herdr_update.py) and Claude/Codex their own (references/agent-hosts.md).
+Herdr has its own updater (bin/herdr_update.py) and Claude Code its native one (references/agent-hosts.md).
 
 Per new stable release: read its GitHub release notes; a major bump (minor on 0.x) or a breaking-change
-line holds the tool at its version as a Simon decision. Otherwise Homebrew upgrades it and the config
-tests that name the tool run; a failure is a decision too. Pin bumps are handed to the nightly agent,
+line holds the tool at its version as a Simon decision. A `# deps: rolling` Brewfile entry (Codex: 0.x, a
+minor every few days) skips only the 0.x-minor hold. A cask a live process runs from waits for the next
+night, because the upgrade deletes the folder that process still loads helpers from.
+Otherwise Homebrew upgrades it and the config tests that name the tool run; a failure is a decision too. Pin bumps are handed to the nightly agent,
 which lands each through bin/config-land-check.py like any config change.
 
-Usage: deps_update.py check | nightly | decisions | upgrade <formula> | keep <formula>
+Usage: deps_update.py check | nightly | decisions | upgrade <name> | keep <name>
 (upgrade and keep apply Simon's answer to a held item; keep silences it until a newer release.)
 """
 # mainstream: {"capability":"config-deps-current","option":"Homebrew/brew","selected":"Homebrew/brew","adoption":{"kind":"stars","value":50612,"source":"https://github.com/Homebrew/brew"},"maintenance":{"at":"2026-12-11","source":"https://github.com/Homebrew/brew/releases","event":"Homebrew 7.0.21 released 2026-12-11"},"decision":{"kind":"extend"}}
@@ -32,6 +34,9 @@ BREAKING = re.compile(r"breaking[ _-]?change|\bBREAKING\b|backwards?[- ]incompat
 PIN = re.compile(r"^\s*(?:export\s+)?(\w+?)_version=[\"']?v?([\w.\-]+)[\"']?\s*#\s*deps:\s*github\s+([\w.\-]+/[\w.\-]+)",
                  re.M)
 GITHUB = re.compile(r"github\.com/([\w.\-]+)/([\w.\-]+?)(?:\.git)?(?:/|$)")
+CASK = re.compile(r'^\s*cask\s+"([\w@+.\-/]+)"(.*)$', re.M)
+RELEASE_TAG = re.compile(r"/releases/download/([^/]+)/")
+BREWFILE = CODE / "dotfiles" / "Brewfile"
 MAX_TESTS = 5
 
 
@@ -50,9 +55,31 @@ def sh(*cmd, timeout=600, cwd=None, err=False):
         return 127, str(e)
 
 
+def casks(brewfile: Path = BREWFILE) -> dict:
+    """{cask name: is it marked `# deps: rolling`} from the Brewfile."""
+    try:
+        return {name: "deps: rolling" in rest for name, rest in CASK.findall(brewfile.read_text())}
+    except OSError:
+        return {}
+
+
+def kind(name: str) -> str:
+    return "--cask" if name in casks() else "--formula"
+
+
+def in_use(name: str) -> bool:
+    """A live process runs from this cask's folder. Names only, never arguments; an unreadable list counts as in use."""
+    if kind(name) != "--cask":
+        return False
+    code, prefix = sh("brew", "--prefix", timeout=60)
+    listed, out = sh("ps", "-axo", "comm=", timeout=60)
+    folder = f"{prefix.strip()}/Caskroom/{name}/"
+    return bool(code or listed) or any(line.strip().startswith(folder) for line in out.splitlines())
+
+
 def brew_upgrade(name: str) -> str:
     """'' on success, else the failed line with the tail of brew's own output, so the cause shows without a rerun."""
-    code, out = sh("brew", "upgrade", "--formula", name, timeout=1800, err=True)
+    code, out = sh("brew", "upgrade", kind(name), name, timeout=1800, err=True)
     if not code:
         return ""
     tail = " | ".join(line.strip() for line in out.strip().splitlines()[-3:] if line.strip())[:300]
@@ -63,28 +90,28 @@ def numbers(version: str) -> list:
     return [int(n) for n in re.findall(r"\d+", version.split("_")[0])[:3]]
 
 
-def is_major(old: str, new: str) -> bool:
-    """Semver: the first number changes; on 0.x the second one does too."""
+def is_major(old: str, new: str, rolling: bool = False) -> bool:
+    """Semver: the first number changes; on 0.x the second one does too, unless the entry is rolling."""
     a, b = numbers(old), numbers(new)
     if not a or not b:
         return True  # an unparseable version is held as breaking, never guessed
     if a[0] != b[0]:
         return True
-    return a[0] == 0 and len(a) > 1 and len(b) > 1 and a[1] != b[1]
+    return not rolling and a[0] == 0 and len(a) > 1 and len(b) > 1 and a[1] != b[1]
 
 
-def release_notes(repo: str, version: str) -> str:
-    """The GitHub release body for the version (tag v<ver> or <ver>); '' when none is published."""
+def release_notes(repo: str, version: str, tag: str = "") -> str:
+    """The GitHub release body for the version (its download's tag, v<ver> or <ver>); '' when none is published."""
     plain = version.split("_")[0]
-    for tag in (f"v{plain}", plain):
+    for tag in ([tag] if tag else []) + [f"v{plain}", plain]:
         code, out = sh("gh", "api", f"repos/{repo}/releases/tags/{tag}", "--jq", ".body", timeout=60)
         if code == 0:
             return out
     return ""
 
 
-def breaking_reason(old: str, new: str, notes: str) -> str:
-    if is_major(old, new):
+def breaking_reason(old: str, new: str, notes: str, rolling: bool = False) -> str:
+    if is_major(old, new, rolling):
         return f"major {old} -> {new}"
     if BREAKING.search(notes or ""):
         line = next(ln.strip() for ln in notes.splitlines() if BREAKING.search(ln))
@@ -92,34 +119,36 @@ def breaking_reason(old: str, new: str, notes: str) -> str:
     return ""
 
 
-def brew_repo(name: str) -> str:
-    code, out = sh("brew", "info", "--json=v2", "--formula", name, timeout=120)
+def brew_repo(name: str) -> tuple:
+    """(GitHub owner/repo, release tag its download names); ('', '') when brew cannot say."""
+    code, out = sh("brew", "info", "--json=v2", kind(name), name, timeout=120)
     if code:
-        return ""
+        return "", ""
     try:
-        f = json.loads(out)["formulae"][0]
-    except (ValueError, KeyError, IndexError):
-        return ""
+        data = json.loads(out)
+        f = (data.get("casks") or data.get("formulae"))[0]
+    except (ValueError, TypeError, IndexError):
+        return "", ""
     urls = f.get("urls") or {}
-    for url in (f.get("homepage") or "", (urls.get("stable") or {}).get("url") or "",
-                (urls.get("head") or {}).get("url") or ""):
-        m = GITHUB.search(url)
-        if m:
-            return f"{m.group(1)}/{m.group(2)}"
-    return ""
+    links = (f.get("homepage") or "", f.get("url") or "", (urls.get("stable") or {}).get("url") or "",
+             (urls.get("head") or {}).get("url") or "")
+    tag = next((m.group(1) for m in map(RELEASE_TAG.search, links) if m), "")
+    return next((f"{m.group(1)}/{m.group(2)}" for m in map(GITHUB.search, links) if m), ""), tag
 
 
 def brew_outdated(brewfile: Path) -> list:
-    """[{name, old, new, pinned}] for the Brewfile's formulae with a newer stable version."""
+    """[{name, old, new, pinned}] for the Brewfile's formulae and casks with a newer stable version."""
     code, out = sh("brew", "bundle", "list", "--file", str(brewfile), "--formula", timeout=300)
     names = [n.strip() for n in out.splitlines() if re.fullmatch(r"[\w@+.\-/]+", n.strip())] if code == 0 else []
-    if not names:
-        return []
-    code, out = sh("brew", "outdated", "--json=v2", "--formula", *names, timeout=300)
-    try:
-        rows = json.loads(out).get("formulae", [])
-    except ValueError:
-        return []
+    rows = []
+    for flag, key, wanted in (("--formula", "formulae", names), ("--cask", "casks", list(casks(brewfile)))):
+        if not wanted:
+            continue
+        code, out = sh("brew", "outdated", "--json=v2", flag, *wanted, timeout=300)
+        try:
+            rows += json.loads(out).get(key, [])
+        except ValueError:
+            continue
     return [{"name": r["name"], "old": (r.get("installed_versions") or ["?"])[-1], "new": r["current_version"],
              "pinned": bool(r.get("pinned"))} for r in rows]
 
@@ -165,21 +194,23 @@ def pins(root: Path = CODE) -> list:
 
 
 def decide_and_apply(item: dict, apply: bool) -> dict:
-    """One Brewfile formula: held with a reason, or upgraded and tested."""
+    """One Brewfile entry: held with a reason, deferred while in use, or upgraded and tested."""
     if item["pinned"] and _kept().get(item["name"]) == item["new"]:
         return {**item, "status": "held", "reason": "brew pin set"}  # Simon kept it at this release
-    repo = brew_repo(item["name"])
-    notes = release_notes(repo, item["new"]) if repo else ""
-    reason = breaking_reason(item["old"], item["new"], notes)
+    repo, tag = brew_repo(item["name"])
+    notes = release_notes(repo, item["new"], tag) if repo else ""
+    reason = breaking_reason(item["old"], item["new"], notes, casks().get(item["name"], False))
     out = {**item, "repo": repo, "notes": bool(notes)}
     if item["pinned"] and not reason:
         return {**out, "status": "held", "reason": "brew pin set"}  # a pin someone set by hand is respected
     if reason:
         if apply:  # `brew pin` keeps a later blanket `brew upgrade` from taking it before Simon decides
-            sh("brew", "pin", item["name"], timeout=120)
+            sh("brew", "pin", kind(item["name"]), item["name"], timeout=120)
         return {**out, "status": "held", "reason": reason}
     if not apply:
         return {**out, "status": "upgradable"}
+    if in_use(item["name"]):
+        return {**out, "status": "deferred", "reason": "a live process runs from it; tried again next night"}
     # Baseline first: only a test green before the upgrade and red after it blames the upgrade (a test
     # already red on this host, e.g. a missing module, is not the new release's fault).
     green = [p for p in tests_for(item["name"]) if run_test(p)]
@@ -193,7 +224,7 @@ def decide_and_apply(item: dict, apply: bool) -> dict:
 
 
 def run(apply: bool) -> dict:
-    brews = [decide_and_apply(i, apply) for i in brew_outdated(CODE / "dotfiles" / "Brewfile")]
+    brews = [decide_and_apply(i, apply) for i in brew_outdated(BREWFILE)]
     skills = "not run"
     if apply:
         code, out = sh("bash", str(CODE / "bin" / "install-third-party-skills.sh"), timeout=1800)
@@ -226,8 +257,10 @@ def keep(name: str) -> str:
 
 
 def upgrade(name: str) -> str:
-    """Simon chose to upgrade a held formula: unpin, upgrade, run its tests."""
-    sh("brew", "unpin", name, timeout=120)
+    """Simon chose to upgrade a held entry: unpin, upgrade, run its tests."""
+    if in_use(name):
+        return f"{name}: not upgraded, a live process runs from it; end it first"
+    sh("brew", "unpin", kind(name), name, timeout=120)
     green = [p for p in tests_for(name) if run_test(p)]
     failure = brew_upgrade(name)
     if failure:
@@ -262,13 +295,13 @@ def decision_line() -> str:
     if not items:
         return ""
     return ("DEPS DECISION: held at the current version (" + "; ".join(items[:4]) +
-            f"). Ask Simon upgrade or keep, then run python3 ~/.agents/bin/deps_update.py upgrade|keep <formula>")
+            f"). Ask Simon upgrade or keep, then run python3 ~/.agents/bin/deps_update.py upgrade|keep <name>")
 
 
 def summary(result: dict) -> str:
     count = lambda s: sum(1 for r in result["brew"] if r.get("status") == s)
     safe = sum(1 for p in result["pinBumps"] if not p.get("breaking"))
-    return (f"{count('upgraded')} upgraded, {count('held')} held, {count('failed')} failed, "
+    return (f"{count('upgraded')} upgraded, {count('held')} held, {count('failed')} failed, {count('deferred')} deferred, "
             f"skills {result['skills']}, {safe} pin bump(s) for the nightly agent")
 
 

@@ -6,7 +6,7 @@ session restart and a missed one is caught up once instead of vanishing.
 WHY: CronCreate tasks are session-scoped. Claude Code's docs: "Closing the terminal or letting the
 session exit stops them firing", a restored task "doesn't fire for the runs it missed", and a one-shot
 whose time passed is not restored (code.claude.com/docs/en/scheduled-tasks). The `durable` flag is a
-no-op in this build. On 27 Nov 2026 "pause and resume at 7am" was a CronCreate one-shot; the Conductor
+no-op in this build. On 27 Nov 2026 "pause and resume at 7am" was a CronCreate one-shot; the
 session restarted overnight, the job vanished, and nothing told anyone until Simon asked at 9am.
 
 WHAT IT DOES (missed-run catch-up, the anacron / systemd `Persistent=true` / Desktop scheduled tasks

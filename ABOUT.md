@@ -47,7 +47,7 @@ Codex receives linked instructions and reads the current connector definitions t
 launcher. There are no separately maintained copies to synchronize. All Codex roles use the existing
 ChatGPT subscription, including reviews; API billing has no exception. Work and personal service
 credentials stay separate. The README's Native Codex setup section covers installation,
-Conductor, hook trust, authentication and the process restart required for connector changes.
+hook trust, authentication and the process restart required for connector changes.
 Claude transcript metrics remain specific to Claude; native Codex hooks reuse the shared behavioral
 checks without claiming those metrics are portable.
 
@@ -164,8 +164,8 @@ Shared runtime: `bin/workflow-dashboard.*`. Protocol and attribution:
 Runtime plan/evidence files stay in the task workspace and must be preserved before deleting it.
 The cleanup skill promotes durable outcomes first, uses the runtime helper to stop only a viewer whose
 receipt, output and command match the worktree, then verifies its dashboard, PID, worktree and local
-branch are gone. Conductor folder cleanup follows `skills/sk/skills/meta-cleanup-worktrees/SKILL.md`,
-including app archive requests and verification of reclaimed workspace storage.
+branch are gone. Worktree folder cleanup follows `skills/sk/skills/meta-cleanup-worktrees/SKILL.md`,
+including verification of reclaimed workspace storage.
 
 ## Production-data preview
 

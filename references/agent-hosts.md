@@ -15,9 +15,7 @@ is true; Codex sets `project_doc_max_bytes=0`, while the linked global `~/.codex
 SessionStart reports the value. Restart the process and chat after a flag change; existing context
 cannot be cleared in place.
 
-Run `python3 ~/.agents/bin/agent_runtime.py install` once. Add `--conductor` to check Conductor's settings
-(read-only); it prints any app setting to change, since Conductor no longer reads `~/.conductor/settings.toml`.
-It links the same
+Run `python3 ~/.agents/bin/agent_runtime.py install` once. It links the same
 `dotfiles/global-AGENTS.md` into `~/.codex/AGENTS.md`.
 Review an existing AGENTS.md before using `install --replace`; replacement archives it once.
 Keep `AGENTS.override.md` absent unless an intentional temporary override is required.
@@ -93,29 +91,30 @@ named_provider`). The order itself comes from `bin/subscription_balance.py apply
 `bin/worker_launch.test.py` named-provider cases (the fix for "Codex only" briefs started on Claude, 2026-12-11).
 
 Put `-p` or `--print` first for the local print extension; use `--profile` for native profile
-selection. Other invocations, including `exec`, `mcp` and Conductor's `app-server`, pass through.
+selection. Other invocations, including `exec`, `mcp` and `app-server`, pass through.
 
 Launch with `~/.agents/bin/codex-launch.py`, or `codex` after sourcing the shell snippet.
-In Conductor, set Settings → Advanced → Codex executable path to that absolute path, and Claude Code
-executable path to `~/.agents/bin/claude-launch.py`; `agent_runtime.py install --conductor` checks both.
 Keep model selection in native Codex configuration; the launcher enforces subscription billing.
 The adapter never replaces built-in model instructions or edits credential files.
 
-Each launch resolves `--cd`, then `CONDUCTOR_WORKSPACE_PATH`, then the current directory;
+Each launch resolves `--cd`, then the current directory;
 matches the git origin to one registry project; and passes current MCP definitions and hook dispatcher
 definitions to the real executable through native `-c` arguments. No projection is written to disk.
 An ownership receipt under the chosen home's `.agent-runtime/` stores server names only; it disables
 removed entries so an obsolete native registration cannot silently become active again.
-Use `AGENT_CODEX_BIN` for an explicit executable override. Otherwise the launcher selects the
-newest installed stable Codex under `CONDUCTOR_AGENT_BINARIES_DIR`, or the macOS default
-`~/Library/Application Support/com.conductor.app/agent-binaries` when that variable is absent,
-before searching PATH. Non-executable files, prereleases and the launcher itself are skipped.
+Use `AGENT_CODEX_BIN` for an explicit executable override. Otherwise the launcher selects an
+npm-installed native binary (fnm, nvm or a global prefix, the Linux boxes' route), then searches PATH
+(Homebrew's cask on the Mac). Non-executable files and the launcher itself are skipped.
+DO keep the Mac's Codex current through its owner, the Homebrew cask in `dotfiles/Brewfile`:
+`bin/deps_update.py` upgrades it nightly, and `deps_update.py upgrade codex` does it now. It waits while a
+live process runs from the cask, because the upgrade deletes the folder Codex loads its helpers from.
+DON'T install a second Codex beside it (npm, curl): PATH order then decides which one runs.
 TEST: `~/.agents/bin/codex-launch.py --version` reports the selected binary without changing authentication.
 DO leave `~/.codex/config.toml` to its writers (the ChatGPT desktop app writes it too). When it holds a
 table-valued feature (`context_management = { experimental_mode = true }`) that the selected Codex
 rejects with `invalid type: map, expected a boolean in features`, the launcher probes `features list`
 and passes `-c features.<key>=<bool>` for that launch only; a Codex that reads the table gets nothing.
-TEST: `codex-launch.py exec` runs on the PATH CLI and the Conductor bundle with the table left in place.
+TEST: `codex-launch.py exec` runs on the PATH CLI with the table left in place.
 
 Use `identity.local.json` and git origin to select project connectors, not model billing.
 Both work and personal projects use the same Codex subscription home. Service credentials stay
@@ -131,7 +130,7 @@ compatibility dispatcher also enters that hook before project lookup. Its catalo
 re-verified against the session's rollout under `$CODEX_HOME/sessions`. Run `human_record.py sync`
 with `decision_ledger.py relay-key-sync` when a remote machine drives a session.
 An already-running app-server retains its startup configuration; a new thread in that process
-does not reload MCP servers. Restart Conductor when its server process remains alive.
+does not reload MCP servers. Restart that app-server process.
 Existing hook commands are read from `settings.json` on each event, and rule contents on SessionStart.
 For immediate instruction updates in an existing conversation, explicitly re-read the changed rules.
 TEST: change a fixture rule/hook/connector once; the next read/event/launch observes it with no copy step.
@@ -242,7 +241,7 @@ identity restrictions. It allows the `pal` MCP only inside its declared boundary
 Reuse the existing login: `~/.agents/bin/codex-launch.py login status` must report ChatGPT.
 If it is missing, run `~/.agents/bin/codex-launch.py login` and complete the ChatGPT browser flow.
 Do not read, copy or delete old `~/.codex-work` credentials; that API home is no longer selected.
-Restart Conductor's Codex processes after this billing change; existing processes retain old auth.
+Restart running Codex processes after this billing change; existing processes retain old auth.
 
 Read `references/connectors-setup.md`. The registry's service/CLI/secret metadata stays authoritative.
 Only supported stdio/HTTP MCP records become native Codex MCP settings; non-MCP records stay metadata.
@@ -292,10 +291,10 @@ A long-lived agent process slows its own terminal: the orchestrator's Claude Cod
 1.8 GB and 40 compactions, and scrolling it stalled at load 79-106 on 8 cores (2026-12-21). Four levers, all
 automatic:
 
-1. **Newest Claude Code.** `bin/claude-launch.py` runs the newer of Conductor's bundle and the native install's
-   active build (the `~/.local/bin/claude` symlink, so a channel pin or rollback holds). A stale bundle had kept
-   every session on 2.1.331 without the 2.1.336 compaction-memory and 2.1.352 transcript-bloat fixes.
-   `AGENT_CLAUDE_BIN` still wins. TEST: `executable()` resolves to the higher of the two.
+1. **Newest Claude Code.** `bin/claude-launch.py` runs the native install's
+   active build (the `~/.local/bin/claude` symlink, so a channel pin or rollback holds), then PATH. A stale
+   bundled copy had kept every session on 2.1.331 without the 2.1.336 compaction-memory and 2.1.352
+   transcript-bloat fixes. `AGENT_CLAUDE_BIN` still wins. TEST: `executable()` resolves to the symlink's target.
 2. **Rotate in place.** `bin/session_rotate.py` restarts a shell-hosted agent (Orchestrator, Reviewer) as a fresh
    process on the SAME session id, in the same Herdr terminal: nonce-bound checkpoint ack from the ack file (never
    the screen), `/compact`, `/exit` (Codex `/quit`), then `clear && <launcher> <its flags> --resume <id>` (Codex
@@ -333,7 +332,7 @@ progress note.
 
 Run `python3 bin/agent_runtime.test.py` and `python3 hooks/config-contract.test.py` from the config root.
 Keep tests inside temporary homes with fake executables; do not spend model calls or contact cloud services.
-Verify a fresh Conductor session names the selected registry project and applies shared instructions before tools.
+Verify a fresh session names the selected registry project and applies shared instructions before tools.
 Keep the native runtime's trust/auth steps explicit in the hand-back when human interaction remains.
 
 ## Upstream references
@@ -345,8 +344,6 @@ Keep the native runtime's trust/auth steps explicit in the hand-back when human 
 - https://developers.openai.com/codex/config-reference
 - https://code.claude.com/docs/en/memory
 - https://github.com/openai/codex/blob/main/codex-rs/core/src/agents_md.rs
-- https://www.conductor.build/docs/reference/mcp
-- https://www.conductor.build/docs/troubleshooting/issues
 
 Verified 2026-09-08 with Codex CLI 0.153.2, including native auth/config readback without inference.
 The native adapter and launchers require Python 3.11+ for TOML. On an older hook interpreter they search the Homebrew bin directories and absolute PATH entries, then replace the process with an installed supported Python. Use Python 3.11+ for the adapter tests.

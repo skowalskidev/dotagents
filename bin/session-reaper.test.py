@@ -6,7 +6,6 @@ Run: python3 bin/session-reaper.test.py   (touches nothing outside its temp dire
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -65,8 +64,6 @@ ENV = {**os.environ, "AGENT_HERDR_UPDATE": "off", "AGENT_SUPERVISOR": "off", "AG
        "AGENT_SESSION_LEARNING_DIR": str(home / ".agents" / "state" / "session-learning"),
        "AGENT_SESSION_REAPER_STATE": str(home / ".agents" / "state" / "session-reaper"),
        "CLAUDE_SESSION_ENV_DIR": str(home / ".claude" / "session-env"),
-       "CONDUCTOR_DB": str(tmp / "conductor.db"),
-       "CONDUCTOR_WORKSPACE_ROOTS": str(tmp / "conductor" / "workspaces"),
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
        "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity"),
        "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"),
@@ -123,7 +120,7 @@ git(repo, "remote", "set-head", "origin", "main")
 (repo / ".env.local").write_text("KEY=placeholder\n")
 base = git(repo, "rev-parse", "HEAD")
 
-scratch = tmp / "conductor" / "workspaces" / "proj"
+scratch = home / ".herdr" / "worktrees" / "proj"
 scratch.mkdir(parents=True)
 
 
@@ -155,7 +152,7 @@ learned = add(".learned", "learned")
 nest_parent = add(".nest", "nest")
 nested = add("wt-inner", "inner", where=nest_parent / ".context")
 busy = add(".busy", "busy")
-managed = add("lagos", "lagos")  # a Conductor workspace: non-hidden child of a project folder
+spaced = add("fix-login", "fix-login")  # the ordinary Herdr layout: <repo>/<branch-slug>, no leading dot
 tmpwt = add("v-1", "v-1", where=tmp)
 # The config repo's ignored runtime store: disposable in a worktree of the config repo (AGENT_CONFIG_REPO).
 cfgstate = add(".cfg-state", "cfg-state")
@@ -180,15 +177,7 @@ for wt in (unlearned, learned):
     "# Intent ledger\n" + ledger_ask.replace(SID, "22222222-2222-4333-8444-555555555555")
     + "\n## 2026-11-20T11:00:00Z · learning\n\nsession learning: done (2 learnings, abc1234)\n")
 
-con = sqlite3.connect(tmp / "conductor.db")
-con.execute("create table workspaces (workspace_path text)")
-con.execute("create table repos (name text, root_path text)")
-con.execute("insert into workspaces values (?)", (str(managed),))
-con.execute("insert into repos values ('proj', ?)", (str(repo),))
-con.commit()
-con.close()
-
-for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, managed, tmpwt,
+for wt in (merged, unmerged, dirty, detached, data, unlearned, learned, nest_parent, nested, busy, spaced, tmpwt,
            cfgstate, landed):
     age(wt)
 
@@ -360,7 +349,7 @@ try:
     check("its merged local branch is deleted", sh("git", "-C", str(repo), "show-ref", "--verify", "--quiet",
                                                     "refs/heads/ship-1").returncode != 0)
     check("detached worktree at a merged commit is removed", gone(detached), kept.get(str(detached)))
-    check("worktree under /tmp-like root outside Conductor is removed", gone(tmpwt), kept.get(str(tmpwt)))
+    check("worktree under /tmp-like root outside the worktree root is removed", gone(tmpwt), kept.get(str(tmpwt)))
     check("unmerged tip is retained", unmerged.exists() and kept.get(str(unmerged)) == "tip not merged")
     check("dirty worktree is retained", dirty.exists() and "uncommitted" in kept.get(str(dirty), ""))
     check("worktree active in the last 24 h is retained", recent.exists() and "active" in kept.get(str(recent), ""))
@@ -370,8 +359,7 @@ try:
     check("a branch whose change already reached main as another commit is removed", gone(landed),
           kept.get(str(landed)))
     check("a process cwd inside retains it", busy.exists() and "cwd" in kept.get(str(busy), ""))
-    check("Conductor-managed workspace is never touched", managed.exists()
-          and kept.get(str(managed)) == "Conductor-managed workspace")
+    check("a merged, idle worktree at the Herdr root is removed", gone(spaced), kept.get(str(spaced)))
     # disk growth (Simon, 17 Dec 2026)
     check("a merged PR's worktree with a .context over 20 MB, .gradle, .mcp-widget and a differing .env.local "
           "is removed once its evidence is pruned", gone(squashed), kept.get(str(squashed)))
@@ -525,7 +513,7 @@ case "$1" in
 esac
 """)
     (shim / "hc").chmod(0o755)
-    gone_folder, live_folder = tmp / "removed-wt", tmp / "conductor"
+    gone_folder, live_folder = tmp / "removed-wt", scratch
     spaces = {"spaces": [
         {"id": "spGONE", "name": "Finished task", "folder": str(gone_folder), "machine": None,
          "tabs": [{"terminals": [{"terminal": "t5", "status": "done"}]}]},
@@ -603,15 +591,11 @@ exit 0
 
     # ---- docker: daemon up
     docker_log.write_text("")
-    (tmp / "conductor" / "workspaces" / "proj" / "live").mkdir()
+    (scratch / "live").mkdir()
     env_up = {**ENV, "DOCKER_UP": "1"}
     (home / ".claude" / "projects" / "-x-proj-gone-folder").mkdir(parents=True)
     (home / ".claude" / "projects" / "-x-proj-gone-folder" / "66666666-2222-4333-8444-555555555555.jsonl"
      ).write_text(json.dumps({"type": "user", "message": {"content": "start the stack"}}) + "\n")
-    con = sqlite3.connect(tmp / "conductor.db")
-    con.execute("insert into repos values ('proj', ?)", (str(repo),))
-    con.commit()
-    con.close()
     r1 = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
     d1 = json.loads((home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1])["docker"]
     calls = docker_log.read_text()

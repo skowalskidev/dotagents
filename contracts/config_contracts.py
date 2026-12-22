@@ -88,10 +88,11 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every tool and repo the config builds on stays on its newest stable release without breaking a config check.",
         "purpose": "One nightly pass over the existing manifests (Brewfile, the skill-pack list, `# deps: github` pins): upgrade non-breaking releases, hold breaking ones for Simon.",
         "criteria": [
-            "Reads only the existing manifests: brew bundle list over dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
-            "A major release (minor on 0.x), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
+            "Reads only the existing manifests: the formulae and casks of dotfiles/Brewfile, bin/install-third-party-skills.sh for the skill repos, and `<name>_version=X  # deps: github <owner>/<repo>` pins; no second inventory.",
+            "A major release (minor on 0.x unless the Brewfile line says `# deps: rolling`, as Codex's does), an unparseable version or a breaking-change line in the GitHub release notes is held with `brew pin` and listed as a decision; otherwise brew upgrades it.",
+            "A cask that a live process runs from is deferred to the next night, never replaced under it and never a decision; an unreadable process list counts as in use.",
             "After an upgrade, a config test naming the tool that passed before and fails after marks the upgrade failed for Simon; a test already red before the upgrade never blames it.",
-            "check never upgrades, pins or writes state; nightly never raises; keep silences a held formula until a newer release; upgrade unpins, upgrades and reruns its tests.",
+            "check never upgrades, pins or writes state; nightly never raises; keep silences a held entry until a newer release; upgrade unpins, upgrades and reruns its tests.",
             "bin/deps_update.test.py runs offline with a fake brew, gh and git; bin/nightly_learning.test.py sets AGENT_DEPS_UPDATE=off so no fixture upgrades the host.",
         ],
     },
@@ -348,7 +349,7 @@ CONTRACTS: dict[str, dict] = {
             "Reject cross-provider Codex inference from Claude agents; preserve metadata/auth commands and propagate OpenAI provider identity to native child processes.",
             "Leave a headless `codex exec` that names no model on the native Codex config model with no injected default; leave an explicit caller model and the interactive TUI untouched.",
             "`subscriptions` prints one line per CLI (Claude Code, Codex) that lost its subscription login (logged out, an API-key method, or ANTHROPIC_API_KEY/ANTHROPIC_AUTH_TOKEN set), naming the machine and the exact login command, from each CLI's offline status command; prints nothing when both are on the subscription and never prints a credential value.",
-            "Resolve explicit binary overrides first, then installed stable Conductor binaries in descending version order, then PATH; skip non-executable files and the launcher itself.",
+            "Resolve explicit binary overrides first, then an npm-installed native binary, then PATH (the Homebrew cask on macOS, kept current by bin/deps_update.py); skip non-executable files and the launcher itself.",
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
     },
@@ -427,7 +428,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/codex-launch.py": {
-        "mission": "Simon's terminal and Conductor start Codex through the same current project configuration.",
+        "mission": "Simon's terminal and every worker start Codex through the same current project configuration.",
         "purpose": "Thin executable entrypoint for the native Codex adapter.",
         "criteria": [
             "Route leading -p or --print to codex_print.py; delegate other arguments unchanged to agent_runtime.py without duplicating profile or connector logic.",
@@ -443,8 +444,8 @@ CONTRACTS: dict[str, dict] = {
             "Preserve caller settings and personal ~/.agents files; reject invalid policy before launching Claude.",
             "Disable auto-mode-setup only for delegated Claude workers. Preserve the first task, native permission settings and interactive preferences. Apply native validation to a single worker flag layer, retaining usable settings and continuing past a rejected optional layer. Size the serialized file before launch and stop if the combined settings exceed the native limit.",
             "Keep temporary merged settings private and clean them after normal exit; forward signals to the child.",
-            "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark a streaming (Conductor) session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
-            "Run the newest stable Claude Code of Conductor's bundle and the native install (~/.local/share/claude/versions); a delegated worker launches at agent_runtime.WORKER_NICE, a role agent at its own priority (bin/claude-launch.test.py).",
+            "Mark a -p/--print run AGENT_DELEGATED_WORKER=1; never mark an interactive or streaming session or a print run carrying AGENT_SESSION_RESUMED=1 (a by-hand resume continuing a main session).",
+            "Run the native install's active Claude Code (the ~/.local/bin/claude symlink), then PATH; a delegated worker launches at agent_runtime.WORKER_NICE, a role agent at its own priority (bin/claude-launch.test.py).",
         ],
     },
     "references/agent-hosts.md": {
@@ -2769,10 +2770,10 @@ CONTRACTS: dict[str, dict] = {
             "Each part is self-contained: whole shared context, owned files, the git branch-off-START "
             "ritual, the repo setup ritual, and a fixed report-back block — pasteable into a cold session.",
             "Assembles by merging the reported branches, then in the SAME turn deletes each part branch "
-            "BY ITS REPORTED NAME (never an hs/<run>/* glob — Conductor names branches itself) local and "
+            "BY ITS REPORTED NAME (never an hs/<run>/* glob — a worktree may carry its own branch name) local and "
             "remote after proving it merged into the assembly branch, points to /sk:meta-cleanup-worktrees "
-            "as the leak backstop, and tells Simon to archive the sessions by their branch name (what the "
-            "Conductor session shorthand shows), since it cannot touch the Claude UI.",
+            "as the leak backstop, and closes each part's Herdr space, naming by branch any hand-run "
+            "session only Simon can close.",
             "Presents exact part/START branches and worktrees, reuses recorded cleanup authority and asks only for uncovered actions. Remote deletion requires explicit authority, actual-tip proof and the shared expected-tip condition.",
             "Parts write status + output location to a shared file in this run's own "
             ".context/hyperspeed/<run-id>/status/ (DRY, per-session, so concurrent runs from different "
@@ -3208,7 +3209,7 @@ CONTRACTS: dict[str, dict] = {
             "exported env vars and appended CLI flags — not a commit, and not a local edit sitting in "
             "git status either. A port with no flag and no env knob is a stop-and-ask, never a reason "
             "to edit a tracked file for one session's convenience.",
-            "Prefers an export even over a gitignored env file, because Conductor copies .env* into new "
+            "Prefers an export even over a gitignored env file, because worktree setup copies .env* into new "
             "workspaces and an inherited value boots a fresh workspace on another lane's ports.",
             "Stops and asks rather than guessing on the three cases it cannot decide: a port a third "
             "party has registered, a shared service whose ports come from a committed file, and a "
@@ -3266,30 +3267,27 @@ CONTRACTS: dict[str, dict] = {
             "Use the shared exact-tip merge gate for ordinary retirement; retire an unmerged superseded draft only within recorded authority, with fresh full-diff review, zero needed unexplained changes and verified recovery. Closed status alone never qualifies.",
             "Inventory unresolved unique local heads with tip, owner, reason and next action; when needed merges are explicitly authorized, inspect and verify the changes before landing, never blindly merge obsolete or unknown work.",
             "Preserve current/main workspaces, detached, dirty, foreign-active and explicitly kept candidates. Permit only the shared task-owned current-ref exception; preserve unique and recovery history, requiring verified private bundle migration for redundant recovery refs. Recheck disposition, recovery and identity before destruction.",
-            "Enumerates all registered worktrees, branch-only candidates and filesystem directories under ~/conductor/workspaces and configured alternate roots, even after metadata and branch refs vanish; never relies only on listed worktrees’ common parent.",
+            "Enumerates all registered worktrees, branch-only candidates and filesystem directories under ~/.herdr/worktrees, .claude/worktrees and the listed worktrees' parents, even after metadata and branch refs vanish; never relies only on listed worktrees’ common parent.",
             "Joins directories to canonical Git common-directory/origin and branch/HEAD or saved inventory evidence; city names, project basenames and matching branch names alone never prove ownership. Retains unknown mappings with reasons.",
             "Captures canonical mappings and du -sk sizes before deleting refs or metadata; preserves evidence outside deletion targets and blocks changed identities.",
-            "Requires data-safety proof for every workspace removal, including ordinary worktrees and app archives: tracked files pass clean/merge checks, untracked and ignored paths are reproducible or safely preserved. Unknown files, databases or copied secrets block deletion without exposing contents.",
+            "Requires data-safety proof for every workspace removal, including ordinary worktrees: tracked files pass clean/merge checks, untracked and ignored paths are reproducible or safely preserved. Unknown files, databases or copied secrets block deletion without exposing contents.",
             "Requires equivalent saved identity, merge and data-safety proof for orphan or interrupted-deletion directories; missing metadata or refs never waive the gate. Idleness and root membership alone never authorize deletion.",
-            "Uses Conductor app archive requests naming exact workspaces/paths for managed local workspaces; never bypasses management with git removal, recursive deletion or database mutation. Keeps them pending until app action and disk verification finish.",
-            "Uses non-forced git worktree remove for ordinary registered worktrees; requires proven abandoned status, full safety gates and exact-path extra confirmation before manually removing unregistered filesystem residue. Forces removal, with no question, only for a registered folder whose Conductor row is archived, whose tip is proven and which holds only deleted tracked files and generated output.",
-            "Matches a folder to its Conductor row by repo (join repos on project_id), workspace path or directory name AND checked-out branch, prefers a non-archived row and retains the folder on a tie or no match; never decides from the newest updated_at.",
+            "Uses non-forced git worktree remove for ordinary registered worktrees; requires proven abandoned status, full safety gates and exact-path extra confirmation before manually removing unregistered filesystem residue. Never forces a removal.",
             "Runs a learn-first session artifact sweep through bin/session-reaper.py --dry-run, then the manual classes (transcripts with a gone cwd, idle 7 days, no open files, every session covered, memory/ kept; dangling alias links as links only; dead-PID files; per-slot and gone-workspace simulators plus simctl delete unavailable; Docker per the reaper's policy; archive tarballs reported, deleted only on an explicit ask), and reports retained-unlearned counts.",
-            "Re-reads Conductor state for pending workspaces at each later message and sweep start, and deletes newly archived sessions' proven refs without being told.",
-            "Relies on Conductor's Archive on merge setting (checked by agent_runtime install --conductor) for merged-PR workspaces and asks for manual archive only of workspaces with no PR or an earlier merge; never enables delete_branch_on_archive.",
+            "Closes the Herdr space of each removed worktree once no agent in it is working, and reports each space id with its disposition.",
             "Canonicalizes paths without following outside symlinks; removes only confirmed owned aliases after their target decision. Preserves main clones/shared state and, by default, unique archived materials/history; explicit archive deletion follows its separate scope.",
-            "Limits branch/worktree cleanup to this repo unless cross-repository scope is explicit; never deletes ~/conductor wholesale or enumerates remote-only branches for a purge.",
+            "Limits branch/worktree cleanup to this repo unless cross-repository scope is explicit; never deletes a worktree root wholesale or enumerates remote-only branches for a purge.",
             "Routes task-owned ref-only closure in any repository to references/git-pr-deploy.md; preserving a current workspace is distinct from archiving it or reclaiming storage.",
             "Routes temporary refs to the shared creation-receipt and exact-owner cleanup; a namespace prefix never establishes task ownership.",
             "Reconcile separate local-ref, remote-counterpart and workspace outcomes within task or requested repository scope, including branch-only leftovers and absent remotes; remote auto-deletion alone never proves local cleanup complete.",
             "Surfaces remote counterparts separately, reuses explicit remote-deletion authority or asks before writing, and proves each actual remote tip merged. Limits deletion to owned counterparts of local branches being removed.",
-            "Verifies exact workspace trees, node_modules, build caches, dashboards, owned aliases and removed refs are absent; measures after-sizes and names pending/blocked paths. Ref deletion or an archive request alone never counts as reclaimed storage.",
+            "Verifies exact workspace trees, node_modules, build caches, dashboards, owned aliases and removed refs are absent; measures after-sizes and names pending/blocked paths. Ref deletion alone never counts as reclaimed storage.",
             "Measures the whole explicitly requested disk-cleanup root and every category before and after, including archives, workspaces and repos across projects; reports removed paths, retained reasons and actual reclaimed size. Branch counts alone never satisfy disk cleanup.",
             "For ordinary disk cleanup, prunes verified inactive generated archive contents while preserving unique source, materials, designs, attachments and chat/app metadata. Never treats archive status, ignored status or a cache basename alone as proof of disposability.",
             "Requires canonical ownership and reproducibility evidence, no escaping symlinks, no active users or open files, exact keep-list exclusions and immediate pre-delete rechecks for every cache path; unresolved evidence or incomplete activity visibility blocks removal.",
             "Allows cache-only pruning in idle unmerged or dirty workspaces while preserving source, dirty files and branches; skips lifecycle gates and operations. Excludes current-workspace caches and requires explicit main-clone context for its caches.",
             "Treats explicit archive deletion as authorization to remove archived contents, including old source/evidence, without renewed permission or merge/reproducibility proof; requires exact canonical archive scope, keep-list exclusions, no active use/open files and no outside symlink traversal.",
-            "Rechecks archive identity, scope and activity before deletion; preserves outside app/chat metadata and active managed workspace lifecycle. Records sizes/paths, verifies absence or retained exceptions, and re-evaluates remaining large categories within the authorized cleanup scope.",
+            "Rechecks archive identity, scope and activity before deletion; preserves app/chat metadata and active workspaces outside it. Records sizes/paths, verifies absence or retained exceptions, and re-evaluates remaining large categories within the authorized cleanup scope.",
             "Reuses bin/port-registry.sh and bin/kill-orphan-workers.sh; points to process.md and dev-server-hygiene.md for shared teardown rules.",
         ],
     },
@@ -3314,7 +3312,7 @@ CONTRACTS: dict[str, dict] = {
             "State the exact date range, apply it to all three sources with complete pagination, and label outcomes This week, Last week or the explicit range to match. Count merged work only inside that window.",
             "NEVER asks Simon what he did. git log, gh pr list and Linear list_issues hold it, so a "
             "question about the week's work is the one failure that makes the skill pointless.",
-            "Runs git log with --all. Simon's branches live across several Conductor worktrees that "
+            "Runs git log with --all. Simon's branches live across several worktrees that "
             "share one object store, and a default-branch-only log reports a week of work as nothing.",
             "Treats an empty git log as a failed author filter until proven otherwise, by listing the "
             "distinct authors in the window. A silent quiet week is the wrong report, not a short one.",
@@ -3947,7 +3945,7 @@ CONTRACTS: dict[str, dict] = {
             "because check-ignore returns 0 for every path in that allowlisted repo and so cannot "
             "be the control there.",
             "The only WRITER of the ledger, both directions. The model appends through `note`, "
-            "never Edit or Write: a whole-file rewrite from a second chat in the same Conductor "
+            "never Edit or Write: a whole-file rewrite from a second chat in the same "
             "workspace deletes every ask appended since it read.",
             "ACTIVE is announced only AFTER a record is durably on disk. Every silent refusal is "
             "safe only because of that ordering; without it the model creates the ledger by hand.",
@@ -4309,7 +4307,7 @@ CONTRACTS: dict[str, dict] = {
             "server merely died and it will boot again. This lives in reconcile_into, which every read "
             "path calls — a rule applied in `reap` alone meant the next `list` silently undid it.",
             "Session liveness is matched on the BASENAME of the process command, never on its "
-            "arguments. `pgrep -x claude` misses Conductor-launched sessions because ps reports their "
+            "arguments. `pgrep -x claude` misses sessions started by absolute path because ps reports their "
             "full path, and arg matching would catch the Claude desktop app and any shell mentioning a "
             "~/.agents path — the defect that retired hooks/security-guard.py.",
             "`reap` adds only what reconcile cannot see and stays opt-in, so the report-only "
@@ -4589,7 +4587,7 @@ CONTRACTS: dict[str, dict] = {
             "Removes an ordinary worktree only when its tip is merged into origin/<default> (or a detached HEAD is in a remote-tracking ref), it is clean, unlocked, idle 24 h, no process cwd is inside, nothing nests inside, every ignored path is a generated cache, an identical copy of the main checkout's file or a .context under 20 MB, and every session that worked in it is learned from; uses git worktree remove without --force and deletes only a re-proven merged non-default branch.",
             "Disk growth stays bounded (Simon, 17 Dec 2026): PR evidence media goes when its own branch's PR merges; on an open or closed PR only a video whose SHA-256 is on the body's Playback: PASS line plus its AFTER captures, never a BEFORE capture, a locked worktree's file or one written in the last hour; media left after that blocks removal; a merged worktree is not pinned by a .context over 20 MB (its text is archived as a timestamped tar.gz) and a PR-proven one not by a differing .env.local/Local.xcconfig/.dev.vars (archived mode 600, value never logged); .gradle and .mcp-widget are generated; a lock pins a worktree unless its reason names a pid that is gone or reused (bin/session-reaper.test.py).",
             "Under 15% free disk (bin/state_retention.py FLOOR_FREE) a run or tick sweeps past the debounce with every gate intact and prints one disk floor alert line at most every 6 h (bin/session-reaper.test.py).",
-            "Never touches the main checkout, the session's own checkout, a Conductor-managed workspace (DB row or non-hidden child of a project folder) or a remote.",
+            "Never touches the main checkout, the session's own checkout, or a remote.",
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
             "sweep --dry-run prints every verdict and changes nothing.",
@@ -4658,7 +4656,7 @@ CONTRACTS: dict[str, dict] = {
             "Stop only servers with confirmed deleted workspaces and absent owners. Signal family-first, then rescan the port. Retain every live or unresolved owner and every listener nobody claimed.",
             "Recheck every candidate through port-registry can-reap-workspace immediately before signalling; a failed directory or ownership lookup never authorizes a kill, even when another row made reap exit 5.",
             "Base ports are discovered, never hardcoded, and a cached map whose workspace field does "
-            "not match this worktree is REJECTED. Conductor copies .env* into new workspaces, so an "
+            "not match this worktree is REJECTED. Worktree setup copies machine-local files into new checkouts, so an "
             "inherited map is a real event and trusting it boots a fresh workspace on another lane.",
             "Keeps no state outside the worktree and its own trimmed log. State inside the worktree is "
             "what makes an orphaned record under ~/.agents structurally impossible.",

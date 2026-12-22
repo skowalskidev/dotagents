@@ -27,8 +27,8 @@ Classes (one per page):
           owner with no live session, idle past IDLE_MIN, or an own tab
           of a different --task                                         closed by sweep
 
-The owner is the session's workspace folder name (git top level of the cwd), e.g. a Conductor
-workspace "auckland". A session is live when a running Claude/Codex process has its cwd in a folder
+The owner is the session's workspace folder name (git top level of the cwd), e.g. the
+worktree "fix-login". A session is live when a running Claude/Codex process has its cwd in a folder
 of that name (bin/port-registry.sh sessions, the shared detector). Every `label` and `sweep` call,
 and hooks/test-browser-label-guard.py on every labelled `navigate_page`, touches the owner's
 heartbeat file under HEARTBEAT_DIR.

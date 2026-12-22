@@ -1015,14 +1015,13 @@ retained even when its PR merged; never detach it on that evidence alone.
 
 DO record the branch, exact HEAD and status before changing refs. Recheck them, run
 `git switch --detach <recorded-head>` in the owned checkout, verify HEAD is unchanged, then delete
-only the proven merged local ref. Preserve all workspace files, ignored/untracked data, Git worktree
-registration and Conductor app metadata/lifecycle. Verify the ref is absent and HEAD, status and
-workspace paths remain unchanged. If the ref moved or ownership changed, stop before deleting it.
-WHY: app-only archiving does not require retaining an independently disposable local Git ref.
+only the proven merged local ref. Preserve all workspace files, ignored/untracked data and the Git worktree registration.
+Verify the ref is absent and HEAD, status and workspace paths remain unchanged. If the ref moved or ownership changed, stop before deleting it.
+WHY: a workspace that must stay open does not require retaining an independently disposable local Git ref.
 
 DO create a fresh branch from current `origin/<default>` before further edits; never develop on the
 detached closure commit. Report local ref, remote counterpart and workspace as separate outcomes,
-including absent remotes and pending app archives. Never infer local deletion from remote auto-delete
+including absent remotes. Never infer local deletion from remote auto-delete
 or claim workspace storage reclaimed by deleting a ref.
 TEST: a merged current task branch can disappear while its workspace stays intact; another session's
 branch and any post-merge unique work remain protected, and every scoped ref has a disposition.

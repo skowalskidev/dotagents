@@ -79,7 +79,7 @@ Then hand the real map to the allocator and record it, so the next run in this w
 The map is cached in `.claude-slot.json` in the worktree, ignored through `~/.gitignore_global`.
 Fill in each service's `env` field there, because that is what makes `--env` emit the right variable
 names instead of generic ones. **A cached map whose `workspace` field does not match this worktree is
-rejected and rediscovered**, because Conductor copies `.env*` and `CLAUDE.local.md` into new
+rejected and rediscovered**, because worktree setup copies machine-local files into new
 workspaces and an inherited map silently boots a fresh workspace on a neighbour's ports.
 
 ## Phase 2 — pick the branch
@@ -139,7 +139,7 @@ artifact for one session's convenience, and it is Simon's call, not yours.
 
 The only files a lane may write are ones git does not track at all: `.claude-slot.json` (ignored
 globally) and, where a project's own local env file is already gitignored, that file. Even then prefer
-the export, because Conductor copies `.env*` into new workspaces and an inherited value silently boots
+the export, because worktree setup copies `.env*` into new workspaces and an inherited value silently boots
 a fresh workspace on another lane's ports.
 
 ## Phase 4 — boot and prove it is yours

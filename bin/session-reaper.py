@@ -21,8 +21,8 @@ A merge queue lands the PR minutes after the command: when the named PR is still
 the run waits ONCE (`AGENT_SESSION_REAPER_MERGE_LAG`, 900 s) and sweeps again, then triggers the remotes.
 
 A sweep removes ONLY:
-  1. an ordinary git worktree of that repo (never the main checkout, the session's own checkout, or a
-     Conductor-managed workspace) that passes EVERY gate:
+  1. an ordinary git worktree of that repo (never the main checkout or the session's own checkout)
+     that passes EVERY gate:
        - DONE: the tip is an ancestor of the local origin/<default> (no fetch; a stale ref only means fewer
          removals), a detached HEAD contained in a remote-tracking ref, OR (PR proof, for squash merges) the
          tip equals or is an ancestor of the head of a MERGED or CLOSED pull request (`gh pr list --state all`,
@@ -73,7 +73,7 @@ Before judging, PR evidence media under each task worktree's .context goes per b
 prune_evidence (merged or closed PR: all media; open PR: what its body proves attached); media with no PR is
 kept and listed. Under 15% free disk (state_retention.FLOOR_FREE) a run or tick sweeps past the debounce,
 through every gate, and prints one `disk floor:` alert line at most every 6 h.
-Never a remote, never `--force`, never a Conductor workspace (that is the app's archive flow).
+Never a remote, never `--force`.
 Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
 background tasks, reports orphans and refreshes the stale-items KPI.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
@@ -87,7 +87,6 @@ import os
 import re
 import shlex
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -100,10 +99,7 @@ import session_learning as learning  # noqa: E402
 HOME = Path(os.path.expanduser("~"))
 STATE = Path(os.environ.get("AGENT_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper")
 SESSION_ENV = Path(os.environ.get("CLAUDE_SESSION_ENV_DIR") or HOME / ".claude" / "session-env")
-CONDUCTOR_DB = Path(os.environ.get("CONDUCTOR_DB") or
-                    HOME / "Library" / "Application Support" / "com.conductor.app" / "conductor.db")
-CONDUCTOR_ROOTS = [Path(p) for p in os.environ.get("CONDUCTOR_WORKSPACE_ROOTS", "").split(os.pathsep) if p] or \
-    [HOME / "conductor" / "workspaces"]
+WORKTREE_ROOT = HOME / ".herdr" / "worktrees"  # <repo>/<branch-slug>: references/parallelization.md § Worktrees
 IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
 DEBOUNCE_S = 3600
 DONE_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_DONE_IDLE_HOURS", "2"))
@@ -188,29 +184,6 @@ def worktrees(root: str) -> list:
         key, _, val = line.partition(" ")
         cur[key] = val or True
     return rows
-
-
-def conductor_managed() -> tuple:
-    """(workspace paths the Conductor DB knows, in any state; workspace roots). Unreadable DB → paths empty,
-    and the structural rule (a non-hidden direct child of a project folder) still protects them."""
-    paths, roots = set(), {str(r) for r in CONDUCTOR_ROOTS}
-    if CONDUCTOR_DB.exists():
-        try:
-            con = sqlite3.connect(f"file:{CONDUCTOR_DB}?mode=ro", uri=True, timeout=2)
-            for (p,) in con.execute("select workspace_path from workspaces where workspace_path is not null"):
-                paths.add(os.path.realpath(p))
-                roots.add(str(Path(p).parent.parent))
-            con.close()
-        except sqlite3.Error:
-            pass
-    return paths, roots
-
-
-def is_managed(path: str, managed: tuple) -> bool:
-    paths, roots = managed
-    real = os.path.realpath(path)
-    p = Path(real)
-    return real in paths or (str(p.parent.parent) in roots and not p.name.startswith("."))
 
 
 def cwd_snapshot():
@@ -457,7 +430,7 @@ def evidence_pass(all_wt: list, ctx: dict, dry: bool) -> dict:
     for wt in all_wt:
         path = wt.get("worktree", "")
         real = os.path.realpath(path)
-        if not path or not os.path.isdir(path) or wt.get("bare") or is_managed(path, ctx["managed"]) or \
+        if not path or not os.path.isdir(path) or wt.get("bare") or \
                 any(inside(x, real) for x in ctx["exclude"]):
             continue
         if wt.get("locked") and not lock_owner_gone(wt["locked"]):
@@ -570,8 +543,6 @@ def judge(wt: dict, ctx: dict) -> str:
         wt["stale_lock"] = True  # its recorded owner is gone; every other gate still applies
     if wt.get("prunable") or not os.path.isdir(path):
         return "missing directory"
-    if is_managed(path, ctx["managed"]):
-        return "Conductor-managed workspace"
     branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
     tip = str(wt.get("HEAD", ""))
     if not tip:
@@ -784,34 +755,23 @@ def docker_firewall(now: float) -> dict:
 
 
 def known_repos(swept: str) -> dict:
-    """{repo name: root} from Conductor's repo table plus the swept repo."""
-    repos = {Path(swept).name.lower(): swept}
-    if CONDUCTOR_DB.exists():
-        try:
-            con = sqlite3.connect(f"file:{CONDUCTOR_DB}?mode=ro", uri=True, timeout=2)
-            for name, root in con.execute("select name, root_path from repos where root_path is not null"):
-                if name and os.path.isdir(root):
-                    repos[name.lower()] = root
-            con.close()
-        except sqlite3.Error:
-            pass
-    return repos
+    """{lowercased folder name: root} of every repo this machine sweeps (machine_repos) plus the swept repo."""
+    return {Path(root).name.lower(): root for root in [*machine_repos(), swept]}
 
 
 def live_folder_slugs(repos: dict) -> set:
     """Slugs of every folder a per-worktree stack could belong to: each known repo's worktrees and
-    `.claude/worktrees/*`, and every folder up to two levels under a Conductor root, `.context/*` included."""
+    `.claude/worktrees/*`, and every folder up to two levels under WORKTREE_ROOT, `.context/*` included."""
     names = set()
     for root in repos.values():
         names.add(Path(root).name)
         names |= {Path(w["worktree"]).name for w in worktrees(root)}
         names |= {p.name for p in Path(root).glob(".claude/worktrees/*") if p.is_dir()}
-    for base in CONDUCTOR_ROOTS:
-        for pattern in ("*", "*/*", "*/*/*", "*/*/.context/*"):
-            try:
-                names |= {p.name for p in base.glob(pattern) if p.is_dir()}
-            except OSError:
-                pass
+    for pattern in ("*", "*/*", "*/*/*", "*/*/.context/*"):
+        try:
+            names |= {p.name for p in WORKTREE_ROOT.glob(pattern) if p.is_dir()}
+        except OSError:
+            pass
     return {slug(n) for n in names if slug(n)}
 
 
@@ -929,7 +889,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         all_wt = worktrees(root)
         rows = pr_list(root)
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
-               "exclude": [os.path.realpath(x) for x in exclude if x], "managed": conductor_managed(),
+               "exclude": [os.path.realpath(x) for x in exclude if x],
                "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows),
                "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry}
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
@@ -2092,7 +2052,7 @@ def stale_spaces(dry: bool) -> dict:
 # ---------------------------------------------------------------- the timer and the nightly job: no event needed
 def machine_repos() -> list:
     """Every repo this machine sweeps: AGENT_SESSION_REAPER_REPOS, else the repos earlier event runs swept (this
-    log), Conductor's repo table and the main checkouts behind ~/.herdr/worktrees."""
+    log) and the main checkouts behind WORKTREE_ROOT."""
     if os.environ.get("AGENT_SESSION_REAPER_REPOS"):
         return [r for r in os.environ["AGENT_SESSION_REAPER_REPOS"].split(os.pathsep) if os.path.isdir(r)]
     roots = set()
@@ -2106,8 +2066,7 @@ def machine_repos() -> list:
                 roots.add(repo)
     except OSError:
         pass
-    roots |= set(known_repos(str(HOME)).values()) - {str(HOME)}
-    for wt in (HOME / ".herdr" / "worktrees").glob("*/*"):
+    for wt in WORKTREE_ROOT.glob("*/*"):
         if (wt / ".git").is_file():
             r = repo_root(str(wt))
             if r:

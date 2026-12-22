@@ -8,7 +8,7 @@
 #
 # Why this exists: a dead `next dev` / `turbo dev` / `jest` / `vite` run can leave child workers
 # (the classic offender is `next-router-worker`) that reparent to PID 1 and pin a CPU core
-# indefinitely — in a Conductor workspace nobody is currently looking at. One was found still
+# indefinitely — in a worktree nobody is currently looking at. One was found still
 # running 5+ hours later at 97% CPU. `rules/process.md`'s "clean up after yourself" only covers
 # processes YOU started at task end; this hook is the proactive, machine-wide backstop.
 #

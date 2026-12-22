@@ -1559,7 +1559,7 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
         raise RegistryError('--expires and --lifetime record how long a success lasts; use them with ok')
     stamp = (at or now_utc()).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
     stop = expiry_stamp(at or now_utc(), expires, lifetime)
-    note = {'at': stamp, 'by': by or os.environ.get('CONDUCTOR_WORKSPACE_NAME', '') or 'agent',
+    note = {'at': stamp, 'by': by or 'agent',
             'project': manifest.get('project') or ''}
     if outcome == 'fail':
         note['reason'] = reason or 'unspecified'

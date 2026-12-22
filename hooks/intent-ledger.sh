@@ -13,7 +13,7 @@
 # risk, so the refusal list IS the contract, not a nicety.
 #
 # WHY IT IS THE ONLY WRITER
-# Conductor allows several chats per workspace. A model Edit is a whole-file read-modify-write, so a
+# Several chats can share one workspace. A model Edit is a whole-file read-modify-write, so a
 # second chat rewriting this file from a stale copy silently deletes asks appended since. The model
 # therefore never edits it: it writes a scratch file and calls `note`, which appends under the lock.
 #

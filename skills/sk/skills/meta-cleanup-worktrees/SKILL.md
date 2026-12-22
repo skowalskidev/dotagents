@@ -1,13 +1,13 @@
 ---
 name: meta-cleanup-worktrees
-description: "Safely clean up DONE git worktrees, their Conductor folders, plan dashboards and branches for this repo. Removes only proven finished, clean, idle workspaces and preserves current and main checkouts; blocks removal with another live session, uncommitted changes or unpreserved unique work. For disk cleanup, measures the requested root and prunes verified inactive caches without deleting source or branches. Sweeps session artifacts only after the session's learning record exists. Reuses existing cleanup authorization and confirms only uncovered actions. Use for \"delete Conductor archives\", \"free disk space in Conductor\", \"clean up archived Conductor caches\", \"clean up Conductor folders\", \"clean up merged worktrees\", \"remove done worktrees and branches\", \"delete finished dashboards\", \"tidy up my worktrees\", \"delete merged branches\", \"there are still many branches\", \"which sessions can I archive\", \"clean up session files\", \"clean up leftovers\", or /sk:meta-cleanup-worktrees."
+description: "Safely clean up DONE git worktrees, their folders, plan dashboards and branches for this repo. Removes only proven finished, clean, idle workspaces and preserves current and main checkouts; blocks removal with another live session, uncommitted changes or unpreserved unique work. For disk cleanup, measures the requested root and prunes verified inactive caches without deleting source or branches. Sweeps session artifacts only after the session's learning record exists. Reuses existing cleanup authorization and confirms only uncovered actions. Use for \"free disk space in my worktrees\", \"clean up worktree caches\", \"clean up merged worktrees\", \"remove done worktrees and branches\", \"delete finished dashboards\", \"tidy up my worktrees\", \"delete merged branches\", \"there are still many branches\", \"which sessions can I archive\", \"clean up session files\", \"clean up leftovers\", or /sk:meta-cleanup-worktrees."
 argument-hint: "[optional repo path; defaults to the current repo]"
 ---
 
 # Clean up DONE worktrees and branches — safely
 
 Sweep the worktrees and branches for THIS repo that are provably finished, clean and idle.
-Remove ordinary worktrees and request Conductor archives through the app. Verify the matching folders
+Remove finished worktrees and verify the matching folders
 are gone before calling whole-workspace cleanup complete. For disk-space requests, use cache pruning
 below as a separate operation. NEVER remove source or branches still being worked on.
 DO list exact candidates before deleting, reuse recorded authorization and confirm only uncovered actions.
@@ -20,42 +20,37 @@ DO list exact candidates before deleting, reuse recorded authorization and confi
   (never kill another session's server; storage-vs-listing reconcile). Read them there; do not restate.
 - For live-worktree detection REUSE `bin/port-registry.sh reap` (exit 5 = workspace gone but its server
   still listens) and `bin/kill-orphan-workers.sh` (`family_is_serving`). Do not reimplement them.
-- This GENERALISES `/sk:work-hyperspeed` Step 6 (delete the merged branch local+remote; name the sessions
-  Simon must archive) from hyperspeed's own `hs/<run>/*` branches to any merged worktree/branch.
+- This GENERALISES `/sk:work-hyperspeed` Step 6 (delete the merged branch local+remote; close the
+  finished sessions' spaces) from hyperspeed's own `hs/<run>/*` branches to any merged worktree/branch.
 
 ## Scope
 
 Default branch/worktree cleanup to this repo only: every worktree `git worktree list` reports for it,
-wherever it lives. Don't hardcode a root: this machine keeps worktrees under `<repo>/.claude/worktrees/`, other setups under
-`~/conductor/workspaces/<project>/*`, and filtering to one prefix silently no-ops the whole run on the
+wherever it lives. Don't hardcode a root: some worktrees sit under `<repo>/.claude/worktrees/`, others under
+`~/.herdr/worktrees/<repo>/*`, and filtering to one prefix silently no-ops the whole run on the
 other layout. New task worktrees live at `~/.herdr/worktrees/<repo>/<branch-slug>` on every machine
 (`references/parallelization.md` § Worktrees: one root per machine); older roots keep their checkouts
 and retire them here as each branch merges, never by a bulk move. The safety is the EXCLUSIONS plus the gate, never a path prefix: never the main checkout,
 never the current worktree, never a detached-HEAD worktree. Expand to other repositories only on an
 explicit cross-repository request; an explicit whole-root disk cleanup covers all projects beneath that
-root. Read the bundled Conductor skill at
-`/Applications/Conductor.app/Contents/Resources/conductor-skill/skills/conductor/SKILL.md` before
-handling Conductor workspaces. Only the user controls local managed workspaces through the app;
-there is no local workspace CLI/API. Never mutate its database or bypass its archive flow.
-Preserve main clones and shared application state; never recursively delete `~/conductor` or infer
+root. Preserve main clones and shared application state; never recursively delete a worktree root or infer
 permission to delete an archive from its archived status. Distinguish these operations:
 
 - **Task-owned ref-only closure:** apply `references/git-pr-deploy.md` § Task-owned ref-only closure
   in any repository. This narrow current-branch exception preserves the current workspace;
-  whole-workspace exclusions and Conductor's app archive flow remain in force.
+  whole-workspace exclusions remain in force.
 - **Temporary refs:** apply that catalog's § Task-owned temporary refs for creation receipts and
   exact-owner cleanup. A namespace prefix never proves ownership, including `refs/tmp/*`.
-- **Workspace/branch lifecycle:** follow Steps 1–6 and the full merged/clean gate; app-managed
-  workspace archiving remains user-controlled through Conductor.
+- **Workspace/branch lifecycle:** follow Steps 1–6 and the full merged/clean gate.
 - **Disk/cache pruning:** first measure the WHOLE requested root with `du -sk`, then each top-level
-  category, including `workspaces`, `archived-contexts`, `repos` and other children. Inventory the
+  category and every other child. Inventory the
   largest paths in every category; an archives-only or workspaces-only sweep is incomplete for a root
   request. Use the cache gate below, then Steps 4–6 only for its confirmed cache paths; do not fetch,
   delete refs, prune worktree metadata or remove workspace folders during a cache-only pass.
 - **Explicit archive deletion:** “delete archives” authorizes removal of archived filesystem contents,
   including old source, materials and evidence, without another permission request or merge/reproducibility
   proof. Resolve the exact canonical archive root from the request/context; retain every keep-list path.
-  Record paths and `du -sk` sizes, prove they are archives rather than active managed workspaces, and
+  Record paths and `du -sk` sizes, prove they are archives rather than active workspaces, and
   require no active users, cwd users or open files using the cache gate's activity check. Never traverse
   symlinks outside that scope. Recheck scope, keep-list, links and activity immediately before deletion;
   unresolved scope/activity → BLOCK. Preserve app databases/chat metadata outside the requested archive
@@ -96,14 +91,14 @@ an archive's unique design file remains even when a generated sibling directory 
 DO finish a repository sweep in ONE pass, down to the refs only Simon can release. Before the first
 hand-back, give every local head one final disposition and carry out everything the request already
 covers: merge-proven deletes, redundant backup/recovery migrations, reviewed superseded drafts and
-idle ordinary worktrees, including one nested in a workspace's `.context`. Use one bundle per sweep.
+idle worktrees, including one nested in a workspace's `.context`. Use one bundle per sweep.
 DON'T ask permission to review. Reading a diff, a ticket's state or a PR head changes nothing, so
 do it unprompted and ask only about the result.
 DON'T hand back a partial sweep as a progress report.
 Retain for Simon's decision: only copies of work with an open ticket or a stated wish to keep it,
 uncommitted changes, and unported fixes he hasn't declined.
-DO end with the remaining count by group (open PR, archive pending, Simon's decision, live, default)
-and one question block covering every decision and every workspace to archive.
+DO end with the remaining count by group (open PR, Simon's decision, live, default)
+and one question block covering every decision.
 TEST: a sweep raises at most one question block, and a follow-up "there are still many branches"
 finds zero refs an agent could have removed (the fix for a sweep that took four rounds and two bundles).
 
@@ -123,15 +118,14 @@ it directly, never by filtering to a hardcoded path prefix (that filter is what 
 - the CURRENT worktree: `git rev-parse --show-toplevel`
 - any detached-HEAD worktree (no branch to reason about)
 
-Inventory the filesystem independently of Git: enumerate `~/conductor/workspaces` and every configured
-alternate workspace root, plus the parents of this repo's listed worktrees. Read configured locations
-from Conductor user settings; record absent or unreadable roots. Do not stop at a discovered common
-parent: directories can survive after all worktree metadata AND branch refs disappear.
+Inventory the filesystem independently of Git: enumerate `~/.herdr/worktrees/<repo>`,
+`<repo>/.claude/worktrees` and the parents of this repo's listed worktrees; record absent or unreadable
+roots. Do not stop at a discovered common parent: directories can survive after all worktree metadata AND branch refs disappear.
 
 Join each directory to this repo using its canonical Git common directory and origin, then its branch
 and HEAD, or a previously saved inventory carrying that evidence. Record canonical path, repository,
-branch, HEAD, managed/archive status, alias links and `du -sk` size BEFORE deleting any refs or metadata.
-Do not infer ownership from project-folder names, city names, or a same-named branch in another repo.
+branch, HEAD, alias links and `du -sk` size BEFORE deleting any refs or metadata.
+Do not infer ownership from project-folder names or a same-named branch in another repo.
 Retain every unresolved mapping with its reason. Inspect only metadata and paths; never print copied
 credentials or `.env` contents. Keep the inventory outside any directory proposed for removal.
 
@@ -148,7 +142,7 @@ safe metadata under `rules/process.md`, never the captured arguments. A missing/
 a live receipt that fails any ownership check is an unknown process and BLOCKS cleanup.
 
 **DO enumerate every BRANCH-ONLY local head, including unresolved unique work.** This is
-the most common leftover: Conductor (or a `git worktree remove`) reaps the workspace but leaves the
+the most common leftover: a `git worktree remove` reaps the workspace but leaves the
 branch behind, so it never appears in `git worktree list` and a run that enumerates only worktrees never
 sees it. That is exactly how a batch of merged part-branches accumulates unseen. List the local heads
 that have NO worktree, and explicitly drop the default branch — `comm` does NOT exclude it on its own (it
@@ -195,7 +189,7 @@ refs. Every unique branch is reviewed for an authorized merge, verified retireme
 an exact reason and next action.
 
 **A REMOTE part branch is the OWNING run's job, not a repo-wide purge.** A hyperspeed part that pushed
-then had its workspace archived leaves a branch on origin — but hyperspeed Step 6 deletes that remote by
+then had its workspace removed leaves a branch on origin — but hyperspeed Step 6 deletes that remote by
 the name it recorded (even for an aborted run, from its status dir). Do NOT enumerate every
 remote-head-with-no-local here and offer it: on a shared team remote that is HUNDREDS of other people's
 branches (measured), and deleting one is a destructive shared-remote write against work you don't own.
@@ -227,7 +221,7 @@ closure and cache-only pruning use their separate gates:
    Step 2 permits only a verified migration of a redundant recovery ref within
    authorized cleanup scope; it never overrides the keep-list.
 6. **Owned and disposable:** require Step 2's repository/branch identity proof and no unique user
-   data in EVERY workspace proposed for removal, including ordinary Git worktrees and app archives.
+   data in EVERY workspace proposed for removal, including ordinary Git worktrees.
    Keep the tracked-file clean/disposition checks; also inventory untracked AND ignored paths and classify
    each as reproducible output or safely preserved user data. A clean Git status alone is insufficient.
    Inspect metadata/paths without exposing credential contents. Copied secrets, local databases and
@@ -246,7 +240,7 @@ claim disk cleanup while a matching directory remains.
 
 ## Step 4 — present and resolve authorization
 
-Show a table, grouped: ✅ removable · ⏳ app archive required · ⛔ blocked (with the exact reason) ·
+Show a table, grouped: ✅ removable · ⛔ blocked (with the exact reason) ·
 🌱 branch-only. Include repository, branch/HEAD, exact path, aliases, before-size and planned action. Then use
 AskUserQuestion for actions not already authorized and act ONLY within Simon's confirmed scope.
 For cache-only pruning, list exact generated paths and their evidence separately from whole worktrees.
@@ -283,58 +277,17 @@ its inventory; an earlier yes never covers a different path or newly created wor
   seconds and verifies it exited. If ownership changed or it survives, BLOCK that worktree instead of
   widening the kill. Re-run the idle check after the viewer exits.
 
-Conductor's Archive on merge setting (checked by `bin/agent_runtime.py install --conductor`) archives a
-workspace by itself when its PR merges; `delete_branch_on_archive` stays off, so the gated ref
-deletion below still removes the merged ref. DO list for manual archive only a workspace with no PR
-or one that merged before the setting.
-For a Conductor-managed workspace, ask Simon to archive it in the Conductor app. List each by branch
-name first, then workspace name and canonical path: he finds it by branch, not by city name. For a
-detached workspace, give the branch its session worked on.
-DO read each row's `state` and `workspace_name` first with `sqlite3 -readonly` from
-`~/Library/Application Support/com.conductor.app/conductor.db`: join `repos r on r.id = w.project_id`,
-keep rows whose `r.root_path` is this repo's main checkout, and match `w.workspace_path` to the folder's
-canonical path (else `w.directory_name`) AND `w.branch` to the folder's checked-out branch. Prefer a
-non-archived row; zero or several matches, or a tie → retain the folder as unresolved, never decide from
-`updated_at`. Conductor reuses city folder names across repos and over time, so a name-only newest-row
-lookup read two live workspaces as `archived`. Show a set `workspace_name` beside the branch. List only
-rows not yet `archived`: he can't archive a session the app no longer shows. A folder surviving an
-`archived` row is residue, handled below (the fix for an archive list naming an already archived
-session). Leave a listed workspace pending until he archives it.
-DO list a workspace for archive only once its chat is finished, never on a merged branch alone: read
-each session's last 6 messages (Conductor `ListSessionMessages`), its plan's unchecked tasks, and every
-PR its chat opened (`gh pr view <N> --json state`). Any open PR, open question, pending merge word,
-scheduled job or uncopied capture → retain it with that reason and link. TEST: a listed workspace has
-zero open PRs from its chat and no open ask in its last messages (the fix for an archive list of 8
-merged-branch workspaces, 7 of which still held PRs awaiting Simon's merge or open decisions).
-DO re-read `state` for every pending row at each later message in the session, and at the start of
-every sweep. For each row now `archived`, verify the disk result and delete its proven ref in that
-turn, with no question. DON'T ask him to say when he has archived.
-TEST: no merged ref outlives its session's archive past his next message or the next sweep.
-Do not run
-`git worktree remove` or `rm` on the workspace itself, even when idle. Preserve Conductor's archive/history state.
-An archive script runs before archiving and handles resources outside the workspace; do not add a
-script to delete its own workspace. Sources: [workflow](https://www.conductor.build/docs/concepts/workflow)
-and [scripts](https://www.conductor.build/docs/reference/scripts).
+For each confirmed-removable worktree or proven abandoned filesystem residue:
 
-For each confirmed-removable ordinary worktree or proven abandoned filesystem residue:
-
-- For a registered non-Conductor worktree, use `git worktree remove <path>` without `--force`.
+- For a registered worktree, use `git worktree remove <path>` without `--force`.
   Allow minutes for `node_modules` deletion; monitor completion rather than impose a short timeout.
   If interrupted, retain the saved inventory and recheck the gate. A `prunable` entry is not permission
   to delete: preserve identity evidence before pruning, and classify any remaining directory below.
-- For a registered folder surviving an `archived` row, remove it with no question when ALL hold:
-  the row's branch matches, the tip passes Step 3 #1, no process is cwd'd in it, and `git status
-  --porcelain` shows only ` D` lines plus untracked generated output (`out/`, `next-env.d.ts`,
-  `*.tsbuildinfo`, `node_modules`, `.next`). Use `git worktree remove --force <exact path>`, because
-  half-deleted tracked files block the plain form, then delete the ref. Any other line → retain it
-  with the reason. This is the only `--force` here (the fix for an archived session's leftover
-  folder that needed a yes with nothing left to decide).
-- For an unregistered directory, first prove it is abandoned filesystem residue, not still managed by
-  Conductor. Unknown management status → BLOCK. Apply the full identity, merge, data and idle gates,
-  then get an EXTRA confirmation naming that exact canonical path before manual recursive removal.
+- For an unregistered directory, first prove it is abandoned filesystem residue. Unknown status → BLOCK.
+  Apply the full identity, merge, data and idle gates, then get an EXTRA confirmation naming that exact canonical path before manual recursive removal.
   Never replace failed `git worktree remove` with root-prefix/idle-only `rm -rf`.
 
-For each confirmed branch, including a branch-only orphan or a branch left after app archiving:
+For each confirmed branch, including a branch-only orphan:
 
 - Delete the branch with `git branch -D <branch>`, but ONLY after Step 3 #1's disposition gate passed. Do NOT
   reach for `git branch -d` as the "safe" form here: its merged test is against the CURRENT HEAD, so a
@@ -359,26 +312,27 @@ refs with `git show-ref --verify --quiet refs/heads/<branch>` returning nonzero.
 
 For each worktree or workspace removed in Step 5, read `herdr-app ls` (and each remote machine's
 spaces) and close the space whose folder was that path: `herdr-app do space.close {id, confirmed:true}`,
-only once no agent in it is working. List a space whose folder no longer exists as residue and close
+only once no agent in it is working and its
+session holds no open PR, open question, pending merge word, scheduled job or uncopied capture (a merged
+branch alone never proves the chat finished). List a space whose folder no longer exists as residue and close
 it the same way. Report each space id with its disposition. Rules: `references/parallelization.md`
 § Herdr spaces.
 
-## Step 6 — report verified disk cleanup and pending archives
+## Step 6 — report verified disk cleanup
 
 DO reconcile the before/after inventory of local refs, their remote counterparts and worktrees with
 every planned action. For repo cleanup include all local heads; for task closure include only refs
 created or adopted by that task. Record a separate disposition for each local ref, remote counterpart
 (including already absent) and workspace, plus each retained main/default, active, recovery or blocked
 item's reason and next action. Verify local absence directly, including branch-only leftovers;
-remote auto-deletion never proves a local ref disappeared. Keep pending app archives separate.
+remote auto-deletion never proves a local ref disappeared.
 TEST: zero inventory rows lack a disposition; neither clean status nor remote deletion alone proves
 cleanup complete.
 
 Repeat `du -sk` for the requested root, every measured category and surviving candidate paths;
 record removed paths as zero with an explicit absence check. Report actual before/after KiB for root
-and categories, removed paths, retained paths with reasons, and exact workspace names/paths awaiting
-app archive. Do not credit ref deletion as reclaimed
-workspace storage, or an archive request as completed disk cleanup. Name managed workspaces from
+and categories, removed paths, and retained paths with reasons. Do not credit ref deletion as reclaimed
+workspace storage. Name workspaces from
 verified inventory evidence; aliases are hints, never ownership proof. For a true branch-only cleanup
 with no matching directory, report branch removal and zero workspace storage reclaimed.
 For cache-only pruning, verify only cache paths are absent and source/branches remain. Branch-only
@@ -405,19 +359,18 @@ Report removed, retained-unlearned and retained-other counts per class.
 | `~/.claude/projects/<folder>` transcripts | recorded cwd is gone, newest file 7+ days old, no open file under it (one `lsof -nP` snapshot, never `+D`), every `<sid>.jsonl` in it covered | delete its `memory/` subfolder |
 | `~/.claude/session-env/<sid>` | empty, older than a day, session covered | delete a non-empty dir |
 | `.intent-ledger`, `.session-root`, `.session-intake` state | `session_learning.py prune-state` passes (age AND covered) | hand-delete by age alone |
-| Conductor alias symlinks in `~/conductor/workspaces/<project>/` | the target is absent; remove the link only (`rm <link>`, never a trailing slash) | follow or delete a target |
+| Alias symlinks in a worktree root (`~/.herdr/worktrees/<repo>/`) | the target is absent; remove the link only (`rm <link>`, never a trailing slash) | follow or delete a target |
 | `*.pid` files in workspace roots | the PID is not running (`kill -0` fails) | signal the PID |
 | Per-slot simulators (`<Project> Local <slot>`) and ones named after a workspace | no live worktree maps to the slot or name, shut down, unclaimed, not `agent`, not `for <name>`; then `xcrun simctl delete unavailable` (Apple's standard; a permission error on a stale runtime is tolerated and reported) | delete `agent` or Xcode's default devices |
 | Docker | `bin/session-reaper.py` `docker_sweep` policy | `system prune -a --volumes`, a named volume of a live folder |
-| `~/conductor/archived/<uuid>/archive.tar.gz` | report count and `du -sk` total; delete only on an explicit "delete archives" ask | infer permission from archived status |
 
 ## The gotchas this skill must never trip
 
 Squash/rebase merge (verify merged PR head and reachable merge commit) · no-upstream branch (use
 entire-tip proof) · current/main workspace preserved (task-owned ref-only closure is separate) ·
 merged-but-running (block on another live session) ·
-merged-but-idle-shell (warn) · dirty tree (never `--force`, except Step 5's archived-session residue) · detached HEAD (skip branch logic) · PR
-closed-not-merged (never merge proof) · **branch-only orphan whose worktree is already archived (Step 2 enumerates
+merged-but-idle-shell (warn) · dirty tree (never `--force`) · detached HEAD (skip branch logic) · PR
+closed-not-merged (never merge proof) · **branch-only orphan whose worktree is already gone (Step 2 enumerates
 all heads-with-no-worktree, including unresolved unique work)** · **`git branch -d` is
 HEAD-relative, so a stale worktree makes it refuse a genuinely-merged branch (gate on `origin/<default>`
 ancestry, then `-D`)** · **local `master` enumerated when the main checkout sits on a feature branch
@@ -429,8 +382,7 @@ hard-excluded ABOVE the gate** · **the merged-remote-counterpart offer is SURFA
 left for Simon to ask** · **a remote counterpart authored by a TEAMMATE is never offered or deleted —
 only Simon's own, by `%ae %an` tip author** · **orphan and interrupted-deletion directories require
 saved identity, merge and data-safety proof plus exact-path extra confirmation; idle/root alone is
-insufficient** · **Conductor-managed workspaces stay pending until Simon archives them in the app
-and disk verification passes** · **a dashboard viewer is exempt from the idle block only after its
+insufficient** · **a dashboard viewer is exempt from the idle block only after its
 receipt, plan path, output path and process command all match that worktree; stop it after confirmation,
 then re-run the idle gate** · `lsof +D` hangs (use `-d cwd`) · stale/duplicate aliases require a proven
 target mapping; never follow them outside scope.
