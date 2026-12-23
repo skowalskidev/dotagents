@@ -279,7 +279,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 - **Strip the task-specific nouns, keep the mechanism.** Remove the particular product, client, file, or
   domain; state the principle that holds across them. "On the coffee ad you invented a storefront for an
   online business" → "never fabricate physical premises for a business that has none."
-- DO follow `references/config-writing-standard.md` § The shape of every instruction.
+- **Keep ONE concrete example**: `references/config-writing-standard.md` § The shape of every instruction.
 - **Phrase it as a positive, first-time instruction.** "Do X" beats "don't do Y" — a positive material
   instruction is followed more reliably than a prohibition. Write it so Claude does the right thing
   proactively on the next run, not so it recognizes the mistake after making it.
@@ -287,7 +287,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
   rules, references, skills and the contract registry: DO-led, a DON'T only where the wrong way is the
   default, the three things a rule must state, the banned hedge words, and the mission format. Read it
   before writing. `hooks/config-contract.test.py` fails what breaks its mechanical half.
-- DO follow `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
+- **Write it as a checkable instruction**: `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
   test, you have not found the rule yet.
 
   These are rules:
@@ -368,10 +368,10 @@ change reaches sync in the same run instead of waiting for a generic approval qu
 - **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
-  leaving a one-line pointer.** DO follow `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
+  leaving a one-line pointer.** Existing instructions, examples and tests: `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
   home in the diff review. TEST: each line removed from `rules/` reappears in a reference the rule
   points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
-- DO follow `references/config-writing-standard.md` § Reference a config part; never re-explain it.
+- **DO extract a shared mechanic**: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
   **DON'T leave a pointer that names a sibling's step by NUMBER** ("its Steps 1-4"): it drifts the moment
   the sibling is re-sectioned. (the fix for a new offshoot skill that first pointed at "hyperspeed's Steps
   1-4"; the shared START+paste-block+poll handoff moved to `references/parallelization.md` and both skills
@@ -443,7 +443,7 @@ satisfied by accident in any long description. That was fixed by narrowing the C
 cries wolf gets switched off, so a false positive is a defect in the check, not something to work
 around with an exception.
 
-DO follow `references/testing-strategy.md` § Double tap.
+**Fix the batch, then confirm once**: `references/testing-strategy.md` § Double tap.
 
 ## Step 7 · Land, activate and clean up
 
@@ -456,11 +456,11 @@ DO follow `references/testing-strategy.md` § Double tap.
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
 - **DO name `Outcome:` and `Observe:` before implementation and include them in the commit body.**
-  DO follow `references/planning-and-tracking.md` § Runtime asks.
+  Real-use repair loop: `references/planning-and-tracking.md` § Runtime asks.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. DO follow `references/planning-and-tracking.md` § KPI default.
+  without any of the three. Trade-offs between KPIs: `references/planning-and-tracking.md` § KPI default.
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog

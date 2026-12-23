@@ -164,7 +164,7 @@ current, reconcile against it.
     before hand-back; never offer to run them. Record N/A
     only when the run changed no tracked file; a local-only commit is never a finished change task.
     When another supervisor composes this skill per ask or slice, return the result and leave this
-    stage to that supervisor, recorded as N/A naming it. DO follow `references/git-pr-deploy.md` § Shipping is not done until the deploy is verified.
+    stage to that supervisor, recorded as N/A naming it. Watch the merged deploy: `references/git-pr-deploy.md` § Shipping is not done until the deploy is verified.
     TEST: a hand-back naming a PR from this run cites its ship landing-gate result and green CI; a
     hand-back with an unpushed change commit fails (the fix for a fix committed locally and called done
     until Simon asked where the PR was).

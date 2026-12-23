@@ -162,7 +162,7 @@ An agent's choice to skip one of his clauses is Not met, never Deliberately drop
 
 **DO judge a runtime clause** (`references/planning-and-tracking.md` § Runtime asks are met in
 production) **Met only with production-observed evidence:** the run link, artifact, posted message or
-PR from a run that started after the change deployed, tagged `runtime: observed`. DO follow `references/planning-and-tracking.md` § Runtime asks.
+PR from a run that started after the change deployed, tagged `runtime: observed`. **DON'T accept a `file:line`**: `references/planning-and-tracking.md` § Runtime asks.
 TEST: every runtime row's Met cites a production run newer than its deploy.
 
 Then run it the other way: **code on this branch that no criterion asked for.** List it with evidence.

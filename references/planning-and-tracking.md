@@ -509,7 +509,11 @@ DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
-DO follow `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
+Asked-for work ends built: `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
+
+For an automatic work phase, keep the consolidation rule below; Simon-requested pacing still follows § Phased execution.
+
+A phase boundary is a commit, not a stopping point.
 
 ## Do it better before deferring
 
@@ -602,6 +606,12 @@ the server route, its fallback and its tests, and asked only the read-only role 
 "NOT DONE, needs Simon" item).
 TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
 case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
+
+A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
+never a repair.
+
+- **DON'T report a change that improves a local metric while working against the mission as an
+  improvement.** Label it a TRADE-OFF and leave the call to Simon.
 
 Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 

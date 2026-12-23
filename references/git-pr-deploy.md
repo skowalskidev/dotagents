@@ -1428,7 +1428,7 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    artifact built.
 2. Exercise the actual change against the deployed environment (§ Prod check after every production
    deploy). Hit the endpoint, load the page, check the logs for the error rate after traffic arrives.
-3. DO follow `references/contracts-and-outcomes.md` § Evidence from plan through real use.
+3. **Keep each original PR’s observation open**: `references/contracts-and-outcomes.md` § Evidence from plan through real use.
    The verified merge immediately makes the existing post-deploy obligation actionable for the smoke owner.
    The background merged-PR reader also checks authorized repository scopes during quiet periods.
    Read the signed measurements and native production deployment status documented in `references/contracts-and-outcomes.md`.
