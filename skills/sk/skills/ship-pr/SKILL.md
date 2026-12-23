@@ -97,6 +97,8 @@ affected on deploy:
 - **DO put the reporter's verbatim, linked quote beside each change's before/after pair when the PR answers
   a report,** and a `Not followed:` line for each point left out: `references/screenshot-review.md`
   § PR evidence template.
+- **DO put a measured before and after count beside every claim that a readout, report or number changes.**
+  TEST: both counts name their query (the fix for a PR that claimed a changed readout and moved 0 rows).
 - Follow the repo's PULL_REQUEST_TEMPLATE.md and its committed CLAUDE.md GitHub rules
   (ticket-prefixed title from the Linear ticket, reviewer, labels, assignee).
 - DO write the body's `##` sections in `SECTIONS` order (`~/.agents/bin/pr-landing-gate.py`, the one
