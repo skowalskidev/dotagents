@@ -1550,7 +1550,10 @@ def local_changes_since_save(root, saved, snapshot):
                 for _, _, ask in asks:
                     refs = obligations.user_pr_refs(ask, source) & wanted
                     normalized = ask.casefold().strip()
-                    if obligations.question_only(ask) and normalized not in replies:
+                    table_question = bool(re.fullmatch(
+                        r'(?:(?:ok(?:ay)?|so|hey|please)[, ]+)*show my (?:q and as|q&as|questions and answers)[.!?]*',
+                        normalized))
+                    if (obligations.question_only(ask) or table_question) and normalized not in replies:
                         continue
                     answer = any(word.startswith(normalized+' ') or word == normalized for word in replies)
                     control = decision_ledger.DECISION_WORDS.search(ask)

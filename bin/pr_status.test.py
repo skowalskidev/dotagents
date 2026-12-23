@@ -1408,6 +1408,29 @@ class QuestionsGlance(unittest.TestCase):
                 self.assertEqual(ps.local_changes_since_save(root, saved, data),
                                  {str(pr['number']) for pr in data['prs']} | {''})
 
+    def test_show_my_is_only_a_local_table_question_and_header_work_stays_actionable(self):
+        import obligations
+        self.assertFalse(obligations.question_only('show my name in the header'))
+        self.assertFalse(obligations.question_only('ok show my q and as'))
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            for question in ('ok show my q and as', 'show my questions and answers', 'please show my q&as?'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(question)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                         phase='complete', refresh_end_at=time.time())
+            write_ask('show my name in the header for #3')
+            self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
+            facts['actions']['2']['replies'] = ['show my q and as']
+            for order in ('show my q and as', 'ok show my q and as then merge all'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(order)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+
     def test_worker_listing_timeout_is_not_verified_instead_of_nothing_or_a_refresh_loop(self):
         import obligations, decision_ledger, machine_allocator
         data, facts = self.data()
