@@ -114,6 +114,20 @@ class WhoWroteIt(Case):
             self.assertEqual(sends.not_his('merge #2715'), '')
         self.assertEqual(set(asked), {'box'}, 'a machine Simon ruled out was contacted')
 
+    def test_a_machine_that_does_not_answer_leaves_a_row_and_his_order_stands(self):
+        def dead(cmd, **_):
+            raise subprocess.TimeoutExpired(cmd, 1)
+        for answer in (dead, lambda cmd, **_: subprocess.CompletedProcess(cmd, 2, '', 'no such file')):
+            failed = []
+            with patch.object(sends, '_remotes', return_value=['box']), patch.object(subprocess, 'run', answer):
+                self.assertFalse(sends.seen_anywhere('merge #2714', failed=failed))
+            self.assertEqual(failed, ['box'])
+        with patch.object(sends, '_remotes', return_value=['box']), patch.object(sends, '_asked', return_value=None):
+            self.assertEqual([d['pr'] for d in self.record('merge #2706')], ['2706'])
+        rows = dl.signed_rows(self.root, ('lookup-failed',))
+        self.assertEqual([r['reason'] for r in rows], ['lookup failed: box'])
+        self.assertEqual(list(dl.refusals().values()), [{'lookup-failed': 1}])
+
     def test_a_wakeup_an_agent_scheduled_is_not_his(self):
         text = 'Check #1922 CI; merge #1922 when it is done.'
         path = self.root / 's1.jsonl'
@@ -149,6 +163,22 @@ class TheLedger(Case):
         state = dl.replay(self.root).values()
         self.assertEqual([d['status'] for d in state if d['action'] == 'merge'], ['superseded'])
         self.assertEqual([d['pr'] for d in state if d['action'] == 'hold'], ['2706'])
+
+    def test_a_refusal_that_was_his_is_counted_and_orders_nothing(self):
+        import contextlib
+        import io
+        self.record(BARE)
+        ident = dl.signed_rows(self.root, ('unproven',))[0]['id']
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            for _ in range(2):
+                self.assertEqual(dl.main(['his', ident, '--root', str(self.root)]), 0)
+            self.assertEqual(dl.main(['his', 'nope', '--root', str(self.root)]), 1)
+            dl.main(['refusals', '--root', str(self.root)])
+        self.assertEqual(list(dl.refusals().values()), [{'unproven': 1, 'his': 1}])
+        self.assertIn('1 refused, 1 of them his, 0 lookups failed', out.getvalue())
+        self.assertEqual([d for d in dl.replay(self.root).values() if d['action'] == 'merge'], [])
+        self.assertNotIn('2706', (dl._home() / dl.REFUSALS).read_text())
 
     def test_a_forged_line_is_not_shown(self):
         with (self.root / dl.STORE).open('a') as out:

@@ -801,6 +801,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Notes each agent send as a SHA-256 on the machine it leaves, and tells the ledger, the transcript reader, the obligations and draft mode when an unlabelled prompt is an agent's.",
         "criteria": [
             "not_his names a reason when the text matches a note for this session from the 15 minutes before it, here or on another registered machine, equals a wake-up this session scheduled, or names a PR with PASS, FAIL, READY, BLOCKED, accepted or a sha; the last holds with no lookup (bin/agent_sends.test.py).",
+            "A machine that does not answer leaves a signed row, `lookup failed: <machine>`; `decision_ledger.py refusals` prints refused, his and failed lookups per week, and bin/config_health.py names each week in which a refused text was his (bin/agent_sends.test.py, bin/config_health.test.py).",
             "A refused prompt logs no merge order; its words are surfaced once per ledger, and a hold in it is logged (bin/agent_sends.test.py).",
             "A machine whose registry row runs none is never contacted (bin/agent_sends.test.py).",
             "The note store holds digests only, mode 600, 14 days; a failed write never stops a send.",

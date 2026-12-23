@@ -234,7 +234,8 @@ with tempfile.TemporaryDirectory() as tmp:
                           '--timezone', 'Asia/Bangkok', '--asset', str(artifact), '--expect', 'head-new'],
                          capture_output=True, text=True)
     check(cli.returncode == 1 and json.loads(cli.stdout)['verdict'] == 'READY', 'CLI did not catch stale wait')
-    with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}):
+    with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}), \
+            patch.dict(os.environ, HC_TERMINAL_ID='t1'):  # a plain shell on a server has none
         alert = wl.send_hook({'hook_event_name':'PreToolUse', 'session_id':'s1',
                               'tool_input':{'command':"hc send t1 'Waiting on rebuild, due 20:50'"}})
         check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')

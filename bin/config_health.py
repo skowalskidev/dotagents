@@ -338,6 +338,16 @@ def outcome_findings(now: float | None = None) -> list[dict]:
         rows = json.loads((QUEUE / "parked.json").read_text())
     except (OSError, ValueError):
         rows = []
+    try:
+        texts = [json.loads(x) for x in _tail(REPO / "state" / "agent-text.jsonl", 256 << 10)]
+        week = [r for r in texts if now - 7 * 86400 <= r["at"] <= now]
+    except (OSError, ValueError, KeyError, TypeError):
+        week = []
+    his = [r["at"] for r in week if r.get("kind") == "his"]
+    if his:
+        out.append({"part": "bin/agent_sends.py", "kind": "missed outcome", "owner": "config", "first": min(his),
+                    "last": max(his), "why": f"{len(his)} of {sum(r.get('kind') == 'unproven' for r in week)} texts refused in 7 days "
+                                             "were Simon's own; outcome: his own order is never held up"})
     log = REPO / "state" / "orchestrator-log.jsonl"
     try:
         lines, whole = _tail(log, 4 << 20), log.stat().st_size <= 4 << 20

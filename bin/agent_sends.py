@@ -149,16 +149,19 @@ def _remotes() -> list:
         return []
 
 
-def _asked(machine: str, wanted: list, at: float, to: str) -> bool:
+def _asked(machine: str, wanted: list, at: float, to: str):
+    """True or False as that machine answers, None when it does not answer."""
     try:
-        return subprocess.run(['hc', 'exec', '--on', machine, '--timeout', '5', 'bash', '-c',
+        said = subprocess.run(['hc', 'exec', '--on', machine, '--timeout', '5', 'bash', '-c',
                                'python3 ~/.agents/bin/agent_sends.py seen %d %s %s' % (at, _id(to) or '-', ' '.join(wanted))],
-                              capture_output=True, text=True, timeout=LOOKUP_S).stdout.strip() == 'seen'
+                              capture_output=True, text=True, timeout=LOOKUP_S).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
+    return {'seen': True, 'not seen': False}.get(said)
 
 
-def seen_anywhere(text: str, at=None, to='') -> bool:
+def seen_anywhere(text: str, at=None, to='', failed=None) -> bool:
+    """`failed` collects each machine that did not answer, when no other one knew the text."""
     wanted, at = digests(text), at or time.time()
     if not wanted:
         return False
@@ -168,7 +171,12 @@ def seen_anywhere(text: str, at=None, to='') -> bool:
     if not remotes:
         return False
     with ThreadPoolExecutor(len(remotes)) as pool:
-        return any(pool.map(lambda m: _asked(m, wanted, at, to), remotes))
+        said = dict(zip(remotes, pool.map(lambda m: _asked(m, wanted, at, to), remotes)))
+    if True in said.values():
+        return True
+    if failed is not None:
+        failed.extend(m for m, answer in said.items() if answer is None)
+    return False
 
 
 HEREDOC = re.compile(r"(?:cat\s*>\s*(?P<path>[^\s<]+)\s*)?<<-?\s*['\"]?(?P<end>\w+)['\"]?[^\n]*\n(?P<body>.*?)\n[ \t]*(?P=end)\b", re.S)
@@ -243,13 +251,13 @@ def names_a_result(text: str) -> bool:
     return bool(PR.search(links) and RESULT.search(links))
 
 
-def not_his(text: str, transcript: str = '', at=None, to='', anywhere=seen_anywhere) -> str:
+def not_his(text: str, transcript: str = '', at=None, to='', anywhere=seen_anywhere, failed=None) -> str:
     """Why this unlabelled prompt may not order anything, or "" when nothing says an agent wrote it."""
     if names_a_result(text):
         return 'it names a PR with a result, as a worker report does'
     if transcript and own_wakeup(text, transcript):
         return 'it is a wake-up an agent scheduled'
-    if anywhere(text, at or time.time(), to):
+    if anywhere(text, at or time.time(), to, failed):
         return 'an agent sent these words'
     return ''
 

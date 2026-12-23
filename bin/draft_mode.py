@@ -197,7 +197,7 @@ def hook(payload, host=""):
     own = typed_only(text) if text else ""
     if out and explicit_orders(INLINE_QUOTE.sub(" ", own)):
         import agent_sends  # this machine only: the prompt waits for this step, and the ledger asks the others
-        if agent_sends.not_his(own, str(payload.get("transcript_path") or ""), anywhere=agent_sends.noted):
+        if agent_sends.not_his(own, str(payload.get("transcript_path") or ""), anywhere=lambda text, *_: agent_sends.noted(text)):
             return ""
     transcript = human_record.transcript_for(session, str(payload.get("transcript_path") or "")) if out else ""
     # No transcript: a line no reader could verify. A launch brief another agent passed as this terminal's first
