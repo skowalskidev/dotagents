@@ -47,6 +47,7 @@ import agent_sends  # noqa: E402
 import auditor  # noqa: E402
 import intent_intake  # noqa: E402
 import obligations  # noqa: E402
+import quota_resume  # noqa: E402
 import typed_messages  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
@@ -308,17 +309,17 @@ class Memory:
     """The asks of each message and the last verdict on each ask, on this machine only (his words are private)."""
 
     def __init__(self, path=None):
-        self.path, self.lists, self.verdicts = path, {}, {}
+        self.path, self.lists, self.verdicts, self.filed = path, {}, {}, {}
         if path and Path(path).exists():
             kept = json.loads(Path(path).read_text(encoding="utf-8"))  # unreadable: stop, never start an empty list over his asks
-            self.lists, self.verdicts = kept["lists"], kept["verdicts"]
+            self.lists, self.verdicts, self.filed = kept["lists"], kept["verdicts"], kept.get("filed", {})
 
     def save(self):
         if self.path:
             Path(self.path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             new = Path(f"{self.path}.{os.getpid()}")
             with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                json.dump({"lists": self.lists, "verdicts": self.verdicts}, f, ensure_ascii=False)
+                json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed}, f, ensure_ascii=False)
             os.replace(new, self.path)
 
 
@@ -508,12 +509,16 @@ def table(asks, meter):
                             + (f" (not compared with {', '.join(a['not compared'])})" if a.get("not compared") else "") + " |" for a in order])
 
 
-def put_down(root, asks, now=None):
-    """One row per open ask, closed again on proof. (opened, closed) as lists of asks."""
+def put_down(root, asks, now=None, filed=None):
+    """One row per open ask, closed again on proof. (opened, closed) as lists of asks. Every project's run reads the config
+    chats too, so `filed` remembers which project holds the row and no ask gets two."""
+    filed = {} if filed is None else filed
     now, have = now or time.time(), obligations.store_state(Path(root))[0]
     opened, closed = [], []
     for a in asks:
         rid = f"ask-{a['key']}"
+        if filed.setdefault(a["key"], str(root)) != str(root):
+            continue
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
             obligations.store_add(Path(root), {
@@ -559,6 +564,8 @@ def tick(a, now=None):
             return 0
         row = {"at": now, "root": a.root, "ok": False}
         try:
+            if quota_resume.soft_stop("claude"):
+                raise RuntimeError("the subscription is near its limit; the next due run does it")
             asks, meter = one_run(a, now)
             states = [x["state"] for x in asks]
             row.update(meter, ok=not meter["failed"], states={s: states.count(s) for s in dict.fromkeys(states)})
@@ -589,9 +596,11 @@ def one_run(a, until):
     if words:
         docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "text": short(m["text"], 1200, 300)} for m in said[1:]]
         said = said[:1]
-    asks, meter = audit(said, docs, until, memory=Memory(None if words else auditor.STATE / "asks.json"))
+    memory = Memory(None if words else auditor.STATE / "asks.json")
+    asks, meter = audit(said, docs, until, memory=memory)
     if getattr(a, "file", False) and not words:
-        opened, closed = put_down(a.root, asks)
+        opened, closed = put_down(a.root, asks, filed=memory.filed)
+        memory.save()
         meter.update(opened=len(opened), closed=len(closed))
     return asks, meter
 

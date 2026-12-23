@@ -775,6 +775,30 @@ def pass_lock():
         fh.close()
 
 
+ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check itself runs at most every 2 h
+
+
+def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen) -> str:
+    """Start the check on Simon's open asks for this project, in the background and on the home machine only."""
+    import config_home
+    top = "" if dry or not cwd or not config_home.is_home()[0] else run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()
+    root = Path(top).parent if top.endswith("/.git") else None
+    if not root or root.resolve() == (HOME / ".agents").resolve():
+        return "not here"  # the config chats are read with every project
+    stamp = state_dir() / "asks-pass.json"
+    kept = read_json(stamp) or {}
+    if 0 <= t - kept.get(str(root), 0) < ASKS_EVERY_S:
+        return "not due"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({**kept, str(root): t}))
+    try:
+        start(["nice", "-n", "15", sys.executable, str(HERE / "ask_audit.py"), "tick", "--root", str(root)], stdin=subprocess.DEVNULL,
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as error:
+        return type(error).__name__
+    return "started"
+
+
 def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = False, terminal: str = "") -> dict:
     """Observe, decide, and write proposals for `session` only. Never signals a process or ends a terminal."""
     t = now()
@@ -810,6 +834,7 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         result["actions"] += stalled_workers(t, dry, beacons, procs, session, terminal)
         result["actions"] += landers(t, session, live, procs, dry)
         result["cleanup"] = reaper_turn(cwd, session) if event == "turn" and not dry else "reaper tick"
+        result["asks"] = asks_pass(t, cwd, dry)
         over = [x for x in result["stale"] if x["age_min"] >= KPI_STALE_H * 60]
         result["kpi_stale_over_1h"] = len(over)
         if dry:

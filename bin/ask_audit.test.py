@@ -260,6 +260,12 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         aa.put_down(self.root, self.one("missing", about="config"), NOW)
         self.assertEqual([r["owner"] for r in aa.obligations.store_state(self.root)[0].values()], ["config-orchestrator"])
 
+    def test_two_projects_never_hold_the_same_ask(self):
+        filed, other = {}, self.root / "other"
+        aa.put_down(self.root, self.one("missing"), NOW, filed)
+        self.assertEqual(aa.put_down(other, self.one("missing"), NOW, filed), ([], []))
+        self.assertEqual(aa.obligations.store_state(other)[0], {})
+
     def test_waiting_and_running_asks_get_no_second_row(self):
         self.assertEqual(aa.put_down(self.root, self.one("running", docs=[pr(1, "open")]), NOW), ([], []))
 
@@ -273,11 +279,12 @@ class ItRunsByItself(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.a = argparse.Namespace(root="/work/shop", every=2, file=False, days=7)
+        self.full = None
 
     def call(self, fn, now, got=None):
         out = io.StringIO()
         answer = got if isinstance(got, Exception) else None
-        with patch.object(aa, "one_run", side_effect=answer, return_value=got), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        with patch.object(aa, "one_run", side_effect=answer, return_value=got), patch.object(aa.quota_resume, "soft_stop", return_value=self.full), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = fn(self.a, now)
         return code, out.getvalue()
 
@@ -292,6 +299,13 @@ class ItRunsByItself(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("3 runs in 7 days, 1 failed", said_)
         self.assertIn("gh pr: down", said_)
+
+    def test_near_the_subscription_limit_it_waits_and_says_so(self):
+        self.full = (96, "five_hour")
+        with patch.object(aa, "audit") as model:
+            self.assertEqual(self.call(aa.tick, NOW)[0], 3)
+        model.assert_not_called()
+        self.assertIn("near its limit", self.call(aa.report, NOW)[1])
 
     def test_a_run_with_failed_calls_is_no_good_run(self):
         asks, meter = aa.audit(said("add the calendar export button"), [], NOW, lambda *_: (None, {}))

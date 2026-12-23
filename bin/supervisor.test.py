@@ -33,8 +33,14 @@ TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200
              (201, 200, 200, 0, "Python"))
 
 
+ASKS_PASS = sv.asks_pass
+
+
 class Base(unittest.TestCase):
     def setUp(self):
+        asks = mock.patch.object(sv, "asks_pass", return_value="isolated fixture")
+        asks.start()
+        self.addCleanup(asks.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-"))
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
@@ -59,6 +65,26 @@ class Base(unittest.TestCase):
     def item(self, age_min=45, sid=SID, task="babc123"):
         t = time.time()
         return {"path": f"/x/{sid}/tasks/{task}.output", "sid": sid, "task": task, "changed": t - age_min * 60}
+
+
+class AsksCadence(Base):
+    def test_the_pass_offers_the_open_asks_check_one_run_per_half_hour_on_the_home_machine(self):
+        import config_home
+        repo = self.tmp / "shop"
+        (repo / "sub").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        started = []
+        def offer(t, cwd=str(repo / "sub"), dry=False, home=True):
+            with mock.patch.object(config_home, "is_home", return_value=(home, "test")):
+                return ASKS_PASS(t, cwd, dry, start=lambda argv, **_: started.append(argv))
+        self.assertEqual([offer(1e6, dry=True), offer(1e6, home=False), offer(1e6, cwd="")], ["not here"] * 3)
+        self.assertEqual([offer(1e6), offer(1e6 + 60), offer(1e6 + 1801)], ["started", "not due", "started"])
+        self.assertEqual((len(started), started[0][-1]), (2, str(repo.resolve())))
+        self.assertNotIn("--file", started[0], "it writes no rows before it is switched on")
+        with mock.patch.object(sv, "HOME", self.tmp):
+            (self.tmp / ".agents").mkdir()
+            subprocess.run(["git", "init", "-q", str(self.tmp / ".agents")], check=True)
+            self.assertEqual(offer(1e6, cwd=str(self.tmp / ".agents")), "not here")
 
 
 class Classify(Base):
