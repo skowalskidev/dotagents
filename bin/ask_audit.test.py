@@ -300,6 +300,145 @@ class WaitingAndHoldRegressions(unittest.TestCase):
         self.assertTrue(all(len(text) <= 45_000 for text in shown), [len(text) for text in shown])
 
 
+class NamedPrQuestionContext(unittest.TestCase):
+    """A title-only PR gets the same question context as a searched PR; all inputs are invented."""
+
+    def docs(self, state="open", question=True):
+        target = {**pr(4242, state, "Member wording update"), "made": T + 60}
+        qs = aa.reply_docs([{"t": T + 90, "sid": "elsewhere", "text": "#4242: Your call: reply `wording ok` for this copy."}]) if question else []
+        return [target, *qs]
+
+    def run_it(self, docs=None, extra=(), count=1, second="waiting", memory=None, prs=()):
+        docs = self.docs() if docs is None else docs
+        messages = said(*(f"add the calendar export button group {i}" for i in range(count)))
+        listed = [ask(m["text"], at=m["id"], prs=prs) for m in messages]
+        shown = []
+        question = next((d for d in docs if d["kind"] == "reply"), None)
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": listed}, {"tokens": 1}
+            shown.append(text)
+            ids = aa.re.findall(r"^=== (a\d+) ", text, aa.re.M)
+            has_question = bool(question and question["text"] in text)
+            if has_question and second is None:
+                return None, {"tokens": 1}
+            answer_shown = any(d["kind"] == "his" and d["id"] in text and d["text"] in text for d in extra)
+            state = "running" if not has_question or answer_shown else second
+            proof = ["PR#4242"] if state != "waiting" else [question["id"]]
+            return {"verdicts": [{"id": i, "state": state, "proof": proof, "why": "fixture verdict"} for i in ids]}, {"tokens": 1}
+        asks, meter = aa.audit(messages, [*docs, *extra], NOW, model, memory)
+        return asks, meter, shown
+
+    def test_title_only_open_pr_is_rejudged_with_its_question(self):
+        asks, meter, shown = self.run_it()
+        self.assertEqual((asks[0]["state"], meter["calls"], len(shown)), ("waiting", 3, 2))
+        self.assertNotIn("wording ok", shown[0]);self.assertIn("wording ok", shown[1])
+        self.assertNotIn("PULL REQUESTS MADE SINCE", shown[1], "no repeated unrelated title catalog in the follow-up")
+
+    def test_answered_question_stays_running_and_later_unmatched_words_are_shown(self):
+        answer = doc("his", "wording ok", t=T + 120, sid="elsewhere")
+        asks, _, shown = self.run_it(extra=[answer])
+        self.assertEqual(asks[0]["state"], "running")
+        for text in shown[1:]:self.assertIn("wording ok", text);self.assertIn(answer["id"], text)
+
+    def test_only_answers_near_the_question_or_naming_the_pull_request_go_along(self):
+        question = {**doc("reply", "#4242: wording ok? Reply `wording ok`.", t=T + 60, sid="asked"), "id": "REPLY q"}
+        his = lambda n, sid, text: {**doc("his", text, t=T + 100 + n, sid=sid), "id": f"HIS {sid}{n}"}  # noqa: E731
+        far = [his(n, "far", f"other matter {n}") for n in range(300)]
+        near = [his(n, "asked", f"line {n}") for n in range(9)]
+        names = his(400, "far", "4242 wording is fine")
+        got = {d["id"] for d in aa.Proof([pr(4242, "open"), question, *far, *near, names]).context([pr(4242, "open")], {**ask(), "t": T, "sid": "chat"})}
+        self.assertEqual(got, {"PR#4242", "REPLY q", *(d["id"] for d in near[:4]), names["id"]})
+
+    def test_his_own_messages_carry_their_chat(self):
+        seen = []
+
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [ask(prs=[4242])]}, {}
+            seen.append(text)
+            return {"verdicts": []}, {}
+
+        question = {**doc("reply", "#4242: wording ok? Reply `wording ok`.", t=T + 1, sid="chat"), "id": "REPLY q"}
+        aa.audit(said("please add the calendar export button", "fine by me"), [pr(4242, "open"), {**question, "t": T + 1.5}], NOW, model)
+        self.assertIn("fine by me", seen[0])
+
+    def test_no_question_merged_and_already_candidate_add_no_round(self):
+        for docs, prs in ((self.docs(question=False), ()), (self.docs(state="merged"), ()), (self.docs(), (4242,))):
+            with self.subTest(state=docs[0]["state"], prs=prs):
+                _, meter, shown = self.run_it(docs=docs, prs=prs)
+                self.assertEqual((len(shown), meter["calls"]), (1, 2))
+        stale = self.docs();stale[1]["t"] = T
+        self.assertEqual(self.run_it(docs=stale)[1]["calls"], 2)
+
+    def test_failed_second_round_keeps_the_first_verdict(self):
+        asks, meter, shown = self.run_it(second=None)
+        self.assertEqual((asks[0]["state"], asks[0]["proof"]), ("running", ["PR#4242"]))
+        self.assertIn(meter["failed"], (0, 1))  # old code has no follow-up; the control passes there too
+        self.assertLessEqual(len(shown), 3)  # one follow-up round uses the existing two-attempt transport
+
+    def test_all_affected_asks_share_one_round_with_existing_batch_limits(self):
+        asks, meter, shown = self.run_it(count=12)
+        self.assertTrue(all(a["state"] == "waiting" for a in asks))
+        self.assertEqual((meter["calls"], len(shown)), (5, 4))
+        self.assertTrue(all(len(aa.re.findall(r"^=== a\d+ ", text, aa.re.M)) <= aa.BATCH_ASKS and len(text) <= 45_000 for text in shown))
+
+    def test_second_round_cannot_start_a_third_on_another_named_pr(self):
+        docs = self.docs() + [{**pr(4343, "open", "Another wording update"), "made": T + 60}]
+        docs += aa.reply_docs([{"t": T + 100, "sid": "elsewhere", "text": "#4343: reply yes to this other copy."}])
+        shown = []
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:return {"asks": [ask()]}, {}
+            shown.append(text)
+            return {"verdicts": [{"id": "a1", "state": "running", "proof": ["PR#4242" if len(shown) == 1 else "PR#4343"], "why": "fixture"}]}, {}
+        memory = aa.Memory()
+        asks, _ = aa.audit(said("add the calendar export button"), docs, NOW, model, memory)
+        self.assertEqual((len(shown), asks[0]["state"], asks[0]["proof"]), (2, "running", ["PR#4343"]))
+        next_calls = []
+        question = docs[-1]
+        def next_model(system, text, tier):
+            next_calls.append(text);self.assertIn(question["id"], text)
+            return {"verdicts": [{"id": "a1", "state": "waiting", "proof": [question["id"]], "why": "fixture"}]}, {}
+        asks, _ = aa.audit(said("add the calendar export button"), docs, NOW, next_model, memory)
+        self.assertEqual((len(next_calls), asks[0]["state"]), (1, "waiting"))
+
+    def test_followup_context_is_cached_and_new_questions_reopen_only_open_verdicts(self):
+        memory = aa.Memory();asks, _, _ = self.run_it(memory=memory)
+        again, meter, shown = self.run_it(memory=memory)
+        self.assertEqual((again[0]["state"], meter["calls"], meter["kept"], shown), ("waiting", 0, 1, []))
+        docs = self.docs() + aa.reply_docs([{"t": T + 150, "sid": "elsewhere", "text": "#4242: reply yes to the revised copy."}])
+        _, meter, shown = self.run_it(docs=docs, memory=memory)
+        self.assertEqual((meter["calls"], len(shown)), (1, 1))
+        key = asks[0]["key"];memory.verdicts[key]["state"] = "done"
+        before = json.loads(json.dumps(memory.verdicts))
+        _, meter, shown = self.run_it(docs=docs, memory=memory)
+        self.assertEqual((meter["calls"], shown, memory.verdicts), (0, [], before))
+
+    def test_searched_and_title_only_asks_about_one_pr_agree(self):
+        docs = self.docs();question = docs[1];shown = []
+        hidden = {**ask("also finish the spelling edit"), "t": T + 2, "sid": "chat"}
+        self.assertNotIn("PR#4242", [d["id"] for d in aa.Proof(docs).candidates(hidden)], "fixture must exercise title-only discovery")
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [ask(at="m1", prs=[4242]), ask("also finish the spelling edit", at="m2")]}, {}
+            shown.append(text)
+            ids = aa.re.findall(r"^=== (a\d+) ", text, aa.re.M)
+            return {"verdicts": [{"id": i, "state": "waiting" if i == "a1" or "PULL REQUESTS MADE SINCE" not in text else "running",
+                                  "proof": [question["id"], "PR#4242"] if i == "a1" or "PULL REQUESTS MADE SINCE" not in text else ["PR#4242"],
+                                  "why": "fixture"} for i in ids]}, {}
+        asks, _ = aa.audit(said("add the calendar export button", "also finish the spelling edit"), docs, NOW, model)
+        self.assertEqual([a["state"] for a in asks], ["waiting", "waiting"])
+        self.assertEqual(len(shown), 2)
+
+    def test_question_lookup_uses_the_same_bounded_exact_pr_match(self):
+        self.assertIsNotNone(getattr(aa.Proof, "questions", None), "shared question lookup missing")
+        docs = self.docs()
+        docs += aa.reply_docs([{"t": T + t, "sid": "elsewhere", "text": f"#{n}: reply yes for revision {t}."}
+                              for n,t in ((4242,120),(4242,150),(42420,180))])
+        qs = aa.Proof(docs).questions(docs[0],T)
+        self.assertEqual([q["t"] for q in qs], [T+150,T+120])
+
+
 class OneListPerMessage(unittest.TestCase):
     """23 Dec 2026: three runs over one message found 24, 26 and 28 asks."""
 

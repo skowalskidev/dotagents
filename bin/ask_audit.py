@@ -291,11 +291,25 @@ class Proof:
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
         got += [d for d in self.docs.values() if d["kind"] == "reply" and d["sid"] == ask["sid"] and d["t"] > ask["t"]][:2]
+        return self.context(got, ask)
+
+    def questions(self, pr, after):
+        number = re.compile(r"(?:#|/pull/)" + str(pr["number"]) + r"\b")
+        return sorted((d for d in self.docs.values() if d["kind"] == "reply" and d["t"] > after
+                       and number.search(d["text"]) and ASKS_HIM.search(d["text"])), key=lambda d: d["t"], reverse=True)[:2]
+
+    def context(self, got, ask):
+        """Keep PR questions and later human words together; neither implies an unanswered question by itself."""
+        questions, later = [], []
+        his = sorted((d for d in self.docs.values() if d["kind"] == "his"), key=lambda d: d["t"])
         for p in {d["id"]: d for d in got if d["kind"] == "pr" and d["state"] == "open"}.values():
-            number = re.compile(r"(?:#|/pull/)" + str(p["number"]) + r"\b")
-            got += sorted((d for d in self.docs.values() if d["kind"] == "reply" and d["t"] > ask["t"]
-                           and number.search(d["text"]) and ASKS_HIM.search(d["text"])), key=lambda d: d["t"], reverse=True)[:2]
-        return list({d["id"]: d for d in got}.values())
+            number = re.compile(r"(?:#|/pull/|\b)" + str(p["number"]) + r"\b")
+            for q in self.questions(p, ask["t"]):
+                questions.append(q)
+                after = [d for d in his if d["t"] > q["t"]]
+                # An answer stands in the chat of the question, soon after it, or names the pull request.
+                later += [d for d in after if d["sid"] == q["sid"]][:4] + [d for d in after if number.search(d["text"])][-4:]
+        return list({d["id"]: d for d in [*got, *questions, *later]}.values())
 
 
 # ----------------------------------------------------------------------------------------------------- the two models
@@ -452,6 +466,8 @@ def judge(every, proof, until, model, meter, memory):
         kept = memory.verdicts.get(a["key"])
         if not (kept and kept["state"] in SETTLED):
             found[a["id"]] = proof.candidates(a)
+            if kept and kept.get("context"):
+                found[a["id"]] = proof.context(found[a["id"]] + [proof.docs[i] for i in kept["context"] if i in proof.docs], a)
             if not kept or kept["seen"] != seen(found[a["id"]], until):
                 asks.append(a)
                 continue
@@ -471,8 +487,7 @@ def judge(every, proof, until, model, meter, memory):
     verdicts = {}
     for got in ask_all(JUDGE_RULES, ["\n\n".join(map(show, g)) + titles(g) for g in groups], "lead", model, meter):
         verdicts.update({str(v.get("id")): v for v in (got or {}).get("verdicts") or [] if isinstance(v, dict)})
-    for a in asks:
-        v = verdicts.get(a["id"]) or {}
+    def named_proof(a, v):
         shown = {d["id"]: d for d in [*(d for d in made if d["made"] >= a["t"]), *found[a["id"]]]}
         why = str(v.get("why") or "")
         # What the reason names counts as named, and a row or worker brings the pull requests it is about.
@@ -483,6 +498,25 @@ def judge(every, proof, until, model, meter, memory):
         named = [shown[p] for p in dict.fromkeys(ids + [f"PR#{n}" for n in a["prs"]]) if p in shown]
         about = [f"PR#{n}" for d in named if d["kind"] in ("row", "worker") for n in re.findall(r"(?:#|/pull/)(\d{3,})", d["text"])]
         named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and proof.docs[p] not in named]
+        return named
+
+    # One additional round, only when title-only proof hid an open PR's question.
+    follow = []
+    for a in asks:
+        named = named_proof(a, verdicts.get(a["id"]) or {})
+        known = {d["id"] for d in found[a["id"]]}
+        prs = [d for d in named if d["kind"] == "pr" and d["state"] == "open" and d["id"] not in known and proof.questions(d, a["t"])]
+        if prs:
+            found[a["id"]] = proof.context([*found[a["id"]], *named], a)
+            follow.append(a)
+    groups = batches([(a, len(show(a))) for a in follow], 45_000, BATCH_ASKS)
+    for group, got in zip(groups, ask_all(JUDGE_RULES, ["\n\n".join(map(show, g)) for g in groups], "lead", model, meter)):
+        ids = {a["id"] for a in group}
+        verdicts.update({str(v.get("id")): v for v in (got or {}).get("verdicts") or []
+                         if isinstance(v, dict) and v.get("id") in ids and v.get("state") in STATES})
+    for a in asks:
+        v = verdicts.get(a["id"]) or {}
+        named = named_proof(a, v)
         state = v.get("state") if v.get("state") in STATES else "missing"
         wrong = holds(a, state, named, until)
         waits = [f"{d['id']} is merged, its check on production is still open ({d['unseen']})" for d in named if d.get("unseen")] if state == "done" and not wrong else []
@@ -493,7 +527,8 @@ def judge(every, proof, until, model, meter, memory):
         if v:  # no answer is no verdict: the next run asks again
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
             memory.show({k: x for k, x in a.items() if k != "id"}, list(near.values()), until)
-            memory.verdicts[a["key"]] = {"seen": seen(found[a["id"]], until), **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
+            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if d["kind"] == "pr"],
+                                          **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
 
 
@@ -502,7 +537,7 @@ def audit(said, docs, until, model=auditor.model, memory=None):
     meter = dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0)
     started = time.monotonic()
     asks, unread = list_asks(said, model, meter, memory)
-    his = [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "text": short(m["text"], 1200, 300)} for m in said]
+    his = [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "text": short(m["text"], 1200, 300)} for m in said]
     judge(asks, Proof(docs + his), until, model, meter, memory)
     memory.save()
     docs_by_id = {d["id"]: d for d in docs}
@@ -778,7 +813,7 @@ def one_run(a, until):
     words, at = Path(path).read_text(encoding="utf-8") if path else "", epoch(getattr(a, "at", ""))
     said, docs = gather(a.root, at if words else since, until, words, at)
     if words:
-        docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "text": short(m["text"], 1200, 300)} for m in said[1:]]
+        docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "text": short(m["text"], 1200, 300)} for m in said[1:]]
         said = said[:1]
     memory = Memory(None if words else auditor.STATE / "asks.json")
     asks, meter = audit(said, docs, until, memory=memory)
