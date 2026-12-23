@@ -31,9 +31,9 @@ SEARCH = """query($search: String!, $endCursor: String) {
 QUERY = SEARCH % FIELDS
 
 
-def search(route, query, *, document=QUERY):
+def search(route, query, *, document=QUERY, timeout=120):
     expected_viewer = route.login
-    pages = route.graphql(document, search=query, timeout=120, verify_viewer=True)
+    pages = route.graphql(document, search=query, timeout=timeout, verify_viewer=True)
     rows, expected = {}, None
     for index, page in enumerate(pages):
         if page.get("errors"):
@@ -257,7 +257,8 @@ def refresh_merged(root,start,end,deadline,tracked=()):
     return rows+extras
 
 
-def collect(cli, root, repo, session_prs, now, *, authored_only=False, individual=None, retain_merged=None, retain_scope=None):
+def collect(cli, root, repo, session_prs, now, *, authored_only=False, individual=None, retain_merged=None, retain_scope=None,
+            inventory_only=False, deadline=None):
     import guarded_rollback
     import monitoring_only
     import shutil
@@ -267,7 +268,8 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
     if cli != 'gh' and shutil.which(cli) != shutil.which('gh'):
         raise ValueError("PR inventory requires the resolved GitHub CLI")
     repo = origin
-    route = guarded_rollback.github(root, 'github.read', deadline=time.monotonic()+120)
+    deadline = deadline if deadline is not None else time.monotonic()+120
+    route = guarded_rollback.github(root, 'github.read', deadline=deadline)
     login = route.login
     if retain_scope:
         try:
@@ -287,9 +289,12 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         if (identity['viewer']['login'].casefold()!=login.casefold() or
                 identity['repository']['nameWithOwner'].casefold()!=repo.casefold()):
             raise RuntimeError('Authenticated account or repository differs from the checkout origin')
-    authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}"), repo, login)
+    options = dict(document=SEARCH % FIELDS.split('comments(')[0],
+                   timeout=max(.01, deadline-time.monotonic())) if inventory_only else {}
+    authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}", **options), repo, login)
     if authored_only:
-        observe_base_failures(route,authored,3,repo=repo)
+        if not inventory_only:
+            observe_base_failures(route,authored,3,repo=repo)
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=authored,
                     authored_open=sorted(pr['number'] for pr in authored),review_requested=[],session_prs=[])
     reviewing = search(route, f"repo:{repo} is:pr is:open review-requested:{login}")
@@ -556,7 +561,8 @@ def finding_disposition(lifecycle, detail):
     return 'unverified', False
 
 
-def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_budget=0.0, max_backlog=4 * 1024 * 1024):
+def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_budget=0.0, max_backlog=4 * 1024 * 1024,
+               progress=None, viewer=None):
     """Rebuild from existing typed ledgers and verified native turn pairs, without keeping a new journal."""
     import obligations
     wanted = set(map(str, numbers))
@@ -702,13 +708,21 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
     contexts = {n:dict(questions=sorted(items.values(),key=lambda item:item['at']),
                        findings=list(findings[n].values())) for n,items in history.items()}
     # Every other source of the PR's history: all repository transcripts, signed decisions, PR comments.
-    sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
-                                          max_backlog=max_backlog) if history_budget else ({}, 0)
     decisions = decision_history(roots, wanted)
     by_number = {str(pr.get('number')): pr for pr in (prs or [])}
+    def joined(sessions, unread):
+        result = {}
+        for n in contexts:
+            result[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
+                                      comment_history(by_number.get(n, {}), viewer=viewer))
+            result[n]['unread'] = unread
+        return result
+    options = dict(progress=lambda rows, unread: progress(joined(rows, unread))) if progress else {}
+    sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
+                                          max_backlog=max_backlog, **options) if history_budget else ({}, 0)
     for n in contexts:
         contexts[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
-                                    comment_history(by_number.get(n, {})))
+                                    comment_history(by_number.get(n, {}), viewer=viewer))
         contexts[n]['unread'] = unread
     return contexts
 
@@ -889,7 +903,7 @@ QUESTION = re.compile(r"\?|\b(?:does|do|did|is|are|was|were|has|have|should|can|
                       r"(?:this|that|these|those|it|we|i|you|they|there|he|she|the)\b|(?:^|[.,;\n]\s*)(?:what|which|why|how|when|where|who)\b", re.I)
 
 
-def question_for(prompt, n):
+def question_for(prompt, n, *, verbatim=False):
     """The prompt's own words about PR n: its question sentences naming n, else its sentence naming n."""
     prompt = re.sub(r'(?<!\S)/[a-z][\w-]*(?::[\w-]+)?(?!\S)', '', prompt)  # a skill he named: its long name read as a secret
     parts = [p.strip() for p in re.split(r'(?<=[?.!])\s+|\n+', prompt) if p.strip()]
@@ -902,7 +916,9 @@ def question_for(prompt, n):
         pick = named[:1] + questions[:2]
     else:
         pick = named[:1] or parts[:1]
-    return plain_line(' '.join(dict.fromkeys(pick)), 220)
+    picked = ' '.join(dict.fromkeys(pick))
+    # Keep the typed sentence for the glance view; the older detail view retains its compact label.
+    return picked if verbatim and plain_line(picked, len(picked)+1) else plain_line(picked, 220)
 
 
 def answer_for(reply, n, only):
@@ -918,7 +934,7 @@ def answer_for(reply, n, only):
     return plain_line(pick)
 
 
-def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None):
+def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None):
     """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread."""
     wanted = set(map(str, wanted))
     found = {n: [] for n in wanted}
@@ -928,8 +944,16 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None)
     accepted = [Path(r).resolve() for r in roots]
     deadline = time.monotonic() + budget
     paths = repo_transcripts(roots, days)
+    if progress:
+        # The background reader publishes useful recent answers before an old cold index can hold it.
+        def modified(path):
+            try:
+                return path.stat().st_mtime
+            except OSError:
+                return 0
+        paths = sorted(paths, key=modified, reverse=True)
     unread = 0
-    for path in paths:
+    for index, path in enumerate(paths):
         if time.monotonic() >= deadline:
             unread += 1
             continue
@@ -953,8 +977,11 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None)
                 if not q:
                     continue
                 a, later = [*answers.get(n, []), '', ''][:2]
-                found[n].append(dict(q=q, a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
+                found[n].append(dict(q=q, verbatim_q=question_for(prompt, n, verbatim=True),
+                                    a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
+        if progress:
+            progress(found, unread+len(paths)-index-1)
     return found, unread
 
 
@@ -985,22 +1012,24 @@ def decision_history(roots, wanted):
     return out
 
 
-def comment_history(pr):
+def comment_history(pr, *, viewer=None):
     """Question/answer pairs from the PR's own conversation: a human question, then the next other author's reply."""
     nodes = ((pr.get('comments') or {}).get('nodes') or [])
     rows = []
     for i, c in enumerate(nodes):
         who = ((c.get('author') or {}).get('login') or '')
         body = c.get('body') or ''
-        if who.endswith('[bot]') or '?' not in body:
+        if who.endswith('[bot]') or '?' not in body or (viewer and who.casefold() != viewer.casefold()):
             continue
-        question = next((plain_line(l, 220) for l in body.splitlines()
+        original = next((l.strip() for l in body.splitlines()
                          if '?' in l and not re.match(r'^\s*(?:\||<|>|```)', l) and '<code>' not in l), '')
+        question = plain_line(original, 220)
         reply = next((r for r in nodes[i + 1:] if ((r.get('author') or {}).get('login') or '') != who), None)
         answer = plain_line(next((l for l in (reply.get('body') or '').splitlines()
                                   if l.strip() and not ANSWER_SKIP.match(l)), ''), 240) if reply else ''
         if question:
-            rows.append(dict(q=question, a=answer, at=obligations_stamp(c.get('createdAt') or ''), corrected=False,
+            rows.append(dict(q=question, verbatim_q=original, author=who,
+                             a=answer, at=obligations_stamp(c.get('createdAt') or ''), corrected=False,
                              verified=bool(answer), source='PR comment'))
     return rows
 
@@ -1162,7 +1191,7 @@ def context_lines(context, ready, reason, head=None):
     return lines
 
 
-def orchestrator_facts(root, snapshot, history_budget=120.0):
+def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None):
     """Join native handbacks and signed orders to the inventory without filtering its rows."""
     import obligations
     import decision_ledger
@@ -1203,15 +1232,21 @@ def orchestrator_facts(root, snapshot, history_budget=120.0):
             unknown = True
         else:
             verified.append(row)
+    facts = dict(actions={r['pr']: r for r in verified if r['pr']},
+                 other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders,
+                 unknown=unknown, history={}, ready={})
+    if progress:
+        progress(facts, 'actions')
+    def publish(history):
+        progress(dict(facts, history=history), 'chats')
+    options = dict(progress=publish) if progress else {}
     history = pr_context(sources,[pr['number'] for pr in snapshot['prs']],prs=snapshot['prs'],
-                         history_budget=history_budget,max_backlog=None)
+                         history_budget=history_budget,max_backlog=None,viewer=snapshot['viewer'], **options)
     for pr in snapshot['prs']:
         number = str(pr['number'])
         if number in history:
             history[number]['change'] = commit_summary(pr,root)
-    return dict(actions={r['pr']: r for r in verified if r['pr']},
-                other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders, unknown=unknown,
-                history=history, ready=readiness_evidence(sources))
+    return dict(facts, history=history, ready=readiness_evidence(sources))
 
 
 @lru_cache(maxsize=1)
@@ -1246,10 +1281,137 @@ def reply_links(words, urls):
     return ' or '.join(replies)
 
 
+GLANCE_HEADER = '| PR | Your questions and the answers | Your reply now |'
+
+
+def split_glance_table(text):
+    """The one named table and the remaining reply. No other table or prose gets an exemption."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line == GLANCE_HEADER]
+    if not starts:
+        return '', text
+    if len(starts) != 1:
+        raise ValueError('Questions table must appear exactly once')
+    start = starts[0]
+    end = start+1
+    while end < len(lines) and lines[end].startswith('|'):
+        end += 1
+    return '\n'.join(lines[start:end]), '\n'.join(lines[:start]+lines[end:])
+
+
+def sentence_excerpt(text, limit=180):
+    """Shorten only between complete sentences, keeping the original words."""
+    sentences = re.split(r'(?<=[.!?])\s+', str(text or '').strip())
+    kept = []
+    for sentence in sentences:
+        if kept and len(' '.join(kept+[sentence])) > limit:
+            break
+        kept.append(sentence)
+    return ' '.join(kept)
+
+
+def glance_question(history, viewer, url):
+    rows = [q for q in history.get('questions', []) if q.get('q') and
+            (q.get('source') != 'PR comment' or q.get('author', '').casefold() == viewer.casefold())]
+    rows.sort(key=lambda q: q.get('at', 0), reverse=True)
+    open_question = any(not q.get('a') or q.get('pending') for q in rows)
+    parts = []
+    for q in rows[:3]:
+        answer = '**open**' if not q.get('a') or q.get('pending') else sentence_excerpt(q.get('later') or q['a'])
+        parts.append(sentence_excerpt(q.get('verbatim_q') or q['q'])+' '+answer)
+    if len(rows) > 3:
+        parts.append(f"[+{len(rows)-3} more]({url})")
+    if history.get('unread') or 'questions' not in history:
+        parts.append('not read yet')
+    return '<br>'.join(map(cell, parts)) if parts else 'none', open_question
+
+
+def glance_heading(pr):
+    title = re.sub(r'^(?:[\w-]+)(?:\([^)]*\))?!?:\s*', '', pr['title'])
+    title = re.sub(r'`[^`]*`|\b[\w./-]+\.(?:py|js|ts|tsx|sh|md|json)\b|\b\w+\([^)]*\)|\b\w*_\w+\b', '', title)
+    title = ' '.join(title.split()).strip(' :-') or 'Update this change'
+    return f"[PR #{pr['number']} {cell(title)}]({pr['url']})"
+
+
+def facts_path(root):
+    import hashlib
+    import monitoring_only
+    repo = monitoring_only.origin_slug(root)
+    if not repo:
+        raise ValueError('Saved PR facts require a canonical GitHub origin')
+    key = hashlib.sha256((str(Path(root).resolve())+'\0'+repo.casefold()).encode()).hexdigest()
+    return Path.home()/'.agents'/'state'/'pr-status'/(key+'.json')
+
+
+def save_facts(root, snapshot, facts, *, phase='complete', questions_at=None, started_at=None):
+    import atomic_file
+    path = facts_path(root)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    atomic_file.write_text(path, json.dumps(dict(snapshot=snapshot, facts=facts, saved_at=now,
+                            phase=phase, questions_at=questions_at if questions_at is not None else
+                            (now if phase in ('chats', 'complete') else None),
+                            refresh_started_at=started_at, refresh_end_at=now if phase == 'complete' else None),
+                                           default=list), mode=0o600)
+
+
+def saved_facts(root):
+    try:
+        data = json.loads(facts_path(root).read_text())
+        snapshot, facts = data['snapshot'], data['facts']
+        import monitoring_only
+        if (snapshot['repo'].casefold() != monitoring_only.origin_slug(root).casefold() or
+                not snapshot['viewer'] or not isinstance(facts['history'], dict)):
+            return None
+        # A normal full inventory may also have review/session rows; the glance view is authored-open only.
+        snapshot['prs'] = [p for p in snapshot['prs'] if p['number'] in snapshot['authored_open']]
+        snapshot.update(review_requested=[], session_prs=[])
+        checked = dict(snapshot, glance_required=False)
+        verify_answer(checked, render(checked))
+        return data
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def cached_projection(snapshot, saved, *, live):
+    """Cached history is readable evidence, never authority for a merge reply."""
+    facts = dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True, history={}, ready={})
+    facts.update(cached=True, inventory_live=live, questions_at=saved.get('questions_at') if saved else None)
+    before = saved['snapshot'] if saved else {}
+    same_viewer = before.get('viewer', '').casefold() == snapshot['viewer'].casefold()
+    old = saved['facts'] if saved and same_viewer else {}
+    if not same_viewer:
+        facts['questions_at'] = None
+    heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
+    facts['history'] = old.get('history', {})
+    facts['owners'] = old.get('owners', {})
+    refreshing = set(old.get('refreshing', []))
+    for pr in snapshot['prs']:
+        n = str(pr['number'])
+        action = old.get('actions', {}).get(n)
+        if heads.get(n) != pr['headRefOid'] or (action and action.get('head') != pr['headRefOid']):
+            refreshing.add(n)
+        elif action:
+            if action.get('kind') == 'merge' or any(re.search(r'\bmerge\b', word, re.I) for word in action.get('replies', [])):
+                refreshing.add(n)
+            else:
+                facts['actions'][n] = action
+    facts['refreshing'] = refreshing
+    return facts
+
+
+def refresh_facts_in_background(root, history_seconds):
+    from prompt_hook import deferred_context
+    deferred_context('pr-status', dict(cwd=str(root), session_id='pr-status', hook_event_name='UserPromptSubmit'),
+                     [sys.executable, str(Path(__file__).resolve()), '--orchestrator', '--refresh-facts',
+                      '--root', str(root), '--history-seconds', str(history_seconds)], budget=60, coalesce=False)
+
+
 def render_orchestrator(snapshot, facts):
     now = datetime.fromisoformat(snapshot['at'])
     urls = {str(pr['number']):pr['url'] for pr in snapshot['prs']}
     groups = {name: [] for name in ('Actionable', 'Merging', 'In progress', 'Stale or conflicting')}
+    glance = []
     for pr in snapshot['prs']:
         n = str(pr['number'])
         action = facts['actions'].get(n)
@@ -1306,7 +1468,21 @@ def render_orchestrator(snapshot, facts):
         detail += ''.join('<br>• '+line for line in context)
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
-    lines = [f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"]
+        questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
+        reply = 'nothing'
+        if n in facts.get('refreshing', set()):
+            reply = 'being refreshed'
+        elif group == 'Actionable':
+            reply = reply_links(action.get('replies', [f'merge #{n}']), urls)
+        glance.append((not unanswered, pr['number'],
+                       f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
+    lines = [GLANCE_HEADER, '|---|---|---|'] + [row for _, _, row in sorted(glance)]
+    age = max(0, time.time()-facts.get('questions_at', time.time())) if facts.get('questions_at') is not None else None
+    questions_age = f'{int(age)} s old' if age is not None else ('not read yet' if facts.get('cached') else 'just read')
+    lines.extend(['', f"Questions: {questions_age}.", '',
+                  f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"])
+    if facts.get('inventory_live') is False:
+        lines.append('Saved PR list as of '+now.strftime('%H:%M')+'. Being refreshed.')
     for group, rows in groups.items():
         lines.extend(['', f"## {group} ({len(rows) + (len(facts.get('other_actions', [])) if group == 'Actionable' else 0)})", ''])
         if rows:
@@ -1319,7 +1495,7 @@ def render_orchestrator(snapshot, facts):
         if group == 'Actionable' and facts['unknown']:
             lines.append('Current readiness is unverified for some items.')
     answer = '\n'.join(lines)
-    verify_answer(snapshot, answer)
+    verify_answer(snapshot, answer, require_glance=True)
     return answer
 
 
@@ -1331,25 +1507,80 @@ def record_qa(snapshot, facts):
         with_qa = sum(1 for pr in snapshot['prs'] if (history.get(str(pr['number'])) or {}).get('questions'))
         unread = max([(h or {}).get('unread', 0) for h in history.values()] or [0])
         row = dict(t='pr-status-qa', at=datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                   rows=len(snapshot['prs']), with_qa=with_qa, unread=unread)
+                   rows=len(snapshot['prs']), with_qa=with_qa, unread=unread, missing=0,
+                   cached=bool(facts.get('cached')))
         orchestrator_log._append([row], orchestrator_log.log_path())
         return row
     except Exception:  # Telemetry is side work: a failed write leaves the status answer unchanged.
         return None
 
 
-def verify_answer(snapshot, answer):
+def verify_answer(snapshot, answer, *, require_glance=False):
     """Reject the reported failure: a session subset substituted for the full inventory."""
     expected = {pr["url"] for pr in snapshot["prs"]}
     numbers = {pr["number"] for pr in snapshot["prs"]}
     required = set(snapshot["authored_open"]) | set(snapshot["review_requested"]) | set(snapshot["session_prs"])
     if required - numbers:
         raise ValueError("PR status inventory dropped required PRs")
-    counts = Counter(re.findall(r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\)", answer, re.M))
-    missing = expected - counts.keys()
-    duplicated = [url for url in expected if counts[url] > 1]
-    if missing or duplicated:
-        raise ValueError(f"PR status coverage failed: {len(missing)} missing, {len(duplicated)} duplicated")
+    table, detail = split_glance_table(answer)
+    if (require_glance or snapshot.get('glance_required')) and not table:
+        raise ValueError('PR status coverage failed: questions table missing')
+    patterns = [(detail, r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\)")]
+    if table:
+        patterns.append((table, r"^\| \[PR #[0-9]+[^\n]*?\]\(([^)]+)\)"))
+    for text, pattern in patterns:
+        counts = Counter(re.findall(pattern, text, re.M))
+        missing = expected - counts.keys()
+        duplicated = [url for url in expected if counts[url] > 1]
+        extra = counts.keys() - expected
+        if missing or duplicated or extra:
+            raise ValueError(f"PR status coverage failed: {len(missing)} missing, {len(duplicated)} duplicated, {len(extra)} extra")
+
+
+def fast_orchestrator(args):
+    """Print saved facts before any policy or chat reads; only a cold cache waits for a bounded list."""
+    root = args.root.resolve()
+    saved = saved_facts(root)
+    if saved:
+        snapshot = saved['snapshot']
+        facts = cached_projection(snapshot, saved, live=False)
+    else:
+        try:
+            snapshot = collect(args.gh, root, args.repo, [], datetime.now().astimezone(),
+                               authored_only=True, inventory_only=True, deadline=time.monotonic()+3)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            print('PR list not read yet. Questions not read yet. Being refreshed.', flush=True)
+            refresh_facts_in_background(root, args.history_seconds)
+            return 1
+        facts = cached_projection(snapshot, None, live=True)
+    snapshot['glance_required'] = True
+    if args.snapshot:
+        args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
+    print(render_orchestrator(snapshot, facts), flush=True)
+    record_qa(snapshot, facts)
+    refresh_facts_in_background(root, args.history_seconds)
+    return 0
+
+
+def full_orchestrator_facts(root, snapshot, history_seconds):
+    started = time.time()
+    saved = saved_facts(root)
+    previous = cached_projection(snapshot, saved, live=True)
+    save_facts(root, snapshot, previous, phase='list', questions_at=previous['questions_at'], started_at=started)
+    def publish(facts, phase):
+        history = dict(previous.get('history', {}))
+        for number, fresh in facts.get('history', {}).items():
+            if fresh.get('unread') and number in history:
+                fresh = merge_history(history[number], fresh.get('questions', []),
+                                      fresh.get('decisions', []), [])
+                fresh['unread'] = facts['history'][number]['unread']
+            history[number] = fresh
+        current = dict(facts, history=history)
+        save_facts(root, snapshot, current, phase=phase,
+                   questions_at=previous['questions_at'] if phase == 'actions' else None, started_at=started)
+        return current
+    facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish)
+    return publish(facts, 'complete')
 
 
 def main():
@@ -1361,6 +1592,7 @@ def main():
     parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason, decision, remaining")
     parser.add_argument("--history-seconds", type=float, default=120.0,
                         help="Budget for reading every repository transcript's PR question history (incremental index)")
+    parser.add_argument('--refresh-facts', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
     parser.add_argument("--verify-answer", type=Path, help="Verify a final draft against the saved --snapshot; no service calls")
     scope = parser.add_mutually_exclusive_group()
@@ -1375,19 +1607,23 @@ def main():
             print("PASS: every inventory PR appears exactly once")
             return 0
         import obligations
+        if args.orchestrator and not args.refresh_facts:
+            return fast_orchestrator(args)
         snapshot = collect(args.gh, args.root, args.repo, args.session_pr, datetime.now().astimezone(),
                            authored_only=args.orchestrator, individual=args.pr, retain_merged=obligations.retain_product_inventory,
                            retain_scope=obligations.retain_product_scope)
+        if args.orchestrator:
+            snapshot['glance_required'] = True
         evidence = json.loads(args.evidence.read_text()) if args.evidence else {}
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
         if args.orchestrator:
-            facts = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)
+            facts = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)
             print(render_orchestrator(snapshot, facts))
             record_qa(snapshot, facts)
         else:
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
-            projection = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
+            projection = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
             print(render(snapshot, evidence, projection))
         return 0
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

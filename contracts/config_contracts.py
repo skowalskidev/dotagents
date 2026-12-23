@@ -2281,6 +2281,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "Open orchestrator status with one questions-and-answers table over every authored open PR, unanswered first. Only the viewer's typed questions count; unread history says not read yet and the newest three retain their original sentence words (bin/pr_status.test.py QuestionsGlance).",
+            "Print saved facts before reading policy, actions or chats. A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
+            "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
             "A PR that merged or closed while GitHub's search index still lists it as open leaves the open inventory; a row of another repository or author, or one with no readable state, refuses the whole read (bin/pr_status.test.py test_native_queue_rollup_uses_complete_current_head_and_checked_author).",
             "Show each PR’s native questions with the latest attributable answer and marked corrections. List finding dispositions and reasons. Ready to merge requires completed findings and current-head proof. Status and Needs you share the format.",
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",

@@ -3821,13 +3821,18 @@ def status_reply_reason(said, payload):
     if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
         return ''
     reasons = []
-    if len(set(re.findall(r'^\s*\|\s*\[?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
+    if len(set(re.findall(r'^\s*\|\s*\[?(?:PR\s+)?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
             payload.get('transcript_path'), payload.get('session_id')):
         reasons.append('Your reply lists PR status rows without a pr_status.py run this turn. Run '
                        '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
                        'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
     from outbound_message import decision_question_problems
-    found = decision_question_problems(said)
+    from pr_status import split_glance_table
+    try:
+        _, current_reply = split_glance_table(said)
+    except ValueError:
+        current_reply = said
+    found = decision_question_problems(current_reply)
     if found and stated_before(said, payload):
         found = []  # shown in full already: one short line is the rule now
     if found:

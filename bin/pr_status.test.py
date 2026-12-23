@@ -702,5 +702,220 @@ class StatusReplyRefusals(unittest.TestCase):
                           obligations.status_reply_reason(full.split('\n\nYour call')[0], payload))
 
 
+class QuestionsGlance(unittest.TestCase):
+    def test_status_starts_with_the_questions_and_answers_table(self):
+        data, facts = inventory_48()
+        self.assertTrue(ps.render_orchestrator(data, facts).startswith(
+            '| PR | Your questions and the answers | Your reply now |\n'))
+
+    def data(self):
+        data, facts = inventory_48()
+        facts['history'] = {str(p['number']): dict(questions=[], unread=0) for p in data['prs']}
+        return data, facts
+
+    def table(self, data, facts):
+        answer = ps.render_orchestrator(data, facts)
+        self.assertTrue(answer.startswith(ps.GLANCE_HEADER+'\n'))
+        return ps.split_glance_table(answer)[0]
+
+    def test_every_authored_pr_once_in_both_tables_and_missing_or_duplicate_glance_fails(self):
+        data, facts = self.data()
+        answer = ps.render_orchestrator(data, facts)
+        table, detail = ps.split_glance_table(answer)
+        for p in data['prs']:
+            self.assertEqual(table.count(']('+p['url']+')'), 1)
+        for changed in (answer.replace(table.splitlines()[2]+'\n', '', 1),
+                        answer.replace(table, table+'\n'+table.splitlines()[2], 1)):
+            with self.assertRaisesRegex(ValueError, 'coverage failed'):
+                ps.verify_answer(data, changed, require_glance=True)
+        with self.assertRaisesRegex(ValueError, 'questions table missing'):
+            ps.verify_answer(data, detail, require_glance=True)
+
+    def test_unanswered_first_newest_three_and_link_to_remaining_questions(self):
+        data, facts = self.data()
+        facts['history']['20']['questions'] = [dict(q=f'Is choice {i} retained?', a='Yes.' if i < 5 else '', at=i)
+                                               for i in range(1, 6)]
+        table = self.table(data, facts)
+        self.assertTrue(table.splitlines()[2].startswith('| [PR #20 '))
+        row = table.splitlines()[2]
+        self.assertIn('**open**', row)
+        self.assertLess(row.index('choice 5'), row.index('choice 4'))
+        self.assertNotIn('choice 2', row)
+        self.assertIn('[+2 more]('+data['prs'][19]['url']+')', row)
+
+    def test_none_unread_and_other_authors_are_distinct(self):
+        data, facts = self.data()
+        facts['history']['1']['questions'] = [dict(q='Should this label stay?', a='Yes.', at=1,
+                                                    source='PR comment', author='other')]
+        facts['history']['2']['unread'] = 2
+        table = self.table(data, facts)
+        self.assertIn('| none |', next(l for l in table.splitlines() if l.startswith('| [PR #1 ')))
+        self.assertIn('| not read yet |', next(l for l in table.splitlines() if l.startswith('| [PR #2 ')))
+        self.assertNotIn('Should this label stay?', table)
+        facts['history']['1']['questions'] = ps.comment_history(dict(comments=dict(nodes=[
+            dict(author=dict(login='OWNER'), body='Should the saved choice stay?', createdAt=NOW.isoformat()),
+            dict(author=dict(login='other'), body='Yes. It stays.', createdAt=NOW.isoformat())])))
+        self.assertIn('Should the saved choice stay?', self.table(data, facts))
+
+    def test_question_words_only_shorten_at_sentence_end_and_titles_drop_code_names(self):
+        data, facts = self.data()
+        first = 'Can the saved choice still be restored after closing and reopening this view?'
+        facts['history']['1']['questions'] = [dict(q='compact label?', verbatim_q=first+' '+('Extra context. '*30),
+                                                  a='Yes. The choice is retained.', at=1)]
+        data['prs'][0]['title'] = 'fix(cache): preserve the saved choice in cache.py'
+        row = self.table(data, facts).splitlines()[2]
+        self.assertIn(first, row)
+        self.assertNotIn('compact label?', row)
+        self.assertNotIn('cache.py', row)
+        self.assertNotIn('fix(cache)', row)
+        self.assertNotIn('…', ps.sentence_excerpt(first, limit=20))
+        self.assertEqual(ps.sentence_excerpt(first, limit=20), first)
+
+    def test_exact_action_words_keep_the_given_recommendation_first(self):
+        data, facts = self.data()
+        row = next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #2 '))
+        self.assertLess(row.index('keep #2'), row.index('remove #2'))
+        self.assertIn('| nothing |', next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #48 ')))
+
+    def test_new_pr_and_changed_head_stay_visible_without_old_action(self):
+        data, facts = self.data()
+        import copy
+        old = dict(snapshot=copy.deepcopy(data), facts=facts, questions_at=10)
+        data['prs'][2]['headRefOid'] = 'new'
+        data['prs'].append(pr(49))
+        data['authored_open'].append(49)
+        projected = ps.cached_projection(data, old, live=True)
+        table = self.table(data, projected)
+        for number in (3, 49):
+            row = next(l for l in table.splitlines() if l.startswith(f'| [PR #{number} '))
+            self.assertIn('being refreshed', row)
+            self.assertNotIn(f'merge #{number}', row)
+        self.assertIn('not read yet', next(l for l in table.splitlines() if l.startswith('| [PR #49 ')))
+
+    def test_saved_merge_reply_never_reappears_even_at_same_head(self):
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=10)
+        projected = ps.cached_projection(data, saved, live=True)
+        self.assertNotIn('merge #3', ps.render_orchestrator(data, projected))
+        self.assertEqual(projected['actions']['2']['replies'], facts['actions']['2']['replies'])
+
+    def test_cache_is_private_not_in_the_project_and_serializes_ready_sets(self):
+        import tempfile
+        data, facts = self.data()
+        facts['ready'] = {'3': {('report', 'abc1234')}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'state'/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            ps.save_facts(Path(tmp), data, facts)
+            path = ps.facts_path(Path(tmp))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            saved = ps.saved_facts(Path(tmp))
+            self.assertEqual(saved['phase'], 'complete')
+            self.assertIsNotNone(saved['refresh_end_at'])
+            self.assertEqual(saved['snapshot']['authored_open'], data['authored_open'])
+
+    def test_saved_view_prints_before_slow_refresh_and_never_reads_policy_or_inventory_first(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time()-60)
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        output = io.StringIO()
+        marks = []
+        def slow_refresh(*unused):
+            self.assertIn(ps.GLANCE_HEADER, output.getvalue())
+            marks.append(('printed', time.monotonic()))
+            time.sleep(.15)
+            marks.append(('refresh finished', time.monotonic()))
+        with patch.object(ps, 'saved_facts', return_value=saved), \
+                patch.object(ps, 'collect', side_effect=AssertionError('inventory before first print')), \
+                patch.object(ps, 'orchestrator_facts', side_effect=AssertionError('policy before first print')), \
+                patch.object(ps, 'refresh_facts_in_background', side_effect=slow_refresh), \
+                patch.object(ps, 'record_qa'), contextlib.redirect_stdout(output):
+            self.assertEqual(ps.fast_orchestrator(args), 0)
+        self.assertLess(marks[0][1], marks[1][1])
+        self.assertIn('as of ', output.getvalue())
+        self.assertIn('60 s old', output.getvalue())
+
+    def test_cold_view_uses_only_three_second_inventory_and_marks_history_unread(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        output = io.StringIO()
+        began = time.monotonic()
+        with patch.object(ps, 'saved_facts', return_value=None), patch.object(ps, 'collect', return_value=data) as collect, \
+                patch.object(ps, 'refresh_facts_in_background'), patch.object(ps, 'record_qa'), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(ps.fast_orchestrator(args), 0)
+        self.assertTrue(collect.call_args.kwargs['inventory_only'])
+        self.assertLessEqual(collect.call_args.kwargs['deadline']-began, 3.1)
+        table = ps.split_glance_table(output.getvalue())[0]
+        self.assertEqual(table.count('not read yet'), len(data['prs']))
+
+    def test_interrupted_refresh_has_published_list_actions_and_newest_chat_progress(self):
+        import tempfile
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=10)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            def interrupted(root, snapshot, seconds, *, progress):
+                self.assertEqual(json.loads(ps.facts_path(root).read_text())['phase'], 'list')
+                progress(dict(facts, history={}), 'actions')
+                actions = json.loads(ps.facts_path(root).read_text())
+                self.assertEqual(actions['phase'], 'actions')
+                self.assertEqual(actions['facts']['actions'], facts['actions'])
+                recent = dict(questions=[dict(q='Can it restore the choice?', a='Yes.', at=100)], unread=1)
+                progress(dict(facts, history={'3': recent}), 'chats')
+                raise RuntimeError('interrupted fixture')
+            with patch.object(ps, 'saved_facts', return_value=saved), \
+                    patch.object(ps, 'orchestrator_facts', side_effect=interrupted):
+                with self.assertRaisesRegex(RuntimeError, 'interrupted fixture'):
+                    ps.full_orchestrator_facts(Path(tmp), data, 120)
+            last = json.loads(ps.facts_path(Path(tmp)).read_text())
+            self.assertEqual(last['phase'], 'chats')
+            self.assertEqual(last['facts']['history']['3']['questions'][0]['a'], 'Yes.')
+            self.assertIsNone(last['refresh_end_at'])
+            self.assertIsNotNone(last['refresh_started_at'])
+
+    def test_newest_chat_is_published_before_an_older_unread_chat(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root/'old.jsonl', root/'new.jsonl'
+            old.touch()
+            new.touch()
+            os.utime(old, (10, 10))
+            os.utime(new, (20, 20))
+            seen, checkpoints = [], []
+            def turns(path, backlog):
+                seen.append(path.name)
+                return [(NOW.isoformat(), str(root), 'Can #101 retain the choice?',
+                         {'101': ['Yes. The choice is retained.']})]
+            with patch.object(ps, 'repo_transcripts', return_value=[old, new]), \
+                    patch.object(ps, 'transcript_turns', side_effect=turns), \
+                    patch.object(ps, 'prompt_prs', return_value={'101'}):
+                ps.transcript_history([root], {'101'}, progress=lambda rows, unread: checkpoints.append(
+                    (list(seen), unread, rows['101'][0]['a'])))
+            self.assertEqual(checkpoints[0], (['new.jsonl'], 1, 'Yes. The choice is retained.'))
+            self.assertEqual(checkpoints[-1][1], 0)
+
+    def test_named_table_is_exempt_but_other_long_reply_and_current_choice_still_fail(self):
+        import reply_shape, obligations
+        data, facts = self.data()
+        facts['history']['1']['questions'] = [dict(q='Does this need your decision?', a='No.', at=1)]
+        table = self.table(data, facts)
+        said = 'Nothing needed from you.\n\n'+table
+        self.assertEqual(reply_shape.problems(said), {})
+        payload = dict(session_id='fixture', transcript_path='')
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
+                patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
+            self.assertEqual(obligations.status_reply_reason(said, payload), '')
+            self.assertIn('question', obligations.status_reply_reason(said+'\n#1 needs your decision.', payload))
+            self.assertIn('question', obligations.status_reply_reason(said.replace(ps.GLANCE_HEADER,
+                '| PR | Some other questions | Reply |'), payload))
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
+                patch.object(obligations, 'ran_pr_status_this_turn', return_value=False):
+            self.assertIn('pr_status.py run', obligations.status_reply_reason(said, payload))
+        self.assertIn('long', reply_shape.problems('Nothing needed from you. '+('many words '*200)))
+
+
 if __name__ == "__main__":
     unittest.main()
