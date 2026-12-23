@@ -287,6 +287,9 @@ PR whose own diff had not changed).
 
 ### Refresh a PR branch only for a reason
 
+Simon's words, 2026-12-10: "there is a disgusting amount of update merges for no good reason, I think. And I think it's just
+redundant".
+
 **DO merge main once at the final preparation step for Simon’s merge order or the named finish-line flow.**
 For stacked work, integrate the named parent head when the child requires it. DIRTY, BEHIND and a failed
 Select work check reporting only “main is not an ancestor” start no refresh, refill or worker nudge.
@@ -318,6 +321,8 @@ This applies while a child still targets its parent's branch; once retargeted to
 (below), merge the default branch into it directly.
 
 ### Stacked PRs verify in parallel
+
+Simon's words, 2026-12-15: "why are you waiting on things to merge, this is slowing us down fix the config and don't wait".
 
 **DO start dependent work immediately from an approved or queued dependency's head, even before it
 merges.** Fetch and record PR A's current head; in PR B's own worktree merge A's head and the default
@@ -638,6 +643,9 @@ TEST: no hand-back asks Simon to rerun or retype an order while an untried route
 
 ## Monitoring-only changes — merge at the bar, no merge word
 
+Simon's words, 2026-12-23: "the sre bot needs a fix to auomerge more prs and only hold off on merging critical ones which
+could affect payment or happy path negatively".
+
 Simon's standing authorization (2026-11-18): a monitoring-bot fix is like a config fix, automatic
 unless it needs something from him. A PR whose every file sits inside the paths the project's overlay
 declares for its monitoring bot merges without his merge word once it meets the monitoring-only bar.
@@ -782,6 +790,8 @@ state MERGED, or a named reason for each that is not.
 
 ## Config repository completion
 
+Simon's words, 2026-12-23: "ensure you finish all config fixes ie i see many leftover branches".
+
 DO apply `rules/config-repo.md` to Simon's own config repository only. This is standing authority
 to finish reviewed, validated config work and retire its merged branches without another cleanup
 question. Other repositories keep their existing remote-operation and confirmation rules.
@@ -798,6 +808,9 @@ No daemon or blind automatic merge. Keep GitHub's `delete_branch_on_merge` enabl
 TEST: only main or evidenced active/protected/blocked refs remain.
 
 ### Land each finished unit on its own (trunk-based)
+
+Simon's words, 2026-12-24 when finished changes were to wait for a fixed hour: "we just do them as, as soon as they're ready,
+right?" and "there's no need to artificially wait till any time."
 
 Simon, 2026-12-03: "i feel like the config is getting a waterfall update not an agile one ie once one
 config part is landed it should merge so fix that". DO land each finished, tested unit (one logical
@@ -924,6 +937,9 @@ repair) and fails loudly when it cannot.
 
 ### Every machine keeps the current config
 
+Simon's words, 2026-12-24 (spoken; "conflict" and "convict" are the config): "when you're finished with the conflict updates,
+et cetera. Make sure that, um, Everything has the new convict. Like all of the machines."
+
 Simon, 2026-12-02: "add a versioning or simple pull-and-check system so that all machines keep the
 up-to-date config, i.e. they keep pulling to stay up to date". The model is chezmoi's `update`, pull and
 apply as one step, run often, applied only as a fast-forward of a clean tree
@@ -1005,6 +1021,9 @@ remote moved, retain it and refresh ownership/merge proof; never renew the lease
 TEST: a remote advanced after proof is retained, even when its old cached tip passed the merge gate.
 
 ### Merged-branch sweep: clear what GitHub's auto-delete leaves
+
+Simon's words, 2026-12-08: "after my branches are merged, they are not automatically cleaned up and deleted, the merged
+branches, so fix that in my config".
 
 GitHub's **Automatically delete head branches** (`delete_branch_on_merge`) deletes the remote head at
 merge ([GitHub docs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches)).
@@ -1635,6 +1654,9 @@ granted. None of them can fail locally. If a loose end is left, say which one pl
 reporting the deploy as done.
 
 ### Live request path after every switch flip
+
+Simon's words, 2026-12-15: "the post deploy smoke and watch should be able to revert automatically if it reports a
+regression".
 
 **DO read the live request path within 10 minutes of every production switch, flag, arm or rollout
 percentage change** (a Deploy TLDR switch step, an arm moved to 100%, a remote-config value), before

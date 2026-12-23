@@ -706,6 +706,8 @@ again.
 
 ## Build for realistic use
 
+Simon's words, 2026-12-24 on guards that refuse: "literally stall and cause more problems than than gain".
+
 Owned by `rules/engineering-standards.md` § Build for realistic use, not theoretical cases; this is the how.
 
 **DO default product behaviour to the freshest, simplest path a real user expects** (data syncs on

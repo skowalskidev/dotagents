@@ -203,6 +203,9 @@ requirement left only in chat becomes a missed point.
 
 ## Track every ask to completion — never drop items
 
+Simon's words, 2026-12-23 on the check of open asks: "should also ensure of things like this ie getting done what was asked
+just as im telling you now so that in itself should be its function".
+
 Owned by **`~/.agents/rules/process.md` § "Track every task to completion"**, which is always-on and
 so already loaded. Not restated here — two copies of a completion rule is how one of them ends up
 saying "done" while the other still has open items.
@@ -363,6 +366,8 @@ reply stays open and OVERDUE, a mock codex-app reader's thread reply is recorded
 
 ### Standing orders
 
+Simon's words, 2026-12-18: "the sre bot fixes should be automerged ie the ones which fix sre bot".
+
 DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
 merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
 standing order; it ends only on Simon's later hold or cancel, never when one task completes.
@@ -407,6 +412,9 @@ ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks sep
 repeated orders (ask coverage).
 
 ### Heartbeat
+
+Simon's words, 2026-12-11 (spoken; "conflict" is the config): "fix the conflict so it doesn't force me to do that. Like, if I
+tell you to do something in any orchestrator or anywhere, actually, then you should do that."
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
 ask is open. `bin/obligations.py heartbeat` is the one owner: its explicit heartbeat reads what exists (open obligations, today's ledger asks
@@ -477,6 +485,9 @@ unregistered follow-up enters that context. An unchanged finding stays quiet. Us
 heartbeat or explicit status commands to inspect outstanding work between prompts.
 
 ## Asked-for work ends built
+
+Simon's words, 2026-12-24 when a list of finished parts waited for a night: "finish all confit thigns ie work till
+completion".
 
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.
 

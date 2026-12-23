@@ -1169,6 +1169,9 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
 
 ## Regression check: prove the diff left existing paths alone
 
+Simon's words, 2026-12-10: "ensures that nothing ever regresses against prod. For example, Nothing causes any user path, et
+cetera, to be slower, anything to load slower, any pay or onboarding steps to be blocked".
+
 **DO run a regression check on every diff, at every tier, before calling its PR done.** List each
 pre-existing file the diff modifies, renames or removes (`git diff --name-status --diff-filter=MRD
 <base>...HEAD`; added files are exempt). For each file: its hunks, the existing callers each hunk

@@ -616,6 +616,9 @@ own CI). DON'T commit or force-add a personal or secret file past `.gitignore`; 
 
 ## Remote data requests: the server's read-only role first, then the home machine
 
+Simon's words, 2026-12-15: "should we not create tokens for each server instead so the server can make reads directly to
+increase efficiency".
+
 A remote agent machine holds no personal connectors and exactly one production credential, the server
 read-only role below; every other key stays on the home machine. When a remote session needs a read its
 own role cannot answer (another capability, or the role's route failed), the home machine runs it and

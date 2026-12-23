@@ -203,6 +203,9 @@ changed after the digest stays unreviewed.
 
 ## Nightly learning
 
+Simon's words, 2026-12-10 (spoken; "conflict" is the config): "are you extracting all learnings from all sessions, histories,
+such that the conflict keeps auto improving? And not losing any of those. And are you coordinating with the cleanups".
+
 Simon, 2026-12-08, asked for a nightly self-improvement of the config that catches up after missed
 nights or weeks from a bookmark, does nothing when nothing durable turns up, and verifies and merges by
 itself. That ask is the authorization for the ONE persistent job this config installs; every other

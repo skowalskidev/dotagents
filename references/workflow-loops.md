@@ -139,6 +139,9 @@ An explicit cancellation of B preserves its decision instead of silently deletin
 
 ## Draft mode: the default while Simon gives feedback
 
+Simon's words, 2026-12-08: "don't take a 1000000 years to go through each and every single check and recording and re-record
+everything that makes no sense. I'm asking you for quick edits here."
+
 DO work in draft mode by default, in every repo and session, whenever Simon gives feedback on or asks
 about work in progress: a preview or build he is walking, screenshots, a branch, a PR, a plan. Stay
 in it until he says "done", "implement", "ship it", names implementation mode or says he is leaving

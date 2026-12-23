@@ -18,6 +18,9 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 
 ## Human-facing messages
 
+Simon's words, 2026-12-14 and 2026-12-11: "stop asking me to run things, you should do everything and all by yourself." and
+"i don't know what you're asking me more context".
+
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
@@ -129,6 +132,8 @@ passes (`bin/reply_shape.test.py`). Before, 7 days to 22 Dec: 42% over the cap, 
 
 ## Priority line
 
+Simon's words, 2026-12-24: "also remember that teh [feature] is no 1 priority above all else".
+
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and
 TEST. The priority classes are `references/parallelization.md` § Place tasks across machines.
 
@@ -156,6 +161,9 @@ priority PR that sat merge-ready, its worker asking for `merge #N`, while replie
 low-priority credential walkthrough until Simon said the priorities were not being prioritised).
 
 ## Answer the prompt
+
+Simon's words, 2026-12-08: "I also asked you a bunch of questions just now and they kind of disappeared, so can you just give
+me the questions and answers summary here?"
 
 The rule and TEST live in `rules/communication.md` § Answer first. This section holds the shape, the
 pre-send check and the WHY.
@@ -819,6 +827,9 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 
 ## Status table
 
+Simon's words, 2026-12-10: "i want a progress bar table of all pending tasks and i want this to be the default progress check
+and ordered by priority".
+
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
@@ -864,6 +875,8 @@ obligation exactly once, highest priority first (the fix for status answers writ
 unordered, with no sense of how far along each task was).
 
 ## PR inventory
+
+Simon's words, 2026-12-10: "Next to the links, give me the ready to merge verdict."
 
 **DO put the PR’s question history below each row in status and Needs you, its Conclusion line first** (the latest
 delivered answer or Simon's latest decision). `pr_status.py` collects it from every source: each Claude transcript of

@@ -335,6 +335,9 @@ machine with its live load.
 
 ### Automatic Herdr updates
 
+Simon's words, 2026-12-14 (spoken; "herder" is Herdr): "it all updates automatically by itself so that those herder, um,
+Libraries don't go out of date."
+
 DO run `python3 ~/.agents/bin/herdr_update.py inventory` on each machine after installing Herdr.
 DEFAULT: stage core from Herdr's stable manifest with its SHA-256 check and signed Mac bundle, then
 use `hc update --from` (the `hc` CLI is the same binary). Use the [vendor app installer](https://releases.herdr.dev/app/install.sh) for a closed

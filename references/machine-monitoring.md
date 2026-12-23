@@ -8,6 +8,9 @@ Resolve a provider connector before any provider comparison; monitoring machines
 
 ## Status and history
 
+Simon's words, 2026-12-12: "produce a status like mem usage cpu usage disc usage (how full) etc and produce a nice table in
+the terminal".
+
 DO run `python3 ~/.agents/bin/machine_status.py`; `--json` exposes safe metadata, `--cached` reads
 saved results, `--no-save` disables local persistence. Linux headline CPU is the latest fresh sysstat
 10-minute interval, or a sample lasting at least 5 seconds after startup settles. Print its source,

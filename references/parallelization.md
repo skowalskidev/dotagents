@@ -208,6 +208,9 @@ state. TEST: every message names one change and one action, and none is a status
 
 ## Place tasks across machines
 
+Simon's words, 2026-12-23: "eg i think you can parallelise using other machines" and "and if so then fix the config to do
+automatically anytime it can for any task".
+
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
