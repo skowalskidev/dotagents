@@ -62,7 +62,7 @@ class KeptLikeConfig(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.tmp.name).resolve()
         self.clone = self.home / "clone"
         self.clone.mkdir()
         (self.clone / ".git").mkdir()
