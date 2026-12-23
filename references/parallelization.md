@@ -221,7 +221,12 @@ its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB 
 give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
 again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
-machine while a strong one is registered. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
+machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
+and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
+`job_size` keeps its conservative text rule; a suite counts only when the brief assigns it here. A small label never bypasses a heavy-step or stack lease.
+A headroom wait names elapsed seconds without changing admission. DO name the native operation or
+home-only login behind `--needs macos`; a web walk, browser recording, test or review uses ordinary
+fleet placement, with normal queueing or Mac spill when servers have no room. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
 `machine_allocator.test.py AgentCap` (the fix for 7 agents and 7 kernel OOM kills on the weakest box,
 2026-12-22).
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
@@ -426,11 +431,20 @@ regressions replay a worker at five times its core count beside a cool capable w
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
   `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
   otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
+  Native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
+  pods, signing or a connected device) retain macOS. Native execution words anywhere also retain macOS,
+  unless a separate earlier instruction assigns portable source work. The injected filesystem preamble is excluded. A later native step does not pin the source phase: remote workers receive a handoff naming
+  the exact source head, pending native command and `place --kind ios --stage native`. Retain that step
+  as unverified until its Mac result returns. Home-machine config still follows its own landing rule.
   An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
   platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
   subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
   DO retain each provider's placement reason; any capacity-blocked provider returns BUSY, even when a
   later provider lacks the required login. REFUSED means every provider refused, never a hidden wait.
+  DO keep a capacity-blocked CLI job in the existing queue after its bounded wait; acceptance means queued,
+  not started. Retain its declared size, source project, boundary, role and native requirement across
+  process restarts. Repeated submissions preserve an existing owner or human hold; the ordinary fleet
+  event starts one worker when capacity returns. A journal failure retains BUSY rather than claiming acceptance.
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.
@@ -878,7 +892,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
   launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
-  (`product-missing-N`) closes on its deploy and its `product-smoke` result, or retires unread as `not-observed`
+  (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
+  (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`
   when its merge predates that reading; `close` refuses it.
   TEST: `bin/work_queue.test.py QueueLock` (the fix for a check that held the lock over 7 minutes on
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
@@ -992,7 +1007,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 |---|---|---|---|
 | Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
-| Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
+| Worker | none (a child terminal) | `work-worker` | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
 - **DO give each profile its own Orchestrator and Reviewer, each a tab where its context is** (`bin/boundaries.py`,
   one profile per company or client plus Simon's own; `home` in `contracts/agent_roles.json`):
@@ -1137,19 +1152,7 @@ following its request supplies the existing data-read reply receipt, so answered
 TEST: repeated wakes retain each unanswered ask once; an explicitly closed ask stays closed when its
 old screen returns (the fix for a worker request left unanswered for hours).
 
-DO reply through the native Herdr reverse channel, independent of Claude Remote Control. Use the
-parent's exact `reach="hc send <address> ..."` envelope or the fully qualified `parent` from `hc get`
-on the worker's machine. Verify that address/task before sending; a bare local terminal id can name
-another worker. Send one outcome or request with `hc send <verified parent> "<report>"` and inspect
-the native receipt. The current `hc --skill` documents this channel; do not infer it is unavailable
-from Remote Control being off. Never use `--force` to pass a permission dialog.
-DO retain the pull fallback if native delivery fails: print `REPORT TO ORCHESTRATOR:` (the outcome,
-sha or PR link, and what waits on whom) as the last output, and leave the request open until its
-reply arrives. Keep the existing background status wait even when the push succeeds, so delivery
-failure never makes a worker invisible. TEST: a remote worker's report reaches its verified home
-parent without changing Remote Control, copying credentials or granting broad inbound access.
-DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
-reports too; routine base refresh belongs only in the ending FYI, never the report's verdict. For
+DO use `skills/sk/skills/work-worker/SKILL.md` for worker reporting. For
 each remote task it dispatched, the Orchestrator keeps `hc wait <machine>/<tN>` running in the background
 (it ends when the worker's turn ends, it blocks, errors or exits) and reads the terminal (`hc read`) for the
 report line, the same way as `DATA REQUEST:` (`references/connectors-setup.md` § Remote data requests).
@@ -1280,11 +1283,12 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
       `node -e`);
     - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
 
-    `worker_launch.py` prepends the shared delete-path rule to every provider's brief, including
-    recovery dispatches. Inspect exact task-owned targets first; use literal paths or quote each
+    `worker_launch.py` marks terminal workers for the canonical worker page through native startup
+    context for both providers, including recovery dispatches. Inspect exact task-owned targets first; use literal paths or quote each
     delete-path expansion as `"${VAR:?}"`. Native removal review remains active.
-    TEST: `bin/worker_launch.test.py` checks both providers, idempotent recovery briefs and an
-    empty-variable shell control that leaves the owned and peer fixtures intact.
+    TEST: `bin/agent_setup.test.py` checks frozen recovery briefs and an empty-variable shell control
+    that leaves the owned and peer fixtures intact; `bin/agent_runtime.test.py` and
+    `bin/claude-launch.test.py` check both providers at startup, resume and compaction.
 
     Those shapes caused most of the approval prompts on the server on 2026-12-03 (`cd <worktree> && python3
     - <<EOF`, `node -e`, `git -C <worktree> diff`).
@@ -1298,8 +1302,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   Kubernetes cleans up a finished Job ([Kubernetes, TTL for finished Jobs](https://kubernetes.io/docs/concepts/workloads/controllers/ttlafterfinished/))
   and GitHub runs one job per ephemeral runner ([GitHub, ephemeral runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)).
   - **The worker:** before its final report it runs its end-of-session learning
-    (`references/session-performance.md` § End-of-session learning, recorded with `intent-ledger.sh note
-    learning`), removes its own worktree (`/sk:meta-cleanup-worktrees`, its branch pushed, landed or merged)
+    (`references/session-performance.md` § End-of-session learning, verified with `session_learning.py covered <session id>`), removes its own worktree (`/sk:meta-cleanup-worktrees`, its branch pushed, landed or merged)
     and says `done, preserved: <sha | PR link>, learned: <session id>`.
   - **The parent, on that report:** check that the sha or PR is on its remote and that nothing of the
     worker's is open (no prep step, no unpushed commit, no question to Simon). Then check its learning with
@@ -1894,7 +1897,12 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
   Right after each stage's skill run (Skill tool; on Codex, reading its SKILL.md), run
   `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
-  A new commit resets every receipt: on the final pushed head, run
+  For PRs opened after result-format publication, after each stage completes replace the opened-only call
+  with `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+  The recorder keeps a verified copy beside the ledger. Return that ledger and its sibling `stage-results/`
+  through the existing same-project handoff so landing can verify the saved bytes on its own machine.
+  Light keeps its original invocation receipt and two-argument API; pre-publication PRs get migration notes.
+  On the final pushed head, run
   `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
   lists, and return its output (`All stages ran` or `Not run: ...`) with that sha.
   ```

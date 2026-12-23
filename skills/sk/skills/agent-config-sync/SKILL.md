@@ -7,7 +7,12 @@ allowed-tools:
 
 # Sync Simon's agent config repo
 
-**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+**Commit drafts on any eligible machine; publish and land only at home.** Run
+`python3 ~/.agents/bin/config_home.py is-home`. Off home, complete steps 1–4 in the owned
+`config-update/<slug>` worktree, preserve `no_push`, and stop before step 5. Send the committed branch,
+head and checkout to the Config Orchestrator for home-side `config_land_queue.py adopt` as specified
+in `/sk:agent-config-update`. At home, review the imported full diff and run this flow from step 1;
+no imported receipt replaces review, secret scanning, affected checks or the reviewed-hash queue.
 
 ## Resolve the checkout
 
@@ -65,7 +70,11 @@ skill commits + pushes those changes safely.
 For a validated repair within standing scope, commit with `-F` if needed, then land it automatically,
 with no repeated confirmation:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
-   the whole diff it prints (the change since the branch left `origin/main`).
+   the whole diff it prints (the change since the branch left `origin/main`). DO run
+   `/usr/bin/python3 <worktree>/bin/config-land-check.py --root <literal worktree path> --check` in the
+   background before it: receipts, secret scan and the affected criteria on the branch itself. Fix everything it names in
+   one batch. The queue refuses a head with no recorded pass, and the landing reuses that pass only when
+   the merged tree is the one checked.
 2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off:
    the session does not wait. ONE marshal per machine (bin/config_land_queue.py, the merge-queue owner, as
    GitHub's merge queue, bors and Zuul run one) lands queued branches serially by derived priority (live reported faults, standing orders, other maintenance),

@@ -3000,7 +3000,8 @@ class StackTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve() / "capacity"
         self.host = {"stacks": [], "vm_gib": 7.75, "sessions": [], "activity": {}}
-        for name, value in (("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90)):
+        # vm_gib is a Docker VM of its own; on Linux Docker shares the host's memory, and the cap with it (test_cap_derives...).
+        for name, value in (("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90), ("docker_shares_host", False)):
             patch = mock.patch.object(gate, name, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)

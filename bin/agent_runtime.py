@@ -63,6 +63,7 @@ if __name__ == '__main__':
     ensure_native_python()
 
 import atomic_file
+import agent_setup
 from agent_setup import check_models, require_provider
 import boundaries
 import connector_registry
@@ -76,7 +77,7 @@ EVENTS = {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostT
 # StopFailure handler), so the
 # Codex dispatcher leaves them out instead of refusing to launch.
 CLAUDE_ONLY_EVENTS = {'StopFailure', 'PostToolUseFailure', 'PermissionDenied',
-                      'WorktreeCreate', 'WorktreeRemove'}
+                      'WorktreeCreate', 'WorktreeRemove', 'MessageDisplay'}
 
 
 def read_json(path, default=None):
@@ -379,29 +380,61 @@ def lower_worker_priority(environment=None):
         return None  # priority is a courtesy; a launch never fails on it
 
 
-def worker_environment(args, environment=None, provider='openai'):
-    """Headless tasks and explicit worker launches leave the supervisor's state alone."""
-    env = dict(os.environ if environment is None else environment)
+def codex_command(args):
+    """The existing flag-value scan shared by worker-kind and resume classification."""
     head = args[:args.index('--')] if '--' in args else args
-    headless = any(a == '--print' or a.startswith('--print=') for a in head)
-    headless = headless or ('-p' in head if provider == 'anthropic' else bool(head and head[0] == '-p'))
     values = {'-C', '--cd', '-m', '--model', '-p', '--profile', '-c', '--config', '-s', '--sandbox',
               '-a', '--ask-for-approval', '--add-dir', '--enable', '--disable', '--local-provider', '-i', '--image'}
     i = 0
-    while provider == 'openai' and i < len(head):
+    while i < len(head):
         arg = head[i]
         if arg in values:
             i += 2
         elif arg.startswith('-'):
             i += 1
         else:
-            headless = headless or arg in ('exec', 'review')
-            break
-    if headless and env.get('AGENT_SESSION_RESUMED') != '1':
+            return arg
+    return None
+
+
+def worker_environment(args, environment=None, provider='openai'):
+    """Headless tasks and explicit worker launches leave the supervisor's state alone."""
+    env = dict(os.environ if environment is None else environment)
+    head = args[:args.index('--')] if '--' in args else args
+    headless = any(a == '--print' or a.startswith('--print=') for a in head)
+    headless = headless or ('-p' in head if provider == 'anthropic' else bool(head and head[0] == '-p'))
+    if provider == 'openai':
+        headless = headless or codex_command(head) in ('exec', 'review')
+    if env.get('AGENT_WORKER_LAUNCH_ID') or (headless and env.get('AGENT_SESSION_RESUMED') != '1'):
         env['AGENT_DELEGATED_WORKER'] = '1'
+    if headless and env.get('AGENT_WORKER_LAUNCH_ID'):
+        # A worker's own helper run is no terminal worker: it has no parent to report to and often owes strict output.
+        # Emptied, not removed, because claude-launch.py updates os.environ with this result.
+        env.update(AGENT_WORKER_LAUNCH_ID='', AGENT_WORKER_BRIEF_SHA256='', AGENT_WORKER_PAGE_DELIVERY='')
+    if provider == 'anthropic':
+        env[agent_setup.WORKER_PAGE_DELIVERY] = ''
     if 'TMPDIR' not in env and memory_backed('/tmp'):
         env['TMPDIR'] = '/var/tmp'
     return env
+
+
+def worker_page_delivery(args, cwd, environment):
+    """Only a managed terminal worker at a project-hook destination needs brief delivery."""
+    if not (environment.get('AGENT_WORKER_LAUNCH_ID') and environment.get('AGENT_WORKER_BRIEF_SHA256')
+            and environment.get('AGENT_DELEGATED_WORKER') == '1' and project_hooks(cwd)):
+        environment.pop(agent_setup.WORKER_PAGE_DELIVERY, None)
+        return args
+    environment[agent_setup.WORKER_PAGE_DELIVERY] = 'brief'
+    # A resumed conversation already contains its original brief. Do not duplicate
+    # it as new user input; compaction preservation is not guaranteed by this route.
+    if codex_command(args) in ('resume', 'fork'):
+        print('agent setup: worker page retained in original brief; project hook review stays native', file=sys.stderr)
+        return args
+    if not args or args[-1].startswith('-'):
+        raise ValueError('managed worker page needs its task brief')
+    result = [*args[:-1], agent_setup.worker_page_brief(args[-1], ROOT)]
+    print('agent setup: worker page delivered in task brief; project hook review stays native', file=sys.stderr)
+    return result
 
 
 def memory_backed(path):
@@ -816,6 +849,9 @@ def launch():
             reject_project_doc_override(args)
         env = dict(worker_environment(args, subscription_environment()), AGENT_MODEL_PROVIDER='openai', AGENT_CODEX_LAUNCH_CWD=str(cwd),
                    AGENT_CODEX_MANIFEST=str(manifest_path or ''), AGENT_CODEX_BOUNDARY=boundary)
+        args = worker_page_delivery(args, cwd, env)
+        if codex_inference(args):
+            agent_setup.worker_context(env, ROOT)
         # Pass TOML as argv, never shell code. Caller overrides retain native precedence
         # except for the active project's instruction exclusion.
         binary = executable()
@@ -849,8 +885,7 @@ def context(cwd):
                                        if path else 'no project matched')]
     lines.append(policy_context(cwd))
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1). The supervisor owns the session '
-                     'plan, dashboard and intent ledger; do not create, edit or reconcile them. Return results.')
+        lines.append(agent_setup.worker_context(os.environ, ROOT))
     catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
     if catalog:
         lines.append(catalog)
@@ -1009,6 +1044,8 @@ def hook(event, payload):
                 if handler.get('type') != 'command':
                     raise ValueError('Only command hooks are supported by the shared Codex adapter')
                 command = handler['command']
+                if command == '$HOME/.agents/bin/agent_runtime.py policy-hook':
+                    continue  # Native context above already supplies policy and the worker page once.
                 # Claude's readiness cache and transcript analyzers describe Claude sessions only.
                 # Native context above replaces its connector precheck. SessionEnd analyzers are
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
@@ -1129,9 +1166,13 @@ def main():
         elif args.action == 'policy-hook':
             payload = json.load(sys.stdin)
             cwd = payload.get('cwd') or os.getcwd()
-            if project(cwd)[1].get('ignoreProjectInstructions', False):
-                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart',
-                    'additionalContext': policy_context(cwd)}}))
+            event = payload.get('hook_event_name', 'SessionStart')
+            contexts = [policy_context(cwd)] if project(cwd)[1].get('ignoreProjectInstructions', False) else []
+            if event == 'SessionStart' and os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+                contexts.append(agent_setup.worker_context(os.environ, ROOT))
+            if contexts:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event,
+                    'additionalContext': '\n\n'.join(contexts)}}))
             else:
                 print('{}')
         elif args.action == 'doctor':

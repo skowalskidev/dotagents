@@ -74,6 +74,11 @@ TEST: unchanged reviewed identities do not reopen the obligation before expiry; 
 missing metadata, unknowns, OOM, errors and failed services still alert. This follows time-bounded
 matcher [silences](https://prometheus.io/docs/alerting/latest/alertmanager/#silences), without installing Alertmanager.
 
+The existing orchestrator heartbeat starts a detached pass on its first event at least two hours
+after the prior attempt, with cleanup delegated to the reaper. The existing nightly job starts a
+forced read-only health pass even if learning is skipped; its existing post-learning cleanup remains
+separate.
+
 ## Periodic triage and cleanup
 
 Simon's words, 2026-12-12: "so you can keep both servers always cleaned out, fresh and at full capacity for current tasks

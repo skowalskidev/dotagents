@@ -544,11 +544,14 @@ class LadderOutcomeTests(unittest.TestCase):
         doc['sourceHost'] = 'home-fixture'
         registry.write_json(registry.catalog_path('personal'), doc)
         (self.root / 'github.json').unlink()
-        # Actual resolver output remains metadata-only and record cannot write a nonexistent provider.
+        # Resolver output remains metadata-only: record keeps the outcome of the listed route, never of an unlisted one.
         routes, _, _ = registry.resolve('github.read', str(self.cwd))
         self.assertEqual(routes[0]['state'], 'catalog-only')
         with self.assertRaisesRegex(registry.RegistryError, 'no personal provider named github'):
-            registry.record('github', 'home-cli', 'fail', str(self.cwd))
+            registry.record('github', 'never-listed', 'fail', str(self.cwd))
+        registry.record('github', 'home-cli', 'fail', str(self.cwd), reason='home reader refused')
+        routes, _, _ = registry.resolve('github.read', str(self.cwd))
+        self.assertEqual((routes[0]['state'], routes[0]['lastFailure']['reason']), ('catalog-only', 'home reader refused'))
         stopped = self.lifecycle(self.payload(hook_event_name='Stop',
                                              last_assistant_message='GitHub read is blocked on this worker.'))
         self.assertEqual(stopped, {})
@@ -571,8 +574,7 @@ class LadderOutcomeTests(unittest.TestCase):
 
     def test_denied_quiet_and_auth_events_keep_existing_gates(self):
         for event, error in [('PostToolUseFailure', 'HTTP 401 unauthorized'),
-                             ('PermissionDenied', 'auto mode classifier denied'),
-                             ('PostToolUseFailure', 'route quiet window refusal')]:
+                             ('PermissionDenied', 'auto mode classifier denied')]:
             out = self.lifecycle(self.payload(hook_event_name=event, error=error, tool_use_id=event + error))
             self.assertIn('REQUIRED NEXT STEP', out['hookSpecificOutput']['additionalContext'])
             self.assertNotIn('retry', out['hookSpecificOutput'])
@@ -603,9 +605,10 @@ class LadderOutcomeTests(unittest.TestCase):
         out = self.lifecycle(self.payload(hook_event_name='Stop', transcript_path=str(path),
                                          last_assistant_message='Slack send blocked.'))
         self.assertEqual(out['decision'], 'block')
-        self.assertIn('slack/codex-app', out['reason'])
+        self.assertIn('--wait', out['reason'])
         state = fallback.ladder_state(self.payload())
-        self.assertEqual(state['attempts']['slack.send']['slack/claude-ai'], 'fail')
+        self.assertEqual(state['attempts'], {})
+        self.assertEqual(state['events']['pre-denied']['outcome'], 'wait')
         self.assertNotIn('private-message-not-for-cache', json.dumps(fallback.session_receipts(str(path))))
 
     def test_long_transcript_catches_up_across_stops_instead_of_restarting(self):
@@ -626,6 +629,23 @@ class LadderOutcomeTests(unittest.TestCase):
             self.assertNotIn('slack', fallback.ladder_state(self.payload())['attempts'])
             answers = [fallback.blocked_problems(stop) for _ in range(3)]
         self.assertTrue(answers[-1], 'the check runs once the index has caught up')
+
+    def test_a_stop_reads_the_registry_once_however_many_results_it_replays(self):
+        # Recorded 2026-12-21/22: 83 Stops of one session killed at the 10 s limit. A result that is no connector call
+        # is never saved, so every Stop replayed all of them, each with its own git call and registry read.
+        path = self.base / 'many.jsonl'
+        rows = []
+        for n in range(30):
+            rows += [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'no-route-%d' % n,
+                      'name': 'mcp__unlisted__thing', 'input': {}}]}},
+                     {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'no-route-%d' % n,
+                      'is_error': True, 'content': 'denied'}]}}]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        self.assertEqual(len(fallback.session_receipts(str(path))['toolEvents']), 30)
+        with patch.object(registry, 'origin', wraps=registry.origin) as origin:
+            fallback.blocked_problems(self.payload(hook_event_name='Stop', transcript_path=str(path),
+                                                   last_assistant_message='All done.'))
+        self.assertLess(origin.call_count, 5)
 
     def test_old_outcomes_are_not_replayed_as_fresh_route_failures(self):
         path = self.base / 'old.jsonl'
@@ -683,7 +703,35 @@ class LadderOutcomeTests(unittest.TestCase):
         self.assertEqual(state['events']['failure-1']['route'], '')
         self.assertEqual(state['attempts'], {})
 
-    def test_quiet_window_refusal_skips_another_route_with_the_same_active_window(self):
+    def test_quiet_refusal_is_a_wait_without_failure_or_route_fallback(self):
+        file=self.root/'cloud.json'
+        file.write_text(json.dumps({'provider':'cloud','scope':'shared-account','capabilities':['cloud.read'],
+            'routes':[{'id':'local','name':'cloud-cli','kind':'cli'}, {'id':'app','name':'cloud-app','kind':'codex-app'}]}))
+        payload=self.payload(tool_name='Bash',tool_use_id='quiet-wait',
+            tool_input={'command':'python3 connector_registry.py run cloud local -- cloud-cli read'},
+            tool_response={'exit_code':75,'output':'connector registry: route is in its quiet window; nothing ran'})
+        out=self.lifecycle(payload)['hookSpecificOutput']['additionalContext']
+        self.assertIn('--wait',out);self.assertIn('wait',out.lower());self.assertNotIn('cloud/app',out)
+        self.assertFalse((self.root/'health.json').exists())
+        state=fallback.ladder_state(payload)
+        self.assertEqual(state['attempts'],{});self.assertEqual(state['events']['quiet-wait']['outcome'],'wait')
+        stopped=self.lifecycle(dict(payload,hook_event_name='Stop',last_assistant_message='Cloud read is blocked.'))
+        self.assertIn('--wait',stopped['reason']);self.assertNotIn('cloud/app',stopped['reason'])
+        # A later genuine failure clears the wait and follows the ordinary ladder.
+        actual=self.lifecycle(dict(payload,tool_use_id='real-failure',tool_response={'exit_code':1,'output':'HTTP 401 unauthorized'}))
+        self.assertIn('cloud/app',actual['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(fallback.ladder_state(payload)['attempts']['cloud.read']['cloud/local'],'fail')
+
+    def test_quiet_wait_retires_after_success_and_unknown_exit_75_still_fails(self):
+        quiet=self.payload(tool_use_id='quiet-one',tool_response={'exit_code':75,'output':'route quiet window; nothing ran'})
+        self.lifecycle(quiet)
+        self.assertFalse((self.root/'health.json').exists())
+        self.lifecycle(dict(quiet,tool_use_id='later-success',tool_response={'ok':True}))
+        self.assertEqual(self.lifecycle(dict(quiet,hook_event_name='Stop',last_assistant_message='Slack send is blocked.')),{})
+        failure=self.lifecycle(dict(quiet,tool_use_id='unknown-75',tool_response={'exit_code':75,'output':'program failed'}))
+        self.assertIn('slack/codex-app',failure['hookSpecificOutput']['additionalContext'])
+
+    def test_quiet_window_refusal_waits_instead_of_using_a_different_window(self):
         window = {'minutes': [10, 20], 'reason': 'shared capacity'}
         file = self.root / 'cloud.json'
         file.write_text(json.dumps({'provider': 'cloud', 'scope': 'shared-account', 'capabilities': ['cloud.read'],
@@ -694,7 +742,9 @@ class LadderOutcomeTests(unittest.TestCase):
             out = self.lifecycle(self.payload(tool_name='Bash', tool_use_id='quiet-fail',
                 tool_input={'command': 'python3 connector_registry.py run cloud busy -- cloud-read'},
                 tool_response={'exit_code': 75, 'output': 'route is inside its quiet window'}))
-        self.assertIn('cloud/free', out['hookSpecificOutput']['additionalContext'])
+        self.assertIn('--wait', out['hookSpecificOutput']['additionalContext'])
+        self.assertNotIn('cloud/free', out['hookSpecificOutput']['additionalContext'])
+        self.assertFalse((self.root / 'health.json').exists())
         self.assertNotIn('then use cloud/also-busy', out['hookSpecificOutput']['additionalContext'])
 
 

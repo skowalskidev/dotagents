@@ -3,6 +3,8 @@
 
 Every root, identity overlay and repo here is temporary; nothing reads the real registry.
 """
+import contextlib
+import subprocess
 import datetime
 import importlib.util
 import io
@@ -731,12 +733,68 @@ class RegistryTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- common layer and repo files
 
-    def quiet_command(self, command):
+    def quiet_command(self, command, clis=None):
         self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {
-            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': ['supabase']},
+            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': clis or ['supabase']},
             'secret': {'path': '~/k.env', 'var': ['DBQ_ACCESS_TOKEN']}}])
         return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE,
                                  roots=reg.load_all(self.identity), identity=self.identity, at=self.at(25))
+
+    def test_waiting_registry_shapes_keep_every_service_call_behind_the_wait(self):
+        run='python3 ~/.agents/bin/connector_registry.py run --wait dbq dbq -- '
+        child="sh -c 'supabase functions logs --project-ref fixture'"
+        cases={
+            'a':"cat > $S/q.sql <<'E'\nselect 1; -- api.dbq.example\nE\n"+run+child+' 2>&1 | tail -50',
+            'b':"cd /fixture/tree && python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- "+child,
+            'c':run.replace('python3','timeout 900 python3',1)+'python3 -I $S/x.py',
+            'd':'cd /fixture/tree && '+run+'python3 -I /fixture/x.py',
+            'e':'python3 ~/.agents/bin/connector_registry.py run --help | head; '+run+child,
+            'f':'for q in q1 q2; do '+run+child+'; done',
+            'timeout-service':run.replace('python3','timeout 900 python3',1)+child,
+        }
+        for label,command in cases.items():
+            with self.subTest(label=label):
+                result=self.quiet_command(command,clis=['dbq','supabase'])
+                print('quiet-shape '+label+': '+('refused' if result else 'delegated to run'))
+                self.assertEqual(result,'')
+        for command in (
+            run+child+'; supabase functions logs --project-ref fixture',
+            'for q in q1 q2; do '+run+child+'; supabase functions logs --project-ref fixture; done',
+            'for q in q1 q2; do '+run+child+' | supabase functions logs --project-ref fixture; done',
+            run+child+' | supabase functions logs --project-ref fixture',
+            "cat > $S/q.sql <<'E'\nselect 1;\nE\n"+run+child+'; supabase functions logs --project-ref fixture',
+            "cat <<'E' | sh\nsupabase functions logs --project-ref fixture\nE\n"+run+child,
+            "python3 ~/.agents/bin/connector_registry.py run dbq dbq -- sh -c 'supabase functions logs' --wait",
+            "timeout 900 python3 ~/.agents/bin/connector_registry.py run --wait other other -- sh -c 'supabase functions logs'",
+            'env FLAG=1 '+run+child,
+            "python3 -c \"import urllib.request;urllib.request.urlopen('https://api.dbq.example')\"",
+            'echo "$(supabase functions logs --project-ref fixture)"; '+run+child,
+        ):
+            with self.subTest(control=command):self.assertIn('quiet window',self.quiet_command(command,clis=['dbq','supabase']))
+
+    def test_cli_wait_before_or_after_route_sleeps_before_loading_or_running(self):
+        window={'minutes':[20,35]};route={'id':'fixture','quietWindow':window};clock=[self.at(35,30)];events=[]
+        def sleep(seconds):
+            events.append(('wait',seconds));clock[0]+=datetime.timedelta(seconds=seconds)
+        def load(*a,**kw):
+            self.assertIsNone(reg.quiet_resume(window,clock[0]));events.append(('load',None));return {}
+        def execute(command,**kw):
+            self.assertIsNone(reg.quiet_resume(window,clock[0]));self.assertEqual(command,['fixture-cli','read'])
+            events.append(('run',None));return subprocess.CompletedProcess(command,0)
+        for args in (['run','--wait','fixture','route','--','fixture-cli','read'],
+                     ['run','fixture','route','--wait','--','fixture-cli','read']):
+            clock[0]=self.at(35,30);events.clear()
+            with patch.object(reg,'locate',return_value=({},route,'alpha')),patch.object(reg,'quiet_now',side_effect=lambda:clock[0]), \
+                    patch.object(reg.time,'sleep',side_effect=sleep),patch.object(reg,'route_env',side_effect=load), \
+                    patch.object(reg.subprocess,'run',side_effect=execute),contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(reg.main(args),0)
+            self.assertEqual([kind for kind,_ in events],['wait','load','run']);self.assertEqual(events[0][1],30)
+
+    def test_a_child_wait_flag_remains_the_childs_argument(self):
+        with patch.object(reg,'run_with_key',return_value=0) as run:
+            self.assertEqual(reg.main(['run','fixture','route','--','fixture-cli','--wait']),0)
+        self.assertEqual(run.call_args.args[2],['fixture-cli','--wait'])
+        self.assertFalse(run.call_args.kwargs['wait'])
 
     def test_quiet_command_allows_offline_hostname_and_key_text(self):
         for command in (
@@ -1112,8 +1170,42 @@ class CatalogTests(unittest.TestCase):
         self.assertIsNone(routes[0]['secret'])
         self.assertIsNone(routes[0]['recipe'])
         self.assertEqual(reg.resolve('slack.read', self.cwd, identity=self.identity, remote='PersonalOrg/x')[0], [])
+        note = reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                          reason='approved home reader returned the result', at=NOW)
+        routes, boundary, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(routes[0]['lastSuccess'], note)
+        self.assertEqual(routes[0]['state'], 'catalog-only')
+        self.assertEqual(routes[0]['execution'], 'home-broker (approved read template)')
+        self.assertIsNone(routes[0]['secret'])
+        self.assertIsNone(routes[0]['recipe'])
         with self.assertRaises(reg.RegistryError):
-            reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+            reg.route_env('slack', 'app', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote='PersonalOrg/x')
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'unknown', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        failed = reg.record('slack', 'app', 'fail', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                            reason='home reader refused this action', at=NOW)
+        routes, _, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(routes[0]['lastFailure'], failed)
+        self.assertEqual(routes[0]['state'], 'catalog-only')
+        self.assertEqual(json.loads((self.roots['work'] / 'health.json').read_text())['slack/app']['lastFailure'], failed)
+        self.assertFalse((self.roots['work'] / 'slack.json').exists())
+
+    def test_catalog_record_rejects_an_unlisted_route_and_keeps_local_provider_routes(self):
+        self.provider('work', 'slack', [{'id': 'home', 'name': 'slack-home', 'kind': 'codex-app'}], capabilities=['slack.read'])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        doc['sourceHost'] = 'home-fixture'
+        reg.import_catalogs([doc])
+        self.provider('work', 'slack', [{'id': 'local', 'name': 'slack-local', 'kind': 'codex-app'}], capabilities=['slack.read'])
+        reg.record('slack', 'home', 'fail', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                   reason='home unavailable', at=NOW)
+        routes, _, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual({r['route'] for r in routes}, {'local', 'home'})
+        home = next(r for r in routes if r['route'] == 'home')
+        self.assertEqual(home['lastFailure']['reason'], 'home unavailable')
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'invented', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
 
     def test_event_refresh_detects_edits_and_removals_from_another_checkout(self):
         self.provider('work', 'slack', [{'id': 'old', 'name': 'slack', 'kind': 'codex-app'}])

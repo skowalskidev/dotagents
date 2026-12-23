@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 
+import agent_setup
+
 from agent_runtime import (ensure_native_python, lower_worker_priority, project, trust_own_claude_project,
                            worker_environment)
 
@@ -257,6 +259,8 @@ def launch():
         caller_settings = sum(arg == '--settings' or arg.startswith('--settings=') for arg in options)
         informational = any(arg in ('-h', '--help', '-v', '--version') for arg in options)
         delegated = os.environ.get('AGENT_DELEGATED_WORKER') == '1' and not informational
+        if delegated:
+            agent_setup.worker_context(os.environ, ROOT)
         excludes = exclusion_patterns(cwd) if manifest.get('ignoreProjectInstructions', False) else []
         if excludes or caller_settings > 1 or (delegated and caller_settings):
             native_single = binary if delegated and caller_settings == 1 and not excludes else None

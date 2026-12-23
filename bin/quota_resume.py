@@ -444,10 +444,14 @@ def transcript_for(session: str | None):
 
 def make_checkpoint(*, session, runtime, cwd, resets_at, window, reason, next_step, terminal) -> dict:
     facts = git_facts(cwd)
-    return {'id': session or 'cwd-' + re.sub(r'[^A-Za-z0-9]', '-', cwd)[-60:], 'session': session, 'runtime': runtime,
+    row = {'id': session or 'cwd-' + re.sub(r'[^A-Za-z0-9]', '-', cwd)[-60:], 'session': session, 'runtime': runtime,
             'cwd': cwd, 'machine': machine(), 'terminal': terminal, 'reason': reason, 'window': window,
             'resets_at': int(resets_at), 'created_at': int(now()), 'next': next_step, 'status': 'pending',
             'transcript': transcript_for(session) if runtime == 'claude' else None, **{'git': facts}}
+    if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        row['worker_environment'] = {key: os.environ[key] for key in (
+            'AGENT_DELEGATED_WORKER', 'AGENT_WORKER_LAUNCH_ID') if os.environ.get(key)}
+    return row
 
 
 def cmd_checkpoint(args) -> int:
@@ -625,8 +629,8 @@ def child_env() -> dict:
 
 
 def hc(*args, timeout=30):
-    import machine_allocator
-    return machine_allocator.run_hc(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
+    import herdr
+    return herdr.run_process(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
 
 
 def live_terminal(row: dict):
@@ -672,9 +676,17 @@ def answered_since(path, since: float) -> bool:
 def resume_command(row: dict) -> list:
     launcher = home() / 'bin' / ('codex-launch.py' if row.get('runtime') == 'codex' else 'claude-launch.py')
     prompt = resume_prompt(row)
+    prefix = []
+    worker = row.get('worker_environment') or {}
+    if worker.get('AGENT_DELEGATED_WORKER') == '1':
+        import hashlib
+        prefix = ['env', 'AGENT_DELEGATED_WORKER=1']
+        if isinstance(worker.get('AGENT_WORKER_LAUNCH_ID'), str) and worker['AGENT_WORKER_LAUNCH_ID']:
+            prefix += ['AGENT_WORKER_LAUNCH_ID=' + worker['AGENT_WORKER_LAUNCH_ID'],
+                       'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(prompt.lower().split()).encode()).hexdigest()]
     if row.get('runtime') == 'codex':
-        return [str(launcher), 'resume', *( [row['session']] if row.get('session') else ['--last']), prompt]
-    return [str(launcher), *(['--resume', row['session']] if row.get('session') else ['--continue']), prompt]
+        return [*prefix, str(launcher), 'resume', *( [row['session']] if row.get('session') else ['--last']), prompt]
+    return [*prefix, str(launcher), *(['--resume', row['session']] if row.get('session') else ['--continue']), prompt]
 
 
 def resume_one(row: dict, dry: bool) -> str:

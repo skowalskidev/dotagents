@@ -51,5 +51,17 @@ run_with_staged "we use AcmeCorp" AGENT_IDENTITY_FILE="$TMP/nope.json" \
 run_with_staged "AcmeCorp again" AGENT_IDENTITY_FILE="$OVER" SKIP_IDENTITY_GUARD=1 \
   && pass "SKIP_IDENTITY_GUARD=1 allows a reviewed exception" || fail "override did not allow"
 
+commit_text(){ git -C "$REPO" commit -q --allow-empty -m "$1"; }
+range(){ ( cd "$REPO" && env AGENT_IDENTITY_FILE="$OVER" bash "$SCAN" --range HEAD~1..HEAD >/dev/null 2>&1 ); }
+commit_text "chore: start"
+commit_text "fix: a clean text"
+range && pass "passes a range with a clean commit text" || fail "blocked a clean commit text"
+commit_text "fix: retry
+
+Evidence: the suite failed on acme-prod-2"
+range && fail "did not block an identifier in a commit text" || pass "blocks an identifier in a commit text (--range)"
+commit_text "fix: a later clean text"
+range && pass "a text outside the range blocks nothing" || fail "blamed a commit outside the range"
+
 [ "$FAIL" = 0 ] && echo PASS || echo FAIL
 exit "$FAIL"

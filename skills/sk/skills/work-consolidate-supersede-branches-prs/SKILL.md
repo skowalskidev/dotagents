@@ -99,8 +99,9 @@ resolve, or FLAG (don't delete) a real-but-unwired feature. A suppression carrie
 
 ## Rules
 
-- **Run to completion; keep the living plan current at every phase; at hand-back reconcile every ask → a
-  verdict + test evidence.** A phase boundary is a commit, not a stopping point.
+- **Run to completion**: `rules/process.md` §§ "Run to completion", Prove every point of the ask was built.
+  **Keep the living plan current**: `rules/living-plan.md`.
+  Phase checkpoints: `references/planning-and-tracking.md` § Asked-for work ends built.
 - **Flag every decision you made, don't bury it.** A conflict side taken, a copy chosen, a component
   deleted, a fallback preserved — each lands in the PR body AND the plan as an explicit line the human can
   override, never a silent pick.

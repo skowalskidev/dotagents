@@ -285,6 +285,8 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
     bare = draft(config, "bare")
     (bare / "bin").mkdir(exist_ok=True)
     shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
+    (bare / "hooks").mkdir(exist_ok=True)
+    shutil.copy(HERE.parent / "hooks" / "mainstream-first-guard.py", bare / "hooks" / "mainstream-first-guard.py")
     try:
         q.enqueue(bare, HASH, "s1")
         FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
@@ -300,8 +302,14 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
         q.enqueue(bare, HASH, "s1")
+        FAILS.append("enqueue took a branch whose own checks never ran")
     except ValueError as e:
-        FAILS.append(f"enqueue refused a branch whose commit carries the lines: {e}")
+        check("--check" in str(e), f"the refusal does not name the command to run: {e}")
+    try:
+        with patch.object(q, "unchecked", return_value=""):
+            q.enqueue(bare, HASH, "s1")
+    except ValueError as e:
+        FAILS.append(f"enqueue refused a checked branch whose commit carries the lines: {e}")
     finally:
         os.close(lock)
 
@@ -346,6 +354,87 @@ def test_the_pending_cap_runs_a_post_merge_mid_queue(tmp):
     runs = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     check(runs == [["first", "second"], ["third"]],
           f"cap: expected a post-merge after two landings and one for the last, got {runs}")
+
+
+def _marshal_case(tmp):
+    config = make_repo(tmp)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = pending_lander(tmp)
+    cmd, log = fake_post_merge(tmp)
+    return config, log, patch.dict(os.environ, AGENT_MARSHAL_POST_MERGE_CMD=cmd, AGENT_MARSHAL_POLL_S="0.05")
+
+
+def _runs(log):
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_a_full_run_waits_for_a_fix_that_is_still_coming(tmp):
+    """23 Dec 2026: 79 full runs for 100 landings, each blocking the next one, because the queue was empty for a moment."""
+    import threading
+    config, log, env = _marshal_case(tmp)
+    with env:
+        first, second = draft(config, "first", 1), draft(config, "second", 1)
+        with patch.object(q, "start_marshal", return_value=0):
+            q.enqueue(first, HASH, "s1")
+        runner = threading.Thread(target=q.marshal, args=(config,))
+        runner.start()
+        for _ in range(200):
+            if q.landcheck().read_pending(config):
+                break
+            time.sleep(0.05)
+        time.sleep(0.5)
+        check(_runs(log) == [] and runner.is_alive(), f"a full run started while a finished fix was on its way: {_runs(log)}")
+        with patch.object(q, "start_marshal", return_value=0):
+            q.enqueue(second, HASH, "s1")
+        runner.join(30)
+        check(not runner.is_alive() and _runs(log) == [["first", "second"]], f"expected one shared run for both: {_runs(log)}")
+    rows = [json.loads(x) for x in (q.common(config) / q.NUMBERS).read_text().splitlines()]
+    check(len(rows) == 1 and rows[0]["landed"] == 2 and rows[0]["group_cap"] == 5, f"the numbers were not logged: {rows}")
+
+
+def test_waiting_for_a_coming_fix_ends_after_thirty_minutes(tmp):
+    config, _, env = _marshal_case(tmp)
+    with env:
+        draft(config, "coming", 1)
+        head = git(config, "rev-parse", "origin/main")
+        row = {"sha": head, "before": head, "branch": "x"}
+        check(q.full_run_due(config, [], [dict(row, epoch=time.time() - 29 * 60)]) == "", "it did not wait for the coming fix")
+        check("min old" in q.full_run_due(config, [], [dict(row, epoch=time.time() - 31 * 60)]), "it waited past 30 minutes")
+        cb.block(config, "config-update/coming", "s1", "waits for a decision")
+        check("no fix is coming" in q.full_run_due(config, [], [dict(row, epoch=time.time())]), "a held branch delayed the run")
+        with patch.object(q, "git", side_effect=lambda root, *a: "0" if a[0] == "log" else git(root, *a)):
+            cb.claim(config, "config-update/coming", "s1")
+            check(q.coming(config) == [], "a branch untouched for 30 minutes still counts as coming")
+
+
+def test_a_guard_change_shares_no_full_run(tmp):
+    config, log, env = _marshal_case(tmp)
+    with env:
+        trees = [draft(config, slug, m) for slug, m in (("plain", 50), ("guard", 40), ("after", 35))]
+        (trees[1] / "hooks").mkdir()
+        (trees[1] / "hooks" / "x-guard.py").write_text("x")
+        git(trees[1], "add", "-A")
+        subprocess.run(["git", "-C", str(trees[1]), "commit", "-q", "--amend", "--no-edit"], check=True)
+        with patch.object(q, "start_marshal", return_value=0):
+            for wt in trees:
+                q.enqueue(wt, HASH, "s1")
+        q.marshal(config)
+        check(_runs(log) == [["plain"], ["guard"], ["after"]], f"a guard change shared its full run: {_runs(log)}")
+
+
+def test_the_four_landing_numbers(tmp):
+    config = make_repo(tmp)
+    now = time.time()
+    for row in ({"result": "landed", "landed_at": now, "lag_min": 4}, {"result": "landed", "landed_at": now, "lag_min": 31},
+                {"result": "blocked", "at": now, "reason": "land check exit 1: the affected contract criteria failed"},
+                {"result": "blocked", "at": now, "reason": "receipts missing"}, {"result": "landed", "landed_at": now - 2 * 86400, "lag_min": 99}):
+        q.append_history(config, dict(row, branch="b", sha="a" * 40))
+    stamp = q.datetime.fromtimestamp(now).astimezone().isoformat()
+    (q.common(config) / "agent-config-postmerge.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+        {"sha": "a", "result": "pass", "range": ["a"], "at": stamp}, {"sha": "b", "result": "fail", "range": ["b", "c"], "at": stamp},
+        {"sha": "c", "result": "pass", "range": ["c"], "reused": True, "at": stamp})))
+    got = q.numbers(config)
+    check((got["landed"], got["tries"], got["wait_p50_min"], got["wait_p90_min"], got["quick_check_breaks"], got["full_run_breaks"],
+           got["full_runs_per_landing"]) == (2, 4, 4.0, 31.0, 1, 1, 1.0), f"the numbers are wrong: {got}")
 
 
 def test_later_p1_lands_before_earlier_p3(tmp):
@@ -447,6 +536,92 @@ def test_the_marshal_reloads_when_a_landing_changes_its_script(tmp):
     check(q.marshal_pid(config) == 0, "reload: the marshal lock was still held across the re-exec")
 
 
+def test_withdrawal_removes_only_the_queued_attempt_and_preserves_work(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "withdrawn")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    q.withdraw(config, entry["branch"], "hold this repair for the combined batch")
+    check(q.entries(config) == [], "withdrawn branch remained runnable in the queue")
+    check(wt.exists() and git(config, "branch", "--list", entry["branch"]), "withdrawal deleted durable work")
+    check(cb.load(config, entry["branch"])["status"] == "blocked", "withdrawal lost the branch owner/next action")
+    check(q.history(config)[-1]["result"] == "withdrawn", "withdrawal has no outcome receipt")
+    with patch.object(q, "land_cmd", side_effect=AssertionError("withdrawn snapshot started a lander")):
+        q.land_one(config, entry)
+    check(q.entries(config) == [], "a stale marshal snapshot recreated a withdrawn entry")
+    code, message = q.wait(config, entry["branch"], timeout=0)
+    check(code == 2 and "withdrawn" in message, "wait did not report the actual withdrawn attempt")
+
+
+def test_withdrawal_refuses_its_own_active_attempt_even_when_attempts_is_zero(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "active")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    check(entry["attempts"] == 0, "control is not the reported attempts=0 case")
+    with q.entry_lock(config, entry["branch"]):
+        try:
+            q.withdraw(config, entry["branch"], "hold until its attempt completes")
+            check(False, "withdrawal claimed to cancel an in-flight attempt")
+        except ValueError as error:
+            check("active queue operation" in str(error), "active refusal hides its meaning")
+    check(q.entry_path(config, entry["branch"]).is_file(), "active refusal removed the queued attempt")
+    check(not q.history(config), "active refusal fabricated a withdrawal receipt")
+
+
+def test_withdrawal_during_another_branchs_marshal_is_allowed(tmp):
+    import fcntl
+    config = make_repo(tmp)
+    one, other = draft(config, "withdraw-me"), draft(config, "other")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(one, HASH, "s1")
+        q.enqueue(other, HASH, "s2")
+    branches = {e["root"]: e["branch"] for e in q.entries(config)}
+    fd = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        with q.entry_lock(config, branches[str(other)]):
+            q.withdraw(config, branches[str(one)], "another branch may keep landing")
+        check([e["branch"] for e in q.entries(config)] == [branches[str(other)]],
+              "withdrawal changed the other branch or kept its own entry")
+    finally:
+        os.close(fd)
+
+
+def test_the_marshal_outlives_an_enqueue_of_the_branch_it_picks_up(tmp):
+    import threading
+    config = make_repo(tmp)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp)
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(draft(config, "busy", 5), HASH, "s1")
+    held, done = threading.Event(), []
+    def other():
+        with q.entry_lock(config, "config-update/busy"):
+            held.set()
+            time.sleep(0.5)
+            done.append(len(q.history(config)))
+    thread = threading.Thread(target=other)
+    thread.start()
+    held.wait(5)
+    check(q.marshal(config) == 0, "the marshal ended on a short lock of another operation")
+    thread.join()
+    check(done == [0] and q.history(config)[-1]["result"] == "landed", f"it did not wait its turn: {done} {q.history(config)}")
+
+
+def test_a_superseded_queue_snapshot_never_starts_the_old_lander(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "newattempt")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    q.write_json(q.entry_path(config, entry["branch"]), dict(entry, enqueued_at=entry["enqueued_at"] + 1))
+    with patch.object(q, "land_cmd", side_effect=AssertionError("stale attempt started the lander")):
+        q.land_one(config, entry)
+    check(q.entries(config)[0]["enqueued_at"] != entry["enqueued_at"], "old snapshot changed the replacement attempt")
+
+
 def test_wait_reports_this_attempt_only(tmp):
     """`wait` answers for the attempt it saw queued: an older blocked row of the same branch never answers
     (the hand-written status loops of 2026-12-12 matched any row for the branch name)."""
@@ -513,8 +688,63 @@ def test_documented_enqueue_places_global_root_before_command(tmp):
               path+' still teaches an enqueue syntax that argparse rejects')
 
 
-if __name__ == "__main__":
-    for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
+def test_remote_draft_adoption(tmp):
+    import config_home
+    config = make_repo(tmp)
+    remote = Path(tmp) / "remote"
+    git(tmp, "clone", "-q", str(config / ".git"), str(remote))
+    git(remote, "remote", "set-url", "origin", git(config, "remote", "get-url", "origin"))
+    for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")):
+        git(remote, "config", k, v)
+    wt = draft(remote, "remote-draft")
+    head = git(wt, "rev-parse", "HEAD")
+    git(remote, "remote", "set-url", "--push", "origin", "no_push")
+    def transport(argv, **kw):
+        return subprocess.run(argv[argv.index("--") + 1:], **kw)
+    target = Path(tmp) / "adopted"
+    with patch.object(config_home, "is_home", return_value=(False, "worker")):
+        try:
+            q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+            check(False, "non-home adoption allowed")
+        except ValueError:
+            pass
+    with patch.object(config_home, "is_home", return_value=(True, "home")):
+        result = q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+        check(result["head"] == head and git(target, "rev-parse", "HEAD") == head, "draft head changed")
+        check(git(config, "rev-parse", "main") != head, "adoption landed unreviewed source")
+        check(git(remote, "remote", "get-url", "--push", "origin") == "no_push", "remote push widened")
+        try:
+            q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+            check(False, "existing branch replaced")
+        except ValueError:
+            pass
+    (wt / "dirty.txt").write_text("uncommitted")
+    response = subprocess.run([sys.executable, "-c", q.REMOTE_DRAFT, str(wt), "config-update/remote-draft", git(config, "remote", "get-url", "origin")], capture_output=True, text=True)
+    check(response.returncode != 0, "uncommitted source bundled")
+
+
+def test_bad_remote_draft_is_not_adopted(tmp):
+    import config_home
+    import base64
+    config = make_repo(tmp)
+    target = Path(tmp) / "adopted"
+    branch = "config-update/rejected"
+    for payload in ({"origin": "https://example.invalid/other/repo", "head": "a"*40, "bundle": ""},
+                    {"origin": git(config, "remote", "get-url", "origin"), "head": "a"*40, "bundle": base64.b64encode(b"invalid").decode()}):
+        def transport(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+        with patch.object(config_home, "is_home", return_value=(True, "home")):
+            try:
+                q.adopt(config, "worker", "/source", branch, target, transport=transport)
+                check(False, "invalid source accepted")
+            except ValueError:
+                pass
+        check(not target.exists() and not q.git(config, "show-ref", "--verify", "refs/heads/"+branch), "rejected adoption wrote a branch")
+
+
+def main():
+    for case in (test_remote_draft_adoption, test_bad_remote_draft_is_not_adopted,
+                 test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_the_nightly_check_decides_who_enters_the_queue,
@@ -522,9 +752,20 @@ if __name__ == "__main__":
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
                  test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
-                 test_documented_enqueue_places_global_root_before_command):
+                 test_documented_enqueue_places_global_root_before_command,
+                 test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
+                 test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers,
+                 test_withdrawal_removes_only_the_queued_attempt_and_preserves_work,
+                 test_withdrawal_refuses_its_own_active_attempt_even_when_attempts_is_zero,
+                 test_withdrawal_during_another_branchs_marshal_is_allowed,
+                 test_the_marshal_outlives_an_enqueue_of_the_branch_it_picks_up,
+                 test_a_superseded_queue_snapshot_never_starts_the_old_lander):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)
     print("ok" if not FAILS else f"{len(FAILS)} failure(s)")
     sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()
