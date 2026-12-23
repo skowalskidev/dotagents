@@ -1112,8 +1112,42 @@ class CatalogTests(unittest.TestCase):
         self.assertIsNone(routes[0]['secret'])
         self.assertIsNone(routes[0]['recipe'])
         self.assertEqual(reg.resolve('slack.read', self.cwd, identity=self.identity, remote='PersonalOrg/x')[0], [])
+        note = reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                          reason='approved home reader returned the result', at=NOW)
+        routes, boundary, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(routes[0]['lastSuccess'], note)
+        self.assertEqual(routes[0]['state'], 'catalog-only')
+        self.assertEqual(routes[0]['execution'], 'home-broker (approved read template)')
+        self.assertIsNone(routes[0]['secret'])
+        self.assertIsNone(routes[0]['recipe'])
         with self.assertRaises(reg.RegistryError):
-            reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+            reg.route_env('slack', 'app', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'app', 'ok', self.cwd, identity=self.identity, remote='PersonalOrg/x')
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'unknown', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        failed = reg.record('slack', 'app', 'fail', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                            reason='home reader refused this action', at=NOW)
+        routes, _, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual(routes[0]['lastFailure'], failed)
+        self.assertEqual(routes[0]['state'], 'catalog-only')
+        self.assertEqual(json.loads((self.roots['work'] / 'health.json').read_text())['slack/app']['lastFailure'], failed)
+        self.assertFalse((self.roots['work'] / 'slack.json').exists())
+
+    def test_catalog_record_rejects_an_unlisted_route_and_keeps_local_provider_routes(self):
+        self.provider('work', 'slack', [{'id': 'home', 'name': 'slack-home', 'kind': 'codex-app'}], capabilities=['slack.read'])
+        doc = reg.connector_catalog(self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        doc['sourceHost'] = 'home-fixture'
+        reg.import_catalogs([doc])
+        self.provider('work', 'slack', [{'id': 'local', 'name': 'slack-local', 'kind': 'codex-app'}], capabilities=['slack.read'])
+        reg.record('slack', 'home', 'fail', self.cwd, identity=self.identity, remote=WORK_REMOTE,
+                   reason='home unavailable', at=NOW)
+        routes, _, _ = reg.resolve('slack.read', self.cwd, identity=self.identity, remote=WORK_REMOTE)
+        self.assertEqual({r['route'] for r in routes}, {'local', 'home'})
+        home = next(r for r in routes if r['route'] == 'home')
+        self.assertEqual(home['lastFailure']['reason'], 'home unavailable')
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'invented', 'ok', self.cwd, identity=self.identity, remote=WORK_REMOTE)
 
     def test_event_refresh_detects_edits_and_removals_from_another_checkout(self):
         self.provider('work', 'slack', [{'id': 'old', 'name': 'slack', 'kind': 'codex-app'}])

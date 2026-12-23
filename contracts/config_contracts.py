@@ -4243,6 +4243,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
+            'Recording an exact same-boundary catalog route updates only existing private health metadata; it stays catalog-only and route_env still refuses local execution, while unknown and foreign routes fail (connector_registry.test.py).',
             "Generate a complete mode-600 boundary capability catalog; refresh from registry metadata, omit secret/auth values and recipes, export only work metadata, and expose imported home-only routes without granting local execution.",
             "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",
             "A session's boundary is its profile's own root when connectorRoots names one (session_profile through bin/boundaries.py), else the profile's class root; a profile root's routes reach no other session and its sessions never see the class root; two profiles matching one repo raise; with no `profiles` key the boundary is work exactly when the origin contains workOrgMatch (bin/connector_registry.test.py).",
