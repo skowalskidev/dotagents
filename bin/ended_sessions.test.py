@@ -168,6 +168,81 @@ class Sweep(unittest.TestCase):
         self.assertEqual((copies["noted"] / ".context" / "plan.md").read_text(), "the only copy")
         self.assertEqual(e.unsaved(copies["ahead"]), "unpushed commits")
 
+    def test_a_readable_copy_with_different_unsaved_bytes_never_releases_the_original(self):
+        folder = self.clone("copy-proof")
+        (folder / "new.txt").write_text("original unsaved bytes")
+        copy = e.shutil.copytree
+        def corrupt(*args, **kw):
+            result = copy(*args, **kw)
+            (Path(args[1]) / "new.txt").write_text("different unsaved data")
+            return result
+        with patch.object(e.shutil, "copytree", side_effect=corrupt):
+            what, why = e.drop(folder, False)
+        self.assertEqual(what, "kept", why)
+        self.assertEqual((folder / "new.txt").read_text(), "original unsaved bytes")
+
+
+    def test_saved_copy_proof_covers_symlinks_and_unreadable_data(self):
+        folder = self.clone("copy-proof-links")
+        (folder / "new.txt").write_text("unsaved")
+        (folder / "link").symlink_to("new.txt")
+        dest = self.home / "copy"
+        e.shutil.copytree(folder, dest, symlinks=True)
+        self.assertTrue(e.saved_copy_matches(folder, dest))
+        (dest / "link").unlink()
+        (dest / "link").symlink_to("a.txt")
+        self.assertFalse(e.saved_copy_matches(folder, dest))
+        with patch.object(e, "saved_files", side_effect=OSError("unreadable")):
+            self.assertFalse(e.saved_copy_matches(folder, dest))
+
+
+    def test_a_held_batch_finishes_only_after_its_saved_copy_is_readable(self):
+        batch = e.HOLD / "20260101000000"
+        batch.mkdir(parents=True)
+        dirty = self.clone("held-dirty", where=batch)
+        (dirty / "new.txt").write_text("held unsaved work")
+        now = time.time() + 49 * HOUR
+        with patch.object(e, "saved_copy_matches", return_value=False):
+            what, why = e.finish_held(batch, [], now)
+        self.assertEqual(what, "kept", why)
+        self.assertTrue((dirty / "new.txt").exists())
+        # Remove only the known failed copy created by this test, so the second proof has a fresh destination.
+        copies = list(e.KEEP.iterdir())
+        self.assertEqual(len(copies), 1)
+        e.shutil.rmtree(copies[0])
+        what, why = e.finish_held(batch, [], now)
+        self.assertEqual(what, "moved", why)
+        self.assertFalse(batch.exists())
+        saved = next(e.KEEP.iterdir())
+        self.assertEqual((saved / "new.txt").read_text(), "held unsaved work")
+        self.assertEqual(e.git(saved, "rev-parse", "HEAD")[0], 0)
+
+
+    def test_holding_cleanup_keeps_open_recent_or_foreign_folders(self):
+        batch = e.HOLD / "20260101000000"
+        batch.mkdir(parents=True)
+        (batch / "note.txt").write_text("retained")
+        now = time.time() + 49 * HOUR
+        with patch.object(e, "in_use", return_value=True):
+            self.assertEqual(e.finish_held(batch, [], now)[0], "kept")
+        self.assertEqual(e.finish_held(batch, [], time.time())[0], "kept")
+        self.assertEqual(e.finish_held(self.tmp, [], now)[0], "kept")
+        self.assertTrue((batch / "note.txt").exists())
+        with patch.object(e, "DELETES", False):
+            self.assertEqual(e.finish_held(batch, [], now)[0], "kept")
+        self.assertTrue((batch / "note.txt").exists(), "the helper bypassed quarantine review")
+
+
+    def test_retained_owner_report_names_only_proven_sessions(self):
+        known = str(self.scratch / "s" / e.scratch_number(ENDED))
+        other = str(self.tmp / "unowned")
+        rows = e.retained_owners({known: "named", other: "unsafe"}, {known: ENDED})
+        self.assertEqual(rows[known]["session"], ENDED)
+        self.assertEqual(rows[other]["session"], "unknown")
+        self.assertEqual(rows[other]["responsible"], "Config Orchestrator")
+        self.assertIn("identify the owner", rows[other]["next"])
+
+
     def test_a_clone_whose_copy_fails_stays_where_it_is(self):
         ahead = self.clone("ahead", pushed=False)
         with patch.object(e.shutil, "copytree", side_effect=OSError("disk full")):
@@ -277,11 +352,10 @@ class Sweep(unittest.TestCase):
         clean = self.clone("later", where=batch)
         (clean / "edit.txt").write_text("made while it was held")
         out = self.sweep(49 + 24 * 8)
-        self.assertEqual((clean / "edit.txt").read_text(), "made while it was held")
-        self.assertEqual(out["kept"][str(clean)], "uncommitted changes")
-        (clean / "edit.txt").unlink()
-        self.sweep(49 + 24 * 9)
+        recovered = next(d for d in e.KEEP.iterdir() if d.name.endswith("-later"))
+        self.assertEqual((recovered / "edit.txt").read_text(), "made while it was held")
         self.assertFalse(batch.exists())
+        self.assertIn(str(batch), out["moved"])
 
     def test_a_folder_that_cannot_be_moved_stays(self):
         folder = self.clone("one")

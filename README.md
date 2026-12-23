@@ -287,6 +287,9 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `skills/sk/skills/plan-corroborated-data-verdict-ltv-cac-revenue-per-user/` | `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`: a keep/delete/revert/turn-on question answered with one corroborated verdict per platform in the KPI frame (revenue per user, LTV to CAC), every number checked through every connector route and re-derived a second way |
 | `skills/sk/skills/meta-verify-best-most-popular-approaches-online/` | `/sk:meta-verify-best-most-popular-approaches-online` — one UX or engineering choice checked online mid-task: a primary-sourced table of platform owners and the widest-adopted products, the majority counted and refuted, one recommended option; composes `/sk:plan-research` |
 
+Cleanup recovery uses readable exact-copy proof before originals leave; reviewed holding batches share it, and retained folders report proven or unknown session ownership.
+
+
 ## Native Codex setup
 
 Codex uses the same private configuration as
