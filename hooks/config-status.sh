@@ -116,6 +116,12 @@ ${nightly}
 # The supervisor's KPI (KPIS.md: stale items older than 1 h = 0): one line when its last pass missed it or no pass
 # ran for 3 h. Reads its kpi.json only; no ps or lsof at session start.
 supervisor="$(/usr/bin/python3 "$REPO/bin/supervisor.py" session-line 2>/dev/null)"
+# What an app he removed left, what of it moved and until when, and apps that vanished (bin/app_leftovers.py).
+apps="$(/usr/bin/python3 "$REPO/bin/app_leftovers.py" session-line 2>/dev/null)"
+[ -n "$apps" ] && msg="${msg}
+
+APP LEFTOVERS (give Simon each as one line in your first reply; never edit these files yourself. On his yes to a cleanup, add the app's removedApps row: references/dev-server-hygiene.md § Track what you started):
+${apps}"
 # Broken config parts (KPIS.md: config parts broken past 24 h = 0): hooks and MCP servers that cannot start or
 # crash without blocking, failed scheduled jobs, a silent nightly run. Empty when healthy; about 1 s.
 health="$(/usr/bin/python3 "$REPO/bin/config_health.py" session-line 2>&1)"
