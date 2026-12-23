@@ -897,7 +897,7 @@ class QuestionsGlance(unittest.TestCase):
         self.assertIn('Questions as of '+read_at.strftime(clock_format),
                       output.getvalue())
 
-    def test_cold_view_uses_only_three_second_inventory_and_marks_history_unread(self):
+    def test_cold_view_reads_only_the_inventory_and_marks_history_unread(self):
         import argparse, contextlib, io
         data, facts = self.data()
         args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
@@ -908,7 +908,7 @@ class QuestionsGlance(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             self.assertEqual(ps.fast_orchestrator(args), 0)
         self.assertTrue(collect.call_args.kwargs['inventory_only'])
-        self.assertLessEqual(collect.call_args.kwargs['deadline']-began, 3.1)
+        self.assertLessEqual(collect.call_args.kwargs['deadline']-began, ps.FIRST_LIST_SECONDS+.1)
         table = ps.split_glance_table(output.getvalue())[0]
         self.assertEqual(table.count('not read yet'), len(data['prs']))
 
@@ -1533,6 +1533,9 @@ class QuestionsGlance(unittest.TestCase):
 
     def test_every_row_says_refreshing_when_fresh_complete_facts_are_unavailable(self):
         data, facts = self.data()
+        # Every PR has a saved reply that waits for its check. A PR without one says nothing (TableContent).
+        facts['actions'] = {str(p['number']): dict(kind='merge', head=p['headRefOid'], at=1, replies=[f"merge #{p['number']}"])
+                            for p in data['prs']}
         for saved, live in ((None, True), (dict(snapshot=data, facts=facts, phase='complete',
                 refresh_end_at=time.time()-601), True), (dict(snapshot=data, facts=facts, phase='complete',
                 refresh_end_at=time.time()), False)):
@@ -1604,6 +1607,211 @@ class QuestionsGlance(unittest.TestCase):
                                               target_text='all ready changes'))
             self.assertEqual(ps.local_changes_since_save(root, saved, data),
                              {str(pr['number']) for pr in data['prs']} | {''})
+
+
+class TableContent(unittest.TestCase):
+    """2026-12-24: the table was fast and its words were wrong. The PR numbers are the ones measured that day."""
+    LINK = 'https://github.com/org/repo/pull/'
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home, self.root = Path(tmp.name)/'home', (Path(tmp.name)/'repo').resolve()
+        self.reports = self.home/'.local/state/agents/worker-reports'
+        self.reports.mkdir(parents=True)
+        self.root.mkdir()
+        self.clock = 0
+        patcher = patch('pathlib.Path.home', return_value=self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        import obligations
+        origin = patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo')
+        origin.start()
+        self.addCleanup(origin.stop)
+
+    def at(self):
+        self.clock += 1
+        return datetime.fromtimestamp(time.time()-7200+self.clock, timezone.utc).isoformat().replace('+00:00', 'Z')
+
+    def typed(self, text):
+        return dict(type='user', timestamp=self.at(), origin=dict(kind='human'), message=dict(role='user', content=text))
+
+    def said(self, text):
+        return dict(type='assistant', timestamp=self.at(), message=dict(role='assistant', stop_reason='end_turn',
+                                                                       content=[dict(type='text', text=text)]))
+
+    def history(self, *events, wanted):
+        import uuid
+        sid = str(uuid.uuid4())
+        folder = self.home/'.claude/projects'/ps._encoded(self.root)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder/(sid+'.jsonl')).write_text(''.join(json.dumps(dict(e, sessionId=sid, cwd=str(self.root)))+'\n' for e in events))
+        return ps.transcript_history([self.root], set(wanted), budget=30)[0]
+
+    def view(self, *numbers, saved=True, live=True, error=None, **facts):
+        """The printed answer of a fast call over these PRs, and its exit code."""
+        import argparse, io
+        data = dict(snapshot(), prs=[pr(n) for n in numbers], authored_open=list(numbers), review_requested=[], session_prs=[])
+        facts = dict(dict(actions={}, other_actions=[], owners={}, orders=[], unknown=False, ready={}, ledger_positions=[],
+                          history={str(n): dict(questions=[], unread=0) for n in numbers}), **facts)
+        stored = dict(snapshot=json.loads(json.dumps(data)), facts=facts, phase='complete', questions_at=time.time(),
+                      refresh_end_at=time.time()) if saved else None
+        began = time.monotonic()
+        def collect(*unused, deadline, **options):
+            if error and deadline-began < error or not live:
+                raise TimeoutError('the list needs more time')
+            return data
+        output = io.StringIO()
+        args = argparse.Namespace(root=self.root, snapshot=None, repo=None, gh='gh', history_seconds=120)
+        with patch.object(ps, 'saved_facts', return_value=stored), patch.object(ps, 'collect', side_effect=collect), \
+                patch.object(ps, 'refresh_facts_in_background'), patch.object(ps, 'record_qa'), \
+                patch.object(ps, 'local_changes_since_save', return_value=set()), contextlib.redirect_stdout(output):
+            code = ps.fast_orchestrator(args)
+        return output.getvalue(), code
+
+    def row(self, answer, number):
+        return next(l for l in ps.split_glance_table(answer)[0].splitlines() if l.startswith(f'| [PR #{number} '))
+
+    def standing_list(self, name='questions-1.md'):
+        path = self.reports/name
+        path.write_text(f"""# Open questions
+
+## 1. Ready
+| Reply | What it does | Risk | Pick |
+|---|---|---|---|
+| **merge 2706** / **wait for a walk** | [#2706]({self.LINK}2706): drops the old banner | Not walked yet. After #2684 | merge 2706 |
+
+## 2. A decision
+| Reply | Question | Pick |
+|---|---|---|
+| **layout yes** / changes | [#2684]({self.LINK}2684), a new card | layout yes |
+| **close 1351**, **close 2048** / keep | [#1351]({self.LINK}1351) a sticky button; [#2048]({self.LINK}2048) a code scan | close both |
+
+## 3. Still working on, nothing needed yet
+| PR | What is left |
+|---|---|
+| [#2798]({self.LINK}2798) side card | Checks |
+| [#2339]({self.LINK}2339) form test | On hold on your word |
+
+- #2816 lower bar (abc1234): `merge 2816` (rec) / `hold 2816`. Phone check before the merge.
+
+- #2798 side card: `small card` (rec) / `big card`. Pictures are ready.
+""")
+        return path
+
+    def test_reply_words_come_from_the_standing_list_and_no_words_mean_nothing(self):
+        self.standing_list()
+        for live in (True, False):  # the words are there even when the live list was too slow
+            answer, _ = self.view(2706, 2684, 1351, 2048, 2798, 2339, 2816, 2820, live=live)
+            for number, words in {2706: '‘merge 2706’ (my pick) or ‘wait for a walk’', 2684: '‘layout yes’ (my pick) or ‘changes’',
+                                  1351: '‘close 1351’ (my pick) or ‘keep’', 2048: '‘close 2048’ (my pick) or ‘keep’',
+                                  2816: '‘merge 2816’ (my pick) or ‘hold 2816’', 2798: '‘small card’ (my pick) or ‘big card’',
+                                  2339: 'nothing, left: On hold on your word', 2820: 'nothing'}.items():
+                self.assertTrue(self.row(answer, number).endswith(f'| {words} |'), (number, self.row(answer, number)))
+            self.assertNotIn('being refreshed', ps.split_glance_table(answer)[0])
+
+    def test_reply_words_come_from_the_orchestrators_own_replies_too(self):
+        replies = {}
+        self.history(self.typed('show me the open work'),
+                     self.said('**Your call:** should #2806 go in? I recommend yes. Reply `merge 2806` or `shorter text`.'),
+                     self.said('`merge 2806` is still open for you.'),
+                     self.said('- `merge 2810` (recommended): it goes in tonight.\n- `hold 2810`: nothing changes.\nRun `gh pr view 2811`.'),
+                     self.said('The worker is `card-worker-2811`. Your `merge 2816` is queued.'), wanted=[])
+        import uuid
+        worker = [self.typed('<hc from="t1">Read and do the brief.</hc>'), self.said('Reply `merge 2820` or `hold 2820`.')]
+        self.history(*worker, wanted=[])
+        ps.transcript_history([self.root], {'2806'}, budget=30, replies=replies)
+        asked = {n: row[1:] for n, row in ps.latest_asks(replies['asks']).items()}
+        self.assertEqual(asked, {'2806': [['merge 2806', 'shorter text'], 'merge 2806'],
+                                 '2810': [['merge 2810', 'hold 2810'], 'merge 2810']})
+        answer, _ = self.view(2806, 2810, 2816, asked={'2806': [time.time(), ['merge 2806', 'shorter text'], 'merge 2806']})
+        self.assertTrue(self.row(answer, 2806).endswith('| ‘merge 2806’ (my pick) or ‘shorter text’ |'))
+
+    def test_words_he_already_typed_are_no_longer_open(self):
+        listed = self.standing_list()
+        since = ps.standing_asks('org/repo')['2684']['since']
+        self.assertGreater(since, 0)
+        for text, open_still in (('layout yes', False), ('what does layout yes mean?', True), ('merge 2706', True)):
+            answer, _ = self.view(2684, typed=[[since+60, text]])
+            self.assertEqual('layout yes' in self.row(answer, 2684), open_still, text)
+        answer, _ = self.view(2706, orders=['2706'])
+        self.assertTrue(self.row(answer, 2706).endswith('| nothing |'))
+        listed.write_text(listed.read_text().replace('org/repo', 'org/other'))
+        self.assertEqual(ps.standing_asks('org/repo'), {}, 'a list about another repository has other PRs')
+
+    def test_actionable_count_and_order_come_from_the_reply_words(self):
+        self.standing_list()
+        now = time.time()
+        asked = {n: [now, [f'merge {n}', f'hold {n}'], f'merge {n}'] for n in ('2811', '2810', '2806')}
+        answer, _ = self.view(2339, 2747, 2798, 2806, 2810, 2811, 2816, asked=asked)
+        self.assertIn('## Actionable (5)', answer)
+        rows = [int(n) for n in re.findall(r'(?m)^\| \[PR #(\d+) ', answer)]
+        self.assertEqual(rows, [2798, 2806, 2810, 2811, 2816, 2339, 2747])
+        actionable = answer.split('## Actionable (5)')[1].split('## Merging')[0]
+        self.assertEqual({int(n) for n in re.findall(r'(?m)^\| \[#(\d+) ', actionable)}, {2798, 2806, 2810, 2811, 2816})
+
+    def test_agent_messages_are_never_shown_as_his_questions(self):
+        rows = self.history(
+            self.typed('Read and do /tmp/brief.md'),
+            self.typed('From t17y: first this, then 2339. Is the page up? Send the numbers.'),
+            self.typed('From t3c on #2339 (head abc1234): did all stages run?'),
+            self.typed('Orchestrator, a note from t9 for #2747: which delay did you use?'),
+            self.typed('is #2747 smooth on a small phone?'),
+            self.said('Yes, #2747 is smooth on a small phone.'), wanted=['2339', '2747'])
+        self.assertEqual(rows['2339'], [])
+        self.assertEqual([r['q'] for r in rows['2747']], ['is #2747 smooth on a small phone?'])
+        # A row that an older version saved is not shown either.
+        old = dict(q='From t17y: is 2339 first?', a='', at=1, source='session')
+        answer, _ = self.view(2339, history={'2339': dict(questions=[old], typed_questions=[old], unread=0)})
+        self.assertIn('| none |', self.row(answer, 2339))
+
+    def test_his_remarks_and_his_pasted_dictation_are_his_questions(self):
+        rows = self.history(
+            self.typed(f'On a wide window the page is broken, too wide next to the others {self.LINK}1968'),
+            self.said('#1968: you are right, the page is too wide.'),
+            self.typed('I think it should be a proper pop-up, please redraw it    #2684'),
+            self.typed(f'[Image #7] {self.LINK}2798 I think when it is folded, the grey one. It should stay at the lower edge.'),
+            self.typed(f'[Image #8] \n\n<pasted_content id="a1">\n{self.LINK}2706 So is the new door really safe and does it slow nobody down?\n'
+                       '</pasted_content id="a1">\n\n<pasted_content id="a1">\n<hc from="t9">#2811 is this done?</hc>\n</pasted_content id="a1">'),
+            self.typed('merge #2816 when ready'), self.typed('fine, i want to try #2810 myself, it should be up'),
+            self.typed('<pasted_content id="b2">\nCan you look at #2811? The team asks.\n</pasted_content id="b2">'),
+            wanted=['1968', '2684', '2798', '2706', '2811', '2816', '2810'])
+        self.assertIn('the page is broken', rows['1968'][0]['q'])
+        self.assertIn('should be a proper pop-up', rows['2684'][0]['q'])
+        self.assertEqual(rows['2798'][0]['verbatim_q'],
+                         '#2798 I think when it is folded, the grey one. It should stay at the lower edge.')
+        self.assertIn('is the new door really safe', rows['2706'][0]['q'])
+        self.assertEqual([rows[n] for n in ('2811', '2816', '2810')], [[], [], []], 'an order or a colleague\'s words are no question')
+
+    def test_an_answer_fits_its_question_or_the_row_says_not_answered_yet(self):
+        rows = self.history(
+            self.typed(f'{self.LINK}2468 Is there any way for me to test and see the wallet sheet?'),
+            self.said("I'm leaving the background job running. It's the tunnel that serves your #2468 preview, and it's quiet."),
+            self.typed('is it slowing down the first page #1606?'),
+            self.said('#1606: the tunnel is quiet because tunnels print nothing.'),
+            self.typed('will the slow start on #2706 also be fixed on phones?'),
+            self.typed('and should #2706 keep the old picture?'),
+            self.said('Yes, phones get the fix for the slow start too.\n\nNo, #2706 drops the old picture.'),
+            wanted=['2468', '1606', '2706'])
+        self.assertEqual([(r['a'], r['later']) for n in ('2468', '1606') for r in rows[n]], [('', ''), ('', '')])
+        self.assertEqual([r['a'] for r in rows['2706']], ['Yes, phones get the fix for the slow start too.',
+                                                       'No, #2706 drops the old picture.'])
+        history = {n: dict(questions=rows[n], typed_questions=rows[n], unread=0) for n in ('2468', '1606')}
+        answer, _ = self.view(2468, 1606, history=history)
+        for number in (2468, 1606):
+            self.assertIn('**open** (not answered yet)', self.row(answer, number))
+        self.assertNotIn('tunnel', ps.split_glance_table(answer)[0])
+
+    def test_first_call_without_saved_data_lists_every_pr_and_exits_zero(self):
+        self.standing_list()
+        answer, code = self.view(2706, 2820, saved=False, error=6)  # the list needs six seconds on a busy Mac
+        self.assertEqual(code, 0)
+        self.assertIn('| not read yet | ‘merge 2706’ (my pick)', self.row(answer, 2706))
+        self.assertTrue(self.row(answer, 2820).endswith('| not read yet | being refreshed |'))
+        warm, code = self.view(2706, 2820, error=5)
+        self.assertEqual(code, 0)
+        self.assertNotIn('Saved PR list', warm, 'a warm call waits long enough for the live list')
 
 
 if __name__ == "__main__":
