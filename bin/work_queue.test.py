@@ -349,6 +349,15 @@ class FleetDispatch(unittest.TestCase):
         self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
 
 
+class DurablePlatform(unittest.TestCase):
+    def test_a_stored_native_constraint_is_not_a_new_cli_preference(self):
+        native = dict(row('native validation'), platform='macos', brief='Perform its queued validation')
+        with patch.object(wq, 'provider_hold', return_value=False):
+            picked, _, reason = wq.select([native], {'box': BOX}, {'box': LOAD}, 100)
+        self.assertIsNone(picked, reason)
+        self.assertEqual(native['platform'], 'macos')
+
+
 class PriorityResume(unittest.TestCase):
     """Priority triage retains authorized work; READY and wakes resume it without a human word."""
 
@@ -651,6 +660,110 @@ class ClaimedLaunch(unittest.TestCase):
             self.assertTrue(wq.alloc.queue_fits(info, MAC))
 
 
+class DeferredPrQuestionProvenance(unittest.TestCase):
+    def setUp(self):
+        ClaimedLaunch.setUp(self)
+        import obligations
+        self.ob = obligations
+        self.sid = 'native-answer'
+        self.path = Path(self.row['cwd']) / 'native-answer.jsonl'
+        self.question = 'Reply `fix voice` or `shelve voice`. #2383 work is paused.'
+        self.env = patch.dict(os.environ, AGENT_DELEGATED_WORKER='0')
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        register = patch.object(obligations, 'register')
+        register.start()
+        self.addCleanup(register.stop)
+        self.hold = obligations.capture_pr_question(self.row['cwd'], self.sid, self.question, 100)
+
+    def frame(self, kind, text, at, origin='human'):
+        import datetime
+        return dict(type=kind, sessionId=self.sid, uuid=f'{kind}-{at}',
+                    timestamp=datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat(),
+                    origin={'kind':origin}, message=dict(content=text, **({'stop_reason':'end_turn'} if kind=='assistant' else {})))
+
+    def write_frames(self, rows):
+        self.path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+
+    def intake(self, prompt="fix voice"):
+        captured = []
+        payload = dict(hook_event_name='UserPromptSubmit', session_id=self.sid, cwd=self.row['cwd'],
+                       transcript_path=str(self.path), prompt=prompt)
+        with patch.object(self.ob, '_now', return_value=200.5), patch.object(self.ob, 'capture_prompt'), \
+                patch('prompt_hook.deferred_context', side_effect=lambda name,payload,*a,**kw: captured.append(payload) or ''):
+            self.ob.hook(payload)
+        return captured[0]
+
+    def test_a_final_reply_after_intake_cannot_hide_the_native_answer(self):
+        frames = [self.frame('assistant',self.question,100),self.frame('user','fix voice',200)]
+        self.write_frames(frames)
+        payload = self.intake()
+        self.write_frames(frames+[self.frame('assistant','Work is resuming.',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'closed')
+
+    def test_a_newer_prompt_cannot_hide_the_original_native_answer(self):
+        frames = [self.frame('assistant',self.question,100),self.frame('user','fix voice',200)]
+        self.write_frames(frames)
+        payload = self.intake()
+        self.write_frames(frames+[self.frame('user','one more thing',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'closed')
+
+    def test_agent_quoted_older_and_shared_answers_keep_the_hold(self):
+        for kind,text,at,origin in [('user','fix voice',200,'peer'),('user','fix voice',90,'human'),
+                                   ('user','> fix voice',200,'human')]:
+            self.write_frames([self.frame(kind,text,at,origin)])
+            self.ob.settle_pr_question(self.row['cwd'],self.intake())
+            self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.ob.capture_pr_question(self.row['cwd'], self.sid, self.question.replace('#2383','#2399'), 100)
+        self.write_frames([self.frame('user','fix voice',200)])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_a_merge_answer_is_noted_after_a_final_and_still_holds_the_work(self):
+        question = self.question.replace('`fix voice`','`yes, merge it`')
+        held = self.ob.capture_pr_question(self.row['cwd'],self.sid,question,100)
+        frames=[self.frame('assistant',question,100),self.frame('user','yes, merge it',200)]
+        self.write_frames(frames)
+        payload=self.intake('yes, merge it')
+        self.write_frames(frames+[self.frame('assistant','Acknowledged.',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][held['id']]['state'],'open')
+        self.assertIn('Simon chose yes, merge it',self.ob.store_state(self.row['cwd'])[0][held['id']]['next'])
+
+    def test_a_relay_does_not_reuse_an_older_human_answer_with_the_same_words(self):
+        self.write_frames([self.frame('user','fix voice',150),self.frame('user','fix voice',200,'peer')])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_a_native_input_from_another_session_is_never_borrowed(self):
+        frame=self.frame('user','fix voice',200)
+        frame['sessionId']='other-session'
+        self.write_frames([frame])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.write_frames([dict(type='session_meta',payload={'id':'other-session'}),
+                           dict(type='event_msg',timestamp=frame['timestamp'],payload={'type':'user_message','message':'fix voice'})])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.write_frames([dict(type='session_meta',payload={'id':self.sid}),
+                           dict(type='event_msg',timestamp=frame['timestamp'],origin={'kind':'peer'},
+                                payload={'type':'user_message','message':'fix voice'})])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_prior_question_retry_uses_the_same_intake_boundary(self):
+        old = self.frame('assistant',self.question,100)
+        self.write_frames([old,self.frame('user','fix voice',200)])
+        payload=self.intake()
+        self.write_frames([old,self.frame('user','fix voice',200),
+                           self.frame('assistant',self.question.replace('#2383','#2399'),210)])
+        self.ob.capture_prior_pr_question(self.row['cwd'],payload)
+        questions=[row for row in self.ob.store_state(self.row['cwd'])[0].values() if row.get('source')=='pr-question']
+        self.assertEqual([row['pr'] for row in questions],['2383'])
+
+
 class ProactiveReconciliation(unittest.TestCase):
     setUp = ClaimedLaunch.setUp
 
@@ -757,11 +870,11 @@ class ProactiveReconciliation(unittest.TestCase):
             native = Path(root) / 'native-question.jsonl'
             payload['transcript_path'] = str(native)
             for answer, origin in (('fix voice', 'agent'), ('yes', 'human'), ('shelve voice', 'human')):
-                native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-1',
+                native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-1', timestamp='1970-01-01T00:01:41Z',
                                                  origin={'kind': origin}, message={'content': answer})) + '\n')
                 obligations.settle_pr_question(root, dict(payload, prompt=answer))
                 self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'open')
-            native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-2',
+            native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-2', timestamp='1970-01-01T00:01:41Z',
                                              origin={'kind': 'human'}, message={'content': 'fix voice'})) + '\n')
             obligations.settle_pr_question(root, payload)
             self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'closed')
