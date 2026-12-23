@@ -934,6 +934,42 @@ with mock.patch.object(worker_launch,'place_worker',real_place_worker),mock.patc
     rc,_=worker_launch.launch(request,run=refused,sleep=lambda s:None)
 check(rc!=0 and not state['runs'] and alloc._rows(epoch)==[prior],'failed preflight leaked or removed another reservation')
 
+def test_native_step_placement():
+    # Only the required native stage is pinned; one future simulator step does not pin source work.
+    source = 'Fix the reverse scroll on the web page.\nWrite the unit test.\nLast, check it once in the iPhone simulator.'
+    check(worker_launch.platform_need(argparse.Namespace(brief=source, needs=None)) == 'any',
+          'a future native step pinned all source work')
+    check(worker_launch.platform_need(argparse.Namespace(brief=source, needs='macos', reason=None)) == 'any',
+          'an explicit Mac flag pinned the source phase because of a later native check')
+    for brief in ('Run XCUITest on the iPhone simulator.', 'Build the iPhone app with Xcode.',
+                  'Run Swift tests for ios/App.xcodeproj.', 'Run the StoreKit simulator tests.'):
+        check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs=None)) == 'macos',
+              'a wholly native job escaped its native requirement: ' + brief)
+    for brief in (
+            'Mac evidence runner. Run local-stack captures and timing here, one stack at a time.\nUse the ios-simulator capture recipe (Xcode setup pending); no product edits.',
+            '# simulator-check\nUser: "fix the layout".\nYou run only iPhone and iPad simulators and the local stack. Do not change product code.\nCreate your own simulator and record every screen.',
+            'Standing: never merge; take a heavy lease for each simulator/stack run.\nTask: Mac-only evidence server workers could not produce.\n1. iPhone simulator screens and before/after capture.\n2. Old iPhone build walk against the new backend.'):
+        check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs='macos', reason=None)) == 'macos',
+              'an evidence-only recorded job escaped native placement: ' + brief)
+    for marker in ('Swift', 'ios/App/Chat.swift', 'App.xcodeproj', 'StoreKit', 'pods', 'signing', 'a plugged-in iPhone'):
+        brief = 'Fix the crash in the app.\nInspect the report.\nEdit ' + marker
+        for needs in (None, 'macos'):
+            check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs=needs, reason=None)) == 'macos',
+                  'a source marker escaped Mac placement: ' + marker)
+    for on, told in (('server', True), ('here', False)):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.brief = source
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
+            rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+        sent = state['runs'][0][-1] if state['runs'] else ''
+        check(rc == 0 and ('--stage native' in sent) == told,
+              'a remote mixed-stage worker did not get an actionable native handoff: ' + str(result))
+
+
+test_native_step_placement()
+
+
 # A Mac label is an eligibility requirement only when the task names its native work or home-only login.
 for brief, reason, wanted in (
         ('Build the iPhone app and upload to TestFlight.', None, 'macos'),

@@ -124,6 +124,20 @@ def bare_linux_preference(args):
 
 
 
+def macos_operation(text):
+    """One shared recognition of a real native operation, including Swift and device tooling."""
+    native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
+              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
+              # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
+              r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
+              r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
+              r'\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b|'
+              r'\b(?:build|archive|upload)\b[^.\n]{0,60}\b(?:iphone|ipad|ios|testflight|app store)\b|'
+              r'\b(?:iphone|ipad|ios)\b[^.\n]{0,30}\b(?:build|archive)\b|'
+              r'(?:^|\n)\W*(?:\d+[.)]\s*)?(?:create|boot|drive|run|use|test)\b[^.\n]{0,100}\bsimulators?\b')
+    return bool(re.search(native, text, re.I))
+
+
 def bare_macos_preference(args):
     """A Mac-only request needs a native operation or an explicitly home-only credential, not fleet load."""
     if getattr(args, 'needs', None) != 'macos' or getattr(args, 'setup', False):
@@ -135,24 +149,62 @@ def bare_macos_preference(args):
     if re.search(r'\b(?:login|keychain|credentials?)\b', reason, re.I) and re.search(
             r'\bonly (?:on|this|here)|\b(?:mac|home|local)[ -]only\b', reason, re.I):
         return False
-    text = task_brief(getattr(args, 'brief', None) or '') + '\n' + reason
-    native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
-              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
-              # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
-              r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
-              r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
-              r'\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b|'
-              r'\b(?:build|archive|upload)\b[^.\n]{0,60}\b(?:iphone|ipad|ios|testflight|app store)\b|'
-              r'\b(?:iphone|ipad|ios)\b[^.\n]{0,30}\b(?:build|archive)\b|'
-              r'(?:^|\n)\W*(?:\d+[.)]\s*)?(?:create|boot|drive|run|use|test)\b[^.\n]{0,100}\bsimulators?\b')
-    return not bool(re.search(native, text, re.I))
+    brief = getattr(args, 'brief', None) or ''
+    text = '\n'.join(native_parts(brief))
+    return not (macos_operation(reason) or MACOS_SOURCE.search(text) or
+                requires_macos(brief) and macos_operation(text))
+
+
+MACOS_SOURCE = re.compile(
+    r'\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|assets)\b|'
+    r"(?:^|[\s`'\"(/])ios/|\bpods?\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bsigning\b|"
+    r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
+    r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
+
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assigned native step remains pending: '
+            'preserve the source head and report its exact native command to your parent. '
+            'The parent places only that step with `machine_allocator.py place --kind ios --stage native`, '
+            'retaining native leases, credentials and existing approval gates. Do not call the whole job verified '
+            'until that native result comes back.')
+
+
+def native_parts(brief):
+    """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
+    try:
+        files = [text for _, text in brief_files(brief)]
+    except ValueError:
+        files = []
+    return [task_brief(brief or '').replace(FILESYSTEM_BRIEF, '').strip(), *files]
+
+
+def native_line(text):
+    return bool(MACOS_JOB.search(text)) or macos_operation(text)
+
 
 def requires_macos(brief):
-    try:
-        files = ''.join('\n' + text for _, text in brief_files(brief))
-    except ValueError:
-        files = ''
-    return bool(MACOS_JOB.search(task_brief(brief) + files))
+    """Native source always stays home. Only an earlier portable task can hand off a later native step."""
+    parts = native_parts(brief)
+    if any(CONFIG_JOB.search(text) or MACOS_SOURCE.search(text) for text in parts):
+        return True
+    portable = re.compile(r'(?:^|[.!?]\s+|\n)\s*(?:fix|build|write|refactor|edit|implement|repair|add|update)\b|'
+                          r'(?:^|\n)\s*run (?:the )?(?:web|server|unit|python|node) tests?\b', re.I)
+    for text in parts:
+        step = MACOS_JOB.search(text)
+        if step is None and not macos_operation(text):
+            continue
+        if step is None:
+            return True
+        prefix = text[:step.start()]
+        # A distinct source-work instruction must precede the native step, not a verb in its own clause.
+        clauses = re.split(r'(?<=[.!?])\s+|\n', prefix)
+        if not any(portable.search(clause) for clause in clauses[:-1]):
+            return True
+    return False
+
+
+def has_mac_step(brief):
+    return any(native_line(text) for text in native_parts(brief))
 
 
 def platform_need(args):
@@ -1117,6 +1169,8 @@ def launch_worker(args, run, sleep, placement, before_start):
             args.brief = inline_brief_files(args.brief)
         except ValueError as exc:
             return 2, {'name': args.name, 'error': str(exc)}
+    if ssh_on and platform_need(args) == 'any' and has_mac_step(args.brief) and MAC_STEP not in args.brief:
+        args.brief += MAC_STEP
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
