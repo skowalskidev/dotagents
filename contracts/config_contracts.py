@@ -4754,6 +4754,20 @@ CONTRACTS: dict[str, dict] = {
             "Changes nothing on a machine whose registry row says runs none: the home machine reads the registry, a remote needs a pass whose first line is the home machine's yes, dated in the last 24 h and naming that machine's own id. A missing, copied, touched, future or old pass allows a dry run only, whatever RELEASED says (bin/ended_sessions.test.py).",
         ],
     },
+    "bin/app_leftovers.py": {
+        "mission": "An app Simon removed is gone completely without him tidying up; an app he still has is never touched, and no file of his own goes without him being told where it is.",
+        "purpose": "Moves the recorded folders of a removed Mac app to the sweep's holding folder and names its lines in "
+                   "SSH and tool configs. bin/ended_sessions.py runs it in every sweep, behind the same release switch.",
+        "criteria": [
+            "Acts only on an app listed under removedApps with a name, bundle id and removal day, and only when no bundle, process or launch item of it exists; an unreadable list counts as still installed (bin/app_leftovers.test.py).",
+            "Moves only recorded folders, plus exact paths carrying the bundle id from the recorded Homebrew cask, to ~/.cache/agents-removed for 7 days; it deletes nothing itself, and a similar folder name is untouched.",
+            "Only tells a folder with uncommitted, unpushed or bare git work, a worktree elsewhere, a file newer than the removal, an open file, a link, or a shared or protected place such as ~/.ssh.",
+            "Keeps and names a folder holding a file saved nowhere else, git-ignored ones included; packages, caches and build output do not count, nor files the app wrote in its own ~/Library storage outside a git checkout.",
+            "Names every moved folder once at session start with its place in the holding folder and its last day.",
+            "Proposes an unrecorded app once, with the paths its bundle id and cask point to, after it was missing in two sweeps at least a day apart; an empty application folder proves nothing, and nothing of it moves.",
+            "Never writes an SSH or tool config and never prints a line's text: the session-start line names file and line numbers, and is gone once he deleted them.",
+        ],
+    },
     "bin/session-reaper.py": {
         "mission": "Finished sessions leave nothing behind on Simon's machine, and nothing he still needs is ever removed.",
         "purpose": "SessionStart/SessionEnd safety net: one detached one-shot run removes gated leftovers of "
