@@ -156,7 +156,7 @@ SECTIONS = {
     "Parity": "Parity",
 }
 # Named for body order and the rewrite; /sk:ship-pr owns when each appears, so the gate checks neither.
-LAYOUT_ONLY = ("Existing accounts", "Review")
+LAYOUT_ONLY = ("Existing accounts",)
 MATRIX_COUNTS = ("COVERED", "GAP", "NEEDS-DRIVING", "SKIPPED")
 # references/workflow-loops.md § Build from a supplied design source: the seven causes an exception may name.
 DESIGN_CAUSES = ("data", "gate", "asset", "ours", "depicts product", "phone fit", "agreed")
@@ -196,7 +196,8 @@ NEEDS = {
                       "a Light PR needs the heading only for those installed-build lines, and then the "
                       "not-reached line alone"),
     "Review": ("the full-diff pass's sha and file count with its CRITICAL/HIGH result, a | Finding | Verdict | "
-               "table (FIXED <sha> or KEPT <why>), and one Security: line"),
+               "table (FIXED <sha> or KEPT <why>), and one Security: line; canonical completed provider reader "
+               "lines naming the current or carried head and SHIP output, without open FIX/FAIL/BLOCKED"),
     "Screenshots": "an image, or a no-visible-surface reason with a 'Checked outputs:' clause",
     "Part verdicts": ("a table whose header names Verdict, Mainstream practice, Regression evidence and "
                       "a judge column per provider; a primary-source link in every row"),
@@ -974,14 +975,15 @@ def check_fails_without(matrix):
     return out
 
 
-def is_light(matrix, changed=()):
+def is_light(matrix, changed=(), sensitive=True):
     """Whether the Test matrix's first named tier is light, it names no deep tier, and no changed file is
     native app code or a payment or entitlement path (those hold a Deep trigger, so a Light label on them
     keeps every row)."""
     if matrix is None or DEEP_TIER.search(matrix):
         return False
     named = TIER_NAMED.search(matrix)
-    return bool(named and LIGHT_TIER.fullmatch(named.group(0))) and not walk_trigger(changed or ())
+    return bool(named and LIGHT_TIER.fullmatch(named.group(0))) and not walk_trigger(changed or ()) and not (sensitive and any(
+        deep_path(f) for f in changed or () if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f)))
 
 
 def is_hotfix(matrix):
@@ -1153,6 +1155,14 @@ def deep_path(path):
     return bool(re.search(DEEP_RECEIPT_PATH, norm, re.I))
 
 
+def monitoring_path(path):
+    return bool(re.search(r"(^|/)(sre-agent|monitoring|monitors|alerts)([/_.-]|$)", path, re.I))
+
+
+# Existing publication receipts determine which PR generations require the new result format.
+REVIEW_RESULT_SCHEMA = 1
+
+
 def result_required(created_at, marker=None, path="bin/pr-landing-gate.py", epoch=None):
     import obligations
     from datetime import datetime
@@ -1165,8 +1175,83 @@ def result_required(created_at, marker=None, path="bin/pr-landing-gate.py", epoc
         return True  # An unknown publication or PR date never invents grandfathering.
 
 
+def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None):
+    """Existing PRs receive actionable notes for new formats, while all earlier checks stay binding."""
+    review = result_required(created_at, epoch=review_epoch)
+    completion = result_required(created_at, 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh', completion_epoch)
+    kept, notes = [], []
+    for row in missing:
+        new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
+        new_matrix = row.startswith(('Test matrix: open GAP', 'Test matrix: NEEDS-DRIVING',
+                                     'Test matrix: an open GAP'))
+        (notes if (new_review and not review) or (new_matrix and not completion) else kept).append(row)
+    return kept, notes
+
+
+def check_review(text, head=None, carry=None, dual=False):
+    """A blocking finding survives until its same reader completes a valid current recheck."""
+    canonical = re.compile(r"^(Claude|OpenAI|Codex) reader: ([A-Za-z0-9_.-]+) head ([0-9a-f]{7,40}): "
+                           r"(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)(?:; output: (.*))?$", re.I)
+    visible = prose_mask(text or '', strip_inline=False)
+    readers, blocked, malformed = {}, {}, {}
+    def provider(name):
+        return 'Claude' if name.lower() == 'claude' else 'OpenAI'
+    def output_ok(value):
+        value = (value or '').strip()
+        return bool(value and not re.search(r"[<>]|\b(?:timed? out|timeout|skipped|empty)\b", value, re.I)
+                    and value.lower() not in ('none','-','n/a','path','report path','saved report path','output path'))
+    lines = []
+    for raw in visible.splitlines():
+        line = re.sub(r"^(?:[-*+] |\d+[.)] )", '', raw.strip()).replace('**','').replace('`','')
+        line = re.sub(r"(?<!\w)__(?=\S)|(?<=\S)__(?!\w)", '', line)
+        lines.append(line)
+        if not re.match(r"^(Claude|OpenAI|Codex) reader:", line, re.I):
+            continue
+        prefix = re.match(r"^(Claude|OpenAI|Codex) reader:\s*(\S+)?",line,re.I)
+        key = (provider(prefix[1]), prefix[2] or '<missing>')
+        match = canonical.fullmatch(line)
+        if not match:
+            malformed[key]='Review: malformed reader line; missing reader id, head sha, verdict or output: '+line
+            if re.search(r"\b(FIX|FAIL|BLOCKED)\b",line,re.I):blocked[key]=True
+            continue
+        who, reader, named, verdict, output = match.groups()
+        key = (provider(who),reader)
+        current = not head or head.lower().startswith(named.lower()) or bool(carry and carry(named.lower()))
+        verdict = verdict.upper()
+        good = bool(verdict == 'SHIP' and current and output_ok(output))
+        readers[key] = good
+        if verdict in ('FIX','FAIL','BLOCKED'):
+            blocked[key] = True  # Old-head findings still need the same reader's completed recheck.
+        elif good:
+            blocked[key] = False
+        if good or verdict in ('FIX','FAIL','BLOCKED'):
+            malformed.pop(key,None)
+        elif not output_ok(output):
+            malformed[key]='Review: missing nonempty output path for '+key[0]+' reader: '+reader
+    open_readers = [p+' reader: '+reader for (p,reader),bad in blocked.items() if bad]
+    if open_readers:
+        return ['Review: open blocking result from '+', '.join(open_readers)] + list(malformed.values())
+    if malformed:
+        return list(malformed.values())
+    visible = '\n'.join(lines)
+    round_lines = [line for line in lines if line.startswith('Review rounds:')]
+    if round_lines:
+        rounds = re.fullmatch(r"Review rounds: full=(\d+)\s*,?\s*delta=(\d+)", round_lines[-1])
+        if not rounds or int(rounds[1]) != 1 or int(rounds[2]) > 2:
+            return ['Review: exceeded one full round plus two follow-up rounds; retain the open verdict']
+    verdicts = {p:any(ok for (who,_),ok in readers.items() if who==p) for p in ('Claude','OpenAI')}
+    missing = [p for p in verdicts if not verdicts[p]] if dual else [] if any(verdicts.values()) else ['reviewer']
+    fallback = re.search(r"^one-provider: (Claude|OpenAI|Codex) unavailable \((.+)\)\s*$", visible, re.I|re.M)
+    if fallback and len(missing)==1 and missing[0]==provider(fallback[1]) and fallback[2].strip():
+        other = 'OpenAI' if missing[0]=='Claude' else 'Claude'
+        if sum(ok for (p,_),ok in readers.items() if p==other)>=2:
+            missing=[]
+    return [] if not missing else ["Review: missing completed line for "+', '.join(missing)+
+        "; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>'; timed-out, empty, skipped and stale reviews remain missing"]
+
+
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None, title="", brief=""):
+               design_boards=(), carry=None, title="", brief="", sensitive=True):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -1189,7 +1274,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     found, order = sections(body)
     heads = [text for _, text, _ in order]
     matrix = found.get("Test matrix")
-    light = is_light(matrix, changed)
+    light = is_light(matrix, changed, sensitive=sensitive)
     hotfix = is_hotfix(matrix)
     trigger = walk_trigger(changed or ())
     paid = any(PAYMENT_PATH.search(f) for f in changed or () if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f))
@@ -1243,6 +1328,13 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
                 missing += check_price_match(body)
         if hotfix or (not TIER_SKIP.search(matrix) and not light):
             missing += check_fails_without(matrix)
+    if not light and not hotfix:
+        review = found.get("Review")
+        title_review = next((t for _, t, _ in order if matches(t, "Review")), "")
+        dual = bool(DEEP_TIER.search(matrix or "") or any(deep_path(f) for f in changed or ()))
+        dual = dual or any(monitoring_path(f) for f in changed or ())
+        missing += check_review(title_review + "\n" + (review or "") if review is not None else None,
+                                head, carry, dual)
     if hotfix:
         missing += check_hotfix(found, list(changed or ()))
 
@@ -1349,7 +1441,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     return missing
 
 
-def prose_mask(body):
+def prose_mask(body, strip_inline=True):
     """body with every fenced code block, inline code span, HTML comment and bot badge image blanked to spaces, the same
     length, so offsets of a match in it point into body."""
     out, fence = [], None
@@ -1367,7 +1459,7 @@ def prose_mask(body):
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
     text = re.sub(r"<!--.*?-->", blank, "".join(out), flags=re.S)
     text = BOT_BADGE.sub(blank, text)
-    return re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", blank, text)
+    return re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", blank, text) if strip_inline else text
 
 
 def posted_images(body):
@@ -1659,7 +1751,7 @@ def fetch(repo, pr):
     statuses = "|".join(PRE_EXISTING)
     files = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
-    changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[].filename")
+    changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)")
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
@@ -1724,6 +1816,7 @@ def main():
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
     ap.add_argument("--class-evidence-waiver", action="store_true",
                     help="check the evidence-only stage waiver for an exact current class-policy head")
+    ap.add_argument("--tier-policy", action="store_true", help="read the current PR generation sensitive-tier policy")
     ap.add_argument("--security-policy", action="store_true", help="read the existing-PR security-stage cutoff")
     ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
     ap.add_argument("--rerun-plan", metavar="SHA",
@@ -1732,6 +1825,17 @@ def main():
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         print(f"pr-landing-gate: usage: --repo must be owner/name, got {args.repo}", file=sys.stderr)
         return 2
+    if args.tier_policy:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):return 2
+        try:
+            record=gh('api',f'repos/{args.repo}/pulls/{args.pr}')
+            if record.get('head',{}).get('sha')!=args.head:return 1
+            paths=gh_lines('api',f'repos/{args.repo}/pulls/{args.pr}/files','--paginate','--jq',
+                           '.[] | .filename, (.previous_filename // empty)')
+            due=result_required(record.get('created_at')) and any(deep_path(p) for p in paths if not NOT_SERVED.search(p) and not NATIVE_TEST.search(p))
+            print(f'TIER_{"STANDARD" if due else "LIGHT"}:{args.repo}#{args.pr}@{args.head}')
+            return 0
+        except (RuntimeError,ValueError,KeyError,TypeError):return 1
     if args.security_policy:
         if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):
             return 2
@@ -1782,8 +1886,16 @@ def main():
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: body empty or under 200 chars",
               file=sys.stderr)
         return 2
+    try:
+        created_at = gh_out('api', f'repos/{args.repo}/pulls/{args.pr}', '--jq', '.created_at').strip()
+    except RuntimeError:
+        created_at = None
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
-                         args.design_board, carry_for(args.repo, args.pr, head), title, brief)
+                         args.design_board, carry_for(args.repo, args.pr, head), title, brief,
+                         sensitive=result_required(created_at))
+    missing, format_notes = result_rollout(missing, created_at)
+    for note in format_notes:
+        print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)

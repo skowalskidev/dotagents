@@ -944,6 +944,25 @@ security_stage_required() {
   return 0
 }
 
+# A Light label on a newly opened sensitive PR needs the same Standard checks in both readers.
+effective_tier() {
+  [ "$1" = light ] || { printf '%s' "$1"; return 0; }
+  local policy
+  if open_pr "${3:-}"; then
+    # A non-GitHub origin is confirmed independently of a branch argument.
+    if [ -z "$repo" ]; then printf light; return 0; fi
+    if [ -n "${3:-}" ]; then
+      if [ -z "$num" ]; then printf light; return 0; fi
+      policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --tier-policy --head "$2" 2>/dev/null)"
+      case "$policy" in
+        "TIER_LIGHT:$repo#$num@$2") printf light; return 0 ;;
+        "TIER_STANDARD:$repo#$num@$2") printf standard; return 0 ;;
+      esac
+    fi
+  fi
+  if security_required "$2"; then printf standard; else printf light; fi
+}
+
 # stage_status TIER SHA [BRANCH] [CARRIABLE] — line 1: the tier's stages with no receipt on SHA (any
 # branch: a sha names one commit) or on a carriable head of BRANCH (never for deep), comma-separated;
 # line 2: the short heads a receipt carried from. CARRIABLE defaults to carriable_heads SHA BRANCH.
@@ -1589,6 +1608,7 @@ stages)
   if [ -z "$sbr" ] && sha_match "$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" "$sha"; then
     sbr="$(git symbolic-ref -q --short HEAD 2>/dev/null)"
   fi
+  tier="$(effective_tier "$tier" "$sha" "$sbr")"
   [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr" "$sha")"
   st="$(stage_status "$tier" "$sha" "$sbr")"
   miss="$(printf '%s\n' "$st" | sed -n 1p)"; from="$(printf '%s\n' "$st" | sed -n 2p)"
@@ -1641,6 +1661,10 @@ to main so CI runs (gh pr edit <n> --base main), mark it ready (gh pr ready <n>)
 in parallel with the rest of the stack, and record the gate at its head. Only the merge order is \
 serial (references/git-pr-deploy.md § Stacked PRs verify in parallel)." >&2; exit 2
     fi
+  fi
+  if [ "$tier" = light ]; then
+    tier_sha="$(git rev-parse --verify -q "$ref^{commit}" 2>/dev/null)" || tier_sha="$ref"
+    tier="$(effective_tier "$tier" "$tier_sha" "$branch")"
   fi
   # A PASS names its tier, because the tier decides which stage receipts it needs; an untiered PASS
   # would skip that check.

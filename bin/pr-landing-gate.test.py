@@ -142,6 +142,11 @@ PASSING = """## TLDR
 |---|---|---|---|
 | Monthly quota window | Postgres date_trunc | https://www.postgresql.org/docs/current/functions-datetime.html | reuse |
 
+## Review (head abc1234)
+
+Claude reader: c head abc1234: SHIP; output: /tmp/c.txt
+OpenAI reader: o head abc1234: SHIP; output: /tmp/o.txt
+
 ## Verification
 
 | Leg | Result |
@@ -1143,7 +1148,11 @@ def fixture_product_plan(repo, stub, git):
         'import sys,json,subprocess\nsys.path.insert(0,'+repr(str(ROOT/'bin'))+')\nimport guarded_rollback\n'
         'def fixture(cwd,capability,**options):\n assert capability=="github.read"\n'
         ' return lambda args: json.loads(subprocess.check_output(["gh",*args],cwd=cwd))\n'
-        'guarded_rollback.github=fixture\n')
+        'guarded_rollback.github=fixture\n'
+        'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
+        'def fixture_epoch(*args,**kwargs):\n'
+        ' return 4102444800 if str(kwargs.get("marker","")).startswith("REVIEW_RESULT_SCHEMA") else _original_epoch(*args,**kwargs)\n'
+        'obligations.product_rollout_epoch=fixture_epoch\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
     import hashlib
@@ -1209,7 +1218,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if body is not None:
         actual = head or subprocess.check_output(['git','-C',str(stub.parent/'repo'),'rev-parse','HEAD'],text=True).strip()
         body=product_fixture_body(stub,body,actual)
-        (stub / "pull.json").write_text(json.dumps({"body": body, "body_html": html + "<table></table>" * markdown_table_count(body),"head":{"sha":actual}}))
+        (stub / "pull.json").write_text(json.dumps({"created_at":"2000-01-01T00:00:00Z", "body": body, "body_html": html + "<table></table>" * markdown_table_count(body),"head":{"sha":actual}}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
     (stub / "contents.txt").write_text("".join(d + "\n" for d in roots))
@@ -1933,6 +1942,156 @@ def security_history_contract():
 
 
 security_history_contract()
+
+# Missing, stale, empty, FIX and timed-out results are real failures, independent of other gate rows.
+for bad in (None, "", "Claude head abc1234: SHIP", "Claude head abc1234: SHIP\nOpenAI head deadbee: SHIP", "Claude head abc1234: SHIP\nOpenAI: SHIP",
+            "Claude head abc1234: SHIP\nOpenAI head abc1234: FIX", "Claude head abc1234: SHIP\nOpenAI head abc1234: EMPTY",
+            "Claude head abc1234: SHIP\nOpenAI head abc1234: TIMEOUT"):
+    check(gate.check_review(bad, HEAD, dual=True), "missing/stale/failed reviewer passed: " + str(bad))
+good = "Claude reader: c head abc1234: SHIP; output: /tmp/c.txt\nOpenAI reader: o head abc1234: SHIP; output: /tmp/o.txt"
+check(not gate.check_review(good, HEAD, dual=True), "two current-head SHIPs failed")
+check(not gate.check_review(good.replace('abc1234','deadbee'), HEAD, lambda h: h == 'deadbee', True), "carry ignored")
+fallback = "one-provider: Claude unavailable (subscription outage)\nOpenAI reader: a head abc1234: SHIP; output: /tmp/a.txt\nOpenAI reader: b head abc1234: SHIP; output: /tmp/b.txt"
+check(not gate.check_review(fallback, HEAD, dual=True), "explicit independent outage reader failed")
+check(gate.check_review(fallback.replace('reader: b','reader: a'), HEAD, dual=True), "same outage reader counted twice")
+check(gate.check_review(good + '\nReview rounds: full=1 delta=3', HEAD, dual=True), "fourth review round passed")
+check(not any(m.startswith('Review:') for m in gate.check_body('## Test matrix\nTier: light (copy only)', '', 0)), "light owes a new review")
+
+def result_format_cutoff_contract():
+    # One fixed line per reader for new PRs; pre-publication PRs receive notes rather than a new format failure.
+    check(gate.is_light('Tier: light (four line bot fix)', ('ops/sre-agent/manifest.json',)), 'small monitoring fix left Light')
+    old = '2000-01-01T00:00:00Z'; new = '2100-01-01T00:00:00Z'
+    for created, count in ((old,0),(new,3)):
+        kept, notes = gate.result_rollout(['Review: missing canonical reader line', 'Test matrix: open GAP rows',
+                                          'Test matrix: NEEDS-DRIVING row has no named owner'], created, 1700000000,1700000000)
+        check(len(kept)==count and len(notes)==3-count, 'format migration changed the wrong generation')
+    kept, notes = gate.result_rollout(['Deploy safety: missing rollback'], old,1700000000,1700000000)
+    check(kept and not notes, 'format migration waived an existing safety check')
+    check(gate.result_required('invalid',epoch=1700000000), 'unknown PR date invented grandfathering')
+    for prose in ('OpenAI and Claude both read abc1234: SHIP', 'Claude says ship; OpenAI FIX'):
+        check(gate.check_review(prose,HEAD,dual=True), 'free prose supplied a canonical result')
+
+
+result_format_cutoff_contract()
+
+def review_results_contract():
+    sha = HEAD
+    c = 'Claude reader: a head abc1234: SHIP; output: /tmp/a.txt'
+    o = 'OpenAI reader: b head abc1234: SHIP; output: /tmp/b.txt'
+    bad = c.replace('SHIP','FIX')
+    kept, notes = gate.result_rollout(gate.check_review(bad+'\n'+o,sha,dual=True),
+                                     '2000-01-01T00:00:00Z',1700000000,1700000000)
+    check(kept and not notes, 'format migration hid an explicit current-head blocking result')
+    check(gate.check_review(bad+'\n'+c.replace('reader: a','reader: another')+'\n'+o,sha,dual=True),
+          'a different reader SHIP hid an open FIX')
+    check(gate.check_review(c+'\n'+o.replace('SHIP','FIX'),sha,dual=False),
+          'a non-dual review ignored another provider FIX')
+    check(not gate.check_review(bad+'\n'+c+'\n'+o,sha,dual=True), 'same-reader recheck did not close its FIX')
+    for verdict in ('FAIL','BLOCKED'):
+        check(gate.check_review(c+'\n'+o.replace('SHIP',verdict),sha,dual=False), 'blocking result was ignored: '+verdict)
+    check(gate.check_review(bad.replace('abc1234','deadbee')+'\n'+o,sha,lambda _:True,dual=True),
+          'a carried open FIX was ignored')
+    for text in (None,'',c,c+'\n'+o.replace('abc1234','deadbee'),c+'\n'+o.replace('SHIP','EMPTY'),
+                 c+'\n'+o.replace('SHIP','TIMEOUT'),c+'\n'+o.replace('SHIP','FIX')):
+        check(gate.check_review(text,sha,dual=True), 'missing/stale/empty/FIX reviewer passed')
+    check(not gate.check_review(c+'\n'+o,sha,dual=True), 'two completed independent providers failed')
+    check(gate.check_review('```\n'+c+'\n'+o+'\n```',sha,dual=True), 'quoted example supplied completed review evidence')
+
+
+review_results_contract()
+
+def review_second_read_contract():
+    c='Claude reader: a head abc1234: SHIP; output: c.md'
+    o='OpenAI reader: b head abc1234: SHIP; output: o.md'
+    for suffix in (c.replace('SHIP','TIMEOUT'),c.replace('abc1234','deadbee')):
+        check(gate.check_review(c.replace('abc1234','deadbee').replace('SHIP','FIX')+'\n'+suffix+'\n'+o,HEAD,dual=True),
+              'open older FIX disappeared without a valid same-reader recheck')
+    check(not gate.check_review(c.replace('abc1234','deadbee').replace('SHIP','FIX')+'\n'+c+'\n'+o,HEAD,dual=True),
+          'same-reader completed recheck did not clear older FIX')
+    check(gate.check_review(c.replace('reader: a','reader: a__b').replace('SHIP','FIX')+'\n'+c.replace('reader: a','reader: ab')+'\n'+o,HEAD,dual=True), 'Markdown stripping merged two distinct reader IDs')
+    formatted='- **Claude reader:** a head `abc1234`: SHIP; output: `c.md`\n* **OpenAI reader:** b head `abc1234`: SHIP; output: `o.md`'
+    check(not gate.check_review(formatted,HEAD,dual=True),'ordinary Markdown result formatting refused')
+    for bad in (c.replace('SHIP','FIX').split('; output:')[0],'- '+c.replace('SHIP','FIX'),c.replace('c.md','timed out'),c.replace('c.md','<saved report path>'),
+                'Claude reader: a SHIP',c+'\nReview rounds: full=2, delta=9'):
+        check(gate.check_review(bad+'\n'+o,HEAD,dual=True),'malformed/negative result passed: '+bad)
+    fallback='one-provider: Codex unavailable (quota (subscription reset))\n'+c+'\n'+c.replace('reader: a','reader: fresh')
+    check(not gate.check_review(fallback,HEAD,dual=True),'Codex outage alias or nested reason refused')
+    check(not gate.check_review(c+'\n'+o+'\nReview rounds: full=1, delta=2',HEAD,dual=True),'bounded comma round line refused')
+    check(not gate.check_review(c.replace('SHIP','FIX').split('; output:')[0]+'\n'+c+'\n'+o,HEAD,dual=True),
+          'a completed same-reader recheck could not clear a negative without output')
+
+
+review_second_read_contract()
+def sensitive_tier_contract():
+    import contextlib,io
+    old='2000-01-01T00:00:00Z';new='2100-01-01T00:00:00Z';sha='a'*40
+    for path in ('src/auth.ts','db/row.ts','src/tenant.ts'):
+        check(gate.is_light('Tier: light (four lines)',(path,),sensitive=False),'existing sensitive Light PR was promoted')
+        check(not gate.is_light('Tier: light (four lines)',(path,),sensitive=True),'new sensitive Light PR escaped Standard')
+    check(gate.is_light('Tier: light (four lines)',('ops/sre-agent/manifest.json',)),'monitoring-only fix left Light')
+    for created,wanted in ((old,'LIGHT'),(new,'STANDARD')):
+        record={'head':{'sha':sha},'created_at':created}
+        def gh(*args):return [{'filename':'src/auth.ts'}] if '/files?' in args[-1] else record
+        with patch.object(gate,'gh',side_effect=gh),patch.object(gate,'gh_lines',return_value=['src/auth.ts']),patch.object(gate,'result_required',return_value=created==new), \
+             patch.object(sys,'argv',['gate','--repo','acme/app','--pr','7','--tier-policy','--head',sha]),contextlib.redirect_stdout(io.StringIO()) as out:
+            rc=gate.main()
+        check(rc==0 and out.getvalue().strip()==f'TIER_{wanted}:acme/app#7@{sha}','native tier policy changed the wrong generation')
+    hook=HOOK.read_text();fn=hook[hook.index('effective_tier() {'):hook.index('# stage_status TIER SHA')]
+    shell='CFG_ROOT=.; open_pr() { repo=acme/app; num=7; }; security_required() { return 0; }; python3() { echo "$POLICY"; };\n'+fn+'\neffective_tier light '+sha+' topic'
+    for policy,wanted in ((f'TIER_LIGHT:acme/app#7@{sha}','light'),(f'TIER_STANDARD:acme/app#7@{sha}','standard'),('TIER_LIGHT:acme/app#7@'+'b'*40,'standard'),('', 'standard')):
+        result=subprocess.run(['bash','-c',shell],capture_output=True,text=True,env={**os.environ,'POLICY':policy})
+        check(result.returncode==0 and result.stdout==wanted,'hook did not share native exact-head tier result: '+result.stdout+result.stderr)
+
+
+    for definition,wanted in (('open_pr() { repo=acme/app; num=; };','light'),
+                              ('open_pr() { repo=; num=; };','light'),
+                              ('open_pr() { return 1; };','standard')):
+        local_shell='CFG_ROOT=.; '+definition+' security_required() { return 0; };\n'+fn+'\neffective_tier light '+sha+' topic'
+        result=subprocess.run(['bash','-c',local_shell],capture_output=True,text=True)
+        check(result.returncode==0 and result.stdout==wanted,'confirmed absence/failed native lookup tier confused: '+result.stdout+result.stderr)
+
+
+    for definition,wanted in (('open_pr() { repo=; num=; };','light'),
+                              ('open_pr() { repo=acme/app; num=; };','standard')):
+        local_shell='CFG_ROOT=.; '+definition+' security_required() { return 0; };\n'+fn+'\neffective_tier light '+sha
+        result=subprocess.run(['bash','-c',local_shell],capture_output=True,text=True)
+        check(result.returncode==0 and result.stdout==wanted,'branchless non-GitHub scope confused with unknown GitHub PR: '+result.stdout+result.stderr)
+
+
+sensitive_tier_contract()
+def light_pass_transition_contract():
+    # A local Light PASS is real local proof, not a pass for a future new-generation PR.
+    with tempfile.TemporaryDirectory(prefix='light-pr-transition-') as tmp:
+        base=Path(tmp)
+        for name in ('bin','stub','home','repo'):(base/name).mkdir()
+        repo=base/'repo';stub=base/'stub';(base/'bin/gh').write_text(STUB);(base/'bin/gh').chmod(0o755)
+        env=hook_fixture_env(base,'light-pr-transition')
+        def git(*args):return subprocess.check_output(['git','-C',str(repo),'-c','user.name=test','-c','user.email=test@example.test',*args],text=True,stderr=subprocess.DEVNULL).strip()
+        git('init','-q','-b','feature/x');(repo/'.gitignore').write_text('.context/\n');(repo/'seed').write_text('seed')
+        git('add','.');git('commit','-qm','seed');git('remote','add','origin','https://github.com/example-org/example-repo.git')
+        fixture_product_plan(repo,stub,git)
+        (repo/'auth.ts').write_text('auth');git('add','auth.ts');git('commit','-qm','sensitive delta');head=git('rev-parse','HEAD')
+        proof=repo/'.context/feature-criteria-proof.json';record=json.loads(proof.read_text());record['head']=head;proof.write_text(json.dumps(record))
+        def hook(*args):return subprocess.run(['bash',str(HOOK),*args],cwd=repo,env=env,capture_output=True,text=True,timeout=wait_s(30))
+        output=base/'light.result';output.write_text('PASS: local Light stage')
+        serve(stub,None,prs=())
+        for stage in hook('stages','light').stdout.split():
+            check(hook('receipt',stage,str(repo),'PASS',str(output)).returncode==0,'local Light receipt failed')
+        before=hook('gate','feature/x',head,'PASS','light','local fixture; skipped: matrix')
+        check(before.returncode==0,'confirmed no-PR local Light pass refused: '+before.stdout+before.stderr)
+        ledger=repo/'.context/intent-ledger.md';prior=ledger.read_text().count('gate: ')
+        serve(stub,PASSING,head=head)
+        opened=json.loads((stub/'pull.json').read_text());opened['created_at']='2101-01-01T00:00:00Z';(stub/'pull.json').write_text(json.dumps(opened))
+        after=hook('gate','feature/x',head,'PASS','light','All stages ran; new PR')
+        check(after.returncode!=0 and 'sk:ship-review' in after.stderr and 'Not run:' in after.stderr,
+              'pre-PR Light pass hid new Standard stages: '+after.stdout+after.stderr)
+        check(ledger.read_text().count('gate: ')==prior,'failed upgraded gate wrote a new PASS')
+        serve(stub,None,prs=None)
+        unknown=hook('gate','feature/x',head,'PASS','light','All stages ran; lookup unavailable')
+        check(unknown.returncode!=0 and 'sk:ship-review' in unknown.stderr,'failed lookup pretended to be confirmed no-PR')
+
+
+light_pass_transition_contract()
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
