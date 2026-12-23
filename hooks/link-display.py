@@ -4,8 +4,8 @@
 Simon, 2026-12-23: "you're still not providing links alywas". Asking the agent for a second reply costs a turn and
 refusing one stalls it, so the text on screen is completed instead: `#123` becomes a link into the repository the session
 works in, a ticket key one into the tracker named by `ticketUrls` in the untracked identity file, and reply words such as
-`merge 123` get the link behind them; "PR 123" and a pushed commit of that repository are linked too. Code, quotes and
-existing links stay as they are. A number the repository has not reached yet belongs to another one and stays bare.
+`merge 123` get the link behind them; "PR 123", every number of "PRs 123, 124 and 125"
+and a pushed commit of that repository are linked too. Code, quotes and existing links stay as they are. A number the repository has not reached yet belongs to another one and stays bare.
 Any failure shows the original.
 """
 import importlib.util
@@ -20,6 +20,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PLAIN_PR = re.compile(r"\b(PRs?|pull request)\s+(\d{3,6})\b(?![\w/:.-]*\d)", re.I)
+# "PRs 1200, 1201 and 1202" or "PRs 1200-1205": every number is one. After a single "PR 1200 and 300 users" only the first.
+_NUMBER = r"(?:\[#?\d{3,6}\]\([^()\s]+\)|#?[1-9]\d{2,5}(?!\w|[.:]\d))"
+_BETWEEN = r"\s*(?:,\s*(?:and|or|&)\s|[,&+/–-]|\b(?:and|or|to|through)\b)\s*"
+PR_LIST = re.compile(rf"\b(?:PRs|pull requests)\s+{_NUMBER}(?:{_BETWEEN}{_NUMBER})+", re.I)
 COMMIT = re.compile(r"(?<![\w/.#=@-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-])")
 NEWEST_S = 6 * 3600   # how long the newest number of a repository is trusted
 AHEAD = 100           # numbers opened since that read
@@ -113,9 +117,15 @@ def linked(text, slug, trackers, guard, cwd, until):
     code = re.compile("|".join(p.pattern for p in (guard.INLINE, guard.AUTOLINK, guard.BARE_URL)), re.I | re.S)
     def references(part):
         return guard.transform_references(part, urls)[0].replace(guard.UNAVAILABLE, "") if urls else part
+    def one(m, number):
+        page = reached(slug, number) and url_of("#" + number, slug, trackers)
+        return f"[{m.group()}]({page})" if page else m.group()
+    def several(m):
+        return outside(m.group(), guard.MD_LINK, lambda rest: re.sub(
+            r"(?:(?:PRs|pull requests)\s+)?#?(\d{3,6})\b", lambda n: one(n, n[1]), rest, flags=re.I)) if m["list"] else m.group()
+    lists = re.compile("|".join((f"(?P<list>{PR_LIST.pattern})", guard.INLINE.pattern, links.pattern)), re.I | re.S)
     def plain(part):
-        part = PLAIN_PR.sub(lambda m: f"[{m.group()}]({url_of('#' + m[2], slug, trackers)})"
-                            if url_of("#" + m[2], slug, trackers) and reached(slug, m[2]) else m.group(), part)
+        part = PLAIN_PR.sub(lambda m: one(m, m[2]), part)
         return outside(part, links, lambda rest: COMMIT.sub(commit, rest))
     def commit(m):
         page = commit_url(m.group().strip("`"), slug, cwd, until)
@@ -124,6 +134,7 @@ def linked(text, slug, trackers, guard, cwd, until):
     def line_of(line):
         if guard.BLOCKQUOTE.match(line):
             return line
+        line = lists.sub(several, line)
         line = outside(line, links, lambda part: in_code.sub(commit, part))
         line = outside(line, code, references)
         return outside(line, code, plain)
