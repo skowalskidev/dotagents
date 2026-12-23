@@ -686,6 +686,14 @@ class CommandTests(unittest.TestCase):
         for name in ('agent_setup.py', 'codex_print.py', 'capacity_probes.py', 'codex-launch.py', 'boundaries.py',
                      'claude-launch.py', 'superspeed-dispatch.sh'):
             shutil.copy2(SOURCE / name, self.bin / name)
+        # A valid native launcher installation includes its canonical role sources. Missing-page
+        # refusal is exercised separately with deliberately broken installations below.
+        roles = self.root / 'contracts/agent_roles.json'
+        roles.parent.mkdir()
+        shutil.copy2(SOURCE.parent / 'contracts/agent_roles.json', roles)
+        page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
+        page.parent.mkdir(parents=True)
+        shutil.copy2(SOURCE.parent / 'skills/sk/skills/work-worker/SKILL.md', page)
         runtime_source = (SOURCE / 'agent_runtime.py').read_text()
         worker_environment = next(n for n in ast.parse(runtime_source).body
                                   if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment')
