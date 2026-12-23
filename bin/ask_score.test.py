@@ -37,6 +37,8 @@ class Scores(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
+        log = patch.dict(os.environ,AGENT_ORCHESTRATOR_LOG=str(self.state/"events.jsonl"))
+        log.start();self.addCleanup(log.stop)
         p = patch.object(sc, "STATE", self.state)
         p.start()
         self.addCleanup(p.stop)
@@ -139,6 +141,46 @@ class Scores(unittest.TestCase):
         self.assertEqual(self.cases(listed(""))[0], 0, "never right before, so nothing is lost; it stays WRONG in the list")
         self.assertIn("0 of 1 right", self.cases(listed(""))[1])
         self.assertIn("1 of 1 right", self.cases(listed("add dark mode to the export page"))[1])
+
+    def seed_command(self, argv):
+        with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+            try:return sc.main(argv)
+            except SystemExit as error:self.fail('known-answer CLI option is missing or refused: '+str(error.code))
+
+    def test_mark_keep_saves_a_right_verdict_without_counting_it_wrong(self):
+        self.judged('done')
+        self.assertEqual(self.seed_command(['mark','ask-k1','done','--keep']),0)
+        case,=sc.saved().values()
+        self.assertEqual((case['kind'],case['should']),('verdict','done'))
+        self.assertNotIn('state',case['ask'])
+        mark,=sc.lines('ask-marks.jsonl')
+        self.assertEqual(mark['result'],'right')
+
+    def test_known_list_answer_is_saved_without_a_missed_mark_and_plain_miss_stays(self):
+        words=self.state/'words.txt';words.write_text('please add dark mode to the export page')
+        self.assertEqual(self.seed_command(['miss','--known','--words',str(words),'add dark mode']),0)
+        case,=sc.saved().values()
+        self.assertEqual((case['kind'],case['must_list']),('list','add dark mode'))
+        self.assertEqual(sc.lines('ask-marks.jsonl'),[])
+        self.assertEqual(self.seed_command(['miss','--words',str(words),'add dark mode']),0)
+        mark,=sc.lines('ask-marks.jsonl')
+        self.assertEqual(mark['result'],'missed')
+        self.assertEqual(len(sc.saved()),1,'known and missed reuse the same immutable case')
+        self.assertEqual(self.seed_command(['miss','--known','--words',str(words),'invented other request']),2)
+
+    def test_empty_case_set_reports_seed_instructions_and_writes_no_run_line(self):
+        old=json.dumps(dict(version='old-empty',right=[],wrong=[],passed=False))+'\n'
+        sc.keep(self.state/'ask-case-runs.jsonl',old)
+        model=lambda *a:self.fail('an empty set must make no model call')
+        code,text=self.cases(model)
+        self.assertEqual(code,1)
+        self.assertIn('no saved cases yet: add known answers first (mark --keep, miss --known)',text)
+        self.assertEqual((self.state/'ask-case-runs.jsonl').read_text(),old)
+        self.assertFalse((self.state/'events.jsonl').exists(),'empty cases write no telemetry run line either')
+
+    def test_problem_refuses_empty_set_even_with_a_planted_passing_receipt(self):
+        sc.keep(self.state/'ask-case-runs.jsonl',json.dumps(dict(version=sc.version(HERE.parent),right=[],wrong=[],passed=True))+'\n')
+        self.assertIn('no saved cases yet',sc.problem(HERE.parent))
 
     def test_the_score_counts_per_day_and_finds_false_alarms_itself(self):
         self.judged("missing", proof=())

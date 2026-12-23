@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """How often the check on open asks is right, and the saved cases a new version of it must pass.
 
-  ask_score.py mark KEY STATE [--by WHO] [--note TEXT]   the true state of an ask the check judged; a wrong verdict becomes a case
-  ask_score.py miss --words FILE "HIS EXACT WORDS"       an ask the check did not list; becomes a case
+  ask_score.py mark KEY STATE [--by WHO] [--note TEXT] [--keep]   the true state of an ask the check judged; a wrong verdict becomes a case; --keep also saves a right one
+  ask_score.py miss [--known] --words FILE "HIS EXACT WORDS"       an ask the check did not list; --known saves without a missed mark
   ask_score.py cases                                     run every saved case on this version; exit 1 when it got worse
   ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day
 
@@ -67,7 +67,7 @@ def mark(a):
     said = result(last["ask"]["state"], a.state)
     keep(STATE / "ask-marks.jsonl", json.dumps({"at": time.time(), "judged": last["at"], "key": last["ask"]["key"], "was": last["ask"]["state"],
                                                "should": a.state, "result": said, "by": a.by, "note": a.note}, ensure_ascii=False) + "\n")
-    if said != "right":
+    if said != "right" or getattr(a,"keep",False):
         ask = {k: v for k, v in last["ask"].items() if k not in ("state", "why", "said", "proof")}
         save_case({"kind": "verdict", "ask": ask, "docs": last["docs"], "until": last["until"], "should": a.state, "note": a.note})
     print(f"{said}: {last['ask']['quote'][:80]}")
@@ -80,8 +80,9 @@ def miss(a):
         print("ask_score: those are not words of that message", file=sys.stderr)
         return 2
     save_case({"kind": "list", "text": text, "must_list": a.quote})
-    keep(STATE / "ask-marks.jsonl", json.dumps({"at": time.time(), "judged": time.time(), "result": "missed", "note": a.quote}, ensure_ascii=False) + "\n")
-    print("missed: saved as a case")
+    if not getattr(a,"known",False):
+        keep(STATE / "ask-marks.jsonl", json.dumps({"at": time.time(), "judged": time.time(), "result": "missed", "note": a.quote}, ensure_ascii=False) + "\n")
+    print("known answer: saved as a case" if getattr(a,"known",False) else "missed: saved as a case")
     return 0
 
 
@@ -131,8 +132,12 @@ def cases(a, model=ask_audit.auditor.model):
     if tampered():
         print("ask_score: cases were changed or removed: " + ", ".join(tampered()), file=sys.stderr)
         return 1
+    every=saved()
+    if not every:
+        print("no saved cases yet: add known answers first (mark --keep, miss --known)")
+        return 1
     right, wrong, worst = [], [], []
-    for name, case in saved().items():
+    for name, case in every.items():
         tries = [run_case(case, model)]
         if not tries[0][0]:
             tries += [run_case(case, model) for _ in range(TRIES - 1)]
@@ -145,6 +150,10 @@ def cases(a, model=ask_audit.auditor.model):
     lost = sorted(set(before) & set(wrong))
     passed = bool(right or wrong) and not lost and not worst
     keep(STATE / "ask-case-runs.jsonl", json.dumps({"at": time.time(), "version": version(), "right": right, "wrong": wrong, "passed": passed}) + "\n")
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='ask-case-run',at=time.time(),nonempty=True,passed=passed,cases=len(every))],orchestrator_log.log_path())
+    except OSError: pass
     print(f"{len(right)} of {len(right) + len(wrong)} right; {len(lost)} lost since the last passing version; {len(worst)} open asks called done: "
           + ("PASSED" if passed else "NOT PASSED"))
     return 0 if passed else 1
@@ -165,6 +174,8 @@ def problem(root):
         return "2 changes to the check were taken back today: it stays as it is until tomorrow"
     if tampered():
         return "saved cases of the check on open asks were changed or removed"
+    if not saved():
+        return "no saved cases yet: add known answers first (mark --keep, miss --known)"
     runs = [r for r in lines("ask-case-runs.jsonl") if r["version"] == version(root)]
     if not runs or not runs[-1]["passed"]:
         return "bin/ask_audit.py changed and this version has no passing run of the saved cases: python3 bin/ask_score.py cases"
@@ -193,8 +204,10 @@ def main(argv=None):
     m.add_argument("state", choices=ask_audit.STATES)
     m.add_argument("--by", default="orchestrator")
     m.add_argument("--note", default="")
+    m.add_argument("--keep", action="store_true", help="save a right verdict as a case too")
     n = sub.add_parser("miss")
     n.add_argument("--words", required=True)
+    n.add_argument("--known", action="store_true", help="save a known list answer without a missed mark")
     n.add_argument("quote")
     sub.add_parser("cases")
     s = sub.add_parser("score")
