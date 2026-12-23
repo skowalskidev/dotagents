@@ -3330,10 +3330,14 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
         check(required in fmt, "§ Priority line no longer states: " + required)
     par = flat("references/parallelization.md")
     reporting = par.split('### Reports from a worker on another machine', 1)[1].split('### Worker ready claims', 1)[0]
+    # The worker reads how to report on its own page; the Orchestrator's section points there and keeps the wait.
+    check('DO use `skills/sk/skills/work-worker/SKILL.md` for worker reporting' in reporting and 'background status wait' in reporting,
+          'parallelization.md lost its pointer to the worker page or its background status wait')
+    worker = flat("skills/sk/skills/work-worker/SKILL.md").split('## Proof and reporting', 1)[1].split('## File operations', 1)[0]
     for required in ('native Herdr reverse channel', 'reach=', 'fully qualified', 'native receipt',
                      'pull fallback', 'background status wait', 'Never use `--force`'):
-        check(required in reporting, 'Remote report delivery lost: ' + required)
-    check('refuses a cross-machine send' not in reporting,
+        check(required in worker, 'Remote report delivery lost: ' + required)
+    check('refuses a cross-machine send' not in reporting + worker,
           'Remote Control absence cannot invalidate the proven native reverse channel')
     for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
                      "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
