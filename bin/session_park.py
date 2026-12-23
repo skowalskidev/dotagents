@@ -275,7 +275,7 @@ def open_step(address, info, paths, root=None):
     return 'its report to %s is unanswered: %s' % (info['parent'], said) if said else ''
 
 
-NOTICE = ("Cleanup notice. This is what an 'exited (signal 9)' line about these workers means: our cleanup, not a crash. No "
+NOTICE = ("[from cleanup] Cleanup notice. This is what an 'exited (signal 9)' line about these workers means: our cleanup, not a crash. No "
           "answer is needed; resume a parked one when its work goes on:\n")
 
 
