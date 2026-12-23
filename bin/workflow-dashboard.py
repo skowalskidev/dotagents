@@ -446,7 +446,12 @@ def initialize(root, title='Session task', slug='session-task'):
 
 def standing_view(root):
     import decision_ledger
-    return decision_ledger.standing_section(Path(root))
+    try:
+        return decision_ledger.standing_section(Path(root))
+    except decision_ledger.PolicyStateUnavailable as why:
+        # A view only: the merge gates read the ledger themselves and still refuse on this error.
+        return ('## Standing orders\n\n<!-- generated from .context/decisions.jsonl; never hand-edit -->\n\n'
+                f'Not readable now ({why}); the orders still hold. `git worktree list` names a deleted folder.\n\n')
 
 
 def project_standing(content,root):
