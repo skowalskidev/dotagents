@@ -155,6 +155,8 @@ socket loop, its own talk-over cancel, an answer guard that cut correct replies,
 regex matching of spoken dates and amounts, each a bug in live use, over the vendor's agents SDK and the
 model's own turn detection, interruption and function calling).
 
+DO let it replace the whole part where it can, and leave to the model what the model can do.
+
 ## Code quality
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.
