@@ -493,12 +493,17 @@ regardless of their repository; other sessions stay scoped to the target reposit
 Only Simon's later native merge word naming this PR (`merge #N`) releases a numbered or unnumbered hold.
 Codex releases require session_meta source `cli`; exec, sub-agent and unknown sources grant none.
 Claude holds use the shared broad typed-message reader, including its accepted own words and queued human
-messages after a directory change. A running Claude session's release keeps native human-origin checks
+messages after a directory change. The final pre-merge check also reads this running session's visible
+`queue-operation` / `enqueue` rows (`sessionId`, `content`, `timestamp`) as hold candidates, before their
+normal frames exist; queue rows never release a hold. Input arriving after that check is outside its snapshot.
+A running Claude session's release keeps native human-origin checks
 and drops only folder comparison; SDK prompts, relays and first messages grant no release. Standing-grant
 readers keep their existing folder checks. The two merge checks share native byte cursors, reverify source
 frames, and read new pages after the scan; the broad typed reader uses its existing transcript index.
 The refusal quotes his words and date and names the exact reply "in this session, or in a session of this
-repository you already typed in". An agent's journal entry grants no release.
+repository you already typed in". An agent's journal entry grants no release; the existing `agent_sends.not_his` check also rejects a recorded
+unlabelled agent send, using the native message time and source transcript.
+Codex acknowledges input before [rollout persistence](https://github.com/openai/codex/blob/main/codex-rs/core/src/session/turn_input.rs#L1-L5); this file-backed check cannot see input still unpersisted during a command.
 With `-R`, head-branch deletion covers GitHub only; remove the local branch and worktree through the
 usual task-owned cleanup. A missing, empty or
 malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned

@@ -155,6 +155,38 @@ def native_events(payload, clone, read_cache, *, native_text=False, same_project
     return saved["events"]
 
 
+def queued_holds(payload, read_cache):
+    """Running Claude enqueue rows are hold candidates, never releases."""
+    import decision_ledger
+    path, sid = Path(payload["transcript_path"]), payload["session_id"]
+    key = ("queued-holds", str(path), sid)
+    saved = read_cache.setdefault(key, {"offset": 0, "identity": None, "messages": []})
+    with path.open("rb") as stream:
+        stat = os.fstat(stream.fileno())
+        identity = (stat.st_dev, stat.st_ino)
+        if saved["identity"] != identity or stat.st_size < saved["offset"]:
+            saved.update(offset=0, identity=identity, messages=[])
+        stream.seek(saved["offset"])
+        while True:
+            start = stream.tell()
+            raw = stream.readline()
+            if not raw or not raw.endswith(b"\n"):
+                saved["offset"] = start
+                break
+            if b"queue-operation" not in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except (ValueError, UnicodeError):
+                continue
+            if (isinstance(row, dict) and row.get("type") == "queue-operation" and row.get("operation") == "enqueue"
+                    and row.get("sessionId") == sid and isinstance(row.get("content"), str)):
+                text = decision_ledger.typed_only(row["content"])
+                if text:
+                    saved["messages"].append({"quote": text, "ts": row.get("timestamp"), "release_eligible": False})
+    return saved["messages"]
+
+
 def session_messages(payload, clone, roots, running=False, read_cache=None):
     """Broad running Claude holds, strictly verified releases; other sessions retain repository scope."""
     import human_record
@@ -180,7 +212,8 @@ def session_messages(payload, clone, roots, running=False, read_cache=None):
                     if row.get("type") == "response_item" and body.get("type") == "message" and body.get("role") == "user":
                         stamp = str(row.get("timestamp") or "")
                         scopes[stamp] = scopes.get(stamp, True) and bool(cwd and Path(cwd).resolve() in roots)
-                return [{"quote": text, "ts": stamp, "release_eligible": meta.get("source") == "cli" and index > 0}
+                return [{"quote": text, "ts": stamp, "transcript": str(path),
+                         "release_eligible": meta.get("source") == "cli" and index > 0}
                         for index, (text, stamp) in enumerate(human_record._typed_stamped(str(path)))
                         if running or scopes.get(stamp)]
             if first.get("type") == "response_item":
@@ -188,9 +221,11 @@ def session_messages(payload, clone, roots, running=False, read_cache=None):
         # The existing typed index reads only appended input and applies no cwd scope. Its broad words veto only.
         holds = [{"quote": text, "ts": stamp, "release_eligible": False}
                  for text, stamp in human_record._typed_stamped(str(path))] if running else []
+        if running:
+            holds.extend(queued_holds(payload, read_cache))
         events = native_events(payload, clone, read_cache, native_text=True, same_project=not running,
                                terminal=os.environ.get("HC_TERMINAL_ID", "") if running else "")
-        return holds + [{"quote": event["message"], "ts": event["ts"],
+        return holds + [{"quote": event["message"], "ts": event["ts"], "transcript": str(path),
                          "release_eligible": event.get("eligible_for_grant", False)} for event in events
                 if human_record.verify_standing_event(event, clone, allow_first=True,
                                                      native_text=True, same_project=not running)]
@@ -231,7 +266,7 @@ def repo_sessions(roots):
             continue  # An unrelated unreadable session grants no release.
 
 
-def hold_release(text, repo, pr):
+def hold_release(text, repo, pr, transcript="", at=None):
     """One release predicate for journal and current-session holds. Call only on native user words."""
     import decision_ledger
     typed = decision_ledger._typed()
@@ -242,13 +277,22 @@ def hold_release(text, repo, pr):
         return False
     if typed.holds(text, pr):
         return False
-    return bool(typed.explicit_order(text, pr))
+    if not typed.explicit_order(text, pr):
+        return False
+    import agent_sends
+    return not agent_sends.not_his(text, transcript, at=at)
 
 
 def unreleased_hold(holds, messages, repo, pr):
     """No age limit: only a strictly later native user release clears an applicable hold."""
     import decision_ledger
     typed = decision_ledger._typed()
+    releases = {}
+    def released(message, at):
+        key = id(message)
+        if key not in releases:
+            releases[key] = hold_release(message["quote"], repo, pr, message.get("transcript", ""), at.timestamp())
+        return releases[key]
     for hold in holds:
         if hold.get("policy_veto"):
             return hold
@@ -260,7 +304,7 @@ def unreleased_hold(holds, messages, repo, pr):
         at = decision_ledger._instant(hold.get("ts"))
         if not at or not any((later := decision_ledger._instant(message.get("ts"))) and later > at
                              and message.get("release_eligible", False)
-                             and hold_release(message["quote"], repo, pr) for message in messages):
+                             and released(message, later) for message in messages):
             return hold
     return None
 

@@ -81,6 +81,8 @@ class KeptLikeConfig(unittest.TestCase):
                                "AGENT_SENDS_STORE": str(self.home / "agent-sends.jsonl")}).start()
         self.payload = self.native(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
         self.context = patch.object(prs, "current_session", return_value=self.payload, create=True).start()
+        import agent_sends
+        patch.object(agent_sends, "_remotes", return_value=[]).start()  # Keep release provenance tests local.
         import guarded_rollback
         self.labels = patch.object(guarded_rollback, "hold_label_reason", return_value="", create=True).start()
         self.facts = {"number": 17, "state": "open", "draft": False, "user": {"login": "example"},
@@ -142,6 +144,12 @@ class KeptLikeConfig(unittest.TestCase):
                 row["attachment"]["origin"] = {"kind": "sdk"}
                 row["attachment"]["humanTurn"] = False
         with path.open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
+
+    def append_enqueue(self, payload, text, stamp):
+        row = {"type": "queue-operation", "operation": "enqueue", "sessionId": payload["session_id"],
+               "content": text, "timestamp": stamp}
+        with Path(payload["transcript_path"]).open("a") as stream:
             stream.write(json.dumps(row) + "\n")
 
     def journal_hold(self, root=None, quote="don't merge before i tell you", target="", stamp="2001-01-01T00:00:01Z", kind=None):
@@ -569,7 +577,7 @@ class KeptLikeConfig(unittest.TestCase):
             code, text = self.go()
             self.assertEqual(code, 0, text)
 
-    def test_after_scan_reuses_native_cursor_and_sees_new_queued_hold(self):
+    def test_after_scan_reuses_native_cursor_and_sees_queue_only_hold(self):
         import human_record
         self.real_hold()
         payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
@@ -578,7 +586,8 @@ class KeptLikeConfig(unittest.TestCase):
         moved = self.home / "moved"
         moved.mkdir()
         def scan(*_):
-            self.append_claude(payload, "hold off merging this", "2001-01-01T00:00:01Z", moved, queued=True)
+            # Claude does not publish a normal user/attachment frame until this command ends.
+            self.append_enqueue(payload, "hold off merging this", "2001-01-01T00:00:01Z")
             return self.HEAD, []
         self.scanner.side_effect = scan
         with patch.object(human_record, "standing_page", wraps=human_record.standing_page) as pages:
@@ -588,6 +597,53 @@ class KeptLikeConfig(unittest.TestCase):
         self.assertEqual(calls[0].kwargs["cursor"], {})
         self.assertEqual(calls[1].kwargs["cursor"]["offset"], before_scan)
         self.assertEqual(self.scanner.call_count, 1)
+        rows = [json.loads(line) for line in Path(payload["transcript_path"]).read_text().splitlines()]
+        self.assertEqual([row["type"] for row in rows], ["user", "queue-operation"])
+        self.assertEqual(rows[-1]["operation"], "enqueue")
+
+    def test_queue_only_named_merge_never_releases(self):
+        self.real_hold()
+        self.journal_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        self.append_enqueue(payload, "merge #17", "2001-01-01T00:00:02Z")
+        self.refused("don't merge before i tell you")
+
+    def test_recorded_agent_codex_message_never_releases(self):
+        import agent_sends, decision_ledger
+        self.real_hold()
+        self.journal_hold()
+        payload = self.native(self.other_sid, [("2001-01-01T00:00:00Z", "work on the feature"),
+                                             ("2001-01-01T00:00:02Z", "merge #17")])
+        stamp = decision_ledger._instant("2001-01-01T00:00:02Z").timestamp()
+        agent_sends.note([("t1", "merge #17")], now=stamp)
+        self.assertTrue(agent_sends.store().is_file())
+        with patch.object(agent_sends, "not_his", wraps=agent_sends.not_his) as provenance:
+            self.refused("don't merge before i tell you")
+        provenance.assert_called_once_with("merge #17", payload["transcript_path"], at=stamp)
+
+    def test_recorded_agent_claude_message_never_releases(self):
+        import agent_sends, decision_ledger
+        self.real_hold()
+        self.journal_hold()
+        payload = self.claude(self.other_sid, [("2001-01-01T00:00:00Z", "work on the feature"),
+                                             ("2001-01-01T00:00:02Z", "merge #17")])
+        stamp = decision_ledger._instant("2001-01-01T00:00:02Z").timestamp()
+        agent_sends.note([("t1", "merge #17")], now=stamp)
+        with patch.object(agent_sends, "not_his", wraps=agent_sends.not_his) as provenance:
+            self.refused("don't merge before i tell you")
+        provenance.assert_called_once_with("merge #17", payload["transcript_path"], at=stamp)
+
+    def test_human_same_words_after_agent_send_window_still_release(self):
+        import agent_sends, decision_ledger
+        self.real_hold()
+        self.journal_hold()
+        self.native(self.other_sid, [("2001-01-01T00:00:00Z", "work on the feature"),
+                                     ("2001-01-01T00:00:02Z", "merge #17")])
+        stamp = decision_ledger._instant("2001-01-01T00:00:02Z").timestamp()
+        agent_sends.note([("t1", "merge #17")], now=stamp-agent_sends.WINDOW_S-1)
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
 
     def test_model_shaped_unnumbered_holds_without_kind_block_merge(self):
         import decision_ledger
