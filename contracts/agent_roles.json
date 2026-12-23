@@ -6,7 +6,7 @@
       "space": "Orchestrator",
       "home": "profile",
       "skill": "orchestrator-status",
-      "scopes": ["project", "config"],
+      "scopes": ["project"],
       "owns": ["load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
       "keeps": ["config", "dotagents", "~/.agents"],
       "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
@@ -27,6 +27,27 @@
       ],
       "escalates_to": null,
       "talks_to_simon": true
+    },
+    {
+      "role": "sub-orchestrator",
+      "space": null,
+      "home": "repo",
+      "skill": "work-sub-orchestrator",
+      "scopes": [
+        "project",
+        "config"
+      ],
+      "parent": "orchestrator",
+      "owns": [
+        "one named area and its three to five workers"
+      ],
+      "routes_down": {},
+      "escalates_to": "parent",
+      "talks_to_simon": false,
+      "min_workers": 3,
+      "max_workers": 5,
+      "shared_hours": 24,
+      "max_layers": 1
     },
     {
       "role": "reviewer",
@@ -55,7 +76,7 @@
     "worker": "Report to the parent with the hc send named in the task's reach (hc send $HC_TERMINAL_ID as the parent wrote it); never address Simon."
   },
   "scopes": {
-    "_doc": "One definition per role, whatever its scope: the same text, skill and code. An agent has exactly one scope, so work data never reaches the config repo. No scope label means project. Everything that changes or doubts the config goes to the Config Orchestrator, one on the home machine for all profiles; reading the config needs nobody.",
+    "_doc": "One definition per role, whatever its scope: the same text, skill and code. An agent has exactly one scope, so work data never reaches the config repo. No scope label means project. Everything that changes or doubts the config goes to the Sub-orchestrator with scope config, one on the home machine for all profiles; reading the config needs nobody.",
     "project": {"prefix": ""},
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
@@ -63,10 +84,10 @@
     "_doc": "Who may write to whom; whoever is not listed may not. 'own worker' is one it started, 'colleague' has the same parent and scope, 'worker under review' builds the item the Reviewer has in hand. Simon may write to anyone. mode count only records what refuse would turn away.",
     "mode": "count",
     "may_write_to": {
-      "orchestrator": ["own worker", "reviewer", "config orchestrator"],
-      "reviewer": ["own worker", "orchestrator", "config orchestrator", "worker under review"],
+      "orchestrator": ["own worker", "reviewer", "config sub-orchestrator"],
+      "reviewer": ["own worker", "orchestrator", "config sub-orchestrator", "worker under review"],
       "worker": ["parent", "own worker", "colleague", "reviewer"],
-      "config orchestrator": ["own worker", "orchestrator", "reviewer"],
+      "config sub-orchestrator": ["own worker", "orchestrator", "reviewer"],
       "config worker": ["parent", "own worker", "colleague"]
     }
   },

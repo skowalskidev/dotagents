@@ -20,7 +20,7 @@ def terminal(address, parent=None, **labels):
 FLEET = dict([
     terminal("orc", role="orchestrator"), terminal("rev", role="reviewer"),
     terminal("other", role="orchestrator", profile="client"),
-    terminal("cfg", role="orchestrator", scope="config", profile="own"),
+    terminal("cfg", "orc", role="sub-orchestrator", scope="config", profile="own"),
     terminal("w1", "orc", launch_id="1"), terminal("box/w2", "orc", launch_id="2"), terminal("helper", "w1", launch_id="3"),
     terminal("fix", "rev", launch_id="4"), terminal("c1", "cfg", launch_id="5", profile="own"),
     terminal("c2", "cfg", launch_id="6", scope="config", profile="own"), terminal("client-w", "other", launch_id="7", profile="client"),
@@ -58,7 +58,7 @@ class Door(unittest.TestCase):
 
     def test_a_refusal_names_the_owner(self):
         for pair, owner in (("w1>fix", "your parent, orc"), ("orc>fix", "the one it works for, rev"),
-                            ("orc>c1", "agent_roles.py send config-orchestrator"), ("c1>orc", "your parent, cfg")):
+                            ("orc>c1", "agent_roles.py send sub-orchestrator --scope config"), ("c1>orc", "your parent, cfg")):
             a, b = pair.split(">")
             self.assertIn(owner, door.verdict(door.who(a, get), door.who(b, get))[1], pair)
 

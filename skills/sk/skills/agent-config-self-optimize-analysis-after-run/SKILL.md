@@ -173,8 +173,8 @@ expensive rerun; follow the shared lifecycle above.
 
 ## Rules
 
-- **Hand over first, unless this session is the Config Orchestrator or its worker:** send each surviving learning with its
-  evidence (`python3 ~/.agents/bin/agent_roles.py send config-orchestrator "<learning, evidence, file>"`); it plans,
+- **Hand over first, unless this session is the config Sub-orchestrator or its worker:** send each surviving learning with its
+  evidence (`python3 ~/.agents/bin/agent_roles.py send sub-orchestrator --scope config "<learning, evidence, file>"`); it plans,
   reviews and lands. The repair steps below are its steps.
 - **Report, then repair.** Apply the standing policy above. The active session owns the change;
   delegated participants return evidence and do not race its shared edits.

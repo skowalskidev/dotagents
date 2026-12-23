@@ -17,7 +17,7 @@ message goes).
                                  one per profile: refused while that profile has a live one, unless --handover
                                  (moving the role, e.g. to Codex when the Claude quota ends); start it TOP-LEVEL as a tab named for its
                                  role in its home space (contracts/agent_roles.json `home`)
-                                 `config-orchestrator` is the same role with scope config: one on the home machine, for
+                                 `sub-orchestrator --scope config` is the shared area role: one on the home machine, for
                                  every profile. Everything that changes or doubts the config goes to it.
   agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
                                  an orchestrator handover: tell every live agent the old terminal launched to
@@ -28,9 +28,9 @@ message goes).
                                  send to the live one, or start one with the message as its brief. Exit 3,
                                  typing nothing, when it is blocked on a dialog. Simon's view never moves.
 
-A role agent has no parent and a pane in its role's space: the Agents mod puts such an agent in the Team
+The Orchestrator and Reviewer have no parent and a pane in their role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
-to the caller), so every role launch goes through start/send; hooks/headless-agent-guard.py refuses the
+to the caller), so their launches go through start/send; the Sub-orchestrator instead uses a real hc child; hooks/headless-agent-guard.py refuses the
 other forms. `--argv '<json list>'` replaces the agent command (default bin/claude-launch.py) for a test.
 """
 import difflib
@@ -48,15 +48,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_setup  # noqa: E402
 import boundaries  # noqa: E402
 
-ROLE_NAMES = [r["role"] for r in json.loads(ROLES_FILE.read_text())["roles"] if r.get("space")]
+ROLE_NAMES = [r["role"] for r in json.loads(ROLES_FILE.read_text())["roles"] if r["role"] != "worker"]
 
 
-CONFIG_ORCHESTRATOR = "config-orchestrator"
+SUB = "sub-orchestrator"
 
 
-def scoped(name):
-    """("orchestrator", "config") for config-orchestrator: the same role, skill and rules with another scope."""
-    return ("orchestrator", "config") if name == CONFIG_ORCHESTRATOR else (name, "project")
+def scoped_args(args):
+    """Explicit scope and area; role names never double as scope aliases."""
+    rest, scope, area = [], "project", ""
+    args = iter(args)
+    for arg in args:
+        if arg == "--scope": scope = next(args)
+        elif arg == "--area": area = next(args)
+        else: rest.append(arg)
+    if scope not in ("project", "config"): raise ValueError("scope must be project or config")
+    if area and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,14}",area): raise ValueError("area needs a lowercase slug of at most 15 characters")
+    return rest,scope,area
 
 
 def load(path=ROLES_FILE):
@@ -216,12 +224,7 @@ def tab_for(roles, role):
 
 
 def is_role_agent(t, role, space, profile=None, owner=True, tab=None, scope="project"):
-    """A live agent (not a shell) on this machine labelled with the role, named for it, or parentless in its tab;
-    a labelled one must carry this profile's label (the owner's also takes an unlabelled legacy agent). One per
-    profile: a second Orchestrator exists only during a handover, and repoint moves the label to the successor
-    (Simon, 2026-12-14: "there shouldn't be 2 orchestrators"). An unlabelled agent counts when it sits
-    in the role's tab of this space, or (the owner's only) in a space of its own named for the role, the old layout
-    until those agents end."""
+    """A live locally labelled role of one scope/profile. Names and tabs carry no authority."""
     if t.get("state") != "live" or "/" in str(t.get("address", "")):
         return False
     labels = t.get("labels") or {}
@@ -232,15 +235,12 @@ def is_role_agent(t, role, space, profile=None, owner=True, tab=None, scope="pro
         return labels.get("role") == role
     if labels.get("role") == role:  # set by start, before the agent reports what it is
         mine = labels.get("profile")
-        return mine == profile if mine or profile is None else owner
-    if t.get("agent") in SHELLS or t.get("parent"):
-        return owner and t.get("name") == role and t.get("agent") not in SHELLS
-    full = str(t.get("where") or "")
-    return ((owner and t.get("name") == role) or (bool(tab) and full == f"{space} / {tab}")
-            or (owner and bool(tab) and where == tab))
+        return mine == profile if role == SUB or mine or profile is None else owner
+    return False  # Names and tabs are presentation, never role identity.
 
 
-def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=None, scope="project"):
+def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=None, scope="project", area=""):
+    if scope not in roles[role].get("scopes",["project"]): return None
     space = space_for(roles, role, profile, ident, cwd)
     if terminals is None:  # `hc ls --json` omits labels: ask for the labelled ones first, then the rest
         config = {t["address"] for t in _terminals("scope=config")}
@@ -250,11 +250,28 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=
                 tagged[t["address"]] = name
         labelled = [dict(t, labels={"role": role, **({"profile": tagged[t["address"]]} if t["address"] in tagged else {})})
                     for t in _terminals(f"role={role}")]
-        terminals = labelled + _terminals()
+        terminals = labelled
+        if role == SUB:
+            for t in terminals:
+                native = _run(["hc","get",t["address"],"--json"])
+                if native.returncode: continue
+                t.update(json.loads(native.stdout))
         for t in terminals:
             if t["address"] in config:
                 t["labels"] = dict(t.get("labels") or {}, scope="config")
-    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, tab_for(roles, role), scope)]
+    area = "config" if role == SUB and scope == "config" else area
+    found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, tab_for(roles, role), scope)
+             and (role != SUB or t.get("parent") and (t.get("labels") or {}).get("area") == area)]
+    if role == SUB:
+        for child in found:
+            native = _run(["hc","get",child["parent"],"--json"])
+            top = json.loads(native.stdout) if not native.returncode else {}
+            tags = top.get("labels") or {}
+            if (top.get("state") == "live" and tags.get("role") == "orchestrator"
+                    and (tags.get("scope") or "project") == "project"
+                    and tags.get("profile") == child["labels"].get("profile")):
+                return child
+        return None
     return found[0] if found else None
 
 
@@ -307,24 +324,67 @@ def _one_at_a_time():
     return lock
 
 
-def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None, scope="project"):
+def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
+    """Read native identity; direct creation belongs to the Top, config service wake resolves its home Top."""
+    caller = os.environ.get("HC_TERMINAL_ID", "")
+    p = _run(["hc","get",caller,"--json"]) if caller else None
+    native = json.loads(p.stdout) if p and not p.returncode else {}
+    labels = native.get("labels") or {}
+    if labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project" and labels.get("profile") == profile:
+        return native["address"]
+    if automatic:
+        top = find(roles,"orchestrator",profile=profile,owner=owner,ident=ident,cwd=cwd)
+        if top: return top["address"]
+    raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
+
+
+def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
+    profile,owner=profile_here(cwd,ident)
+    parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
+    area="config" if scope == "config" else area
+    if not area: raise SystemExit("agent_roles: a project Sub-orchestrator needs --area <slug>")
+    if argv is None:
+        provider=agent_setup.current_provider()
+        if provider not in ("openai","anthropic"): raise SystemExit("agent_roles: no native subscription provider identified")
+        launcher="codex-launch.py" if provider == "openai" else "claude-launch.py"
+        flags=agent_setup.launch_flags(provider,"lead")
+        if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
+        argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
+    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,
+             "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
+             "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
+    result=_run(command)
+    if result.returncode: raise SystemExit("agent_roles: native Sub-orchestrator start failed: "+(result.stderr or result.stdout).strip())
+    made=json.loads(result.stdout)
+    if made.get("parent") != parent or not made.get("address"):
+        raise SystemExit("agent_roles: native start did not prove the parent; inspect hc get before any retry")
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='sub-orchestrator-start',at=time.time(),scope=scope,parent_verified=True)],orchestrator_log.log_path())
+    except OSError: pass
+    return made["address"]
+
+
+def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, terminals=None, scope="project", area="", automatic=False):
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         raise SystemExit("agent_roles: machine quiet by verified sleep order")
     row = roles[role]
-    if not row["space"]:
+    if scope not in row.get("scopes",["project"]): raise SystemExit("agent_roles: role does not hold this scope")
+    if not row["space"] and role != SUB:
         raise SystemExit(f"agent_roles: role {role!r} has no space, so it is a worker: use worker_launch.py")
     if scope == "config":
         import config_home
         if not config_home.is_home()[0]:
-            raise SystemExit("agent_roles: the Config Orchestrator runs on the home machine only; report to your parent")
+            raise SystemExit("agent_roles: the config Sub-orchestrator runs on the home machine only; report to your parent")
         cwd = str(CONFIG)
     profile, owner = profile_here(cwd, ident)
-    live = find(roles, role, terminals, profile, owner, ident, cwd, scope)
+    live = find(roles, role, terminals, profile, owner, ident, cwd, scope, area)
     if live and not handover:  # one per profile; a second only while the role moves (Simon, 2026-12-13 and -14)
         raise SystemExit(f"agent_roles: the {'config' if scope == 'config' else profile} {role} is live at "
                          f"{live['address']}: use `send`, or "
                          f"`start --handover` to move the role, then `repoint --from {live['address']} --to <new>`")
+    if role == SUB: return start_sub(roles,cwd,brief,argv,ident,scope,area,automatic=automatic)
     space, tab = space_for(roles, role, profile, ident, cwd), tab_for(roles, role)
     if scope == "config":
         tab = json.loads(ROLES_FILE.read_text())["scopes"]["config"]["prefix"] + " " + tab
@@ -354,15 +414,15 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def send(roles, role, cwd, message, argv=None, scope="project"):
+def send(roles, role, cwd, message, argv=None, scope="project", area=""):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22)."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
-    t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope)
+    t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
     if not t:
         with _one_at_a_time():
-            t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope)
-            address = None if t else start(roles, role, cwd, message, argv, scope=scope)
+            t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+            address = None if t else start(roles, role, cwd, message, argv, scope=scope, area=area, automatic=True)
     if not t:
         pass
     elif _state(t) == "blocked":
@@ -390,8 +450,8 @@ def forward(roles, role, args):
     import ask_binding
     dry = "--dry-run" in args
     args = [a for a in args if a != "--dry-run"]
+    args, scope, area = scoped_args(args)
     opts = {k: v for k, v in zip(args[::2], args[1::2])}
-    role, scope = scoped(role)
     if role not in roles or not opts.get("--quote"):
         print("usage: agent_roles.py forward <role> --cwd <repo> --quote \"<his words>\" [--guess \"<subject>\"] "
               "[--transcript <this session's transcript>]", file=sys.stderr)
@@ -405,7 +465,7 @@ def forward(roles, role, args):
     if dry:
         print(text)
         return 0
-    code, line = send(roles, role, opts.get("--cwd") or os.getcwd(), text, scope=scope)
+    code, line = send(roles, role, opts.get("--cwd") or os.getcwd(), text, scope=scope, area=area)
     print(line)
     return code
 
@@ -425,8 +485,24 @@ def _opts(args):
     return cwd, argv, " ".join(rest), handover
 
 
+def migrate_config_rows(root,at=None):
+    """One explicit migration, not an accepted role alias; preserve source, proof and state."""
+    import obligations
+    changed=0
+    for row in obligations.store_state(Path(root))[0].values():
+        if row.get('owner') == 'config-orchestrator':
+            obligations.store_add(Path(root),dict(t='update',id=row['id'],ts=at or time.time(),
+                changes=dict(owner=SUB,scope='config',next_check_at=row.get('next_check_at'))))
+            changed+=1
+    return changed
+
+
 def main(argv):
     roles = load()
+    if argv[:1] == ["migrate-config-rows"]:
+        cwd,_a,_t,_h=_opts(argv[1:])
+        print(migrate_config_rows(cwd))
+        return 0
     if argv[:1] == ["walk-setup"]:
         hit = walk_setup(" ".join(argv[1:]))
         print(hit)
@@ -437,25 +513,26 @@ def main(argv):
     if argv[:1] == ["forward"] and len(argv) >= 2:
         return forward(roles, argv[1], argv[2:])
     if argv[:1] in (["find"], ["start"], ["send"]) and len(argv) >= 2:
-        action, (role, scope) = argv[0], scoped(argv[1])
+        action, role = argv[:2]
+        options,scope,area=scoped_args(argv[2:])
         if role not in roles:
             print(f"agent_roles: no role {role!r}", file=sys.stderr)
             return 2
         if action == "find":
-            cwd, _a, _t, _h = _opts(argv[2:])
+            cwd, _a, _t, _h = _opts(options)
             profile, owner = profile_here(cwd)
-            t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope)
+            t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
             if t:
                 print(t["address"])
             return 0 if t else 1
-        cwd, agent_argv, text, handover = _opts(argv[2:])
+        cwd, agent_argv, text, handover = _opts(options)
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2
         if action == "start":
-            print(start(roles, role, cwd, text, agent_argv, handover=handover, scope=scope))
+            print(start(roles, role, cwd, text, agent_argv, handover=handover, scope=scope, area=area))
             return 0
-        code, line = send(roles, role, cwd, text, agent_argv, scope=scope)
+        code, line = send(roles, role, cwd, text, agent_argv, scope=scope, area=area)
         print(line)
         return code
     if argv[:1] == ["repoint"]:

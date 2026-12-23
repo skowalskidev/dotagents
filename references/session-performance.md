@@ -136,7 +136,7 @@ verdict; the archive line follows the learning note.
 
 ## Two lanes: repair now, or at the end of the day
 
-Simon, 2026-12-23, replacing "one fix a night". This is the Config Orchestrator's own work on lessons that reach it; every
+Simon, 2026-12-23, replacing "one fix a night". This is the config Sub-orchestrator's own work on lessons that reach it; every
 other session still learns once, at its end.
 **DO pick the lane by this table, never by feel:**
 

@@ -983,15 +983,15 @@ chezmoi keeps per-machine data in one untracked file
 TEST: `bin/machine_allocator.test.py`: a registry with zero or two orchestrators fails validation and
 `show` prints each role; every session start shows `role orchestrator` or `role worker`.
 
-### Agent roles: Orchestrator and Reviewer
+### Agent roles: Orchestrator, Sub-orchestrator, Reviewer and Worker
 
 A machine role (above) says where agents run; an agent role says what one long-lived session does.
-There are two, each in its own Herdr space named exactly for the role, and each with one skill named
-`meta-<role>-...`. Orchestrator and worker is the common pattern across agent frameworks, with a
+The Orchestrator and Reviewer have role tabs; the Sub-orchestrator and Worker are native children.
+Each role has one canonical page. Orchestrator and worker is the common pattern across agent frameworks, with a
 reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/blog/orchestrator-worker-agents-a-practical-comparison-of-common-agent-frameworks),
 [DataCamp, CrewAI vs LangGraph vs AutoGen](https://www.datacamp.com/tutorial/crewai-vs-langgraph-vs-autogen)).
 
-The Worker is the third role, with no space of its own. Each role is defined once, whatever its scope is.
+The Worker and Sub-orchestrator have no space of their own. Each role is defined once, whatever its scope is.
 
 The roles live in ONE place, `contracts/agent_roles.json`: per role its Herdr space, skill, what it
 owns, which topics it routes down, and where everything else goes up. The skills, this section and the
@@ -1001,26 +1001,27 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config (scope `config` only), load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
+| Sub-orchestrator | none (a child terminal) | `/sk:work-sub-orchestrator` | coordinates one named area, checks worker proof and reports to its Orchestrator; project or config scope |
 | Worker | none (a child terminal) | `work-worker` | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
-- **DO send everything that changes or doubts the config to the Config Orchestrator,** from any session, profile or
+- **DO send everything that changes or doubts the config to the config Sub-orchestrator,** from any session, profile or
   nightly run: a fault, a wish, a lesson, a rule that contradicts another, "no rule fits my case".
-  `agent_roles.py send config-orchestrator "<message>"`, or `forward config-orchestrator --quote` for Simon's own words.
-  It is the Orchestrator role with scope `config`: the same text, skill and code, one on the home machine for all
+  `agent_roles.py send sub-orchestrator --scope config "<message>"`, or `forward sub-orchestrator --scope config --quote` for Simon's own words.
+  It is the Sub-orchestrator role with scope `config`: the same text, skill and code, one on the home machine for all
   profiles, started by the first message when none is live. It plans, reviews and lands; Config Workers build for it.
   It answers and puts the answer into the files. The session Simon typed in answers him and keeps his ask open until
-  the Config Orchestrator sends proof. **DO read the config files yourself, as always; never ask it for a rule first:**
+  the config Sub-orchestrator sends proof. **DO read the config files yourself, as always; never ask it for a rule first:**
   with it stopped, all other work goes on. **DON'T put work data in that message** (PR texts, member data, logs): the
-  config repo is public. An agent holds one scope, never both. TEST: `bin/agent_roles.test.py` one Config Orchestrator.
+  config repo is public. An agent holds one scope, never both. TEST: `bin/agent_roles.test.py` one config Sub-orchestrator.
 - **DO write only to whom the table in `contracts/agent_roles.json` `messages` names** (`bin/agent_door.py`):
   | Who | May write to |
   |---|---|
-  | Orchestrator | its workers, the Reviewer, the Config Orchestrator |
-  | Reviewer | its workers, the Orchestrator, the Config Orchestrator, the worker that builds the item under review |
+  | Orchestrator | its workers, the Reviewer, the config Sub-orchestrator |
+  | Reviewer | its workers, the Orchestrator, the config Sub-orchestrator, the worker that builds the item under review |
   | Worker | its parent, its own helpers, a colleague with the same parent, the Reviewer |
-  | Config Orchestrator | its workers, every Orchestrator and Reviewer |
+  | config Sub-orchestrator | its workers, every Orchestrator and Reviewer |
   | Config Worker | its parent, its own helpers, a colleague with the same parent |
 
   Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
@@ -1158,13 +1159,25 @@ TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrato
 belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded to the Orchestrator:`
 line.
 
+### Sub-orchestrator
+
+DO use the one `sub-orchestrator` row and `/sk:work-sub-orchestrator` for both scopes. A project area opens when at least three workers share files or decisions for more than 24 hours, holds three to five workers, and merges or closes below three. Single PRs stay under the Orchestrator. The Orchestrator names the area and routes by its label.
+
+DO start project areas through `agent_roles.py start sub-orchestrator --area <slug> --cwd <repo> "<brief>"` from their native Orchestrator. Workers and Sub-orchestrators cannot start a layer. The service uses `hc run --parent` and role/scope/area labels, without outlive-parent; ending the parent ends the child. Its lowercase name is `sub-orchestrator-<area>`, including `sub-orchestrator-config`. Role lookup uses labels only. The native app cannot attach that child to an exact named tab yet; no custom attachment layer is added.
+
+Its config-scope work is the config repo, its asks are the messages sent to it, and it lands through `/sk:agent-config-update` and `/sk:agent-config-sync`. It runs no project work and no review belt, writes nothing to Simon, and sends the proof to the Orchestrator of the profile that asked.
+
+DO send each config answer, proof or question to the Orchestrator of the profile the ask came from; keep its role/profile route in the existing row and resolve the live address at send time. Send the service's own faults to the home-profile Orchestrator. Close config scope only when no config row is open and no config worker runs; the next message starts exactly one service again. Missing origin is unknown, never a guess.
+
+DO keep the top Orchestrator's independent checks: every ask against the original words, every done claim by opening proof, every claimed human approval against native typed words, and every money, access or production decision. The Sub-orchestrator coordinates workers and reports done with proof, blocked, a human question, risk or cross-area conflict; it never speaks to Simon or replaces a judge.
+
 ### The check on open asks: is it really done
 
-The Config Orchestrator keeps one list of everything Simon asked, made by code from the messages he typed (`bin/ask_audit.py`).
+The config Sub-orchestrator keeps one list of everything Simon asked, made by code from the messages he typed (`bin/ask_audit.py`).
 **DO start every ask as missing and let only proof change that:** a merged pull request, a commit on main, a row closed with
 evidence, or his own later words for a dropped one. "The agent says it is done" is no proof.
 **DO give every missing ask an owner the moment it is found:** `ask_audit.py run --file` writes one row in his words, for the
-Orchestrator or, when it is about the agents, for the Config Orchestrator. Again missing at the next run: that ask goes first.
+Orchestrator or, when it is about the agents, for the config Sub-orchestrator. Again missing at the next run: that ask goes first.
 **DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
 **DON'T close a row to silence it.** Closed without proof, it opens again. **DON'T let the check merge, send, spend or answer for him.**
 **DO record how a verdict turned out the moment you know it:** `ask_score.py mark <row> <true state>`, or `ask_score.py miss` for an

@@ -8,7 +8,7 @@ from pathlib import Path
 import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
 _state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
 atexit.register(_state_shutil.rmtree, _state, True)
-_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock")
+_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock", AGENT_ORCHESTRATOR_LOG=_state + "/events.jsonl")
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("ar", ROOT / "bin" / "agent_roles.py")
@@ -56,8 +56,8 @@ check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62"
       "a failed send must be reported, not dropped")
 ar._run = _live_run
 check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
-check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
-check(ar.ROLE_NAMES == ["orchestrator", "reviewer"], f"only a role with a space is started as an agent: {ar.ROLE_NAMES}")
+check(set(roles) == {"orchestrator", "sub-orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
+check(ar.ROLE_NAMES == ["orchestrator", "sub-orchestrator", "reviewer"], f"only a role with a space is started as an agent: {ar.ROLE_NAMES}")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
 check(ar.route(roles, "reviewer", "load balancing on the server") == "up orchestrator", "load balancing goes up")
@@ -119,7 +119,7 @@ fleet = [
 check((ar.find(roles, "reviewer", fleet) or {}).get("address") == "t60", "find picks the labelled live Reviewer agent")
 check(ar.find(roles, "reviewer", fleet[:3]) is None, "a shell, a child elsewhere and a remote row are no Reviewer")
 check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state": "live", "where": "Reviewer / 1"}])
-       or {}).get("address") == "t61", "a parentless agent in the Reviewer space is the Reviewer")
+       or {}).get("address") is None, "a tab alone proves no Reviewer role")
 # Profiles: each company or client gets its own role spaces and role agents; the owner keeps the plain names.
 IDENT = {"profiles": {"personal": {"label": "Personal", "owner": True},
                       "acme": {"label": "Acme", "class": "work", "match": ["AcmeOrg/"]}}}
@@ -143,8 +143,8 @@ check((ar.find(roles, "reviewer", pfleet[:1], "personal", True, IDENT) or {}).ge
 check(ar.find(roles, "reviewer", pfleet[:1] + pfleet[2:], "acme", False, IDENT) is None,
       "a client's find never takes the owner's Reviewer, labelled or legacy")
 check((ar.find(roles, "reviewer", [{"address": "t73", "agent": "codex", "state": "live", "where": "Acme / Reviewer"}],
-               "acme", False, IDENT) or {}).get("address") == "t73",
-      "a parentless agent in the client space's Reviewer tab is its Reviewer")
+               "acme", False, IDENT) or {}).get("address") is None,
+      "a client tab alone proves no Reviewer role")
 check(ar.find(roles, "orchestrator", [{"address": "t74", "agent": "codex", "state": "live", "name": "orchestrator",
                                         "where": "x / 1"}], "acme", False, IDENT) is None,
       "an agent named orchestrator outside the client's space is not the client's Orchestrator")
@@ -181,10 +181,10 @@ check("--project" not in Path(ar.__file__).read_text(), "no per-project Orchestr
 
 tabbed = [{"address": "t90", "state": "live", "agent": "claude", "where": "Acme / Orchestrator"},
           {"address": "t91", "state": "live", "agent": "claude", "where": "Orchestrator / 1"}]
-check((ar.find(roles, "orchestrator", tabbed, "acme", False, IDENT) or {}).get("address") == "t90",
-      "an unlabelled agent in the profile space's Orchestrator tab is that profile's Orchestrator")
-check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}).get("address") == "t91",
-      "the owner's old Orchestrator space still counts until its agent ends")
+check((ar.find(roles, "orchestrator", tabbed, "acme", False, IDENT) or {}).get("address") is None,
+      "an unlabelled profile tab proves no Orchestrator role")
+check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}).get("address") is None,
+      "an old space name proves no Orchestrator role")
 check(ar.find(roles, "orchestrator", tabbed[1:], "acme", False, IDENT) is None,
       "a client never takes the owner's old Orchestrator space")
 
@@ -205,8 +205,8 @@ with _tf.TemporaryDirectory() as _td:
     check(ar.home_folder(roles, "reviewer", str(repo), "personal", IDENT) == str(repo.resolve()),
           "the Reviewer's space opens at the repo")
     rev = [{"address": "t95", "state": "live", "agent": "claude", "where": "shop-app / Reviewer"}]
-    check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
-          "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
+    check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") is None,
+          "an unlabelled repo tab proves no Reviewer role")
 
 from unittest.mock import patch
 with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={
@@ -264,44 +264,91 @@ with _tf.TemporaryDirectory() as _td:
     check(code == 1, "forward refuses words Simon did not type in the relayer's session")
     _os.environ.pop("ASK_BINDING_STATE", None)
 
-# 23 Dec 2026: config work went straight to five config agents at once. One Config Orchestrator, the same role with
-# another scope, takes it; an agent never holds both scopes.
-_all = [{"address": "t1", "state": "live", "agent": "claude", "where": "Personal / Orchestrator"},
-        {"address": "t2", "state": "live", "agent": "claude", "where": "Personal / Config Orchestrator"}]
-_tags = {"role=orchestrator": ["t1", "t2"], "profile=personal": ["t1", "t2"], "scope=config": ["t2"]}
-with patch.object(ar, '_terminals', side_effect=lambda *a: [dict(t) for t in _all if not a or t["address"] in _tags.get(a[0], [])]):
-    check([ar.find(roles, "orchestrator", profile=p, owner=o, ident=IDENT, scope=s)["address"] for p, o, s in
-           (("personal", True, "project"), ("personal", True, "config"), ("acme", False, "config"))] == ["t1", "t2", "t2"],
-          "the project Orchestrator and the Config Orchestrator are found apart, the second one from every profile")
-import config_home, threading, time as _time
-_live, _made = [], []
-def _slow_herdr(command, args):
-    _time.sleep(0.05)
-    _made.append((args.get("tab") or args.get("name"), args["folder"], args["task"][:26]))
-    _live.append({'address': f't{len(_made)}', 'state': 'live', 'agent': 'claude', 'labels': {}})
-def _label(cmd, **kw):
-    if cmd[:2] == ['hc', 'label']:
-        next(t for t in _live if t['address'] == cmd[2])['labels'].update(x.split('=') for x in cmd[3:])
-    return subprocess.CompletedProcess(cmd, 0, '', '')
-def _seen(*a):
-    return [dict(t, labels=dict(t['labels'])) for t in _live if not a or t['labels'].get(a[0].split('=')[0]) == a[0].split('=')[1]]
-with _tf.TemporaryDirectory() as _td, patch.dict(_os.environ, {'AGENT_ROLES_LOCK': _td + '/lock'}), \
-        patch.object(ar, 'profile_here', return_value=('personal', True)), patch.object(ar, '_herdr', side_effect=_slow_herdr), \
-        patch.object(ar, '_run', side_effect=_label), patch.object(ar, '_spaces', return_value=[]), \
-        patch.object(ar, '_terminals', side_effect=_seen), patch.object(config_home, 'is_home', return_value=(True, 'test')), \
-        patch.object(_wl, 'dispatch', return_value={'delivered': True}), patch('agent_door.check', return_value=''):
-    got = []
-    both = [threading.Thread(target=lambda: got.append(ar.send(roles, 'orchestrator', '/repo', 'a config fault', scope='config'))) for _ in range(2)]
-    [t.start() for t in both]; [t.join() for t in both]
-    check(_made == [("Config Orchestrator", str(ar.CONFIG), "/sk:orchestrator-status a ")] and got == [(0, 't1')] * 2,
-          f"two agents that report a fault at once start exactly one Config Orchestrator, in the config repo: {_made} {got}")
-    check(_live[0]['labels'] == {'role': 'orchestrator', 'profile': 'personal', 'scope': 'config'}, "it carries its scope")
-    with patch.object(config_home, 'is_home', return_value=(False, 'test')):
-        _live.clear()
-        try:
-            ar.send(roles, 'orchestrator', '/repo', 'x', scope='config'); check(False, "a server started a Config Orchestrator")
-        except SystemExit as e:
-            check("home machine only" in str(e), "a server starts none")
+def test_sub_orchestrator_native_parent_and_single_layer():
+    if 'sub-orchestrator' not in roles:
+        check(False,'the Sub-orchestrator role is missing');return
+    sub=roles['sub-orchestrator']
+    check((sub['parent'],sub['escalates_to'],sub['talks_to_simon'],sub['scopes']) ==
+          ('orchestrator','parent',False,['project','config']),'one child role has both possible scopes and no human authority')
+    check((sub['min_workers'],sub['max_workers'],sub['shared_hours'],sub['max_layers']) == (3,5,24,1),
+          'one area uses three to five workers for work shared over a day and has only one layer')
+    page=(ROOT/'skills/sk/skills'/sub['skill']/'SKILL.md').read_text()
+    check('contracts/agent_roles.json' in page and 'Never create another Sub-orchestrator' in page,
+          'one canonical Sub-orchestrator page covers the catalog and no second layer')
+    top=dict(address='t-top',state='live',agent='codex',labels=dict(role='orchestrator',profile='personal'))
+    live=[top];made=[]
+    def seen(*tags):
+        return [dict(t,labels=dict(t['labels'])) for t in live if not tags or t['labels'].get(tags[0].split('=')[0]) == tags[0].split('=')[1]]
+    def native(cmd):
+        if cmd[:2] == ['hc','get']:
+            row=next((t for t in live if t['address']==cmd[2]),{})
+            return subprocess.CompletedProcess(cmd,0,json.dumps(row),'')
+        if cmd[:2] == ['hc','run']:
+            _time.sleep(.03)
+            tags=dict(cmd[i+1].split('=',1) for i,x in enumerate(cmd) if x=='--label')
+            row=dict(address='t-child',state='live',agent='codex',parent=cmd[cmd.index('--parent')+1],labels=tags,name=cmd[cmd.index('--name')+1])
+            made.append(cmd);live.append(row)
+            return subprocess.CompletedProcess(cmd,0,json.dumps(row),'')
+        return subprocess.CompletedProcess(cmd,0,'','')
+    import config_home,threading,time as _time
+    with _tf.TemporaryDirectory() as td,patch.dict(_os.environ,{'HC_TERMINAL_ID':'t-top','AGENT_ROLES_LOCK':td+'/lock'}), \
+         patch.object(ar,'profile_here',return_value=('personal',True)),patch.object(ar.boundaries,'profiles',return_value=IDENT['profiles']), \
+         patch.object(ar,'_terminals',side_effect=seen),patch.object(ar,'_run',side_effect=native), \
+         patch.object(config_home,'is_home',return_value=(True,'fixture')),patch('machine_allocator.quiet_active',return_value=False), \
+         patch.object(_wl,'dispatch',return_value={'delivered':True}),patch('agent_door.check',return_value=''):
+        address=ar.start(roles,'sub-orchestrator','/repo','area fixture',argv=['fixture-agent'],scope='project',area='billing')
+        check(address=='t-child' and made[0][made[0].index('--parent')+1]=='t-top','project Sub-orchestrator is a native child of its Top')
+        check('--outlive-parent' not in made[0] and '--no-parent' not in made[0],'native parent lifetime is retained')
+        child=live[-1]
+        check(ar.find(roles,'sub-orchestrator',[dict(child,name='wrong',where='wrong')],profile='personal',area='billing')['address']=='t-child',
+              'role lookup is independent of names and tabs')
+        check(ar.find(roles,'sub-orchestrator',[dict(child,labels={})],profile='personal',area='billing') is None,
+              'a named but unlabelled terminal is no Sub-orchestrator')
+        check(ar.find(roles,'sub-orchestrator',[dict(child,parent=None)],profile='personal',area='billing') is None,
+              'labels do not invent a native parent')
+        live.append(dict(address='t-worker',state='live',parent='t-top',labels=dict(role='worker',profile='personal')))
+        check(ar.find(roles,'sub-orchestrator',[dict(child,parent='t-worker')],profile='personal',area='billing') is None,
+              'a native child of a worker is not a Sub-orchestrator layer')
+        for source in ('worker','sub-orchestrator'):
+            live[:]=[top,dict(address='t-leaf',state='live',parent='t-top',labels=dict(role=source,scope='project',profile='personal'))]
+            with patch.dict(_os.environ,{'HC_TERMINAL_ID':'t-leaf'}):
+                try:
+                    ar.start(roles,'sub-orchestrator','/repo','nested',argv=['fixture-agent'],area='other')
+                    check(False,source+' started a Sub-orchestrator')
+                except SystemExit as e:check('only the native Orchestrator' in str(e),'native leaf creation is refused by role, not text')
+        live[:]=[top];made.clear();got=[]
+        both=[threading.Thread(target=lambda:got.append(ar.send(roles,'sub-orchestrator','/repo','config fixture',argv=['fixture-agent'],scope='config'))) for _ in range(2)]
+        [t.start() for t in both];[t.join(3) for t in both]
+        check(len(made)==1 and got==[(0,'t-child')]*2,'two concurrent config messages start exactly one native child')
+        check(live[-1]['labels']==dict(role='sub-orchestrator',scope='config',area='config',profile='personal'),
+              'the config child carries one scope and an area, not a made-up parent label')
+        check(made[0][made[0].index('--name')+1]=='sub-orchestrator-config','the native lowercase config name is used')
+        check(made[0][made[0].index('--cwd')+1]==str(ar.CONFIG),'config work stays in its own root')
+        with patch.object(config_home,'is_home',return_value=(False,'fixture')):
+            live[:]=[top]
+            try:
+                ar.start(roles,'sub-orchestrator','/repo','fixture',argv=['fixture-agent'],scope='config')
+                check(False,'a server started the config service')
+            except SystemExit as e:check('home machine only' in str(e),'a server starts none')
+    with contextlib.redirect_stderr(io.StringIO()):
+        check(ar.main(['find','config-orchestrator'])==2,'the removed alias is not accepted as a role')
+
+
+def test_sub_role_row_migration_keeps_evidence_and_deadline():
+    if not getattr(ar,'migrate_config_rows',None):check(False,'explicit owner migration is missing');return
+    import obligations
+    with _tf.TemporaryDirectory() as td:
+        root=_P(td)
+        obligations.store_add(root,dict(t='open',id='fixture',ts=10,owner='config-orchestrator',item='made-up ask',
+                                        evidence='https://example.invalid/proof',next_check_at=12345))
+        check(ar.migrate_config_rows(root,at=20)==1 and ar.migrate_config_rows(root,at=21)==0,'owner migration is idempotent')
+        row=obligations.store_state(root)[0]['fixture']
+        check((row['owner'],row['scope'],row['evidence'],row['next_check_at'],row['state']) ==
+              ('sub-orchestrator','config','https://example.invalid/proof',12345,'open'),'migration preserves state, proof and deadline')
+
+
+test_sub_orchestrator_native_parent_and_single_layer()
+test_sub_role_row_migration_keeps_evidence_and_deadline()
 
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

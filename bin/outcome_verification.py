@@ -300,7 +300,7 @@ def own_misses(rows, now, root=None):
                 continue
             if r['state'] == 'reopened' and not live:
                 missed = next((h['reason'] for h in reversed(r['history']) if h.get('reason')), 'no reading')
-                obligations.store_add(root,dict(t='open',id=ident,ts=now,source='real-use',owner='config-orchestrator',
+                obligations.store_add(root,dict(t='open',id=ident,ts=now,source='real-use',owner='sub-orchestrator',scope='config',
                     item='landed '+r['sha'][:8]+' does not hold in real use: '+missed+'. Promised: '+r['outcome'][:240],
                     next='find the cause, repair it at its source, land it, then outcome_verification.py reset '+r['id']),blocking=False)
             elif r['state'] == 'observed' and live:

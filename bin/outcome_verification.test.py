@@ -400,7 +400,7 @@ class MissesHaveAnOwner(unittest.TestCase):
         import obligations
         self.assertEqual(len(obligations.store_rows(self.root)),1)
         held=self.rows()['outcome-r1']
-        self.assertEqual((held['state'],held['owner']),('open','config-orchestrator'))
+        self.assertEqual((held['state'],held['owner']),('open','sub-orchestrator'))
         self.assertIn('criterion failed: cards',held['item'])
         outcome.own_misses([dict(self.row(),state='pending')],250,self.root)
         self.assertEqual(self.rows()['outcome-r1']['state'],'open','a new attempt is no proof yet')

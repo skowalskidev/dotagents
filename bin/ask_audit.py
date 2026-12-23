@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What became of every ask Simon typed: the Config Orchestrator's check on what is still open.
+"""What became of every ask Simon typed: the config Sub-orchestrator's check on what is still open.
 
 Why: on 23 Dec 2026 he had to ask again for things he had asked before. The caller of the end check wrote down his words,
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.
@@ -575,7 +575,7 @@ def put_down(root, asks, now=None, filed=None):
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
             obligations.store_add(Path(root), {
-                "t": "open", "id": rid, "ts": now, "source": SOURCE, "session": a["sid"], "owner": "config-orchestrator" if a["config"] else "orchestrator",
+                "t": "open", "id": rid, "ts": now, "source": SOURCE, "session": a["sid"], "owner": "sub-orchestrator" if a["config"] else "orchestrator", "scope": "config" if a["config"] else "project",
                 "item": f"he asked, {local(a['t'])}: \"{a['quote']}\"",
                 "source_message": {"session": a["sid"], "at": a["t"]},
                 "evidence": "", "next_check_at": now + obligations.OVERDUE_MIN * 60,
@@ -595,9 +595,10 @@ def role_send(root, scope, message):
     import agent_roles
     roles, cwd = agent_roles.load(), str(CONFIG if scope == "config" else root)
     profile, owner = agent_roles.profile_here(cwd)
-    if not agent_roles.find(roles, "orchestrator", profile=profile, owner=owner, cwd=cwd, scope=scope):
+    role = "sub-orchestrator" if scope == "config" else "orchestrator"
+    if not agent_roles.find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope):
         return False
-    return agent_roles.send(roles, "orchestrator", cwd, message, scope=scope)[0] == 0
+    return agent_roles.send(roles, role, cwd, message, scope=scope)[0] == 0
 
 
 def hand_over(root, asks, told, filed, now=None, send=role_send):

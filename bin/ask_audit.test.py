@@ -308,7 +308,7 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
 
     def test_an_ask_about_the_agents_goes_to_the_config_orchestrator(self):
         aa.put_down(self.root, self.one("missing", about="config"), NOW)
-        self.assertEqual([r["owner"] for r in aa.obligations.store_state(self.root)[0].values()], ["config-orchestrator"])
+        self.assertEqual([r["owner"] for r in aa.obligations.store_state(self.root)[0].values()], ["sub-orchestrator"])
 
     def test_two_projects_never_hold_the_same_ask(self):
         filed, other = {}, self.root / "other"

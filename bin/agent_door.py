@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 ROLES = HERE.parent / "contracts" / "agent_roles.json"
-LEADS = ("orchestrator", "reviewer")
+LEADS = ("orchestrator", "reviewer", "sub-orchestrator")
 SHELLS = {"zsh", "bash", "sh", "fish", "dash", "", None}
 CLIMB = 6  # parents looked at to find the role agent a worker belongs to
 
@@ -102,7 +102,7 @@ def verdict(me, to, rules=None):
     if me["role"] == "worker":
         return "refuse", f"your parent, {me['parent']}"
     if to["scope"] == "config":
-        return "refuse", "the Config Orchestrator: agent_roles.py send config-orchestrator \"<message>\""
+        return "refuse", "the config Sub-orchestrator: agent_roles.py send sub-orchestrator --scope config \"<message>\""
     if to["role"] == "worker":
         return "refuse", f"the one it works for, {to['parent']}"
     return "refuse", f"the {'Orchestrator' if me['role'] == 'reviewer' else 'Reviewer'} of your own profile"

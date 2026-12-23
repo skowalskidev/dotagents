@@ -21,10 +21,9 @@ Keep its event subscription current when changing projects; it owns background r
 native session match this orchestrator, and a tool/completion event dispatches eligible work without a wake.
 
 DO read this session's scope first (`hc get $HC_TERMINAL_ID --json`, label `scope`); without the label it is `project`.
-Scope `config` makes this the Config Orchestrator (`references/parallelization.md` § Agent roles): its work is the config
-repo, its asks are the messages sent to it, and it lands through `/sk:agent-config-update` and `/sk:agent-config-sync`.
-It runs no project work and no review belt, writes nothing to Simon, and sends the proof to the session that asked.
-Scope `project` hands every config fault, wish and lesson to it and keeps Simon's ask open until that proof arrives.
+DO keep this top Orchestrator in project scope. Hand config faults, wishes and lessons to the Sub-orchestrator with scope config (`references/parallelization.md` § Agent roles), keeping the original ask open until proof returns. The Sub-orchestrator uses its own canonical page and never speaks to Simon.
+
+DO independently check every ask against the original words, open proof for each done claim, verify each claimed human approval against native typed input, and review every money, access or production decision. A Sub-orchestrator does not replace these checks. Route its named area by the existing role catalog; single PRs stay directly here.
 
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
