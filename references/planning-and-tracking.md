@@ -55,6 +55,10 @@ explicitly dropped is simply no longer in the document, and the plan still reads
   TEST: zero source-free criteria presented as requirements; a generic “nothing clipped at rest”
   criterion cannot override a requested overlay. Re-check the mapping after every correction.
 
+DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.
+TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+DO compare the finished result too, not only the plan.
+
 ## Check every decided rule against the goal it serves
 
 A criterion can be met and still work against the reason the ticket exists. Judged one by one, a rule
@@ -505,9 +509,11 @@ DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
-TEST: every item Simon asked to have done is, at hand-back, done or blocked by a named Simon-only step;
-a verdict alone is never a completed item (the fix for a batch of asked-for follow-ups handed back as
-verdicts and plans).
+Asked-for work ends built: `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
+
+For an automatic work phase, keep the consolidation rule below; Simon-requested pacing still follows § Phased execution.
+
+A phase boundary is a commit, not a stopping point.
 
 ## Do it better before deferring
 
@@ -600,6 +606,13 @@ the server route, its fallback and its tests, and asked only the read-only role 
 "NOT DONE, needs Simon" item).
 TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
 case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
+
+A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
+never a repair.
+
+A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+
+Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 
 ## Close the session
 

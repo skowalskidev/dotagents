@@ -23,6 +23,97 @@ import time
 #            design tier regardless of which provider is orchestrating.
 TIERS = ('top', 'design', 'mid', 'small')
 
+
+# Frozen parser data for historical launch briefs, never injected as instructions.
+LEGACY_WORKER_PREAMBLE = 'Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.'
+MANAGED_WORKER_MARKER = 'AGENT_WORKER_LAUNCH_ID'
+WORKER_PAGE_DELIVERY = 'AGENT_WORKER_PAGE_DELIVERY'
+WORKER_PAGE_OPEN = '<agent-worker-role>\n'
+WORKER_PAGE_CLOSE = '\n</agent-worker-role>\n\n'
+
+
+def worker_page(root=None):
+    """Validate the canonical role page; callers must check it before native exec."""
+    root = Path(root or Path(__file__).resolve().parent.parent)
+    try:
+        roles = json.loads((root / 'contracts/agent_roles.json').read_text())
+        workers = [row for row in roles['roles'] if row['role'] == 'worker']
+        if len(workers) != 1:
+            raise ValueError('expected one worker role')
+        skill = workers[0]['skill']
+        if not isinstance(skill, str) or not re.fullmatch(r'[a-z][a-z0-9-]+', skill):
+            raise ValueError('worker role needs a canonical skill')
+        page = (root / 'skills/sk/skills' / skill / 'SKILL.md').read_text()
+        lines = page.splitlines()
+        if lines and lines[0] == '---':
+            try:
+                end = lines.index('---', 1)
+            except ValueError:
+                raise ValueError('worker page has unclosed front matter') from None
+            page = '\n'.join(lines[end + 1:])
+        if not page.strip():
+            raise ValueError('worker page has no instructions')
+        routing = 'DO follow `forwarding.worker` in `contracts/agent_roles.json`.'
+        if routing in page:
+            forwarding = roles['forwarding']['worker']
+            if not isinstance(forwarding, str) or not forwarding.strip():
+                raise ValueError('worker forwarding is empty')
+            page = page.replace(routing, forwarding)
+        return page.strip()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError('worker page unavailable or invalid: ' + str(error)) from None
+
+
+def worker_context(environment=None, root=None):
+    """Terminal workers get the role; other delegated calls retain their ownership notice."""
+    env = os.environ if environment is None else environment
+    if env.get('AGENT_DELEGATED_WORKER') != '1':
+        return ''
+    page = worker_page(root)
+    notice = ('DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan, '
+              'dashboard and intent ledger. Do not create, edit, update or reconcile any of them; '
+              'return your result in your final message.')
+    try:
+        safeguard = page.split('## File operations\n', 1)[1].lstrip().split('\n\n', 1)[0]
+        if not safeguard.strip():
+            raise IndexError
+    except IndexError:
+        raise ValueError('worker page has no file operations rule') from None
+    if env.get(MANAGED_WORKER_MARKER) and env.get(WORKER_PAGE_DELIVERY) != 'brief':
+        return 'Session role: delegated worker (AGENT_DELEGATED_WORKER=1).\n' + page
+    return notice + '\n\n' + safeguard
+
+
+def worker_role_envelope(text):
+    """An intact, cut-off or altered machine envelope is agent text, never human authority."""
+    return text.lstrip()[:48].casefold().startswith(('<agent-worker-role', '</agent-worker-role'))
+
+
+def worker_brief_task(text):
+    """Remove complete generated envelopes without consulting the current page."""
+    while text.startswith(WORKER_PAGE_OPEN):
+        _, end, task = text.partition(WORKER_PAGE_CLOSE)
+        if not end:
+            break  # preserve an unreadable task; the delivery owner refuses it
+        text = task
+    return text.strip()
+
+
+def worker_task_text(text):
+    """Inference reads task words, including historical recovery briefs."""
+    return worker_brief_task(text).replace(LEGACY_WORKER_PREAMBLE, '').strip()
+
+
+def worker_page_brief(text, root=None):
+    """Recovery replaces its old envelope, never stacking copies or storing role wording."""
+    task = worker_task_text(text)
+    if worker_role_envelope(task):
+        raise ValueError('worker page brief envelope is incomplete or altered')
+    page = worker_page(root)
+    # Validate the same file-operations requirement as native delivery.
+    worker_context({'AGENT_DELEGATED_WORKER':'1'}, root)
+    return WORKER_PAGE_OPEN+page+WORKER_PAGE_CLOSE+task
+
 # The ONLY model-ish names allowed in engine code: Claude's own CLI tier aliases, which Anthropic
 # keeps pointed at the recommended current model per tier. No version is pinned here. OpenAI has no
 # such alias, so its tiers resolve live from the ranked Codex model cache (see resolve_tier).

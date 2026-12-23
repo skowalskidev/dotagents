@@ -3,6 +3,8 @@
 
 Every root, identity overlay and repo here is temporary; nothing reads the real registry.
 """
+import contextlib
+import subprocess
 import datetime
 import importlib.util
 import io
@@ -731,12 +733,68 @@ class RegistryTests(unittest.TestCase):
 
     # ---------------------------------------------------------------- common layer and repo files
 
-    def quiet_command(self, command):
+    def quiet_command(self, command, clis=None):
         self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {
-            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': ['supabase']},
+            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': clis or ['supabase']},
             'secret': {'path': '~/k.env', 'var': ['DBQ_ACCESS_TOKEN']}}])
         return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE,
                                  roots=reg.load_all(self.identity), identity=self.identity, at=self.at(25))
+
+    def test_waiting_registry_shapes_keep_every_service_call_behind_the_wait(self):
+        run='python3 ~/.agents/bin/connector_registry.py run --wait dbq dbq -- '
+        child="sh -c 'supabase functions logs --project-ref fixture'"
+        cases={
+            'a':"cat > $S/q.sql <<'E'\nselect 1; -- api.dbq.example\nE\n"+run+child+' 2>&1 | tail -50',
+            'b':"cd /fixture/tree && python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- "+child,
+            'c':run.replace('python3','timeout 900 python3',1)+'python3 -I $S/x.py',
+            'd':'cd /fixture/tree && '+run+'python3 -I /fixture/x.py',
+            'e':'python3 ~/.agents/bin/connector_registry.py run --help | head; '+run+child,
+            'f':'for q in q1 q2; do '+run+child+'; done',
+            'timeout-service':run.replace('python3','timeout 900 python3',1)+child,
+        }
+        for label,command in cases.items():
+            with self.subTest(label=label):
+                result=self.quiet_command(command,clis=['dbq','supabase'])
+                print('quiet-shape '+label+': '+('refused' if result else 'delegated to run'))
+                self.assertEqual(result,'')
+        for command in (
+            run+child+'; supabase functions logs --project-ref fixture',
+            'for q in q1 q2; do '+run+child+'; supabase functions logs --project-ref fixture; done',
+            'for q in q1 q2; do '+run+child+' | supabase functions logs --project-ref fixture; done',
+            run+child+' | supabase functions logs --project-ref fixture',
+            "cat > $S/q.sql <<'E'\nselect 1;\nE\n"+run+child+'; supabase functions logs --project-ref fixture',
+            "cat <<'E' | sh\nsupabase functions logs --project-ref fixture\nE\n"+run+child,
+            "python3 ~/.agents/bin/connector_registry.py run dbq dbq -- sh -c 'supabase functions logs' --wait",
+            "timeout 900 python3 ~/.agents/bin/connector_registry.py run --wait other other -- sh -c 'supabase functions logs'",
+            'env FLAG=1 '+run+child,
+            "python3 -c \"import urllib.request;urllib.request.urlopen('https://api.dbq.example')\"",
+            'echo "$(supabase functions logs --project-ref fixture)"; '+run+child,
+        ):
+            with self.subTest(control=command):self.assertIn('quiet window',self.quiet_command(command,clis=['dbq','supabase']))
+
+    def test_cli_wait_before_or_after_route_sleeps_before_loading_or_running(self):
+        window={'minutes':[20,35]};route={'id':'fixture','quietWindow':window};clock=[self.at(35,30)];events=[]
+        def sleep(seconds):
+            events.append(('wait',seconds));clock[0]+=datetime.timedelta(seconds=seconds)
+        def load(*a,**kw):
+            self.assertIsNone(reg.quiet_resume(window,clock[0]));events.append(('load',None));return {}
+        def execute(command,**kw):
+            self.assertIsNone(reg.quiet_resume(window,clock[0]));self.assertEqual(command,['fixture-cli','read'])
+            events.append(('run',None));return subprocess.CompletedProcess(command,0)
+        for args in (['run','--wait','fixture','route','--','fixture-cli','read'],
+                     ['run','fixture','route','--wait','--','fixture-cli','read']):
+            clock[0]=self.at(35,30);events.clear()
+            with patch.object(reg,'locate',return_value=({},route,'alpha')),patch.object(reg,'quiet_now',side_effect=lambda:clock[0]), \
+                    patch.object(reg.time,'sleep',side_effect=sleep),patch.object(reg,'route_env',side_effect=load), \
+                    patch.object(reg.subprocess,'run',side_effect=execute),contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(reg.main(args),0)
+            self.assertEqual([kind for kind,_ in events],['wait','load','run']);self.assertEqual(events[0][1],30)
+
+    def test_a_child_wait_flag_remains_the_childs_argument(self):
+        with patch.object(reg,'run_with_key',return_value=0) as run:
+            self.assertEqual(reg.main(['run','fixture','route','--','fixture-cli','--wait']),0)
+        self.assertEqual(run.call_args.args[2],['fixture-cli','--wait'])
+        self.assertFalse(run.call_args.kwargs['wait'])
 
     def test_quiet_command_allows_offline_hostname_and_key_text(self):
         for command in (

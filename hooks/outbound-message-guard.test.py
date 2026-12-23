@@ -329,6 +329,11 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         draft = Path(td)/'action.txt'
+        READY = ("Action needed: start the worker once\n"
+                 "Only you can run this: the permission check refused it for every agent.\n"
+                 "Paste it in Herdr tab `worker-a setup`.\n\n"
+                 "```sh\nbash /tmp/start-worker.sh --name demo\n```\n\n"
+                 "You should see: `worker started`.\n")
         examples = [('Action needed: run the Tailscale command from earlier', 1),
                     ('Action needed:\n\n- Run the Tailscale command from earlier', 1),
                     ('Action needed: run the command above', 1),
@@ -337,6 +342,16 @@ def main() -> int:
                     ('Action needed: enable Tailscale\n\nYour call\n1. Run the command from earlier', 1),
                     ('Action needed: approve [Serve](https://example.invalid/serve)\n\nYour call\n1. Reply `done` after approval.', 0),
                     ('Action needed: run this command\n\n```sh\nprintf above\n```', 1),
+                    # 24 Dec: the one complete block only he can run passes; each missing part fails.
+                    (READY, 0),
+                    (READY.replace('Only you can run this: ', 'Please run this: '), 1),
+                    (READY.replace('the permission check refused it for every agent.', 'it is faster on your side.'), 1),
+                    (READY.replace('Paste it in Herdr tab `worker-a setup`.\n', ''), 1),
+                    (READY.replace('You should see: ', 'Then: '), 1),
+                    (READY.replace('--name demo', '--name <your name>'), 1),
+                    (READY.replace('--name demo', '--name ...'), 1),
+                    (READY.replace('bash /tmp/start-worker.sh --name demo', 'git diff origin/main...HEAD <in.txt >out.txt'), 0),
+                    (READY + '\n```sh\ngit status\n```\n', 1),
                     ('Action needed: approve the example\n\n```json\n{\"value\": 1}\n```', 0),
                     ('Action needed: run `ssh example.invalid sudo tailscale up`', 1),
                     ('Action needed: run `! ssh example.invalid`', 1),

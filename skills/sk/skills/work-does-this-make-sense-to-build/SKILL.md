@@ -36,7 +36,7 @@ checked. "This seems unnecessary" is not a finding.
 
 ## Step 1 · Get the real ask, whole
 
-Read the source, not a summary of it. A Linear ticket: fetch it with the Linear MCP, including the
+Read the original source: `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice. A Linear ticket: fetch it with the Linear MCP, including the
 comments and the acceptance criteria, because the comments are usually where the real intent and the
 objections already live. A pasted request or a spoken idea: take it as given and quote the part you
 are judging so he can see you read it right.

@@ -155,6 +155,8 @@ socket loop, its own talk-over cancel, an answer guard that cut correct replies,
 regex matching of spoken dates and amounts, each a bug in live use, over the vendor's agents SDK and the
 model's own turn detection, interruption and function calling).
 
+DO let it replace the whole part where it can, and leave to the model what the model can do.
+
 ## Code quality
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.
@@ -567,11 +569,7 @@ Examples moved here from the rule (each still binding):
   repo for it and the script that makes it; reuse, move or rename that one. TEST: no second copy of an
   asset the repo already produces (the fix for retaking a screenshot the repo held with its repro script).
 
-That is not tidiness for its own sake. This file used to carry its own copy of that rule, and by
-2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
-and "a new guard belongs on every path that needs it". Anyone reading the copy got a weaker rule than
-the one Simon wrote, which is precisely the failure the rule predicts. `hooks/config-contract.test.py`
-now fails on a paragraph that appears in two config files.
+That is not tidiness for its own sake. Rule copies lose information: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
 
 ### Apply a shared rule at the boundary, never per consumer
 

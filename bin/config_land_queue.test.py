@@ -688,8 +688,63 @@ def test_documented_enqueue_places_global_root_before_command(tmp):
               path+' still teaches an enqueue syntax that argparse rejects')
 
 
+def test_remote_draft_adoption(tmp):
+    import config_home
+    config = make_repo(tmp)
+    remote = Path(tmp) / "remote"
+    git(tmp, "clone", "-q", str(config / ".git"), str(remote))
+    git(remote, "remote", "set-url", "origin", git(config, "remote", "get-url", "origin"))
+    for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")):
+        git(remote, "config", k, v)
+    wt = draft(remote, "remote-draft")
+    head = git(wt, "rev-parse", "HEAD")
+    git(remote, "remote", "set-url", "--push", "origin", "no_push")
+    def transport(argv, **kw):
+        return subprocess.run(argv[argv.index("--") + 1:], **kw)
+    target = Path(tmp) / "adopted"
+    with patch.object(config_home, "is_home", return_value=(False, "worker")):
+        try:
+            q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+            check(False, "non-home adoption allowed")
+        except ValueError:
+            pass
+    with patch.object(config_home, "is_home", return_value=(True, "home")):
+        result = q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+        check(result["head"] == head and git(target, "rev-parse", "HEAD") == head, "draft head changed")
+        check(git(config, "rev-parse", "main") != head, "adoption landed unreviewed source")
+        check(git(remote, "remote", "get-url", "--push", "origin") == "no_push", "remote push widened")
+        try:
+            q.adopt(config, "worker", str(wt), "config-update/remote-draft", target, transport=transport)
+            check(False, "existing branch replaced")
+        except ValueError:
+            pass
+    (wt / "dirty.txt").write_text("uncommitted")
+    response = subprocess.run([sys.executable, "-c", q.REMOTE_DRAFT, str(wt), "config-update/remote-draft", git(config, "remote", "get-url", "origin")], capture_output=True, text=True)
+    check(response.returncode != 0, "uncommitted source bundled")
+
+
+def test_bad_remote_draft_is_not_adopted(tmp):
+    import config_home
+    import base64
+    config = make_repo(tmp)
+    target = Path(tmp) / "adopted"
+    branch = "config-update/rejected"
+    for payload in ({"origin": "https://example.invalid/other/repo", "head": "a"*40, "bundle": ""},
+                    {"origin": git(config, "remote", "get-url", "origin"), "head": "a"*40, "bundle": base64.b64encode(b"invalid").decode()}):
+        def transport(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+        with patch.object(config_home, "is_home", return_value=(True, "home")):
+            try:
+                q.adopt(config, "worker", "/source", branch, target, transport=transport)
+                check(False, "invalid source accepted")
+            except ValueError:
+                pass
+        check(not target.exists() and not q.git(config, "show-ref", "--verify", "refs/heads/"+branch), "rejected adoption wrote a branch")
+
+
 def main():
-    for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
+    for case in (test_remote_draft_adoption, test_bad_remote_draft_is_not_adopted,
+                 test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_the_nightly_check_decides_who_enters_the_queue,

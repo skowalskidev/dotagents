@@ -10,6 +10,8 @@ Cadence: run this once on the converged head, never after each fix; `references/
 
 One harness for every task that produces a change: the full detailed workflow's stages, the gauntlet's
 session record, reconciliation, engines and judge, and the ship harness as the final stage.
+A Light change takes its quick path instead of these stages (`references/testing-strategy.md` § Quick path): no plan
+or dashboard of its own; its ask goes into the session's record and gets its verdict line there.
 
 DO run this as the spine of every task-bearing request, including one that names another skill or
 arrives through `/sk:meta-dotagents-copilot-start-here-for-any-task`: the named or routed skill runs as
@@ -123,9 +125,7 @@ current, reconcile against it.
    makes sense, follows the most popular approach or regresses anything.** TEST: every Standard or Deep
    build, adopt or rebuild hand-back and PR body holds the Part verdicts table, re-derived on the final head (the fix for
    a rebuilt PR whose verdicts, mainstream check and second-provider judge ran only after Simon asked).
-4. **Write the plan's `## Reuse` table before any code** (`references/code-best-practices.md` § Reuse table):
-   one row per component, the model-native feature, official SDK or library that covers it, its owner doc
-   read this run, and a verdict; own code only on a `nothing upstream does <X>` row. Brief every builder
+4. **Write the plan's `## Reuse` table before any code** (`references/code-best-practices.md` § Reuse table). Brief every builder
    with it. Plan tree-structured coverage and write needed tests; defer execution to step 9.
 5. Implement the whole authorized task batch, including every feature, on the selected engine; delegate independent edits using the saved setup and inspect the returned diffs on disk.
    Build each new feature or offer to go live on merge, never behind a switch at 0%
@@ -165,8 +165,7 @@ current, reconcile against it.
     before hand-back; never offer to run them. Record N/A
     only when the run changed no tracked file; a local-only commit is never a finished change task.
     When another supervisor composes this skill per ask or slice, return the result and leave this
-    stage to that supervisor, recorded as N/A naming it. Once Simon merges, watch the deploy through
-    and loop on what it surfaces; shipping is not done when the merge lands.
+    stage to that supervisor, recorded as N/A naming it. Watch the merged deploy: `references/git-pr-deploy.md` § Shipping is not done until the deploy is verified.
     TEST: a hand-back naming a PR from this run cites its ship landing-gate result and green CI; a
     hand-back with an unpushed change commit fails (the fix for a fix committed locally and called done
     until Simon asked where the PR was).

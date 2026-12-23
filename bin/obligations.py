@@ -684,28 +684,56 @@ def product_producers(criteria):
 PRODUCT_GENERATION_SCHEMA = 2
 
 
-def product_rollout_epoch(config=None):
+def marked_commits(config, shas, path, marker):
+    """{commit: True/False whether its file holds the marker, None when the commit is unreadable}; two git calls for all of them."""
+    shas=sorted(set(shas))
+    def batch(mode, names):
+        return subprocess.run(['git','--no-replace-objects','-C',str(config),'cat-file',mode],input='\n'.join(names).encode()+b'\n',
+                              capture_output=True,timeout=20,check=True).stdout
+    if not shas:
+        return {}
+    rows=batch('--batch-check',[name for sha in shas for name in (sha+'^{commit}',sha+':'+path)]).decode().splitlines()
+    blob={sha:(None if rows[2*i].endswith(' missing') else '' if rows[2*i+1].endswith(' missing') else rows[2*i+1].split()[0])
+          for i,sha in enumerate(shas)}
+    wanted=sorted({b for b in blob.values() if b}); data=batch('--batch',wanted) if wanted else b''
+    held,at={},0
+    for name in wanted:
+        end=data.index(b'\n',at); size=int(data[at:end].split()[2])
+        held[name]=marker.encode() in data[end+1:end+1+size]; at=end+size+2
+    return {sha:None if b is None else held.get(b,False) for sha,b in blob.items()}
+
+
+def product_rollout_epoch(config=None, *, marker=None, path="bin/obligations.py", allow_fetch=False):
     """Require the native publication transition; an authored date or an environment flag cannot grant migration."""
     import feature_criteria as fc
     config=Path(config or Path.home()/'.agents')
-    marker='PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
-    commits=fc.git(config,'log','--first-parent','--reverse','--format=%H','-S'+marker,'refs/remotes/origin/main',
-                   '--','bin/obligations.py').splitlines()
-    if not commits:
-        raise ValueError('product requirement has no confirmed production publication')
-    first=commits[0]
+    marker=marker or 'PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
     log=fc.common(config)/'logs/refs/remotes/origin/main'
+    server_fetch=False
+    if allow_fetch:
+        import config_home
+        server_fetch=not config_home.is_home()[0]
     with log.open() as stream:
-        for line in stream:
-            m=re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}	update by push',line.rstrip())
-            if not m or m[1]=='0'*40:
-                continue
-            def contains(sha):
-                return subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',first,sha],
-                                      capture_output=True,timeout=3).returncode
-            if contains(m[2])==0 and contains(m[1])==1:
-                return int(m[3])
-    raise ValueError('recover the verified config push transition before migrating a product PR')
+        entries=[re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip()) for line in stream]
+    moves=[]
+    for m in sorted((m for m in entries if m and m[1]!='0'*40), key=lambda m:int(m[3])):
+        fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])
+        if m[4]=='update by push' or fetched:
+            moves.append((m,fetched))
+    has=marked_commits(config,{sha for m,_ in moves for sha in (m[1],m[2])},path,marker)
+    for m,fetched in moves:
+        if None in (has[m[1]],has[m[2]]):
+            raise ValueError('publication file could not be read')
+        if has[m[1]] or not has[m[2]]: continue
+        if allow_fetch and subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',m[1],m[2]],
+                                         capture_output=True,timeout=3).returncode!=0: continue
+        if fetched:
+            commits=fc.git(config,'log','--reverse','--format=%H','-S'+marker,m[2],'--',path).splitlines()
+            marked=marked_commits(config,commits,path,marker)
+            times=[int(fc.git(config,'show','-s','--format=%ct',sha)) for sha in commits if marked[sha]]
+            if not times or not 0 <= int(m[3])-min(times) <= 24*3600: continue
+        return int(m[3])
+    raise ValueError('recover the verified config publication transition before migrating a product PR')
 
 
 def prior_product_pr(root,repo,branch,head,number):
@@ -926,7 +954,8 @@ def product_ci_receipts(route,repo,head,criteria):
 def product_gate_not_applicable(root, repo, head, body):
     """The reason the acceptance row does not apply, or None. Only a repo whose default branch AND PR head
     hold no GitHub Actions workflow, with no plan cited, qualifies: its proof is the PR's local suite results.
-    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed)."""
+    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed).
+    --full-tree: a plain ls-tree path counts from the folder the gate runs in, so a subfolder showed no workflow."""
     import feature_criteria as fc
     import monitoring_only
     if re.search(r'^Acceptance plan:',body,re.M) or not re.fullmatch('[0-9a-f]{40}',head or ''):
@@ -936,7 +965,7 @@ def product_gate_not_applicable(root, repo, head, body):
             return None
         main=product_main(root)
         for ref in (main,head):
-            names=fc.git(root,'ls-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
+            names=fc.git(root,'ls-tree','--full-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
             if any(n.endswith(('.yml','.yaml')) for n in names):
                 return None
     except (subprocess.SubprocessError, OSError, ValueError):
@@ -3698,21 +3727,29 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
-def _root(cwd):
+def _root(cwd, *, explicit=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
-    return scheduled_tasks.root_of(cwd)
+    return scheduled_tasks.root_of(cwd, explicit=explicit)
 
 
-def _ledger_text(root):
+def ledger_path(root):
+    path = Path(root) / ".context" / "intent-ledger.md"
+    config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
+    if Path(root).resolve() == config or config in Path(root).resolve().parents:
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
+        path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
+    return path
+
+
+def _ledger_text(root, *, strict=False):
     try:
-        path = Path(root) / ".context" / "intent-ledger.md"
-        config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
-        if Path(root).resolve() == config or config in Path(root).resolve().parents:
-            slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
-            path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
-        return path.read_text(encoding="utf-8")
+        return ledger_path(root).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
     except OSError:
+        if strict:
+            raise
         return ""
 
 
@@ -4178,13 +4215,18 @@ def status_reply_reason(said, payload):
     if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
         return ''
     reasons = []
-    if len(set(re.findall(r'^\s*\|\s*\[?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
+    if len(set(re.findall(r'^\s*\|\s*\[?(?:PR\s+)?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
             payload.get('transcript_path'), payload.get('session_id')):
         reasons.append('Your reply lists PR status rows without a pr_status.py run this turn. Run '
                        '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
                        'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
     from outbound_message import decision_question_problems
-    found = decision_question_problems(said)
+    from pr_status import split_glance_table
+    try:
+        _, current_reply = split_glance_table(said)
+    except ValueError:
+        current_reply = said
+    found = decision_question_problems(current_reply)
     if found and stated_before(said, payload):
         found = []  # shown in full already: one short line is the rule now
     if found:
@@ -5337,10 +5379,11 @@ def worker_pr_numbers(worker):
     return numbers if len(numbers) == 1 else set()
 
 
-def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
+def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unverified=None):
     import pr_status
     from decision_ledger import order_at_head
     result, unknown = [], False
+    unverified = unverified if unverified is not None else set()
     for row in rows:
         p, n = row['needs_you'], str(row.get('pr') or '')
         kind = p['kind']
@@ -5361,6 +5404,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if (cache.get('at', 0) < p['ready_at'] or not 0 <= now - cache.get('at', 0) <= NEEDS_OBSERVATION_S
                 or cache.get('workers') is None):
             unknown = True
+            unverified.add(n)
             continue
         matching = [w for w in cache['workers']
                     if (n and n in worker_pr_numbers(w))
@@ -5369,16 +5413,19 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if matching:
             if not any(w.get('scope') == 'project' for w in matching):
                 unknown = True
+                unverified.add(n)
             continue
         if n:
             f = cache.get('prs', {}).get(n)
             if not f or f.get('policy_unknown') or f.get('feedback_generation_unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if f.get('state') in ('CLOSED', 'MERGED') or f.get('mergeQueueEntry') or f.get('autoMergeRequest') or f.get('standing'):
                 continue
             if not f.get('state') or pr_status.ci_state(f).startswith('unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != p.get('head') or
                     pr_status.ci_state(f) != 'pass'):
@@ -5397,6 +5444,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
                           if note.get('url') == source_url]
                 if not stamps or any(not ts or ts > p['ready_at'] for ts in stamps):
                     unknown = True
+                    unverified.add(n)
                     continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
@@ -5515,17 +5563,20 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
     if invalidated():
         cache = {}
     uncertain = set()
+    unverified = set()
     claims = set()
     for source in sources:
         source_claims = current_claims(source, uncertain)
         if source_claims is None:
-            return [], True, cache, set(), decisions
+            return [], True, dict(cache, unverified_prs=sorted({str(row.get('pr') or '') for row in rows})), set(), decisions
         claims.update(source_claims)
+    unverified.update(uncertain)
     safe_rows = []
     unknown = cache.get('workers') is None
     for row in rows:
         if str(row.get('pr') or '') in uncertain or 'ob/' + row['id'] in uncertain:
             unknown = True
+            unverified.add(str(row.get('pr') or ''))
             continue
         if str(row.get('pr') or '') in claims or 'ob/' + row['id'] in claims:
             continue
@@ -5533,11 +5584,13 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
         try:
             if source_marker.stat().st_mtime > cache.get('at', 0):
                 unknown = True
+                unverified.add(str(row.get('pr') or ''))
                 continue
         except FileNotFoundError:
             pass
         safe_rows.append(row)
-    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True)
+    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True, unverified=unverified)
+    cache = dict(cache, unverified_prs=sorted(unverified))
     return ready, unknown or incomplete or bool(cache.get('policy_unknown')), cache, claims, decisions
 
 
@@ -5983,7 +6036,7 @@ def main(argv):
     if a.cmd == 'symptom':
         if (a.required is not None and a.required < 1) or not all(x.strip() for x in (a.item, a.owner, a.surface)):
             raise SystemExit('a symptom, owner, surface and positive observation count are required')
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         ident = symptom_id(a.session, a.item)
         with store_lock(root):
             old = store_state(root)[0].get(ident, {})
@@ -6001,15 +6054,15 @@ def main(argv):
             print(json.dumps(append_locked(root, row)))
         return 0
     if a.cmd in ('diagnose', 'observe'):
-        print(json.dumps(live_event(_root(a.root), a)))
+        print(json.dumps(live_event(_root(a.root, explicit=True), a)))
         return 0
     if a.cmd == "heartbeat":
-        out = heartbeat(_root(a.root), a.session, a.terminal)
+        out = heartbeat(_root(a.root, explicit=True), a.session, a.terminal)
         print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
               f"heartbeat: {len(out['open'])} open, {len(out['moving'])} moving, no stall")
         return 1 if out["findings"] else 0
     if a.cmd == "wake":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         snap = ObligationSnapshot(root, a.session)
         wake = {"kind": a.kind}
         if a.kind == "gh-event":
@@ -6023,7 +6076,7 @@ def main(argv):
         print("wake bound: " + a.id)
         return 0
     if a.cmd == "asks":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         text = _ledger_text(root)
         asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
         since = _local(a.since) if a.since else 0
@@ -6038,14 +6091,14 @@ def main(argv):
         return 1 if a.open and rows else 0
     if a.cmd == 'handback':
         try:
-            root = _root(a.root)
+            root = _root(a.root, explicit=True)
             add_needs_handback(root, a)
             refresh_needs_in_background(root, a.session)
         except ValueError as exc:
             ap.error(str(exc))
         return 0
     if a.cmd == 'needs-you':
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
         if a.observe_only:
             print('Read the current local Needs you view before replying.')
@@ -6056,7 +6109,7 @@ def main(argv):
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
     if a.cmd == "status":
-        rows = status(_root(a.root), a.plan, a.session, a.max)
+        rows = status(_root(a.root, explicit=True), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
             sup = _supervisor_line()
@@ -6068,12 +6121,12 @@ def main(argv):
         print(json.dumps(rows, default=str) if a.json else render(rows, 0))
         return 0
     if a.cmd == "relayed":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         transcript = a.transcript or session_transcript(a.session, root)
         print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
         return 0
     if a.cmd in ("open", "add", "close", "block"):
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         if a.cmd == "open":
             rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))

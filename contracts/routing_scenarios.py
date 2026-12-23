@@ -32,6 +32,7 @@ import json
 from datetime import date
 
 SCENARIOS: list[dict] = [
+    {"phrase": "hold the worker role", "expect": "work-worker"},
     {"phrase": "periodic machine health", "expect": "monitor-machines-health-periodic"},
     {"phrase": "check machine logs", "expect": "monitor-machines-health-periodic"},
     {"phrase": "server status table", "expect": "monitor-machine-status"},
@@ -230,6 +231,10 @@ SCENARIOS: list[dict] = [
     {"phrase": "what is waiting on me", "expect": "orchestrator-status"},
     {"phrase": "orchestrator show the Needs you list ready after my feedback", "expect": "orchestrator-status"},
     {"phrase": "what are all my sessions doing", "expect": "orchestrator-status"},
+    {"phrase": "bring up the questions and answers", "expect": "orchestrator-status"},
+    {"phrase": "show my q and as on the open prs", "expect": "orchestrator-status"},
+    {"phrase": "orchestrator q&as i asked", "expect": "orchestrator-status"},
+    {"phrase": "orchestrator status with all the questions and answers to still unmerged prs", "expect": "orchestrator-status"},
     #
     # meta-subscription-load-balance — which AI subscription the workers spend, floors and resets.
     {"phrase": "load balance my subscriptions", "expect": "meta-subscription-load-balance"},

@@ -52,6 +52,32 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
+The one exception is a command only he can run:
+
+**Do everything yourself; a command only he can run comes as one block ready to paste.**
+Simon's words (24 Dec 2026): "both are true ie do all yourself but if it's a necessity for me to paste
+them then give me ready to paste ones eg due to permission blocks etc but by default do everything youself"
+**DO** run every command yourself, by every allowed route (`rules/connectors.md`).
+**DO** give him one complete block when it can't be done without him (a permission block, a login, something
+only he may run): the reason, where to paste it, the full command, what he should see.
+**DON'T** hand him a command you could have run, or one he has to fill in.
+EXAMPLE:
+
+~~~
+Action needed: start the worker once
+Only you can run this: the permission check refused it for every agent.
+Paste it in Herdr tab `worker-a setup`.
+
+```sh
+bash /tmp/start-worker.sh --name demo
+```
+
+You should see: `worker started`.
+~~~
+
+TEST: `check-action` passes this block and fails it without the reason, the place, what he should see, or
+with a `<gap>` or a second command block (`hooks/outbound-message-guard.test.py`).
+
 For human input, open a visible named Herdr space on the target machine in its trusted project folder. Open it with `focus: false` and name the space and tab in the ask: Herdr's sound and toast bring him there. Name an existing blocked agent's tab the same way.
 For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
@@ -62,7 +88,7 @@ If a native takeover is required, invoke it before asking and wait for returned 
 Return to the terminal/browser after his input and finish the command's verification yourself.
 A command explicitly requested as information may be shown outside an Action needed block;
 it is never assigned to Simon. `check-action` rejects shell-command fences and inline shell commands inside
-Action needed. TEST: a long SSH ask fails; the named-terminal password ask passes.
+Action needed, the ready block above excepted. TEST: a long SSH ask fails; the named-terminal password ask passes.
 
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 

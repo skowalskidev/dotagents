@@ -15,7 +15,7 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
              One that a live or paused session, a .context plan, a brief or a worker report names stays, and one with
              pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H. The first real pass
              on a machine moves folders to HOLD on the main disk instead of deleting them; a later pass empties
-             HOLD after HOLD_D days.
+             HOLD after HOLD_D days. While DELETES is off every pass moves and HOLD stays full.
   app        what an app he removed left on the Mac: bin/app_leftovers.py, run at the end of each sweep.
   not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
              folder with no known owner is only reported.
@@ -35,6 +35,7 @@ import mmap
 import os
 import re
 import shutil
+import stat
 import socket
 import subprocess
 import sys
@@ -102,7 +103,10 @@ def usage() -> dict:
     return {k: round(v, 3) for k, v in out.items()}
 
 
-RELEASED = False  # the first real sweep waits for the reviewed dry-run lists (23 Dec 2026)
+RELEASED = True  # the lists of every machine were reviewed on 23 Dec 2026
+HOME_RELEASED = True  # the home machine has a switch of its own
+REVIEWED = 1798018020  # 16:27 +07 that day, when the first of those lists was made
+DELETES = False  # until what the first passes hold is reviewed, every pass moves to HOLD and HOLD is never emptied
 
 
 def held() -> str:
@@ -112,6 +116,8 @@ def held() -> str:
         return "waiting for its dry run to be reviewed"
     try:
         if config_home.is_home()[0]:
+            if not HOME_RELEASED:
+                return "the home machine waits for its dry run to be reviewed"
             import machine_allocator
             registry = machine_allocator.read_registry()
             here = {n for m in registry["machines"] if m.get("local") for n in (m.get("name"), m.get("herdr"))}
@@ -417,11 +423,18 @@ def in_memory(path) -> bool:
     return any(inside(str(path), str(b)) and agent_runtime.memory_backed(str(b)) for b in temp_roots())
 
 
+def unreviewed(path, last: float, wait_h: int) -> bool:
+    """While DELETES is off: a folder no reviewed list can have named that holds a file found nowhere else."""
+    return not DELETES and last > REVIEWED - wait_h * 3600 and only_here(path)
+
+
 def discard(path, hold) -> None:
-    """Delete a folder, or move it into the holding folder HOLD while this machine's first real pass runs."""
+    """Delete a folder, or move it into the holding folder HOLD, which only this account can open."""
     if hold is None:
         shutil.rmtree(path)
         return
+    HOLD.mkdir(mode=0o700, parents=True, exist_ok=True)
+    HOLD.chmod(0o700)
     dest = Path(hold) / str(path).strip("/")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.move(str(path), str(dest))
@@ -440,12 +453,60 @@ def put_back(path) -> str:
     return f"back: {path}"
 
 
+def saved_files(folder) -> dict:
+    """Read the full saved tree, including Git metadata; omit only the same rebuildable dependencies as copytree."""
+    root, rows = Path(folder), {}
+    def unreadable(error):
+        raise error
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
+        dirs[:] = sorted(d for d in dirs if d != "node_modules")
+        for name in sorted([*dirs, *(f for f in files if f != "node_modules")]):
+            path = Path(base) / name
+            info = path.lstat()
+            rel = str(path.relative_to(root))
+            mode = stat.S_IMODE(info.st_mode)
+            if path.is_symlink():
+                rows[rel] = ("link", mode, os.readlink(path))
+            elif stat.S_ISDIR(info.st_mode):
+                rows[rel] = ("directory", mode)
+            elif stat.S_ISREG(info.st_mode):
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(65536), b""):
+                        digest.update(chunk)
+                rows[rel] = ("file", mode, digest.hexdigest())
+            else:
+                raise OSError("the saved tree contains a special file")
+    return rows
+
+
+def saved_copy_matches(source, saved) -> bool:
+    """A readable exact copy before the original leaves; an error or a concurrent edit keeps the original."""
+    try:
+        # Borrowed object stores are not independent recovery copies.
+        for root in map(Path, (source, saved)):
+            gitdir = root / ".git"
+            alternates = gitdir / "objects" / "info" / "alternates"
+            if gitdir.is_symlink() or (alternates.exists() and alternates.read_bytes().strip()):
+                return False
+        before = saved_files(source)
+        after = saved_files(saved)
+        if any(kind[0] == "link" and key.startswith(".git/") for key, kind in before.items()):
+            return False
+        return before == after == saved_files(source)
+    except (OSError, ValueError):
+        return False
+
+
 def drop(path, dry: bool, hold=None) -> tuple:
     """(what, reason) for one folder whose owner is gone: 'removed', 'moved' or 'kept'."""
     path, moved = Path(path), []
     for repo in checkouts(path):
         if owner(repo) and not in_scope(repo):
             return "kept", f"{repo}: another owner's repo"
+        linked = Path(repo) / ".git" / "worktrees"
+        if linked.is_dir() and any(linked.iterdir()):
+            return "kept", f"{repo}: registered worktrees need the owning repository sweep"
         why = unsaved(repo)
         if why and (Path(repo) / ".git").is_file():
             return "kept", f"{repo}: {why}"  # a linked worktree: its repo's own sweep decides
@@ -459,8 +520,9 @@ def drop(path, dry: bool, hold=None) -> tuple:
                 shutil.copytree(repo, dest, symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
             except (OSError, shutil.Error) as failed:
                 return "kept", f"{repo}: not copied to the main disk ({type(failed).__name__})"
-            if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
-                return "kept", f"{repo}: its copy on the main disk differs"
+            if (git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why
+                    or not saved_copy_matches(repo, dest)):
+                return "kept", f"{repo}: saved copy {dest} differs or is unreadable; original retained"
             shutil.rmtree(repo, ignore_errors=True)  # its one home is KEEP now, never HOLD, which is emptied
     if not dry:
         for repo in checkouts(path) if hold is None else ():
@@ -472,6 +534,33 @@ def drop(path, dry: bool, hold=None) -> tuple:
         except (OSError, shutil.Error) as failed:
             return "kept", f"could not be removed ({type(failed).__name__})"
     return ("moved", "; ".join(f"{Path(r).name}: {w}" for r, w in moved)) if moved else ("removed", "")
+
+
+def retained_owners(retained, owners):
+    """Derive ownership in the existing report; never invent a session for an unowned clone or holding batch."""
+    return {path: {
+        "session": next((sid for folder, sid in owners.items() if inside(path, folder)), "unknown"),
+        "responsible": "Config Orchestrator",
+        "next": "identify the owner and resolve the retained reason before cleanup"}
+        for path in retained}
+
+
+def finish_held(batch, opened, now):
+    """Finish only this reaper's aged holding batch; unique Git work must first have its verified KEEP copy."""
+    if not DELETES:
+        return "kept", "holding cleanup awaits review"
+    batch = Path(batch)
+    if batch.is_symlink() or batch.parent.resolve() != HOLD.resolve() or not re.fullmatch(r"\d{14}", batch.name):
+        return "kept", "not an owned holding batch"
+    try:
+        created = time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S"))
+    except ValueError:
+        return "kept", "holding batch date is unreadable"
+    if now - created <= HOLD_D * 86400 or now - newest_write(batch) < ENDED_H * 3600:
+        return "kept", "holding or recent-write window"
+    if in_use(str(batch), opened):
+        return "kept", "a program runs or has a file open in the holding batch"
+    return drop(batch, False)
 
 
 # ---------------------------------------------------------------- folders
@@ -546,6 +635,8 @@ def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), ho
                     files += len(names)
                     size += sum(os.lstat(os.path.join(where, n)).st_size for n in names)
                 if repo or now - newest_write(e.path) < (FILES_H if files else PRESSED_H) * 3600:
+                    continue
+                if files and unreviewed(e.path, newest_write(e.path), FILES_H):
                     continue
                 if not dry:
                     discard(e.path, hold if files else None)  # one with no file in it loses nothing
@@ -698,16 +789,20 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     if opened is None:
         return {**out, "skipped": "open files unreadable, so no folder was removed"}
     first = MENTIONS.with_name("ended-sessions-first-pass")
-    hold = None if dry or first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    hold = None if dry or DELETES and first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
     out["held_in"] = str(hold or "")
     young = {path for path, last in folders.items() if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
         not pressed or not in_memory(path) or only_here(path))}
     busy = {path for path in folders if path not in young and in_use(path, opened)}
+    new = {path for path, last in folders.items() if path not in young | busy and unreviewed(path, last, ENDED_H)}
     # A session counts as one: while one of its folders stays, all of them stay (asked before any of them moves).
-    refused = {path for path in session if path in folders and path not in young | busy and drop(path, True)[0] == "kept"}
-    stays = {session[path] for path in {*out["kept"], *young, *busy, *refused} if path in session}
+    refused = {path for path in session if path in folders and path not in young | busy | new and drop(path, True)[0] == "kept"}
+    stays = {session[path] for path in {*out["kept"], *young, *busy, *new, *refused} if path in session}
     for path, last in folders.items():
         if path in young:
+            continue
+        if path in new:
+            out["kept"][path] = "newer than the reviewed list and holds files of its own"
             continue
         if path not in busy | refused and session.get(path) in stays:
             out["kept"][path] = "another folder of this session stays"
@@ -735,13 +830,15 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     if not dry:
         first.parent.mkdir(parents=True, exist_ok=True)
         first.touch()
-        for batch in HOLD.glob("[0-9]" * 14):
-            if now - time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S")) > HOLD_D * 86400:
-                unsafe = {repo: why for repo in checkouts(batch) for why in [unsaved(repo)] if why}
-                if unsafe:
-                    out["kept"].update(unsafe)
-                else:
-                    shutil.rmtree(batch, ignore_errors=True)
+        for batch in HOLD.glob("[0-9]" * 14) if DELETES else ():
+            what, why = finish_held(batch, opened, now)
+            if what == "removed":
+                out["removed"].append(str(batch))
+            elif what == "moved":
+                out["moved"][str(batch)] = why
+            elif why != "holding or recent-write window":
+                out["kept"][str(batch)] = why
+    out["retained_owners"] = retained_owners(out["kept"], session)
     out["after"] = usage()
     return out
 
