@@ -32,6 +32,8 @@ WHAT IT CHECKS (stdlib only, read-only apart from the event log, about 1 s; `dee
   timeouts   a hook the host killed at its limit TIMEOUTS_PER_DAY times in the window, in 2+ sessions.
   outcomes   LOG_OUTCOMES: a part whose own log records more failures in 24 h than its outcome allows; and the
              work queue holding more than STALE_ROWS_MAX rows marked running for over a day.
+  checks     the check on Simon's open asks with no good run in CHECK_SILENT_S while work went on, and the plan check
+             with only failed looks in a day.
   deep       COMMANDS: a status command that no longer exits 0; an observation part that returned no pass or fail
              reading in 24 h; and `claude mcp get` on each server the event log names, because a server that failed
              some session starts but connects now is not broken (below MCP_FLAKY_SESSIONS a day).
@@ -92,6 +94,7 @@ TIMEOUTS_PER_DAY = 25  # over one an hour; machine-load peaks stayed at 21 or fe
 STALE_ROWS_MAX, STALE_ROW_S = 10, 24 * 3600
 MCP_FLAKY_SESSIONS = 10
 MIN_SAMPLES = 24
+CHECK_SILENT_S = 12 * 3600  # it runs every 2 hours while somebody works
 OBSERVER_SILENT_S = 900  # it ticks every 5 minutes; no gap over 6 minutes in 17-22 Dec 2026 before it stopped
 DEEP_KEEP_S = 36 * 3600  # a deep finding or probe holds until the next nightly run had its chance
 CLAIM_HOURS, REOPEN_DAYS = 48, 14
@@ -375,6 +378,38 @@ def outcome_findings(now: float | None = None) -> list[dict]:
     return out
 
 
+def check_findings(now: float | None = None) -> list[dict]:
+    """The checks on Simon's asks and on plans run in the background, so one that stopped must say so itself."""
+    now, out, state = now or _now(), [], REPO / "state"
+    def rows(path):
+        try:
+            return [json.loads(x) for x in _tail(path, 1 << 20) if x.strip().startswith("{") and x.strip().endswith("}")]
+        except (OSError, ValueError):
+            return []
+    try:
+        offered = max(json.loads((state / "supervisor" / "asks-pass.json").read_text()).values())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return out  # not the home machine, or never started
+    if now - offered > CHECK_SILENT_S:
+        return out  # nobody worked, so nothing was offered
+    runs = rows(state / "auditor" / "ask-runs.jsonl")
+    good = max((r["at"] for r in runs if r.get("ok")), default=0)
+    bad = [r for r in runs if r["at"] > good]
+    why = ""
+    if bad and offered - bad[0]["at"] >= CHECK_SILENT_S:
+        why = f"no good run in {(offered - bad[0]['at']) / 3600:.0f} h: {str(bad[-1].get('error') or 'model calls failed')[:120]}"
+    elif not bad and offered - good > 3 * 3600 and now - offered > 1800:  # due, offered, and every run writes a row
+        why = "it was started and left no record"
+    if why:
+        out.append({"part": "bin/ask_audit.py", "kind": "missed outcome", "owner": "config", "first": bad[0]["at"] if bad else offered, "last": now,
+                    "why": why + "; outcome: what Simon asked and nobody did is found the same day"})
+    looks = [r for r in rows(state / "auditor" / "log.jsonl") if r.get("by") == "itself" and now - (_epoch(r.get("at")) or 0) <= 86400]
+    if len(looks) >= 3 and all(r.get("failed") or r.get("skipped") for r in looks):
+        out.append({"part": "bin/auditor.py", "kind": "missed outcome", "owner": "config", "first": _epoch(looks[0]["at"]), "last": now,
+                    "why": f"{len(looks)} looks in 24 h and none got an answer; outcome: a plan's wrong order is found before the work starts"})
+    return out
+
+
 def observation_findings(now: float | None = None) -> list[dict]:
     """Observation parts sampled all day that never returned a pass or fail: nobody is watching them."""
     now, seen = now or _now(), {}
@@ -493,7 +528,7 @@ def scan(hours: float = HOURS, budget_s: float | None = None, deep: bool = False
 
 def _quick_findings() -> list[dict]:
     """The checks that read only files and one job list: cheap and definitive, so fresh at every session start."""
-    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + job_findings()]
+    return [{**f, "quick": True} for f in static_findings() + effort_findings() + outcome_findings() + check_findings() + job_findings()]
 
 
 @contextlib.contextmanager

@@ -6,6 +6,7 @@ window; a failing extractor is itself reported. Runs in a throwaway HOME."""
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,27 @@ def outcomes(check):
         text_log.write_text("".join(json.dumps(r) + "\n" for r in refused + [{"at": now - 60, "kind": "his", "id": "1"}]))
         check("a refused text that was his is named", len(held()) == 1 and "1 of 3 texts" in held()[0], str(held()))
         text_log.unlink()
+        pass_file, runs, looks = (home / ".agents" / "state" / p for p in ("supervisor/asks-pass.json", "auditor/ask-runs.jsonl", "auditor/log.jsonl"))
+        broken = lambda: sorted(f["part"].split("/")[-1] for f in h.check_findings())
+        check("a machine that never offers the checks is quiet", not broken())
+        for p in (pass_file, runs):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        def case(name, offered, rows, want, looked=()):
+            pass_file.write_text(json.dumps({"/shop": now - offered}))
+            runs.write_text("".join(json.dumps({"at": now - at, "ok": ok, "error": "" if ok else "TimeoutExpired"}) + "\n" for at, ok in rows))
+            looks.write_text("".join(json.dumps({"by": "itself", "at": iso(now - at), **row}) + "\n" for at, row in looked))
+            check(name, broken() == want, str(h.check_findings()))
+        case("a good run two hours ago is healthy", 60, [(50000, False), (7000, True)], [])
+        case("a first offer a minute ago is no finding", 60, [], [])
+        case("an offer that left no record is broken", 2400, [], ["ask_audit.py"])
+        case("work that starts again after two free days is no finding", 60, [(172800, True)], [])
+        case("only failed runs for half a day are broken", 60, [(60000, True), (50000, False), (900, False)], ["ask_audit.py"])
+        case("failures that began an hour ago are no finding yet", 60, [(7000, True), (3600, False)], [])
+        case("nobody at work is no finding", 90000, [(500000, True), (400000, False)], [])
+        case("plan looks that never get an answer are broken", 60, [(600, True)], ["auditor.py"], [(900 * i, {"failed": True}) for i in (3, 2, 1)])
+        case("one answered look is healthy", 60, [(600, True)], [], [(2700, {"failed": True}), (1800, {"skipped": "limit"}), (900, {"findings": []})])
+        shutil.rmtree(runs.parent)
+        pass_file.unlink()
         log = home / ".agents" / "state" / "orchestrator-log.jsonl"
         fresh = log.read_text()
         silent = lambda: any("observer" in f["part"] for f in h.outcome_findings())
