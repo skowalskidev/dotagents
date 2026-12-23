@@ -1175,6 +1175,9 @@ submit)
       pointer="$candidate"
     fi
   fi
+  # A prompt recovered later keeps the time it was typed: a verdict written since then still counts for it.
+  typed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [ -z "$pointer" ] || typed_at="$(jq -er '.at | floor | todate' "$STATE/pending/$SID/$pointer" 2>/dev/null || printf '%s' "$typed_at")"
   target="$LEDGER"
   if ! acquire "$LEDGER"; then
     [ "$kind" = ask ] && [ -n "$pointer" ] && exit 0  # recover the native input at the canonical writer
@@ -1188,10 +1191,10 @@ $(basename "$target"). Background recovery preserves complete peer-only history;
     if [ -n "$history" ]; then
       history="$(printf '%s' "$history" | sed -E "s/$CRED_RE/[REDACTED CREDENTIAL]/g")"
       history_fence="$(fence_for "$history")"
-      printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SID" "$history_fence" "$history" "$history_fence"
+      printf '\n## %s · peer · session %s\n\n%s\n%s\n%s\n' "$typed_at" "$SID" "$history_fence" "$history" "$history_fence"
     fi
     fence="$(fence_for "$prompt")"
-    printf '\n## %s · %s · session %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$SID"
+    printf '\n## %s · %s · session %s\n\n' "$typed_at" "$kind" "$SID"
     [ "$redacted" -eq 1 ] && printf '> A credential-shaped value was REDACTED from this record.\n\n'
     printf '%s\n%s\n%s\n' "$fence" "$prompt" "$fence"
   }

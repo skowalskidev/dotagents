@@ -104,32 +104,65 @@ def native_lines(record):
             yield line
 
 
+GIVE_UP_S = 600   # the transcript holds a prompt seconds after it is typed; one still absent by then never comes
+PASS_S = 5        # one recovery pass: its caller stops it after 8 s
+OLD_PEER_S = 86400
+
+
 def native_prompt(record):
     """Recover matching human text from the background reconciliation pass."""
+    return native_match(record) or None
+
+
+def native_match(record):
+    """The recorded prompt's text; "" when the transcript shows that it was no human's; None when it is not there.
+    WHY (23 Dec 2026): Simon's words typed through Herdr carry promptSource "sdk" and a message typed mid-turn is first a
+    queue-operation. Neither was known here, so 3,774 messages in four sessions never reached the ledger."""
+    queued, foreign = None, False
     for line in native_lines(record):
         try:
             row = json.loads(line)
         except (ValueError, UnicodeError):
             continue
-        if not isinstance(row, dict) or row.get("isMeta") or row.get("isSidechain") or row.get("turnOrigin") not in (None,"human") or row.get("promptSource") not in (None,"typed","queued","queued_command"):
+        if not isinstance(row, dict):
             continue
+        human = not (row.get("isMeta") or row.get("isSidechain") or row.get("turnOrigin") not in (None, "human")
+                     or row.get("promptSource") not in (None, "typed", "queued", "queued_command", "sdk"))
         native = row.get("payload") or {}
         if row.get("type") == "event_msg" and native.get("type") == "user_message":
             text = native.get("message")
-        elif row.get("sessionId") == record["sid"] and row.get("type") == "user" and (row.get("origin") or {}).get("kind") in (None,"human"):
+        elif row.get("sessionId") == record["sid"] and row.get("type") == "queue-operation":
+            text = row.get("content") if row.get("operation") == "enqueue" else None
+            if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == record["sha256"]:
+                queued = text  # a later row of the same words says whose they are
+            continue
+        elif row.get("sessionId") == record["sid"] and row.get("type") == "user":
+            human = human and (row.get("origin") or {}).get("kind") in (None, "human")
             text = (row.get("message") or {}).get("content")
             if isinstance(text, list):
                 text = "\n".join(p.get("text","") for p in text if p.get("type") == "text")
         elif row.get("sessionId") == record["sid"] and row.get("type") == "attachment":
             att = row.get("attachment") or {}
-            if att.get("type") != "queued_command" or att.get("commandMode") not in (None,"prompt") or att.get("isMeta") or (att.get("origin") or {}).get("kind") not in (None,"human"):
+            if att.get("type") != "queued_command":
                 continue
+            human = human and (att.get("commandMode") in (None, "prompt") and not att.get("isMeta")
+                               and (att.get("origin") or {}).get("kind") in (None, "human"))
             text = att.get("prompt")
         else:
             continue
         if isinstance(text,str) and hashlib.sha256(text.encode()).hexdigest() == record["sha256"]:
-            return text
-    return None
+            if human:
+                return text
+            foreign = True
+    return "" if foreign else queued
+
+
+def set_aside(pointer, sid):
+    """Keep an entry that cannot be recorded, out of the line, and mark the session's record as incomplete."""
+    state = Path.home() / ".agents/.intent-ledger"
+    (state / "unread" / sid).mkdir(mode=0o700, parents=True, exist_ok=True)
+    pointer.replace(state / "unread" / sid / pointer.name)
+    (state / (sid + ".unrecorded")).touch()
 
 
 def append_once(target, body, *, header=b"", pending=None, record=None):
@@ -157,7 +190,9 @@ def append_once(target, body, *, header=b"", pending=None, record=None):
 
 
 _TRANSPORT_TAG = re.compile(r"<(/?)(hc|agent-message|cross-session-message|pasted_content)\b[^<>]*>", re.I)
-_PEER_OPENER = re.compile(r"^(?:Another Claude session\b|(?:From|Relayed from|Forwarded from|Message from)"
+_NAMED_SENDER = re.compile(r"\[from [\w.:/ -]+\]")
+_WHOLE_PASTE = re.compile(r"<pasted_content\b[^<>]*>\s*(.*?)\s*</pasted_content\b[^<>]*>", re.S)
+_PEER_OPENER = re.compile(r"^(?:Another Claude session\b|\[from [\w.:/ -]+\]|(?:From|Relayed from|Forwarded from|Message from)"
                           r"\s+(?:the\s+)?[A-Za-z0-9._-]+(?:\s+session\b(?!['’])|\s*\(session\b))")
 
 
@@ -165,6 +200,9 @@ def peer_transport_only(prompt):
     """Classify transport framing in one pass. Keep every character outside a complete peer packet."""
     if _PEER_OPENER.match(prompt.lstrip()):
         return True  # attribution applies to the entire report, including quoted markup
+    whole = _WHOLE_PASTE.fullmatch(prompt.strip())
+    if whole and "pasted_content" not in whole[1] and _NAMED_SENDER.match(whole[1]):
+        return True  # one paste that opens with an agent's name: Herdr delivers long messages that way
     tags = iter(_TRANSPORT_TAG.finditer(prompt))
     outside = []
     end = 0
@@ -310,15 +348,36 @@ def archive_peer_spill(payload):
 
 
 def recover(payload):
+    """Copy waiting prompts to the ledger, oldest first. One that cannot be recorded holds the line for GIVE_UP_S, never
+    for good (a dead-letter queue): on 15 Dec 2026 one entry stopped every later message of its session for eight days."""
     sid = payload.get("session_id") or ""
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
         return
-    for path in sorted(pending_dir(sid).glob("*.json"))[:24]:
+    if not pending_dir(sid).is_dir():
+        return
+    # One pass per session: two on the same entry would write it twice.
+    with open(pending_dir(sid) / ".recover.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        copy_waiting(sid)
+
+
+def copy_waiting(sid):
+    until = time.monotonic() + PASS_S
+    for path in sorted(pending_dir(sid).glob("*.json")):
+        if time.monotonic() > until:
+            break  # the next prompt's pass goes on from here
         try:
             record = json.loads(path.read_text())
-            if time.time()-record["at"] < 2:
+            age = time.time() - record["at"]
+            if age < 2:
                 break  # the foreground writer still owns its time slice
-            text = native_prompt(record)
+            text = native_match(record)
+            if text == "" or (text and age > OLD_PEER_S and peer_transport_only(text)):
+                path.unlink(missing_ok=True)  # never Simon's; the transcript keeps it
+                continue
             if text is not None:
                 retry = dict(session_id=sid, cwd=record["cwd"], prompt=text, transcript_path=record["trace"],
                              hook_event_name="UserPromptSubmit", _intent_pointer=path.name)
@@ -329,7 +388,9 @@ def recover(payload):
                 else:
                     fast_submit(retry, pending=path, record=record)
             if path.exists():
-                break
+                if age < GIVE_UP_S:
+                    break
+                set_aside(path, sid)
         except (ValueError, OSError, KeyError):
             continue
 
