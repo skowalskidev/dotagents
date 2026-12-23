@@ -431,6 +431,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
   DO retain each provider's placement reason; any capacity-blocked provider returns BUSY, even when a
   later provider lacks the required login. REFUSED means every provider refused, never a hidden wait.
+  DO keep a capacity-blocked CLI job in the existing queue after its bounded wait; acceptance means queued,
+  not started. Retain its declared size, source project, boundary, role and native requirement across
+  process restarts. Repeated submissions preserve an existing owner or human hold; the ordinary fleet
+  event starts one worker when capacity returns. A journal failure retains BUSY rather than claiming acceptance.
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.

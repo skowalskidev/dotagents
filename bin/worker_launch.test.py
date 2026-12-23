@@ -983,6 +983,33 @@ with mock.patch.object(_capacity.gate, 'machine_stack_leases', return_value={}),
     SmallJobStackLease().run(_result)
 check(_result.wasSuccessful(), 'a stated small job bypassed the existing saturated stack cap: ' + str(_result.errors + _result.failures))
 
+# A registered-project launch that finds no slot still supplies its verified source checkout.
+state, run = fake_hc(True)
+request = args(None)
+request.repo = 'me/side'
+with mock.patch.object(worker_launch, 'registered_origin', return_value=origin), \
+        mock.patch.object(worker_launch, 'registered_checkout', return_value='/tmp/source-checkout') as source_lookup, \
+        mock.patch.object(worker_launch, 'place_worker', return_value=(alloc.BUSY, None, 'all full')):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+check(rc == alloc.BUSY and result.get('queue_context', {}).get('cwd') == '/tmp/source-checkout',
+      'a registered-project BUSY result lost its verified source root')
+check(source_lookup.call_count == 1, 'registered BUSY source resolution was skipped or repeated')
+
+# BUSY is accepted durably, not started, and repeating the same CLI request does not duplicate the job.
+import work_queue
+with tempfile.TemporaryDirectory() as backlog:
+    context = dict(cwd=backlog, boundary='personal', project_origin=origin)
+    with mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
+            mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \
+            mock.patch.object(work_queue, 'agent_terminals', return_value=[]), \
+            mock.patch.object(worker_launch, 'launch', side_effect=lambda args: (alloc.BUSY, {'error': 'all full', 'queue_context': dict(context)})):
+        for _ in range(2):
+            rc = worker_launch.main(['--name', 'busy-cli', '--cwd', backlog, '--job', 'small',
+                                     '--role', 'implementer', 'Fix a script; later a browser walk runs elsewhere.'])
+            check(rc == 0, 'a full-fleet job failed instead of being durably accepted')
+        queued = alloc.read_parked()
+        check(len(queued) == 1 and queued[0]['size'] == 'small', 'the busy CLI duplicated or lost --job')
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

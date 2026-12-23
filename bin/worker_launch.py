@@ -1062,7 +1062,16 @@ def launch_worker(args, run, sleep, placement, before_start):
 
     if rc:
         print(f'placement: none reason={reason}', file=sys.stderr)
-        return rc, {'name': args.name, 'error': reason}
+        result = {'name': args.name, 'error': reason}
+        if rc == machine_allocator.BUSY:
+            try:
+                source = (registered_checkout(expected_origin, None, run) if requested_repo or foreign_home else args.cwd)
+            except (OSError, ValueError):
+                result['queue_error'] = 'verified source checkout unavailable; capacity remains busy'
+            else:
+                if source:
+                    result['queue_context'] = dict(cwd=source, boundary=boundary, project_origin=expected_origin)
+        return rc, result
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     try:
@@ -1225,6 +1234,28 @@ def launch_worker(args, run, sleep, placement, before_start):
     return 1, {'name': args.name, 'provider': None, 'fallback_from': tried}
 
 
+
+def queue_when_full(args, result, brief, claimed=None):
+    """Accept BUSY as queued only after the launch verified its source identity. Refusals are never queued."""
+    if getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
+        return None
+    if claimed:
+        return dict(label=claimed, state='queued', created=False)
+    context = result.get('queue_context')
+    if not isinstance(context, dict) or not context.get('cwd') or not context.get('boundary'):
+        return None
+    import work_queue
+    provider = getattr(args, 'required_provider', None) or named_provider(brief) or agent_setup.current_provider()
+    return work_queue.enqueue_busy_launch(dict(
+        label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
+        boundary=context['boundary'], project_origin=context.get('project_origin'),
+        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(brief),
+        platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
+        priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
+        agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
+        task_tier=getattr(args, 'task_tier', None),
+        **({'machine': args.placement_on} if getattr(args, 'placement_on', None) not in (None, 'here') else {})))
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv == ['receipt-store']:
@@ -1291,11 +1322,24 @@ def main(argv=None):
     if row:
         print(f'worker_launch: claimed queue row "{row}" for {args.name}', file=sys.stderr)
     rc, result = 1, {'name': args.name, 'error': 'launch interrupted'}
+    original_brief = args.brief
     try:
         rc, result = launch(args)
     finally:
         if token:
             work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None)
+    if rc == machine_allocator.BUSY:
+        try:
+            queued = queue_when_full(args, result, original_brief, row if token else None)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result['queue_error'] = str(exc)[:200]
+        else:
+            if queued:
+                result.update(queued=queued['label'], queue_state=queued['state'],
+                              next='accepted in the work queue; the existing fleet dispatcher starts it when capacity returns')
+                result.pop('queue_context', None)
+                result['capacity_reason'] = result.pop('error', 'capacity busy')
+                rc = 0
     print(json.dumps(result))
     return rc
 
