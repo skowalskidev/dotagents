@@ -8,6 +8,9 @@ Resolve a provider connector before any provider comparison; monitoring machines
 
 ## Status and history
 
+Simon's words, 2026-12-12: "produce a status like mem usage cpu usage disc usage (how full) etc and produce a nice table in
+the terminal".
+
 DO run `python3 ~/.agents/bin/machine_status.py`; `--json` exposes safe metadata, `--cached` reads
 saved results, `--no-save` disables local persistence. Linux headline CPU is the latest fresh sysstat
 10-minute interval, or a sample lasting at least 5 seconds after startup settles. Print its source,
@@ -42,6 +45,8 @@ matching is unverified. A similar baseline or spike is corroboration, not exact 
 
 ## Cadence and findings
 
+Simon's words, 2026-12-12: "periodic logs checkings etc are crucial".
+
 DO use `bin/machine_health.py run --root <workspace> --owner <terminal>` for a read-only pass with
 local records, or `--cleanup` to delegate cleanup to the existing reaper. The orchestrator's existing
 `obligations.py heartbeat` calls `start_due` only for a driving session: its first event at least two
@@ -69,7 +74,15 @@ TEST: unchanged reviewed identities do not reopen the obligation before expiry; 
 missing metadata, unknowns, OOM, errors and failed services still alert. This follows time-bounded
 matcher [silences](https://prometheus.io/docs/alerting/latest/alertmanager/#silences), without installing Alertmanager.
 
+The existing orchestrator heartbeat starts a detached pass on its first event at least two hours
+after the prior attempt, with cleanup delegated to the reaper. The existing nightly job starts a
+forced read-only health pass even if learning is skipped; its existing post-learning cleanup remains
+separate.
+
 ## Periodic triage and cleanup
+
+Simon's words, 2026-12-12: "so you can keep both servers always cleaned out, fresh and at full capacity for current tasks
+instead of getting clogged up".
 
 DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants
 cleanup. Current agents, pinned roles, live prompts, live task outputs and capacity leases remain

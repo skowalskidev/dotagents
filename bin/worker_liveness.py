@@ -36,6 +36,7 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import functools
 import datetime as dt
 import json
 import os
@@ -163,6 +164,65 @@ def own_task_live(entries: list) -> bool:
     return started > ended
 
 
+@functools.lru_cache(maxsize=8)
+def _returned_results(parent, signature):
+    """Fold native completed Agent results once per parent transcript fingerprint; retain no report text."""
+    import transcript_index
+    def step(state,row,streams):
+        if not isinstance(row,dict) or row.get('isSidechain'):
+            return state
+        if row.get('type')=='assistant':
+            for block in content_items(row):
+                if block.get('type')=='tool_use' and block.get('name') in ('Agent','Task') and block.get('id'):
+                    state['pending'][block['id']]=True
+                    inputs=block.get('input')
+                    resumed=inputs.get('resume') if isinstance(inputs,dict) else None
+                    if resumed:
+                        state['done'].pop(resumed,None)
+        elif row.get('type')=='user':
+            result=row.get('toolUseResult')
+            for block in content_items(row):
+                if block.get('type')!='tool_result' or block.get('tool_use_id') not in state['pending']:
+                    continue
+                state['pending'].pop(block['tool_use_id'],None)
+                if (block.get('is_error') is True or not isinstance(result,dict)
+                        or result.get('status')!='completed' or not isinstance(result.get('agentId'),str)):
+                    continue
+                content=result.get('content')
+                if isinstance(content,list) and any(isinstance(p,dict) and p.get('type')=='text'
+                        and isinstance(p.get('text'),str) and p['text'].strip() for p in content):
+                    state['done'][result['agentId']]=row.get('timestamp') or ''
+        return state
+    try:
+        state,_=transcript_index.fold(parent,'worker-returned-results',2,
+            lambda:dict(pending={},done={}),step,checkpoint_bytes=64*1024,budget_s=.1)
+        return state['done'] if isinstance(state.get('done'),dict) else None
+    except (OSError,ValueError,KeyError,TypeError,transcript_index.Deferred):
+        return None
+
+
+def returned_report(path,agent,last_at):
+    if path.parent.name!='subagents':
+        return False
+    parent=path.parent.parent.with_suffix('.jsonl')
+    try:
+        stat=parent.stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    results=_returned_results(str(parent),(stat.st_ino,stat.st_size,stat.st_mtime_ns))
+    if results is None:
+        return None
+    if agent not in results:
+        return False
+    at=parse_ts(results[agent])
+    try:
+        return at>=last_at if at else None
+    except TypeError:
+        return None
+
+
 def inspect(path: Path, quiet_min: float, now: dt.datetime, checkout: bool = True) -> dict:
     agent = path.stem[len("agent-"):] if path.stem.startswith("agent-") else path.stem
     meta = {}
@@ -180,7 +240,10 @@ def inspect(path: Path, quiet_min: float, now: dt.datetime, checkout: bool = Tru
                       for e in entries if e.get("type") == "assistant" for c in content_items(e))
     said = next((entry_text(e) for e in reversed(stamped) if e.get("type") == "assistant" and entry_text(e)), "")
     age_min = max(0.0, (now - last_at).total_seconds() / 60)
-    if handed_back:
+    returned=False if handed_back else returned_report(path,agent,last_at)
+    # None: the parent transcript is not indexed yet (19 passes on a 98 MB one). The verdict stays as it was before this
+    # reader existed, with a note, so a truly stalled helper is never hidden meanwhile.
+    if handed_back or returned is True:
         verdict = "DONE"
     elif meta.get("finished"):
         verdict = "WAITING" if own_task_live(entries) else "STALLED"
@@ -191,7 +254,7 @@ def inspect(path: Path, quiet_min: float, now: dt.datetime, checkout: bool = Tru
     cwd = last_checkout(entries, str(last.get("cwd") or ""))
     return {"agent": agent, "verdict": verdict, "description": str(meta.get("description") or ""),
             "finished": bool(meta.get("finished")), "last_at": last_at.isoformat(), "age_min": round(age_min, 1),
-            "last_said": said[:160], "cwd": cwd, **checkout_state(cwd if verdict == "STALLED" and checkout else "")}
+            "last_said": (("Return receipt is not yet readable. " if returned is None else "")+said)[:160], "cwd": cwd, **checkout_state(cwd if verdict == "STALLED" and checkout else "")}
 
 
 def subagent_dir(session: str = "", transcript: str = "") -> Path | None:

@@ -46,6 +46,19 @@ a Standard or Deep BLOCKED reason names its unrun required stages as `Not run: <
 names its tier, and the gate refuses it until each stage that tier requires has a receipt on the gated
 sha (`hooks/intent-ledger.sh` owns the per-tier stage list; `intent-ledger.sh stages <tier> HEAD`
 prints what is missing).
+
+DO finish result receipts for PRs opened after STAGE_RESULT_SCHEMA publication with
+`intent-ledger.sh receipt <stage> <checkout> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+The existing recorder copies saved output beside its ledger in `stage-results/` and records a relative path,
+byte size and sha256. The landing reader verifies all three. Transfer the ledger and its sibling results
+through the existing same-project evidence handoff before worker cleanup; a ledger alone stays missing.
+The landing reader consumes the ignored, untracked worker ledger beside its own ledger without changing
+roles or copying asks. Both ledgers use the same sibling result directory; blocking results remain visible.
+OPENED never replaces a completed verdict. A later blocking result replaces SHIP until its completed recheck.
+Already-open PRs retain their earlier receipt format with a note, using verified home-push or bounded
+server fetch/pull evidence; unknown proof stays strict. Light keeps invocation receipts and its original
+two-argument receipt API. New matrix GAP rows must be zero, and each NEEDS-DRIVING row names an owner
+in its Owner column or as `owner: <name>`.
 **DO post a Light PR body with only the sections Light runs:** TLDR, Deploy TLDR, both journeys,
 `## Test matrix` (tier, trigger, skip line, results table), `## Regression check` (one row per modified
 pre-existing file with PASS or INTENDED; no Base-vs-head column) and `## Screenshots` (the BEFORE/AFTER
@@ -162,6 +175,9 @@ median against 1.3 minutes without it, KPIS.md audit 2026-11-27).
 
 ## Verify once, at convergence
 
+Simon's words, 2026-12-23: "should we just merge all and do all the tests etc once to really speed things up and add this to
+the config to be the default?"
+
 The owner of the cadence for every heavy check (`rules/process.md` § Fan out verification). Skills, harnesses
 and receipts point here and restate none of it.
 
@@ -246,6 +262,9 @@ Sources (each opened 2026-11-25): pytest `-x` stops after the first failure only
 physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html); Jest
 `--onlyFailures`, `--bail` and `--maxWorkers` (https://jestjs.io/docs/cli); Vitest `--bail` defaults
 to 0 (run everything) and `--changed` runs the tests changed files affect (https://vitest.dev/guide/cli).
+
+Running the suite, fixing everything it surfaces, and running it
+once more is what converts a written rule into one that actually holds.
 
 ## Resource preflight
 
@@ -622,6 +641,8 @@ limitation the PR accepted while the tester's message promised the opposite, whi
 check failed on).
 
 ## Value safety: five answers before a money or access change is handed back
+
+Simon's words, 2026-12-07: "Will this not produce false positives, i.e. let people get in without paying".
 
 **DO answer all five questions below, unprompted and with evidence, on the final head of every PR
 whose diff can grant, move or revoke value:** money, a charge, credits, an entitlement, an auth or
@@ -1169,6 +1190,9 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
 
 ## Regression check: prove the diff left existing paths alone
 
+Simon's words, 2026-12-10: "ensures that nothing ever regresses against prod. For example, Nothing causes any user path, et
+cetera, to be slower, anything to load slower, any pay or onboarding steps to be blocked".
+
 **DO run a regression check on every diff, at every tier, before calling its PR done.** List each
 pre-existing file the diff modifies, renames or removes (`git diff --name-status --diff-filter=MRD
 <base>...HEAD`; added files are exempt). For each file: its hunks, the existing callers each hunk
@@ -1302,6 +1326,11 @@ posts its `### Flow walk` table under the same heading.
 TEST: the PR's `## Regression check` table has one row per modified pre-existing file with a
 base-vs-head result (the fix for a reused sign-in screen whose buttons floated mid-screen at its new
 call site while every automated suite passed; a human found it on a walk).
+
+Prove on the refreshed head that people see
+   only the same or better: no lost path, no slower load, no fewer or worse results.
+
+EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
 
 ## Prove each test fails without the change
 
@@ -1528,6 +1557,8 @@ names its failure or invalidated inputs. Every completion claim links the full r
 
 ## Edge-case hunt before every walkthrough
 
+Simon's words, 2026-12-14: "ensure there are no edge cases where a legitimate payment would be denied".
+
 **DO run a read-only edge-case hunt before every walk a human-facing change gets, at the Standard and
 Deep tiers:** the full matrix's real-client walk, `/sk:test-copilot`'s machine pass and charter, the
 ship-report journey tests, step 2 of § Pre-merge end-to-end on a local stack and the scenarios of
@@ -1688,6 +1719,8 @@ that passed while the paywall showed $99.99/year and the provider charged a $19.
 a manual read of the line item caught it).
 
 ## Old app builds against the new backend
+
+Simon's words, 2026-12-07: "when the new back end gets released, will the old app builds still work?"
 
 **DO run each in-use old app build against the PR head's backend before the PR is called ready, at
 every tier, whenever `references/git-pr-deploy.md` § Deploy safety check 4 applies, in five steps:**
@@ -1923,3 +1956,17 @@ Worth an explicit check whenever the change touches one:
 - **A fresh checkout is usually NOT ready to run tests, and its failures are not a baseline.** Determine one-time setup from allowed guidance or executable config (dependency install, native or codegen builds, pinned runtime, emulators). Run it before reading anything into a red suite. An unprepared tree fails identically to broken code, so recording that as the starting state silently blocks every later verdict.
 - When project guidance is allowed, treat its playbook as a LIVING doc: fix a wrong step empirically and update it so the next run does not re-solve the problem.
 - Machine-local secrets (test-account passwords, local paths) stay in the project's gitignored `CLAUDE.local.md`, referenced by name — never write a secret value into the committed playbook.
+
+DO let the landing-owning session record its own independent reader's completed recheck after a worker FIX.
+The merged receipt reader orders both evidence ledgers by their receipt headings; the newest finished result
+on a head, then the newest eligible carried result per stage and branch, decides. OPENED supplies no recheck.
+For a newly opened sensitive PR the hook and gate both apply Standard requirements to a Light label;
+verified already-open PRs retain their previous tier. Small monitoring-only changes retain Light.
+
+### Fixed result form
+
+A PR opened after this form went live is read by it alone; no other sentence, count or cell counts as a result.
+DO use exactly one matrix summary: `Matrix: covered=5 gap=0 needs-driving=1 skipped=2`.
+DO use `| Case | Verdict | Owner | Fails without the change | Evidence |`; Verdict is COVERED, GAP, NEEDS-DRIVING or SKIPPED, counts match the summary, gap is zero, NEEDS-DRIVING has a named Owner and SKIPPED its reason in Evidence.
+A tier that skips the matrix writes its skip line instead; the `### Price match` table is read by its own rule.
+DO write each completed reviewer as `Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or OpenAI); use FIX for an open blocker.

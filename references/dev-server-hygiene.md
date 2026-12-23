@@ -703,6 +703,9 @@ DO never sweep a stack whose lease is held by a live owner or carries a keep-unt
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
 
 ### Size the run before taking the lease
+
+Simon's words, 2026-12-12: "also see if we're crashing processes on either server especially the smaller [server] due to
+memory etc and fix that in the config if need be".
 DO size every heavy step to the box before its lease admits it: the lease decides whether it starts,
 the worker cap decides how much memory it takes. Apply `references/testing-strategy.md` § Resource
 preflight (the tool's documented worker default, available memory, per-worker peak, a cap on the command
@@ -871,11 +874,33 @@ scratch folder and repo clones; unsaved work moves to `~/.cache/agents-kept`, an
 folder that a live session, a `.context` note, a brief, a report or a resume note names stays, so name the folder
 there when someone still needs it. Over 80% of memory, swap or a memory-backed `/tmp` any session's next command
 starts the sweep, and only folders in memory with no pictures or notes wait 2 h instead of 12. The first real pass on
-a machine moves folders to `~/.cache/agents-removed` for 7 days instead of deleting them.
-`ended_sessions.py put-back <path>` returns one. A session's folders stay or go together.
+ a machine moves folders to `~/.cache/agents-removed` for 7 days instead of deleting them.
+ `ended_sessions.py put-back <path>` returns one. A session's folders stay or go together.
+ While `DELETES` is off there, every pass moves and nothing is deleted.
 systemd-tmpfiles (10 days) keeps the rest: it knows neither an ended session nor an unpushed commit, and a
 `systemd-run --scope` per worker would end the previews that are meant to outlive it. On Linux the launchers set
 `TMPDIR=/var/tmp` when `/tmp` is memory (systemd's own guidance for big files). Under 15% free it sweeps at once (`references/session-performance.md` § State retention).
+
+**What an app he removed leaves on the Mac goes with the same sweep** (`bin/app_leftovers.py`).
+Simon's words, 22 Dec 2026: "this should have already been done automatically, and these leftovers were holding up space,
+and not being cleaned out automatically".
+**DO add a `removedApps` row to `~/.agents/identity.local.json` in the turn he says he removed an app or tells you to:**
+name, bundle id, the day, every folder it made (the workspace folder in his home too), the words that mark its config lines, and
+its Homebrew cask when one exists (`brew info --cask <name>`; its maintained list adds the paths that carry the bundle
+id). `identity.example.json` shows the shape. Save its unpushed work first.
+**DO relay the proposal when the sweep notices a removal by itself:** an app missing in two sweeps at least a day apart is told
+once at session start with what its bundle id and cask point to. On his yes add the row, with any other folder he
+names; without a row nothing of it moves.
+**DON'T list a folder another app uses, and don't guess one from its name:** the sweep moves what the row lists, once no
+bundle, process or launch item of the app is left, to `~/.cache/agents-removed` for 7 days. The next session start names each
+moved folder once, with its place and last day; when he wants one back, move it back and take it out of the row.
+**DON'T edit SSH or tool configs for it.** The next session start names the file and line numbers in one line for him, as it
+does for a folder with uncommitted or unpushed work, with a file saved nowhere else (a note outside git, a `.env` git ignores)
+or with a file newer than the removal. In the app's own storage under `~/Library` (Application Support, Caches, Logs,
+Preferences) only git checkouts are searched for such files, because the app writes the rest.
+EXAMPLE: a [workspace app] left 2 folders and an `Include` line: both folders move, and he reads "delete line 3 of ~/.ssh/config".
+TEST: `ended_sessions.py sweep --dry-run` lists every folder of the row under `apps.moved` or `apps.kept`, and after the
+sweep and his edit the session-start line is gone.
 
 
 **The RULE is owned by `~/.agents/rules/process.md` § "Clean up after yourself"**, which is always-on

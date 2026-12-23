@@ -32,6 +32,9 @@ Read those before building anything similar elsewhere.
 
 ## Evidence from plan through real use
 
+Simon's words, 2026-12-16: "Such that things are working as they were initially like as their acceptance criteria in the
+beginning required them to work."
+
 DO record criteria before the first implementation commit, with stable IDs. For each criterion name its
 assertion test, signal and expected result, the source that produces it, and an observation owner, cadence
 and deadline. Keep instrumentation under `references/code-best-practices.md` § Background side work.
@@ -101,3 +104,10 @@ read-only scalar `check`, cadence and deadline. The check names `where`, `field`
 names a different criterion owning the isolation test. A named PASS on the validated tree is required; a zero exit with no criterion verdict fails.
 The lander arms observations from the native log’s EOF. Source rotation and missing events remain
 unknown until verified; the KPI keeps missing or overdue evidence in its denominator.
+
+**Keep each original PR’s observation open across every merge path:** single, batch,
+   merge queue and external merge detection. Before merge require the acceptance plan, current-head
+   criterion tests, failure-isolated background signals and an armed real-use check with owner,
+   source, cadence and deadline. After deploy, join the promoted SHA to its smoke and separate
+   real-use evidence; report both. A merged GitHub state or deploy success alone cannot close it.
+

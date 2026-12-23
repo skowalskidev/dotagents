@@ -39,7 +39,8 @@ URL `no_push`), and give it a GitHub token scoped to the work repos only, never 
 ([GitHub, fine-grained personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens)).
 DO end a session on a non-home machine by recording its learning as queued and stopping: `note learning`
 holding `session learning: queued for the home machine`, then `session_learning.py record <sid> --verdict
-skipped --source "queued for the home machine"`. DON'T draft a config change there.
+skipped --source "queued for the home machine"`. An assigned config repair may draft, test and commit
+there through `/sk:agent-config-update`; its committed branch is adopted, reviewed and landed at home.
 DO pull every remote machine's evidence at the home machine's learning, before step 1: `python3
 ~/.agents/bin/config_home.py pull --host <ssh alias>` per machine in the allocator registry. It copies
 session-learning records, intent ledgers, state ledgers and transcripts newer than 7 days into
@@ -67,6 +68,20 @@ and its evidence is under `state/remote-evidence/<host>/` here.
 On go, or unasked once the session is finished and nothing needs Simon (`references/planning-and-tracking.md`
 § Close the session), invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
 
+Before step 1, in this order:
+
+**DO read `KPIS.md` first and rank every finding by its KPI: ask coverage, then quality of results,
+then speed of delivery.**
+
+Run `bin/outcome_verification.py scan`, `bin/kpi.py units` and `bin/kpi_verdict.py due` and `score` first (score each due data verdict against its real outcome; a contradicted one is a lesson for its skill);
+repair missed intended-outcome and recurrence SLOs before other findings.
+
+Resume each reopened lesson
+in `state/outcome-lessons.md` through its follow-up fix and real-use observation loop.
+
+Start from `bin/kpi.py trend`: the SLO furthest from target is the first
+repair.
+
 1. **Read every message Simon typed this session:** the `ask` entries of `.context/intent-ledger.md`
    after its last `· learning` heading, and the transcript's user turns. Skip
    `peer` entries, relayed session messages, `<task-notification>`, `<system-reminder>` and other
@@ -90,8 +105,10 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    (the fix for a quota-driven, one-night provider switch saved as the memory "new tasks use Codex").
 3. **Route each through `/sk:agent-config-update`:** find the line that already says it and sharpen
    it, add only what is missing at its one home, generalize per its Step 4, and keep private text out
-   of the public repo (paraphrase the mechanism, never quote the prompt). Land through
+   of the public repo: carry his raw words with each learning he gave, and make only the sensitive parts generic
+   (`references/config-writing-standard.md` § Simon's raw words stand beside the rule). Land through
    `/sk:agent-config-sync` under `rules/self-healing-config.md`.
+   Sharpen means add to it; the existing words stay.
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
@@ -106,6 +123,12 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    (`references/parallelization.md` § Role settings), reverts first. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
+   DON'T judge speed by the clock alone, because a busy computer distorts it.
+
+   Session effort scoring: `KPIS.md` § Format.
+
+   Per-unit and whole-system scoring: `KPIS.md` § Units.
+
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
    line per gated candidate with its class and deciding words (the classifier's own line), so Simon can
    overrule a class; then the landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done
@@ -225,6 +248,9 @@ TEST: one aggregate run leaves zero unreviewed reports from its manifest, and a 
 changed after the digest stays unreviewed.
 
 ## Nightly learning
+
+Simon's words, 2026-12-10 (spoken; "conflict" is the config): "are you extracting all learnings from all sessions, histories,
+such that the conflict keeps auto improving? And not losing any of those. And are you coordinating with the cleanups".
 
 Simon, 2026-12-08, asked for a nightly self-improvement of the config that catches up after missed
 nights or weeks from a bookmark, does nothing when nothing durable turns up, and verifies and merges by

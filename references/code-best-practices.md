@@ -25,6 +25,9 @@ support yet and tell me which and why.
 
 ## Mainstream first: check before you build, add or run
 
+Simon's words, 2026-12-17: "so using existing packages etc almost always wins and if a package cannot do a few things which
+we don't even care about then we still default."
+
 `rules/engineering-standards.md` § Choose mainstream sets the default. The adoption thresholds and
 decision record below apply at selection time through `hooks/mainstream-first-guard.py`.
 
@@ -113,6 +116,8 @@ TEST: each declared new capability has a valid maintained mainstream receipt; UR
 
 ### Reuse table: one row per component, model-native first
 
+Simon's words, 2026-12-17: "Also fix the config to lean to use exising things like this realtime model".
+
 A capability receipt covers the dependency; the hand-rolled logic hides one level down, in the
 components built on top of it. **DO write a `## Reuse` table in the plan before any code, one row per
 component the change implements**: a transport or session loop, turn-taking, interruption, retry, a
@@ -155,7 +160,11 @@ socket loop, its own talk-over cancel, an answer guard that cut correct replies,
 regex matching of spoken dates and amounts, each a bug in live use, over the vendor's agents SDK and the
 model's own turn detection, interruption and function calling).
 
+DO let it replace the whole part where it can, and leave to the model what the model can do.
+
 ## Code quality
+
+Simon's words, 2026-12-08: "are all centralized, reused, DRY, and the SRP, and SSOT. So, refactor if you need to."
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.
 - When consolidating several similar components into a shared base, extract ONLY their overlapping/shared behavior into the base; keep each component's unique features intact and lose no functionality in the refactor. DRY where it genuinely removes duplication — don't over-consolidate or force-merge components whose differences outweigh their overlap.
@@ -509,6 +518,8 @@ hand-off whose new artifacts carry a loose term while a standard one exists fail
 
 ### Single source of truth — derive, don't duplicate (DRY / SRP)
 
+Simon's words, 2026-12-17: "make sure it's dry and SSOT and SRP and centralize and refactor analogic that needs doing that".
+
 **An archived record is live data with an archived flag, not a legacy schema** (the soft-archive rule in
 `rules/engineering-standards.md`, read with its legacy policy of no dead code): the reading code keeps the
 one current shape and filters on `archived`. No read-time fallbacks, no second shape.
@@ -567,11 +578,7 @@ Examples moved here from the rule (each still binding):
   repo for it and the script that makes it; reuse, move or rename that one. TEST: no second copy of an
   asset the repo already produces (the fix for retaking a screenshot the repo held with its repro script).
 
-That is not tidiness for its own sake. This file used to carry its own copy of that rule, and by
-2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
-and "a new guard belongs on every path that needs it". Anyone reading the copy got a weaker rule than
-the one Simon wrote, which is precisely the failure the rule predicts. `hooks/config-contract.test.py`
-now fails on a paragraph that appears in two config files.
+That is not tidiness for its own sake. Rule copies lose information: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
 
 ### Apply a shared rule at the boundary, never per consumer
 
@@ -604,6 +611,9 @@ test devices because each readout carried its own exclusion copy and the new one
 group.)
 
 ## Background side work
+
+Simon's words, 2026-12-16: "things should always happen in the background so that they never slow down any loading or block
+any progression to any steps or anything."
 
 `rules/engineering-standards.md` § Non-essential work runs in the background owns the default.
 
@@ -662,6 +672,9 @@ Sources: [Apple responsiveness](https://developer.apple.com/documentation/xcode/
 
 ## Payment paths
 
+Simon's words, 2026-12-16: "so will the [payment screen] retry gracefully anyway? then once it fails existing on live graceful retries
+only then will it show the retry as a last result".
+
 Owned by `rules/engineering-standards.md` § Payment paths let people pay and recover. The method:
 
 - **Refusals.** Name the reason each refusal protects: double charge, wrong price, wrong payer, already
@@ -705,6 +718,8 @@ buyer who hit it, while a quote that crashed with a 500 dropped a valid offer in
 again.
 
 ## Build for realistic use
+
+Simon's words, 2026-12-24 on guards that refuse: "literally stall and cause more problems than than gain".
 
 Owned by `rules/engineering-standards.md` § Build for realistic use, not theoretical cases; this is the how.
 

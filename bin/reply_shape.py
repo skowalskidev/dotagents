@@ -99,6 +99,11 @@ def names_his_part(lines, brief=True):
 
 def measure(text):
     """Counts over what he reads: fenced blocks, quotes, tables, link URLs and one-line PR inventory left out."""
+    from pr_status import split_glance_table
+    try:
+        _, text = split_glance_table(text or '')
+    except ValueError:
+        pass  # Invalid/repeated headers do not earn an exemption.
     lines = [" ".join(LINK.sub("]", ln).split()) for ln in human_lines(text or "") if ln and not ln.startswith((">", "|"))]
     lines = [ln for ln in lines if re.search(r"\w", ln)]
     if lines and PRIORITY.match(lines[0]):

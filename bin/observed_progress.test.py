@@ -27,7 +27,7 @@ _state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_st
 # Load the pure environment function from its owner without importing native TOML support.
 source = Path(__file__).with_name('agent_runtime.py')
 nodes = [n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef)
-         and n.name in ('worker_environment', 'memory_backed')]
+         and n.name in ('worker_environment', 'memory_backed', 'codex_command')]
 namespace = {'os': os, 'Path': Path}
 exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), namespace)
 worker_environment = namespace.get('worker_environment', lambda *a, **kw: {})

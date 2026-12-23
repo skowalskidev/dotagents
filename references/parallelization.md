@@ -157,6 +157,8 @@ stage was not in the benchmark, so its cost is not in those numbers.
 
 ## Talk to other live sessions
 
+Simon's words, 2026-12-16: "can you talk to it and let it know it has priotiry but you need to know when it's all done?"
+
 Claude Code's built-in cross-session messaging is the channel between Simon's own sessions on this
 machine: `ListAgents` finds them, `SendMessage` delivers plain text over a per-session local socket, and
 the receiver reads it at its next tool round or starts a turn if idle
@@ -207,6 +209,9 @@ report store for learnings (`references/session-performance.md`), its plan's PR 
 state. TEST: every message names one change and one action, and none is a status poll.
 
 ## Place tasks across machines
+
+Simon's words, 2026-12-23: "eg i think you can parallelise using other machines" and "and if so then fix the config to do
+automatically anytime it can for any task".
 
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
@@ -887,7 +892,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
   launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
-  (`product-missing-N`) closes on its deploy and its `product-smoke` result, or retires unread as `not-observed`
+  (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
+  (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`
   when its merge predates that reading; `close` refuses it.
   TEST: `bin/work_queue.test.py QueueLock` (the fix for a check that held the lock over 7 minutes on
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
@@ -1777,6 +1783,8 @@ A `blocked` session sets `status: blocked` + reason in BOTH places and leaves `B
 - **Cap an in-session fan-out at 10 concurrent.** `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` is 10 here (60 per session total); at most 10 background agents run at once and the rest queue. Launching many more than 10 in ONE batch gets the excess REJECTED, not queued (observed: 20 launched → 19 accepted, the 20th errored `You can run 10 subagents at once`). DO cut the work into ≤10 slices, or dispatch in waves of ≤10 and expect ~N/10 waves of wall-clock. TEST: no single launch batch exceeds 10 agents unless the waves are deliberate.
 
 ## Parallelize verification, not just agents
+
+Simon's words, 2026-12-22: "i think they're not being done efficiently in parallel where possible and not according to kpis".
 DO apply `rules/process.md` § Fan out verification and `references/testing-strategy.md` §§ Defects first
 and Native simulator suites to every worker and the orchestrator. Schedule automated verification at
 the end of the whole authorized task batch, including review fixes; carry exceptions from those owners
@@ -1882,6 +1890,9 @@ the same gate, and a busy gate defers only the heavy step.
   consequences below it. Fix the top one and re-run once, rather than reacting to the tail.
 
 ## Strong models orchestrate and design; smaller models implement
+
+Simon's words, 2026-12-22: "split tasks into subworkers, so not everything uses the top model. It's only used as, um, Like
+whoever requires it."
 - Keep the strong/expensive model on planning, decomposition, specs, review and verification. Delegate every implementation edit, including approved visual UI, to a smaller same-provider model.
 - Default implementation tier: `agent_setup.resolve_tier(provider, 'mid')` — the **`sonnet`** alias for Claude, and for OpenAI whichever model currently ranks second in the live Codex model cache. Use **haiku** ONLY for genuinely mechanical Claude edits: one unambiguous rule, no taste required (a rename, a find/replace with a single correct answer).
 - Use the **Fable** tier only for design discovery, mockups and visual judgement. Once a target is approved, route the implementing slice as `general`; a Fable worker that edits production code violates the route.
@@ -1893,6 +1904,8 @@ the same gate, and a busy gate defers only the heavy step.
 - Reserve the top tier, on either provider, for orchestration, review and design decisions. Inspect integration seams after each worker batch; keep implementation with the smaller worker and automated verification at the final gate.
 
 ### Role settings: one table, tuned by outcomes
+
+Simon's words, 2026-12-22: "you decide everything, the model selection and the effort levels as well. To match the KPIs."
 
 DO take every worker's model tier and effort from `contracts/model_policy.json`, the one role table.
 `bin/worker_launch.py` passes the role's `--model <tier alias> --effort <level>` at launch and stores role,
@@ -1973,7 +1986,12 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
   Right after each stage's skill run (Skill tool; on Codex, reading its SKILL.md), run
   `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
-  A new commit resets every receipt: on the final pushed head, run
+  For PRs opened after result-format publication, after each stage completes replace the opened-only call
+  with `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+  The recorder keeps a verified copy beside the ledger. Return that ledger and its sibling `stage-results/`
+  through the existing same-project handoff so landing can verify the saved bytes on its own machine.
+  Light keeps its original invocation receipt and two-argument API; pre-publication PRs get migration notes.
+  On the final pushed head, run
   `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
   lists, and return its output (`All stages ran` or `Not run: ...`) with that sha.
   ```
@@ -2143,6 +2161,9 @@ not experimental. What IS well-supported is the other half: spec quality and dis
 - Ask agents to paste real command output rather than summarise it — and still check.
 
 ### Verify readiness before relaying a wait
+
+Simon's words, 2026-12-15: "you did it was going to take 40min longer but you told it to do somehting and it finished
+instantly fix the config".
 
 DEFAULT: verify every worker's "waiting", "not ready" or ETA claim on an item Simon is waiting to
 use, before relaying it. DO probe the exact preview URL and changed asset/build marker, the PR's

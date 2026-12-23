@@ -33,6 +33,8 @@ journey review asks whether the person on the other end can get through it.
 
 ## Every step present and connected — no dead ends
 
+Simon's words, 2026-12-10: "is this a dead end, which the users would actually hit, or is this just a test artifact?"
+
 - Each step leads to the next with a clear action, and every state and item the flow surfaces is
   resolvable. A screen the user can reach but can't act from is a dead end. Flag it.
 - Trace the whole chain. If the story jumps (a result appears with no path that produced it, a setting

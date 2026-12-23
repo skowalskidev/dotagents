@@ -29,10 +29,10 @@
 # (PostToolUse). Ungated pushed heads are reported once in the intake context.
 #
 # STAGE RECEIPTS (the harness's "every stage ran as its own skill on this head", made mechanical)
-# Each invocation of a ship stage skill (Skill tool, a typed /sk:<stage> prompt, or a Codex read of
-# its SKILL.md mapped by bin/agent_runtime.py) appends `receipt: <skill> <branch> <head>` to the
+# Each opening of a ship stage skill (Skill tool, a typed /sk:<stage> prompt, or a Codex read of
+# its SKILL.md mapped by bin/agent_runtime.py) appends `receipt: <skill> <branch> <head> OPENED -` to the
 # ledger, head = HEAD of the checkout the work runs in (work_checkout below). `gate PASS` refuses unless the tier's every stage
-# has a receipt on the gated sha; a receipt on an older head counts only when it carries (RECEIPT
+# has a completed PASS/SHIP receipt with nonempty saved output on the gated sha; a receipt on an older head counts only when it carries (RECEIPT
 # CARRY below: a light or standard receipt, and a Light-sized delta of the PR's own commits since that
 # head). The list below is the one home of which stages each tier requires.
 #
@@ -103,6 +103,7 @@
 #         gates                   PreToolUse helper — print "<heading time> <gate line>" for each gate THIS session recorded (stdin
 #                                 payload: session_id, cwd). Read-only; silent when none; exit 3 when
 #                                 no ledger resolves.
+#         receipt-carries FROM TO read-only: ask delta_carries for review-line reuse on this checkout
 #         context                print changed ledger findings as native additionalContext
 #         stop                   compatibility no-op
 
@@ -131,7 +132,7 @@ WORKER_PROOF=0
 if [ "${AGENT_DELEGATED_WORKER:-}" = "1" ]; then
   # Workers own ship evidence, never the supervisor's asks, plan or intent ledger.
   case "$MODE" in
-    skill|receipt|stages|gate|gates) WORKER_PROOF=1 ;;
+    skill|receipt|stages|gate|gates|receipt-carries) WORKER_PROOF=1 ;;
     note) case "${2:-}" in design|gatelist) WORKER_PROOF=1 ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac
@@ -149,7 +150,7 @@ fi
 command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=""
-case "$MODE" in note|gate|stages|receipt|learning-count) ;; *) INPUT="$(cat 2>/dev/null)" ;; esac
+case "$MODE" in note|gate|stages|receipt|learning-count|receipt-carries) ;; *) INPUT="$(cat 2>/dev/null)" ;; esac
 [ -n "$INPUT" ] || INPUT='{}'
 
 jf() { printf '%s' "$INPUT" | jq -r "$1 // empty" 2>/dev/null; }
@@ -398,7 +399,7 @@ record_pushed_output() {
 # open_pr BRANCH — set repo (owner/name of a GitHub origin, else empty) and num (BRANCH's open PR
 # there, else empty). 1 when gh is missing or its lookup failed, with the reason in open_pr_error.
 open_pr() {
-  repo=""; num=""; open_pr_error=""
+  repo=""; num=""; pr_base=""; open_pr_error=""
   url="$(git remote get-url origin 2>/dev/null)" || return 0
   repo="$(printf '%s' "$url" | sed -nE 's#^(https://([^@/]+@)?|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\3#p')"
   repo="${repo%/}"; repo="${repo%.git}"
@@ -406,9 +407,10 @@ open_pr() {
   if ! command -v gh >/dev/null 2>&1; then
     open_pr_error="gh is missing, so open PRs for $1 on $repo cannot be checked"; return 1
   fi
-  prs="$(gh pr list --repo "$repo" --head "$1" --state open --json number,url 2>/dev/null)" || {
+  prs="$(gh pr list --repo "$repo" --head "$1" --state open --json number,url,baseRefName 2>/dev/null)" || {
     open_pr_error="gh pr list failed for $1 on $repo (a fetch failure never passes)"; return 1; }
   num="$(printf '%s' "$prs" | jq -r '.[0].number // empty' 2>/dev/null)"
+  pr_base="$(printf '%s' "$prs" | jq -r '.[0].baseRefName // empty' 2>/dev/null)"
   return 0
 }
 
@@ -721,7 +723,7 @@ gate_pairs() { saved_gate_pairs gates "$1"; }
 # The stage skills each tier requires on the recorded head: the ONE home of this list. The gate, the
 # gate context, `stages` and the receipt recorder read it; skills/sk/skills/ship-full-detailed-workflow
 # runs the stages and references/testing-strategy.md § Size the checks to the change sizes them.
-# Conditional legs (/security-review, test-eyeball, test-copilot) are not required stages.
+# Security review is conditional on the same Deep paths that invalidate receipt carry; Light keeps its stages.
 STAGES_LIGHT="sk:ship-resolve-pr-comments sk:ship-screenshot-changes sk:ship-pr"
 STAGES_STANDARD="sk:plan-stable-persistent-dynamic-complete-full-plan sk:ship-check-merge-readiness \
 sk:ship-review sk:ship-resolve-pr-comments sk:ship-report-and-ensure-correct-user-system-journey \
@@ -781,14 +783,62 @@ gate_reason() { # reason, tier, waived stages; preserve the final monitoring-bar
 }
 
 stage_name() { # stage_name NAME — print the canonical stage skill for a Skill name or typed command, or fail
+  case "${1#/}" in security-review) printf '%s' security-review; return 0 ;; esac
   n="$(printf '%s' "$1" | tr -d '[:space:]')"; n="${n#/}"
   case "$n" in *:*) ;; *) n="sk:$n" ;; esac
   case " $STAGES_DEEP " in *" $n "*) printf '%s' "$n"; return 0 ;; esac
   return 1
 }
 
-receipt_pairs() { # skill, head and branch of every recorded receipt, outside prompt fences
-  section_lines receipt "$1" | awk '/^receipt: sk:[a-z0-9-]+ [^ ]+ [0-9a-f]+$/ && length($4) >= 7 { print $2, $4, $3 }'
+receipt_pairs() { # latest finished result per stage/branch/head, merged by native receipt time
+  python3 - "$@" <<'RECEIPT_ROWS'
+from pathlib import Path
+from datetime import datetime
+import re, sys
+rows = {}; sequence = 0
+for name in sys.argv[1:]:
+    path=Path(name)
+    if not path.is_file():continue
+    inside=False; fence=None; stamp=0.0
+    for line in path.read_text(errors="replace").splitlines():
+        delimiter=re.match(r'^\s*(`{3,}|~{3,})',line)
+        if delimiter:
+            char=delimiter[1][0]; width=len(delimiter[1]); tail=line[delimiter.end():]
+            if fence is None:fence=(char,width)
+            elif fence[0]==char and width>=fence[1] and not tail.strip():fence=None
+            continue
+        if fence:continue
+        heading=re.match(r'^## (.+) · (\S+)$',line)
+        if heading:
+            inside=heading[2]=='receipt'
+            try:stamp=datetime.fromisoformat(heading[1].replace('Z','+00:00')).timestamp()
+            except ValueError:stamp=0.0
+            continue
+        if not inside:continue
+        match=re.fullmatch(r'receipt: (sk:[a-z0-9-]+|security-review) ([^ ]+) ([0-9a-f]{7,40})(?: (OPENED|PASS|SHIP|FIX|FAIL|BLOCKED) (\S+)(?: (\S+) (\S+))?)?',line)
+        if not match:continue
+        stage,branch,head,verdict,output,size,digest=match.groups()
+        verdict=verdict or 'OPENED'; sequence+=1
+        key=(stage,branch,head); rank=(stamp,sequence)
+        old=rows.get(key)
+        if old:
+            if verdict=='OPENED' and old[1][3]!='OPENED':continue
+            if verdict!='OPENED' and old[1][3]=='OPENED':pass
+            elif rank<old[0]:continue
+        rows[key]=(rank,(stage,head,branch,verdict,output or '-',size or '-',digest or '-',str(stamp)))
+for _,values in sorted(rows.values(),reverse=True):print(*values)
+RECEIPT_ROWS
+}
+
+receipt_sources() {
+  local worker="$root/.context/worker-ship-evidence.md"
+  if [ "$WORKER_PROOF" = 0 ] && [ "${LEDGER%/*}" = "$root/.context" ] && [ "$worker" != "$LEDGER" ] && [ -f "$worker" ] &&
+     ! git -C "$root" ls-files --error-unmatch -- .context/worker-ship-evidence.md >/dev/null 2>&1 &&
+     git -C "$root" check-ignore -q -- .context/worker-ship-evidence.md 2>/dev/null; then
+    receipt_pairs "$worker" "$LEDGER"
+  else
+    receipt_pairs "$LEDGER"
+  fi
 }
 
 # RECEIPT CARRY (references/testing-strategy.md § Follow-up pushes). A light or standard receipt on an
@@ -803,7 +853,22 @@ CARRY_MAX_LINES=200
 # Not product code: tests, fixtures, snapshots, docs and lockfiles.
 NOT_PRODUCT_RE='(^|/)(tests?|e2e|__tests__|__snapshots__|fixtures?|docs?)/|[._-](test|spec)\.[a-z0-9]+$|_test\.[a-z0-9]+$|\.(md|snap)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|deno\.lock|Cargo\.lock|Podfile\.lock|Gemfile\.lock|go\.sum|poetry\.lock|uv\.lock)$'
 # A product file here may hold a Deep trigger (money, auth, stored data, native builds): it never carries.
-DEEP_PATH_RE='(^|/)(migrations?|db|ios|android)/|\.sql$|pay|billing|stripe|checkout|pric|entitle|auth|purchase|subscri|refund|webhook|credit|wallet'
+DEEP_PATH_RE='(^|/)(migrations?|db|ios|android)/|\.sql$|pay|billing|stripe|checkout|pric|entitle|auth|purchase|subscri|refund|webhook|credit|wallet|tenant|permission|allowlist|injection'
+DEEP_FALSE_WORDS='payload|author|authorship|creditor|copyright|display'
+# deep_path(path): \001 marks a camelCase border so a false word is cut only as a whole word; the marks go before the
+# match, so webHook.ts and checkOut.ts still count (bin/pr-landing-gate.py deep_path is the same rule).
+DEEP_PATH_AWK='function deep_path(path,  norm, prev, c, i, first, last) {
+  for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "\001"; norm=norm c; prev=c }
+  norm=tolower(norm)
+  while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
+    first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
+    if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
+    norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
+  }
+  gsub("\001","",norm)
+  return norm ~ ENVIRON["DP"]
+}
+'
 CARRY_DIR=""   # the checkout whose git answers carry questions; empty means the shell's cwd
 
 # Per-invocation memos, so each commit costs one diff-tree however many candidate heads reach it:
@@ -823,6 +888,45 @@ load_bases() { # set CARRY_BASES to the default-branch refs in the carry checkou
   CARRY_BASES_DIR="$d"; CARRY_BASES="$out"
 }
 
+# pr_delta_base BRANCH: an actual open PR uses its own base; failed native reads stay unknown.
+pr_delta_base() {
+  local branch="${1:-}" candidate
+  DIFF_BASE=""
+  if [ -n "$branch" ]; then
+    open_pr "$branch" || { echo "stages: unknown PR base: $open_pr_error" >&2; return 1; }
+    if [ -n "$num" ]; then
+      if [ -z "${pr_base:-}" ]; then echo "stages: unknown PR base: native base branch is missing" >&2; return 1; fi
+      for candidate in "refs/remotes/origin/$pr_base" "refs/heads/$pr_base"; do
+        if git rev-parse --verify -q "$candidate^{commit}" >/dev/null 2>&1; then DIFF_BASE="$candidate"; return 0; fi
+      done
+      echo "stages: unknown PR base: $pr_base is not available locally" >&2; return 1
+    fi
+  fi
+  load_bases; DIFF_BASE="${CARRY_BASES%% *}"
+  [ -n "$DIFF_BASE" ] || { echo "stages: unknown PR base: no verified local default branch" >&2; return 1; }
+}
+
+# security_required HEAD — inspect the PR delta in this checkout, sharing carry's real-path matcher.
+security_required() {
+  local d="${CARRY_DIR:-$PWD}" base paths rc
+  pr_delta_base "${2:-}" || return 0
+  base="$DIFF_BASE"
+  if [ -n "$base" ]; then
+    base="$(git -C "$d" merge-base "$base" "$1" 2>/dev/null)" || return 0
+    paths="$(git -c core.quotepath=true -C "$d" diff --no-renames --name-only "$base" "$1" 2>/dev/null)" || return 0
+  else
+    return 0  # An unknown PR base cannot prove that earlier sensitive paths are absent.
+  fi
+  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" LC_ALL=C awk "$DEEP_PATH_AWK"'
+    { sub(/^"/,"",$0) }
+    $0 ~ ENVIRON["NP"] { next }
+    deep_path($0) { found=1 }
+    END { exit !found }'
+  rc=$?
+  [ "$rc" = 1 ] && return 1
+  return 0  # An awk error cannot prove the security stage unnecessary.
+}
+
 # commit_weight DIR COMMIT NPARENTS — print COMMIT's own product lines, or D when a product file it
 # changes sits behind DEEP_PATH_RE (matched case-insensitively). A merge adds only its conflict
 # resolution: the combined diff's lines new against both parents. NOT_PRODUCT_RE files count nothing.
@@ -834,12 +938,12 @@ commit_weight() {
       inh && f != "" && (substr($0,1,2) ~ /\+/ || substr($0,1,2) == "--") { n[f]++ }
       END { for (k in n) print n[k] "\t" k }'
   else
-    git -C "$1" diff-tree --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
+    git -C "$1" diff-tree --no-renames --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
       { a=($1=="-")?0:$1; r=($2=="-")?0:$2; print a+r "\t" $3 }'
-  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" awk -F'\t' '
+  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" LC_ALL=C awk -F'\t' "$DEEP_PATH_AWK"'
     $2 == "" { next }
     $2 ~ ENVIRON["NP"] { next }
-    tolower($2) ~ ENVIRON["DP"] { deep = 1; exit }
+    deep_path($2) { deep=1; exit }
     { lines += $1 }
     END { if (deep) print "D"; else print lines + 0 }'
 }
@@ -884,36 +988,159 @@ REVS
 # carry to SHA, space-separated. With no BRANCH (a detached checkout, `stages` without one) nothing
 # carries: the gate always names the branch, so the preview may never be looser than it.
 carriable_heads() {
-  [ -f "$LEDGER" ] || return 0
   [ -n "${2:-}" ] || return 0
-  local out="" h
-  for h in $(receipt_pairs "$LEDGER" | awk -v b="${2:-}" 'b == "" || $3 == b { print $2 }' | awk '!seen[$0]++'); do
+  local out="" h rows
+  rows="${3-$(receipt_sources)}"
+  for h in $(printf '%s\n' "$rows" | awk -v b="${2:-}" 'b == "" || $3 == b { print $2 }' | awk '!seen[$0]++'); do
     sha_match "$h" "$1" && continue
     delta_carries "$h" "$1" "$CARRY_MAX_LINES" && out="${out:+$out }$h"
   done
   printf '%s' "$out"
 }
 
+# Same native publication cutoff as the body gate; no new state or agent-supplied waiver.
+STAGE_RESULT_SCHEMA=1
+completion_required() {
+  [ -n "${2:-}" ] || return 0
+  local policy
+  open_pr "$2" || return 0
+  policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --completion-policy --head "$1" 2>/dev/null)" || return 0
+  if [ "$policy" = "LEGACY_COMPLETION:$repo#$num@$1" ]; then
+    echo "stages: note: existing PR retains its pre-publication receipt format; save verdict and output for new PRs" >&2
+    return 1
+  fi
+  return 0
+}
+
+# A security stage also uses its own verified native publication cutoff.
+SECURITY_RESULT_SCHEMA=1
+security_stage_required() {
+  security_required "$1" "${2:-}" || return 1
+  local policy
+  if [ -n "${2:-}" ] && open_pr "$2"; then
+    policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --security-policy --head "$1" 2>/dev/null)" || return 0
+    if [ "$policy" = "LEGACY_SECURITY:$repo#$num@$1" ]; then
+      echo "stages: note: existing PR retains its pre-publication stages; record the security reader line for new PRs" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Durable output bytes live beside the existing ledger, so the same evidence bundle relocates intact.
+receipt_material() {
+  python3 - "$1" "$LEDGER" "$CFG_ROOT/bin" <<'RECEIPT_COPY'
+import hashlib, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[3])
+import atomic_file
+source, ledger = Path(sys.argv[1]), Path(sys.argv[2])
+data = source.read_bytes()
+if not data:
+    raise ValueError('empty stage output')
+digest = hashlib.sha256(data).hexdigest()
+folder = ledger.parent / 'stage-results'
+if folder.is_symlink():
+    raise ValueError('stage-result directory must belong to the ledger')
+folder.mkdir(mode=0o700, exist_ok=True)
+target = folder / (digest + '.result')
+if target.is_symlink():
+    raise ValueError('stage result cannot be a symlink')
+if target.exists():
+    if target.read_bytes() != data:
+        raise ValueError('stored stage result is corrupt')
+else:
+    atomic_file.write_bytes(target, data, mode=0o600)
+print('stage-results/' + target.name, len(data), digest)
+RECEIPT_COPY
+}
+
+receipt_output_valid() {
+  python3 - "$LEDGER" "$1" "$2" "$3" <<'RECEIPT_CHECK'
+import hashlib, re, sys
+from pathlib import Path
+ledger, relative, size, digest = sys.argv[1:]
+if not re.fullmatch(r'[0-9a-f]{64}', digest) or not size.isdigit() or int(size) <= 0:
+    raise SystemExit(1)
+if relative != 'stage-results/' + digest + '.result':
+    raise SystemExit(1)
+path = Path(ledger).parent / relative
+try:
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size != int(size):
+        raise SystemExit(1)
+    raise SystemExit(0 if hashlib.sha256(path.read_bytes()).hexdigest() == digest else 1)
+except OSError:
+    raise SystemExit(1)
+RECEIPT_CHECK
+}
+
+# A Light label on a newly opened sensitive PR needs the same Standard checks in both readers.
+effective_tier() {
+  [ "$1" = light ] || { printf '%s' "$1"; return 0; }
+  local policy
+  if open_pr "${3:-}"; then
+    if [ -z "$repo" ]; then printf light; return 0; fi
+    if [ -n "${3:-}" ]; then
+      if [ -z "$num" ]; then printf light; return 0; fi
+      policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --generation-policy 2>/dev/null)"
+      if [ "$policy" = "GENERATION_LEGACY:$repo#$num" ]; then
+        echo "stages: note: existing PR retains its pre-publication Light tier" >&2
+        printf light; return 0
+      fi
+    fi
+  fi
+  if security_required "$2" "${3:-}"; then
+    echo "stages: Light becomes Standard: local diff touches a sensitive path; PR generation is new or unknown" >&2
+    printf standard
+  else printf light; fi
+}
+
 # stage_status TIER SHA [BRANCH] [CARRIABLE] — line 1: the tier's stages with no receipt on SHA (any
 # branch: a sha names one commit) or on a carriable head of BRANCH (never for deep), comma-separated;
 # line 2: the short heads a receipt carried from. CARRIABLE defaults to carriable_heads SHA BRANCH.
 stage_status() {
-  local have="" carry="" miss="" from="" sfrom s ok rs rh rb h
-  [ -f "$LEDGER" ] && have="$(receipt_pairs "$LEDGER")"
-  [ "$1" = deep ] || carry="${4-$(carriable_heads "$2" "${3:-}")}"
-  for s in $(tier_stages "$1"); do
+  local have="" carry="" miss="" from="" sfrom s ok rs rh rb rv rp rz rd h
+  have="$(receipt_sources | awk -v head="$2" '
+    index(head,$2)==1 || index($2,head)==1 { exact=exact $0 "\n"; next }
+    { other=other $0 "\n" }
+    END { printf "%s%s", exact, other }')"
+  [ "$1" = deep ] || carry="${4-$(carriable_heads "$2" "${3:-}" "$have")}"
+  local required completed=1
+  if [ "$1" != light ] && ! completion_required "$2" "${3:-}"; then completed=0; fi
+  required="$(tier_stages "$1")"
+  if [ "$1" != light ] && security_stage_required "$2" "${3:-}"; then required="$required security-review"; fi
+  for s in $required; do
     ok=0; sfrom=""
-    while read -r rs rh rb; do
-      [ -n "$rs" ] || continue
-      [ "$rs" = "$s" ] || continue
-      if sha_match "$rh" "$2"; then ok=1; break; fi
-      [ -z "${3:-}" ] || [ "$rb" = "$3" ] || continue
-      case " $carry " in *" $rh "*)
-        ok=2; case " $sfrom " in *" ${rh:0:7} "*) ;; *) sfrom="${sfrom:+$sfrom }${rh:0:7}" ;; esac ;;
-      esac
-    done <<HAVE
+    local phase blocked phase_ok selected rt
+    for phase in exact carry; do
+      blocked=0; phase_ok=0; selected=0
+      while read -r rs rh rb rv rp rz rd rt; do
+        [ -n "$rs" ] && [ "$rs" = "$s" ] || continue
+        if [ "$phase" = exact ]; then
+          sha_match "$rh" "$2" || continue
+        else
+          [ -n "${3:-}" ] && [ "$rb" = "$3" ] || continue
+          case " $carry " in *" $rh "*) ;; *) continue ;; esac
+        fi
+        if [ "$1" != light ] && [ "$completed" = 1 ] && [ "$rv" = OPENED ]; then continue; fi
+        selected=1
+        case "$rv" in FIX|FAIL|BLOCKED) blocked=1; break ;; esac
+        if [ "$1" != light ] && [ "$completed" = 1 ]; then
+          case "$rv" in PASS|SHIP) receipt_output_valid "$rp" "$rz" "$rd" || break ;; *) break ;; esac
+        fi
+        phase_ok=1
+        if [ "$phase" = carry ]; then sfrom="${rh:0:7}"; fi
+        break  # Newest finished result for this stage/branch wins; older FIX is superseded.
+      done <<HAVE
 $have
 HAVE
+      [ "$blocked" = 0 ] || { ok=0; break; }
+      [ "$selected" = 0 ] || [ "$phase_ok" = 1 ] || break
+      if [ "$phase_ok" = 1 ]; then
+        if [ "$phase" = exact ]; then ok=1; else ok=2; fi
+        break
+      fi
+    done
     if [ "$ok" -eq 0 ]; then miss="${miss:+$miss, }$s"
     elif [ "$ok" -eq 2 ]; then
       for h in $sfrom; do
@@ -951,7 +1178,7 @@ receipt_record() {
   [ -d "$2" ] || return 1
   head="$(git -C "$2" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" || return 1
   br="$(git -C "$2" symbolic-ref -q --short HEAD 2>/dev/null)"; [ -n "$br" ] || br="(detached)"
-  printf '\n## %s · receipt\n\nreceipt: %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$br" "$head"
+  printf '\n## %s · receipt\n\nreceipt: %s %s %s %s %s %s %s\n' "$(python3 -c 'from datetime import datetime,timezone; print(datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00","Z"))')" "$1" "$br" "$head" "${3:-OPENED}" "${4:--}" "${5:--}" "${6:--}"
 }
 
 # A subagent's hook payload carries the SESSION's start directory as cwd, because its Bash cwd resets
@@ -1105,6 +1332,23 @@ ledger_context() {
 
 run_mode() {
 case "$MODE" in
+receipt-carries)
+  # Current checkout, own PR commits exclusive of its base, and the same receipt branch as the gate.
+  [ -n "${2:-}" ] && [ -n "${3:-}" ] || exit 1
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$3" ] || exit 1
+  branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)"; [ -n "$branch" ] || exit 1
+  pr_delta_base "$branch" || exit 1
+  base="$(git merge-base "$DIFF_BASE" "$3" 2>/dev/null)" || exit 1
+  from="$(git rev-parse --verify -q "$2^{commit}" 2>/dev/null)" || exit 1
+  git rev-list "$3" "^$base" | grep -Fx "$from" >/dev/null || exit 1
+  QUIET=1; resolve || exit 1
+  rows="$(receipt_sources)"
+  printf '%s\n' "$rows" | awk -v h="$from" -v b="$branch" '$2 == h && $3 == b { found=1 } END { exit !found }' || exit 1
+  delta_carries "$from" "$3" "$CARRY_MAX_LINES" || exit 1
+  echo CARRY
+  exit 0
+  ;;
+
 
 submit)
   # A prompt that cannot be read (jq fails) or recorded is marked, so readers see an incomplete input rather
@@ -1513,8 +1757,27 @@ receipt)
   st="$(stage_name "${2:-}")" || { echo "receipt: usage: receipt <stage skill, e.g. sk:ship-review> [dir]" >&2; exit 2; }
   rdir="${3:-$PWD}"
   PROOF_CHECKOUT="$rdir"
-  rec="$(receipt_record "$st" "$rdir")" || { echo "receipt: $rdir is not a git checkout with a commit" >&2; exit 2; }
+  verdict="${4:-}"; output="${5:-}"
+  if [ -z "$verdict" ] && [ -z "$output" ]; then
+    # Keep the existing Light API. This earns OPENED only, never new-generation completion credit.
+    verdict=OPENED; output=-
+  else
+    case "$verdict" in PASS|SHIP|FIX|FAIL|BLOCKED) ;; *)
+      echo "receipt: completion needs <stage> <checkout> PASS|SHIP|FIX|FAIL|BLOCKED <output path>" >&2; exit 2 ;;
+    esac
+    case "$output" in *$'\n'*|*$'\r'*) echo "receipt: output path must be one line" >&2; exit 2 ;; esac
+    case "$output" in /*) ;; *) output="$rdir/$output" ;; esac
+    [ -f "$output" ] && [ -s "$output" ] || { echo "receipt: output is missing or empty: $output" >&2; exit 2; }
+  fi
   resolve || { echo "receipt: no ledger for this session (see the session's ledger notice)" >&2; exit 2; }
+  result_size=-; result_hash=-
+  if [ "$verdict" != OPENED ]; then
+    material="$(receipt_material "$output")" || { echo "receipt: could not preserve completed output beside the ledger" >&2; exit 2; }
+    read -r output result_size result_hash <<MATERIAL
+$material
+MATERIAL
+  fi
+  rec="$(receipt_record "$st" "$rdir" "$verdict" "$output" "$result_size" "$result_hash")" || { echo "receipt: $rdir is not a git checkout with a commit" >&2; exit 2; }
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "receipt: could not lock the ledger" >&2; exit 2; }
   header_if_new "$LEDGER"
   printf '%s\n' "$rec" >> "$LEDGER" 2>/dev/null
@@ -1536,6 +1799,7 @@ stages)
   if [ -z "$sbr" ] && sha_match "$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" "$sha"; then
     sbr="$(git symbolic-ref -q --short HEAD 2>/dev/null)"
   fi
+  tier="$(effective_tier "$tier" "$sha" "$sbr")"
   [ -n "$sbr" ] && LIGHT_WAIVED="$(tier_waivers "$tier" "$sbr" "$sha")"
   st="$(stage_status "$tier" "$sha" "$sbr")"
   miss="$(printf '%s\n' "$st" | sed -n 1p)"; from="$(printf '%s\n' "$st" | sed -n 2p)"
@@ -1588,6 +1852,10 @@ to main so CI runs (gh pr edit <n> --base main), mark it ready (gh pr ready <n>)
 in parallel with the rest of the stack, and record the gate at its head. Only the merge order is \
 serial (references/git-pr-deploy.md § Stacked PRs verify in parallel)." >&2; exit 2
     fi
+  fi
+  if [ "$tier" = light ]; then
+    tier_sha="$(git rev-parse --verify -q "$ref^{commit}" 2>/dev/null)" || tier_sha="$ref"
+    tier="$(effective_tier "$tier" "$tier_sha" "$branch")"
   fi
   # A PASS names its tier, because the tier decides which stage receipts it needs; an untiered PASS
   # would skip that check.
@@ -1679,7 +1947,9 @@ Quote his own words verbatim, add [order <id>] for a logged merge order, or run 
     miss="$(missing_stages "$tier" "$sha" "$branch")"
     fix="Run each stage skill (the Skill tool, e.g. Skill sk:ship-review; on Codex, read its SKILL.md) while the session's working \
 directory (a subagent: the directory its last Bash cd'd into) is the checkout at ${sha:0:7}; each run \
-records a receipt for that head. Check with
+records an OPENED entry only. After completing it, run
+  ~/.agents/hooks/intent-ledger.sh receipt <stage> <checkout> PASS <output path>
+then check with
   ~/.agents/hooks/intent-ledger.sh stages $tier ${sha:0:7} $branch"
     if [ -n "$miss" ] && [ "$status" = PASS ]; then
       echo "gate: a $tier PASS refused for $branch at ${sha:0:7}: these required stages have no receipt on this head.

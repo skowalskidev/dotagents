@@ -538,7 +538,7 @@ def deployed_reading():
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
     whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
-                  key=lambda why: (not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
+                  key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
@@ -756,14 +756,31 @@ def last_fire(expr: str, after: dt.datetime, upto: dt.datetime) -> dt.datetime |
 
 
 # ------------------------------------------------------------------ store
-def root_of(cwd: str | None) -> Path:
-    base = os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
+def _root_metadata(base):
+    result=subprocess.run(['git','-C',str(base),'rev-parse','--path-format=absolute',
+                           '--show-toplevel','--git-common-dir'],capture_output=True,text=True,timeout=5)
+    if result.returncode:
+        return None
+    parts=result.stdout.strip().splitlines()
+    if len(parts)!=2 or not all(parts):
+        raise ValueError('Git project metadata is incomplete')
+    return Path(parts[0]),Path(parts[1]).resolve()
+
+
+def root_of(cwd: str | None, *, explicit=False) -> Path:
+    project=os.environ.get('CLAUDE_PROJECT_DIR')
+    base=cwd if explicit and cwd else project or cwd or os.getcwd()
     try:
-        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True,
-                             text=True, timeout=5).stdout.strip()
-    except Exception:
-        top = ""
-    return Path(top or base)
+        selected=_root_metadata(base)
+        if selected and explicit and cwd and project:
+            context=selected if os.path.abspath(str(cwd))==os.path.abspath(project) else _root_metadata(project)
+            if context and selected[1]==context[1]:
+                return context[0]
+    except (OSError,subprocess.SubprocessError,ValueError) as exc:
+        if explicit and cwd:
+            raise ValueError('Cannot verify the explicit project journal') from exc
+        return Path(base)
+    return selected[0] if selected else Path(base)
 
 
 def load(root: Path) -> list[dict]:
@@ -1024,7 +1041,7 @@ def main(argv: list[str]) -> int:
         except Exception:
             pass
         return 0
-    root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None)
+    root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None, explicit="--root" in argv)
     tasks = load(root)
     if cmd in ("done", "cancel") and len(argv) > 1:
         hit = [t for t in tasks if argv[1] in (t.get("id"), t.get("job_id"))]

@@ -495,6 +495,8 @@ process survives hand-back.
 
 ### Light capture for before/after takes
 
+Simon's words, 2026-12-15: "there's no way that the simulator videos should be taking that much cpu".
+
 The one home for keeping a recorded base/head take light; `references/screenshot-review.md` and
 `/sk:ship-screenshot-changes` point here. WHY: 2026-12-15, two web stacks, Docker, builds and a booted
 simulator on one 24 GiB Mac drove load to 240-350 with swap 17.7/18 GiB.

@@ -23,10 +23,24 @@ spends the reader's attention and dilutes the ones that matter.
 **DO give the WHY in one clause, on its own line, when the reason changes how the rule is applied at
 the edges.** [Anthropic's prompt-engineering guidance](https://claude.com/blog/best-practices-for-prompt-engineering):
 explaining why a constraint exists lets the model make better calls on adjacent cases.
-**DON'T write a paragraph of rationale, and don't repeat the incident that produced the rule.** One
-clause, or a bracketed `(the fix for X)` tag.
+**DON'T write a paragraph of rationale, and don't retell the incident that produced the rule in your own words.** One
+clause, or a bracketed `(the fix for X)` tag. Simon's raw words are no retelling: they stand beside the rule
+(§ Simon's raw words stand beside the rule).
 **DO give a specific example beside the general rule, on its own `EXAMPLE:` line.** The rule says what always holds; the
 example shows what it looks like once.
+
+The TARGET-type rule mentioned in the moved example remains in `/sk:agent-config-update` § Step 4 · Generalize — the core craft.
+
+- **Keep ONE concrete example, framed as illustrative — and for a cross-project target (a skill or the
+  global CLAUDE.md) keep the EXAMPLE itself generic.** Retain a real instance so the rule is actionable,
+  marked as an example ("e.g. …", "the fix for X"), never as the whole scope — Simon's house style is a
+  generic rule plus a concrete "the fix for …" tag. The example must be a GENERIC category or mechanism,
+  NOT a specific one-off product, project, client, or brand name that anchors a universal rule to a single
+  case (e.g. write "right after connecting an external billing provider", NOT "right after connecting
+  RevenueCat"). If the only instance you have is brand/project-specific, abstract it up to its category so
+  the rule reads as applying to ANY scenario, project, or case. (A project `CLAUDE.md` is the exception —
+  per the TARGET-type rule below, concrete project nouns belong there.) Don't strip the example (too
+  abstract to act on) and don't let it overfit to one case.
 
 ## Keep the existing words and add to them
 
@@ -55,7 +69,35 @@ EXAMPLE: a table headed "Yesterday's text, unchanged | Added below it (in short)
 The next one, "Before, word for word | Added, in full", showed them.
 TEST: every cell under "old" or "new" stands word for word in the old or the new file.
 
+DON'T delete or trim an existing instruction, example or TEST to fit:
+  that silently weakens a rule nobody asked to change.
+Here, “to fit” means to fit the `rules/` byte budget.
+
+TEST: each line removed from `rules/` reappears in a reference the rule
+  points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
+
+DO keep existing examples word for word too.
+DON'T shorten Simon’s own words.
+The landing check reads the removed lines and refuses the change.
+
+## Simon's raw words stand beside the rule
+
+Simon, 2026-12-24: "in the config as it updates and It should follow this format. So it contains the language, like the do's,
+don't, the tests, the examples, et cetera, and the raw words that I have so that the whole convig works in this framework."
+
+**DO write every new or changed rule in this order:** the rule, `Simon's words:` with the date, DO, DON'T, EXAMPLE, TEST, then the pointer to the full rule.
+**DO copy his words exactly, typing mistakes included, from the message he typed or spoke.** DON'T quote from a summary or from memory, and DON'T invent a quote: a rule that came from evidence names that evidence instead.
+**DO use text only.** Describe in words what matters in a picture, video, sound or file he points at. DON'T commit the picture, video or sound.
+**DO replace each sensitive part with a generic word in square brackets, even when he said it himself,** and keep every other word: names of people, products, projects, customers and accounts, amounts, links, unreleased plans, anything secret.
+**DO have the security check read every quote before it lands:** the scan refuses known private names and secrets, and a second reader looks for what a scan can't know. In doubt, make it generic.
+**DO keep the quote in the reference file that holds the full rule** when the short rule sits in `rules/`, because those files load in every session and are full.
+EXAMPLE: he sends a picture and says a button is in the wrong place. The rule holds his sentence and `[picture: the button sits in the middle of the screen, the other screens have it at the top]`, not the picture.
+TEST: rules that came from him without his words = 0; sensitive details in a quote = 0; pictures, videos or sounds added = 0.
+Checked at landing by `bin/config_text.py` (`quote_problems`): `privateNames` in `identity.local.json` holds the known names.
+
 ## Reference a config part; never re-explain it
+
+Simon's words, 2026-12-23: "refactor the parts which it repeats from the config, and then reference it".
 
 The config is abstraction: every skill, `references/*.md` catalog and hook states its own purpose ONCE,
 in its own file. A description of it written anywhere else is a copy that drifts when the original changes.
@@ -70,6 +112,31 @@ the file — if it is already referenced, the addition is pure duplication (e.g.
 isolate-environment, superspeed and end-report when all three were already pointed to elsewhere in the file).
 TEST: every part a config file names appears WITHOUT a description of its behaviour, and appears once in
 that file.
+
+- **DO extract a mechanic a NEW skill shares with an existing part into ONE SSOT, and point both at it.**
+  When the new skill reuses a sibling's plumbing (a git ritual, a poll loop, a handoff shape), move that
+  mechanic into the `references/*.md` catalog that owns the domain, trim the sibling to a pointer, and have
+  the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
+
+The following example was moved unchanged from `references/code-best-practices.md` § Single source of truth. “This file” names that source.
+
+Here, “that rule” means the single-source rule.
+
+This file used to carry its own copy of that rule, and by
+2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
+and "a new guard belongs on every path that needs it". Anyone reading the copy got a weaker rule than
+the one Simon wrote, which is precisely the failure the rule predicts.
+
+TEST: the new skill names no sibling's step by number, and any mechanic two parts share
+  appears in exactly one file.
+
+`hooks/config-contract.test.py`
+now fails on a paragraph that appears in two config files.
+
+DO apply this standard to `KPIS.md` and `CLAUDE.md` too.
+DO keep the full rule in one place, and point to it from every other place that needs it.
+DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.
+TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
 
 ## The three things a rule must state
 
@@ -124,6 +191,9 @@ This is about text you are drafting, never about text already in the config: tha
 **DON'T let any single criterion run past 40 words.** Past that it is a paragraph wearing a bullet.
 
 ## Policing, so this cannot rot
+
+Simon's words, 2026-12-23: "or should we just merge all and do all the tests etc once to really speed things up and add this
+to the config to be the default?"
 
 **DO let `bin/config-land-check.py` run the full suite once, after the complete config edit batch and
 review fixes converge** (`skills/sk/skills/agent-config-update/SKILL.md` § Step 6b). Apply `testing-strategy.md` § Defects first to evidence reuse and

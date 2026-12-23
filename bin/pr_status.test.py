@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Repository-wide PR answers retain every authored PR, beyond the session and first page."""
 from datetime import datetime, timezone, timedelta
+import contextlib
 import importlib.util
 import hashlib
 import json
@@ -29,6 +30,62 @@ def snapshot():
     return dict(repo="org/repo", viewer="owner", at=NOW.isoformat(),
                 authored_open=list(range(1, 25)), review_requested=[24, 25], session_prs=[26],
                 prs=[pr(n) for n in range(1, 27)])
+
+
+@contextlib.contextmanager
+def quick_inventory_fixture(delay=0, *, timeout=False, viewer='owner', repo='org/repo'):
+    """Real route/collector code, with every connector and CLI boundary replaced by inert fixtures."""
+    import connector_registry as cr, guarded_rollback as gr, orchestrator_log
+    steps = []
+    def native(argv, **options):
+        began = time.monotonic()
+        time.sleep(delay)
+        if argv[1:3] == ['auth', 'token']:
+            phase, payload = 'named profile', 'fixture-local-only'
+        elif argv[1:3] == ['api', 'user']:
+            phase, payload = 'verified viewer', json.dumps(dict(login='owner'))
+        else:
+            query = next(word[6:] for word in argv if word.startswith('query='))
+            phase = 'inventory' if 'search(query:' in query else 'separate repository identity'
+            if timeout:
+                raise ps.subprocess.TimeoutExpired('synthetic short read', options['timeout'])
+            data = dict(viewer=dict(login=viewer), repository=dict(nameWithOwner=repo))
+            if phase == 'inventory':
+                data['search'] = dict(issueCount=1, nodes=[pr(101)], pageInfo=dict(hasNextPage=False))
+                payload = json.dumps([dict(data=data)])
+            else:
+                payload = json.dumps(dict(data=data))
+        steps.append(dict(phase=phase, seconds=time.monotonic()-began))
+        return ps.subprocess.CompletedProcess(argv, 0, payload, '')
+    with patch('monitoring_only.origin_slug', return_value='org/repo'), \
+            patch.object(cr, 'resolve', return_value=([dict(provider='github', route='fixture')], None, None)), \
+            patch.object(cr, 'locate', return_value=({}, dict(cli=dict(name='gh', profile='owner')), None)), \
+            patch.object(cr, 'route_windows', return_value=[]), patch.object(cr, 'quiet_block', return_value=False), \
+            patch.object(cr, 'record') as records, patch.object(gr.subprocess, 'run', side_effect=native) as calls, \
+            patch.object(orchestrator_log, '_append') as events:
+        yield calls, records, events, steps
+
+
+@contextlib.contextmanager
+def native_ledger_fixture():
+    import tempfile, intent_intake
+    with tempfile.TemporaryDirectory(prefix='status-native-ledger-') as folder:
+        base = Path(folder)
+        root, home = base/'repo', base/'home'
+        root.mkdir()
+        home.mkdir()
+        with patch.dict(os.environ, {'DECISION_LEDGER_HOME': str(base/'keys'), 'AGENT_HOME': str(base/'config')}):
+            def write_ask(text, *, at=None):
+                target = root/'.context'/'intent-ledger.md'
+                payload = dict(cwd=str(root), session_id='fixture', prompt=text, origin=dict(kind='human'))
+                with patch('pathlib.Path.home', return_value=home), \
+                        patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0', 'AGENT_SESSION_RESUMED': '0',
+                                                'AGENT_INTENT_LEDGER': 'on'}), \
+                        patch.object(intent_intake, 'location', return_value=(root, target, False)):
+                    result = intent_intake.fast_submit(payload, record=dict(at=at if at is not None else time.time()))
+                if result is None:
+                    raise AssertionError('the native intent writer did not record its fixture')
+            yield root, write_ask
 
 
 class Coverage(unittest.TestCase):
@@ -700,6 +757,853 @@ class StatusReplyRefusals(unittest.TestCase):
             self.assertEqual(obligations.status_reply_reason(full, payload), '')
             self.assertIn('no Questions or Your call block',
                           obligations.status_reply_reason(full.split('\n\nYour call')[0], payload))
+
+
+class QuestionsGlance(unittest.TestCase):
+    def test_status_starts_with_the_questions_and_answers_table(self):
+        data, facts = inventory_48()
+        self.assertTrue(ps.render_orchestrator(data, facts).startswith(
+            '| PR | Your questions and the answers | Your reply now |\n'))
+
+    def data(self):
+        data, facts = inventory_48()
+        facts['history'] = {str(p['number']): dict(questions=[], unread=0) for p in data['prs']}
+        return data, facts
+
+    def table(self, data, facts):
+        answer = ps.render_orchestrator(data, facts)
+        self.assertTrue(answer.startswith(ps.GLANCE_HEADER+'\n'))
+        return ps.split_glance_table(answer)[0]
+
+    def test_every_authored_pr_once_in_both_tables_and_missing_or_duplicate_glance_fails(self):
+        data, facts = self.data()
+        answer = ps.render_orchestrator(data, facts)
+        table, detail = ps.split_glance_table(answer)
+        for p in data['prs']:
+            self.assertEqual(sum(line.startswith(f"| [PR #{p['number']} ") and ']('+p['url']+')' in line
+                                 for line in table.splitlines()), 1)
+        for changed in (answer.replace(table.splitlines()[2]+'\n', '', 1),
+                        answer.replace(table, table+'\n'+table.splitlines()[2], 1)):
+            with self.assertRaisesRegex(ValueError, 'coverage failed'):
+                ps.verify_answer(data, changed, require_glance=True)
+        with self.assertRaisesRegex(ValueError, 'questions table missing'):
+            ps.verify_answer(data, detail, require_glance=True)
+
+    def test_unanswered_first_newest_three_and_link_to_remaining_questions(self):
+        data, facts = self.data()
+        facts['history']['20']['questions'] = [dict(q=f'Is choice {i} retained?', a='Yes.' if i < 5 else '', at=i)
+                                               for i in range(1, 6)]
+        table = self.table(data, facts)
+        self.assertTrue(table.splitlines()[2].startswith('| [PR #20 '))
+        row = table.splitlines()[2]
+        self.assertIn('**open**', row)
+        self.assertLess(row.index('choice 5'), row.index('choice 4'))
+        self.assertNotIn('choice 2', row)
+        self.assertIn('[+2 more]('+data['prs'][19]['url']+')', row)
+
+    def test_none_unread_and_other_authors_are_distinct(self):
+        data, facts = self.data()
+        facts['history']['1']['questions'] = [dict(q='Should this label stay?', a='Yes.', at=1,
+                                                    source='PR comment', author='other')]
+        facts['history']['2']['unread'] = 2
+        table = self.table(data, facts)
+        self.assertIn('| none |', next(l for l in table.splitlines() if l.startswith('| [PR #1 ')))
+        self.assertIn('| not read yet |', next(l for l in table.splitlines() if l.startswith('| [PR #2 ')))
+        self.assertNotIn('Should this label stay?', table)
+        facts['history']['1']['questions'] = ps.comment_history(dict(comments=dict(nodes=[
+            dict(author=dict(login='OWNER'), body='Should the saved choice stay?', createdAt=NOW.isoformat()),
+            dict(author=dict(login='other'), body='Yes. It stays.', createdAt=NOW.isoformat())])))
+        self.assertNotIn('Should the saved choice stay?', self.table(data, facts))
+        self.assertIn('Should the saved choice stay?', ps.split_glance_table(ps.render_orchestrator(data, facts))[1])
+
+    def test_question_words_only_shorten_at_sentence_end_and_titles_drop_code_names(self):
+        data, facts = self.data()
+        first = 'Can the saved choice still be restored after closing and reopening this view?'
+        facts['history']['1']['questions'] = [dict(q='compact label?', verbatim_q=first+' '+('Extra context. '*30),
+                                                  a='Yes. The choice is retained.', at=1)]
+        data['prs'][0]['title'] = 'fix(cache): preserve the saved choice in cache.py'
+        row = self.table(data, facts).splitlines()[2]
+        self.assertIn(first, row)
+        self.assertNotIn('compact label?', row)
+        self.assertNotIn('cache.py', row)
+        self.assertNotIn('fix(cache)', row)
+        self.assertEqual(ps.sentence_excerpt(first, limit=20), first[:20].rsplit(' ', 1)[0]+'…')
+
+    def test_exact_action_words_keep_the_given_recommendation_first(self):
+        data, facts = self.data()
+        row = next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #2 '))
+        self.assertLess(row.index('keep #2'), row.index('remove #2'))
+        self.assertIn('| nothing |', next(l for l in self.table(data, facts).splitlines() if l.startswith('| [PR #48 ')))
+
+    def test_new_pr_and_changed_head_stay_visible_without_old_action(self):
+        data, facts = self.data()
+        import copy
+        old = dict(snapshot=copy.deepcopy(data), facts=facts, questions_at=10)
+        data['prs'][2]['headRefOid'] = 'new'
+        data['prs'].append(pr(49))
+        data['authored_open'].append(49)
+        projected = ps.cached_projection(data, old, live=True)
+        table = self.table(data, projected)
+        for number in (3, 49):
+            row = next(l for l in table.splitlines() if l.startswith(f'| [PR #{number} '))
+            self.assertIn('being refreshed', row)
+            self.assertNotIn(f'merge #{number}', row)
+        self.assertIn('not read yet', next(l for l in table.splitlines() if l.startswith('| [PR #49 ')))
+
+    def test_saved_merge_reply_never_reappears_even_at_same_head(self):
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=10)
+        projected = ps.cached_projection(data, saved, live=True)
+        self.assertNotIn('merge #3', ps.render_orchestrator(data, projected))
+        self.assertNotIn('2', projected['actions'])
+        self.assertIn('2', projected['refreshing'])
+
+    def test_cache_is_private_not_in_the_project_and_serializes_ready_sets(self):
+        import tempfile
+        data, facts = self.data()
+        facts['ready'] = {'3': {('report', 'abc1234')}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'state'/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            ps.save_facts(Path(tmp), data, facts)
+            path = ps.facts_path(Path(tmp))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            saved = ps.saved_facts(Path(tmp))
+            self.assertEqual(saved['phase'], 'complete')
+            self.assertIsNotNone(saved['refresh_end_at'])
+            self.assertEqual(saved['snapshot']['authored_open'], data['authored_open'])
+
+    def test_saved_view_prints_before_slow_refresh_and_only_bounds_live_inventory_first(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time()-60)
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        output = io.StringIO()
+        marks = []
+        def slow_refresh(*unused):
+            self.assertIn(ps.GLANCE_HEADER, output.getvalue())
+            marks.append(('printed', time.monotonic()))
+            time.sleep(.15)
+            marks.append(('refresh finished', time.monotonic()))
+        with patch.object(ps, 'saved_facts', return_value=saved), \
+                patch.object(ps, 'collect', side_effect=TimeoutError('slow live inventory')), \
+                patch.object(ps, 'orchestrator_facts', side_effect=AssertionError('policy before first print')), \
+                patch.object(ps, 'refresh_facts_in_background', side_effect=slow_refresh), \
+                patch.object(ps, 'record_qa'), contextlib.redirect_stdout(output):
+            self.assertEqual(ps.fast_orchestrator(args), 0)
+        self.assertLess(marks[0][1], marks[1][1])
+        self.assertIn('as of ', output.getvalue())
+        read_at = datetime.fromtimestamp(saved['questions_at']).astimezone()
+        clock_format = '%H:%M' if read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
+        self.assertIn('Questions as of '+read_at.strftime(clock_format),
+                      output.getvalue())
+
+    def test_cold_view_uses_only_three_second_inventory_and_marks_history_unread(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        output = io.StringIO()
+        began = time.monotonic()
+        with patch.object(ps, 'saved_facts', return_value=None), patch.object(ps, 'collect', return_value=data) as collect, \
+                patch.object(ps, 'refresh_facts_in_background'), patch.object(ps, 'record_qa'), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(ps.fast_orchestrator(args), 0)
+        self.assertTrue(collect.call_args.kwargs['inventory_only'])
+        self.assertLessEqual(collect.call_args.kwargs['deadline']-began, 3.1)
+        table = ps.split_glance_table(output.getvalue())[0]
+        self.assertEqual(table.count('not read yet'), len(data['prs']))
+
+    def test_interrupted_refresh_has_published_list_actions_and_newest_chat_progress(self):
+        import tempfile
+        data, facts = self.data()
+        saved = dict(snapshot=data, facts=facts, questions_at=10)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            def interrupted(root, snapshot, seconds, *, progress, history_deadline=None):
+                self.assertEqual(json.loads(ps.facts_path(root).read_text())['phase'], 'list')
+                progress(dict(facts, history={}), 'actions')
+                actions = json.loads(ps.facts_path(root).read_text())
+                self.assertEqual(actions['phase'], 'actions')
+                self.assertEqual(actions['facts']['actions'], facts['actions'])
+                recent = dict(questions=[dict(q='Can it restore the choice?', a='Yes.', at=100)], unread=1)
+                progress(dict(facts, history={'3': recent}), 'chats')
+                raise RuntimeError('interrupted fixture')
+            with patch.object(ps, 'saved_facts', return_value=saved), \
+                    patch.object(ps, 'orchestrator_facts', side_effect=interrupted):
+                with self.assertRaisesRegex(RuntimeError, 'interrupted fixture'):
+                    ps.full_orchestrator_facts(Path(tmp), data, 120)
+            last = json.loads(ps.facts_path(Path(tmp)).read_text())
+            self.assertEqual(last['phase'], 'chats')
+            self.assertEqual(last['facts']['history']['3']['questions'][0]['a'], 'Yes.')
+            self.assertIsNone(last['refresh_end_at'])
+            self.assertIsNotNone(last['refresh_started_at'])
+
+    def test_newest_chat_is_published_before_an_older_unread_chat(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, new = root/'old.jsonl', root/'new.jsonl'
+            old.touch()
+            new.touch()
+            os.utime(old, (10, 10))
+            os.utime(new, (20, 20))
+            seen, checkpoints, clock = [], [], [0]
+            def turns(path, backlog, **options):
+                seen.append(path.name)
+                clock[0] += 5.1
+                return [(NOW.isoformat(), str(root), 'Can #101 retain the choice?',
+                         {'101': ['Yes. The choice is retained.']})]
+            with patch.object(ps, 'repo_transcripts', return_value=[old, new]), \
+                    patch.object(ps, 'transcript_turns', side_effect=turns), \
+                    patch.object(ps, 'prompt_prs', return_value={'101'}), \
+                    patch.object(ps.time, 'monotonic', side_effect=lambda: clock[0]):
+                ps.transcript_history([root], {'101'}, progress=lambda rows, unread, **info: checkpoints.append(
+                    (list(seen), unread, rows['101'][0]['a'])))
+            self.assertEqual(checkpoints[0], (['new.jsonl'], 1, 'Yes. The choice is retained.'))
+            self.assertEqual(checkpoints[-1][1], 0)
+
+    def test_one_cold_chat_longer_than_budget_stays_unread_and_refresh_completes(self):
+        import tempfile, obligations, decision_ledger, transcript_index, typed_messages
+        data, facts = self.data()
+        clock, chunks = [100], []
+        streams = Mock()
+        streams.lines.return_value = []
+        def cold_chunk(*unused):
+            clock[0] += 6  # one cold index chunk exceeds the five seconds left for chats
+            chunks.append(clock[0])
+            return ps._turn_init(), streams, len(chunks) == 1
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = root/'cold.jsonl'
+            chat.touch()
+            with patch.object(ps, 'saved_facts', return_value=None), \
+                    patch.object(ps, 'facts_path', return_value=root/'view.json'), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(obligations, 'needs_projection', return_value=([], False, {}, {}, [])), \
+                    patch.object(obligations, '_ledger_text', return_value=''), \
+                    patch.object(obligations, 'ledger_asks', return_value=[]), \
+                    patch.object(obligations, 'store_state', return_value=({}, {})), \
+                    patch.object(ps, 'decision_history', return_value={}), \
+                    patch.object(ps, 'readiness_evidence', return_value={}), \
+                    patch.object(ps, 'repo_transcripts', return_value=[chat]), \
+                    patch.object(typed_messages, '_transcript_index', return_value=transcript_index), \
+                    patch.object(transcript_index, '_fold_chunk', side_effect=cold_chunk), \
+                    patch.object(ps.time, 'monotonic', side_effect=lambda: clock[0]):
+                result = ps.full_orchestrator_facts(root, data, 120, deadline=115)
+            self.assertEqual(result['history']['1']['unread'], 1)
+            self.assertEqual(len(chunks), 1, 'a deferred fold must resume its saved chunk on a later refresh')
+            saved = json.loads((root/'view.json').read_text())
+            self.assertEqual(saved['phase'], 'complete')
+            self.assertIsNotNone(saved['refresh_end_at'])
+
+    def test_named_table_is_exempt_but_other_long_reply_and_current_choice_still_fail(self):
+        import reply_shape, obligations
+        data, facts = self.data()
+        facts['history']['1']['questions'] = [dict(q='Does this need your decision?', a='No.', at=1)]
+        table = self.table(data, facts)
+        said = 'Nothing needed from you.\n\n'+table
+        self.assertEqual(reply_shape.problems(said), {})
+        payload = dict(session_id='fixture', transcript_path='')
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
+                patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
+            self.assertEqual(obligations.status_reply_reason(said, payload), '')
+            self.assertIn('question', obligations.status_reply_reason(said+'\n#1 needs your decision.', payload))
+            self.assertIn('question', obligations.status_reply_reason(said.replace(ps.GLANCE_HEADER,
+                '| PR | Some other questions | Reply |'), payload))
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
+                patch.object(obligations, 'ran_pr_status_this_turn', return_value=False):
+            self.assertIn('pr_status.py run', obligations.status_reply_reason(said, payload))
+        self.assertIn('long', reply_shape.problems('Nothing needed from you. '+('many words '*200)))
+
+    def test_single_pr_and_session_status_do_not_overwrite_full_saved_inventory(self):
+        import argparse, contextlib, io, sys, tempfile
+        data, facts = self.data()
+        subset = dict(data, prs=[pr(101)], authored_open=[101])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'), \
+                patch('obligations._repo_url', return_value='https://github.com/org/repo'):
+            root = Path(tmp)
+            ps.save_facts(root, data, facts)
+            before = ps.facts_path(root).read_bytes()
+            for scope in (['--pr', '101'], []):
+                with patch.object(sys, 'argv', ['pr_status.py', '--root', str(root)]+scope), \
+                        patch.object(ps, 'collect', return_value=subset), \
+                        patch.object(ps, 'orchestrator_facts', return_value=facts), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ps.main(), 0)
+                self.assertEqual(ps.facts_path(root).read_bytes(), before)
+            output = io.StringIO()
+            args = argparse.Namespace(root=root, snapshot=None, repo=None, gh='gh', history_seconds=120)
+            with patch.object(ps, 'collect', return_value=data), patch.object(ps, 'record_qa'), \
+                    patch.object(ps, 'refresh_facts_in_background'), contextlib.redirect_stdout(output):
+                self.assertEqual(ps.fast_orchestrator(args), 0)
+            self.assertEqual(len(ps.split_glance_table(output.getvalue())[0].splitlines())-2, len(data['prs']))
+
+    def test_merge_reply_needs_live_matching_head_complete_recent_saved_facts_and_original_gate(self):
+        import copy
+        data, facts = self.data()
+        saved = dict(snapshot=copy.deepcopy(data), facts=facts, questions_at=time.time(),
+                     phase='complete', refresh_end_at=time.time())
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('merge #3', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+        variants = [(dict(saved, phase='actions'), True), (dict(saved, refresh_end_at=time.time()-601), True),
+                    (saved, False)]
+        for candidate, live in variants:
+            table = self.table(data, ps.cached_projection(data, candidate, live=live))
+            row = next(l for l in table.splitlines() if l.startswith('| [PR #3 '))
+            self.assertIn('being refreshed', row)
+            self.assertNotIn('merge #3', row)
+        data['prs'][2]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        self.assertNotIn('merge #3', table)
+        self.assertIn('| nothing |', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+
+    def test_chat_budget_reserves_ten_seconds_inside_the_existing_refresh_deadline(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(decision_ledger, 'policy_roots', return_value=[Path('.')]), \
+                patch.object(obligations, 'needs_projection', return_value=([], False, {}, {}, [])), \
+                patch.object(ps, 'readiness_evidence', return_value={}), \
+                patch.object(ps, 'pr_context', return_value={}) as history, patch.object(ps.time, 'monotonic', return_value=100):
+            for deadline, budget in ((115, 5), (105, 0)):
+                ps.orchestrator_facts(Path('.'), data, 120, history_deadline=deadline)
+                self.assertEqual(history.call_args.kwargs['history_budget'], budget)
+                self.assertNotIn('viewer', history.call_args.kwargs, 'the detailed groups retain other authors')
+
+    def test_progress_writes_are_throttled_and_zero_budget_is_unread(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root/'chat.jsonl'
+            path.touch()
+            with patch.object(ps, 'repo_transcripts', return_value=[path]*100), \
+                    patch.object(ps, 'transcript_turns', return_value=[]), \
+                    patch.object(ps.time, 'monotonic', return_value=100):
+                progress = Mock()
+                ps.transcript_history([root], {'101'}, budget=60, progress=progress)
+                self.assertEqual(progress.call_count, 1, 'only the ending write is due within five seconds')
+                rows, unread = ps.transcript_history([root], {'101'}, budget=0, progress=Mock())
+                self.assertEqual(unread, 100)
+
+    def test_dictated_sentence_cuts_at_two_hundred_characters_without_rewording(self):
+        original = 'can this retain the saved choice '*50
+        shortened = ps.sentence_excerpt(original)
+        self.assertLessEqual(len(shortened), 201)
+        self.assertTrue(shortened.endswith('…'))
+        self.assertTrue(original.startswith(shortened[:-1]))
+        self.assertNotEqual(shortened[-2], ' ')
+
+    def test_known_questions_do_not_repeat_unread_label_and_chat_count_is_below_table(self):
+        data, facts = self.data()
+        facts['history']['1'] = dict(questions=[dict(q='Does the choice stay?', a='Yes.', at=1)], unread=23)
+        answer = ps.render_orchestrator(data, facts)
+        table, rest = ps.split_glance_table(answer)
+        row = next(l for l in table.splitlines() if l.startswith('| [PR #1 '))
+        self.assertNotIn('not read yet', row)
+        self.assertIn('23 chats not read yet.', rest)
+
+    def test_failed_save_is_logged_once_without_losing_the_answer(self):
+        import contextlib, io
+        data, facts = self.data()
+        output = io.StringIO()
+        with patch.object(ps, 'saved_facts', return_value=None), \
+                patch.object(ps, 'save_facts', side_effect=OSError('disk full')) as save, \
+                patch.object(ps, 'orchestrator_facts', return_value=facts), contextlib.redirect_stderr(output):
+            result = ps.full_orchestrator_facts(Path('.'), data, 120)
+        self.assertEqual(save.call_count, 1)
+        self.assertIn('could not be saved', output.getvalue())
+        self.assertTrue(ps.render_orchestrator(data, result).startswith(ps.GLANCE_HEADER))
+
+    def test_partial_questions_preserve_fresh_findings_changes_and_resolutions(self):
+        import tempfile
+        data, old = self.data()
+        old['history']['3'] = dict(questions=[dict(q='Does the choice stay?', a='Yes.', at=1)],
+            findings=[dict(title='old finding', state='pending', resolved=False)], change='old change', unread=1)
+        saved = dict(snapshot=data, facts=old, questions_at=time.time(), phase='complete', refresh_end_at=time.time())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch.object(ps, 'saved_facts', return_value=saved):
+            for findings in ([dict(title='new finding', state='pending', resolved=False)], []):
+                fresh = dict(old, history={'3': dict(questions=[], findings=findings, change='new change', unread=1)})
+                with patch.object(ps, 'orchestrator_facts', return_value=fresh):
+                    result = ps.full_orchestrator_facts(Path(tmp), data, 120)
+                context = result['history']['3']
+                self.assertEqual(context['findings'], findings)
+                self.assertEqual(context['change'], 'new change')
+                self.assertEqual(context['questions'][0]['q'], 'Does the choice stay?')
+                table = self.table(data, result)
+                row = next(l for l in table.splitlines() if l.startswith('| [PR #3 '))
+                self.assertEqual('merge #3' in row, not findings)
+
+    def test_merged_pr_history_is_removed_from_projection_and_saved_state(self):
+        import tempfile
+        data, facts = self.data()
+        facts['history']['99'] = dict(questions=[], unread=700)
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time())
+        projected = ps.cached_projection(data, saved, live=True)
+        self.assertNotIn('99', projected['history'])
+        self.assertNotIn('700 chats', ps.render_orchestrator(data, projected))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'):
+            ps.save_facts(Path(tmp), data, facts)
+            self.assertNotIn('99', json.loads((Path(tmp)/'view.json').read_text())['facts']['history'])
+
+    def test_partial_refresh_keeps_the_last_complete_private_file(self):
+        import tempfile
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            root = Path(tmp)
+            ps.save_facts(root, data, facts)
+            complete = root/'view.complete.json'
+            self.assertTrue(complete.is_file(), 'a partial refresh needs the last complete facts beside it')
+            before = complete.read_bytes()
+            ps.save_facts(root, data, dict(facts, history={}), phase='list')
+            self.assertEqual(complete.read_bytes(), before)
+            self.assertEqual(complete.stat().st_mode & 0o777, 0o600)
+            saved = ps.saved_facts(root)
+            self.assertEqual(saved['phase'], 'list')
+            self.assertEqual(saved['last_complete']['phase'], 'complete')
+
+    def test_every_action_kind_requires_the_same_fresh_complete_live_head(self):
+        import copy
+        data, facts = self.data()
+        for kind, replies in (('decision', ['keep #2', 'remove #2']), ('feedback', ['inspect #2']),
+                              ('close', ['close #2']), ('merge', ['merge #2'])):
+            facts['actions']['2'].update(kind=kind, replies=replies)
+            saved = dict(snapshot=copy.deepcopy(data), facts=facts, phase='complete',
+                         refresh_end_at=time.time(), questions_at=time.time())
+            projected = ps.cached_projection(data, saved, live=True)
+            self.assertEqual(projected['actions']['2']['replies'], replies)
+            for candidate, live in ((dict(saved, refresh_end_at=time.time()-601), True), (saved, False),
+                                    (dict(saved, phase='actions'), True)):
+                projected = ps.cached_projection(data, candidate, live=live)
+                self.assertNotIn('2', projected['actions'])
+                row = next(l for l in self.table(data, projected).splitlines() if l.startswith('| [PR #2 '))
+                self.assertIn('being refreshed', row)
+
+    def test_expired_ready_report_says_refreshing_without_an_explicit_action(self):
+        import copy
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        facts['actions'] = {}
+        facts['ready'] = {'3': {('report', 'abc1234')}}
+        saved = dict(snapshot=copy.deepcopy(data), facts=facts, phase='complete',
+                     refresh_end_at=time.time()-601, questions_at=time.time())
+        row = next(l for l in self.table(data, ps.cached_projection(data, saved, live=True)).splitlines()
+                   if l.startswith('| [PR #3 '))
+        self.assertIn('being refreshed', row)
+        self.assertNotIn('merge #3', row)
+
+    def test_native_decision_and_intent_writers_invalidate_only_new_appended_input(self):
+        import decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            for action in ('hold', 'merge'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                decision_ledger.append(root, dict(t='decision', id=action, action=action, pr='3',
+                                       ts='2026-12-01T00:00:00+00:00'))
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
+            for text in ('keep #3', 'make the label clearer on #3'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(text, at=time.time()-86400)
+                changed = ps.local_changes_since_save(root, saved, data)
+                self.assertEqual(changed, {'3'})
+                self.assertNotIn('3', ps.cached_projection(data, saved, live=True, changed=changed)['actions'])
+
+    def test_native_input_appended_during_projection_uses_its_position_not_its_old_stamp(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            def projection(*unused, **options):
+                write_ask('keep #3', at=time.time()-86400)
+                decision_ledger.append(root, dict(t='decision', id='delayed', action='hold', pr='2',
+                                       ts='2026-12-01T00:00:00+00:00'))
+                return [], False, {}, {}, []
+            with patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(obligations, 'needs_projection', side_effect=projection), \
+                    patch.object(ps, 'pr_context', return_value={}), patch.object(ps, 'readiness_evidence', return_value={}):
+                fresh = ps.orchestrator_facts(root, data)
+            saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
+            self.assertEqual(ps.local_changes_since_save(root, saved, data), {'2', '3'})
+
+    def test_non_pr_actions_remain_visible_but_stale_reply_words_do_not(self):
+        data, facts = self.data()
+        facts['other_actions'] = [dict(target='Account choice', link='https://example.com/choice',
+            detail='Choose the account label', replies=['keep label', 'remove label'])]
+        saved = dict(snapshot=data, facts=facts, phase='complete', questions_at=time.time(), refresh_end_at=time.time())
+        answer = ps.render_orchestrator(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('keep label', answer)
+        saved['refresh_end_at'] -= 601
+        answer = ps.render_orchestrator(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('Account choice', answer)
+        self.assertIn('being refreshed', answer)
+        self.assertNotIn('keep label', answer)
+
+    def test_question_link_targets_never_enter_displayed_or_checked_words(self):
+        data, facts = self.data()
+        for target in ('https://example.com/?token=fixture', 'https://example.com/?%74oken%3Dfixture'):
+            raw = f'Can #101 retain [this choice]({target})?'
+            self.assertEqual(ps.question_for(raw, '101', verbatim=True), 'Can #101 retain this choice?')
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=raw, a='Yes.', at=1)]
+            answer = ps.render_orchestrator(data, facts)
+            self.assertNotIn(target, answer)
+            self.assertNotIn('token=fixture', answer)
+
+    def test_whitespace_characters_cannot_break_the_questions_or_detail_rows(self):
+        data, facts = self.data()
+        for separator in ('\u2028', '\u0085', '\f'):
+            facts['history']['1']['questions'] = [dict(q='Does'+separator+'this choice stay?', a='Yes.', at=1)]
+            answer = ps.render_orchestrator(data, facts)
+            self.assertNotIn(separator, answer)
+            self.assertIn('Does this choice stay?', answer)
+            ps.verify_answer(data, answer, require_glance=True)
+
+    def test_render_failure_still_starts_one_refresh(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time())
+        with patch.object(ps, 'saved_facts', return_value=saved), patch.object(ps, 'collect', return_value=data), \
+                patch.object(ps, 'render_orchestrator', side_effect=ValueError('broken cached row')), \
+                patch.object(ps, 'refresh_facts_in_background') as refresh, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ps.fast_orchestrator(args), 1)
+        refresh.assert_called_once()
+
+    def test_typed_question_survives_same_login_comment_with_the_same_words(self):
+        data, facts = self.data()
+        native = dict(q='Does this choice stay?', a='The native answer.', at=1, source='session')
+        comment = dict(native, a='The comment answer.', at=2, source='PR comment', author='owner')
+        facts['history']['1'] = ps.merge_history(dict(questions=[]), [native], [], [comment])
+        table, details = ps.split_glance_table(ps.render_orchestrator(data, facts))
+        self.assertIn('The native answer.', table)
+        self.assertNotIn('The comment answer.', table)
+        self.assertIn('The comment answer.', details)
+
+    def test_old_open_question_is_shown_beside_two_newest_answered_questions(self):
+        data, facts = self.data()
+        facts['history']['20']['questions'] = [dict(q=f'Can choice {n} stay?', a='Yes.' if n > 1 else '', at=n)
+                                                for n in range(1, 6)]
+        row = self.table(data, facts).splitlines()[2]
+        for n in (1, 4, 5):
+            self.assertIn(f'choice {n}', row)
+        self.assertIn('**open**', row)
+        self.assertIn('+2 more', row)
+
+    def test_question_clock_keeps_actual_read_time_and_adds_date_when_not_today(self):
+        import tempfile
+        data, facts = self.data()
+        stamp = time.time()-86400
+        context = dict(questions=[], findings=[], unread=0, questions_at=stamp)
+        fresh = dict(facts, history={'3': context})
+        def finished(*unused, progress, **options):
+            progress(fresh, 'chats')
+            return fresh
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch.object(ps, 'saved_facts', return_value=None), patch.object(ps, 'orchestrator_facts', side_effect=finished):
+            result = ps.full_orchestrator_facts(Path(tmp), data, 120)
+            saved = json.loads((Path(tmp)/'view.json').read_text())
+        self.assertEqual(saved['questions_at'], stamp)
+        projected = ps.cached_projection(data, saved, live=False)
+        self.assertIn('Questions as of '+datetime.fromtimestamp(stamp).astimezone().strftime('%d %b %H:%M'),
+                      ps.render_orchestrator(data, projected))
+
+    def test_quick_list_combines_repository_identity_without_dropping_viewer_or_origin_checks(self):
+        with quick_inventory_fixture() as (calls, records, events, steps):
+            data = ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                              deadline=time.monotonic()+3)
+        self.assertEqual(data['authored_open'], [101])
+        self.assertEqual([step['phase'] for step in steps], ['named profile', 'verified viewer', 'inventory'])
+        self.assertEqual(calls.call_count, 3)
+        for changes in (dict(viewer='other'), dict(repo='other/repo')):
+            with quick_inventory_fixture(**changes), self.assertRaises(RuntimeError):
+                ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                           deadline=time.monotonic()+3)
+
+    def test_short_list_timeout_is_deferred_not_a_failed_route(self):
+        with quick_inventory_fixture(timeout=True) as (calls, records, events, steps), \
+                self.assertRaises(ps.subprocess.TimeoutExpired):
+            ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                       deadline=time.monotonic()+3)
+        self.assertFalse(any(call.args[2] == 'fail' for call in records.call_args_list))
+        event = events.call_args.args[0][0]
+        self.assertEqual({key: event[key] for key in ('t', 'outcome', 'provider', 'route')},
+                         dict(t='pr-status-list', outcome='deferred', provider='github', route='fixture'))
+        self.assertIn('at', event, 'native outcomes need a timestamp to survive the log age filter')
+
+    def test_normal_route_timeouts_still_fail_and_write_routes_cannot_defer(self):
+        import guarded_rollback as gr
+        with quick_inventory_fixture(timeout=True) as (calls, records, events, steps):
+            route = gr.github('/fixture', 'github.read')
+            with self.assertRaises(ps.subprocess.TimeoutExpired):
+                route.graphql('query { viewer { login } }')
+            self.assertTrue(any(call.args[2] == 'fail' for call in records.call_args_list))
+            events.assert_not_called()
+        with self.assertRaises(ValueError):
+            gr.github('/fixture', 'github.write', advisory_timeout=True)
+
+    def test_long_ordinary_link_targets_are_not_unnamed_secrets(self):
+        data, facts = self.data()
+        links = ['https://github.com/org/repo/pull/101/files#diff-'+'a'*64,
+                 'https://github.com/org/repo/commit/'+'b'*40,
+                 'https://example.com/tickets/'+'c'*70]
+        for target in links:
+            question = f'Can #101 retain [this choice]({target})?'
+            self.assertEqual(ps.question_for(question, '101', verbatim=True), 'Can #101 retain this choice?')
+            answer = ps.answer_for(f'Yes. See [the checked change]({target}).', '101', True)
+            self.assertIn('the checked change', answer)
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=question, a=answer, at=1)]
+            table = self.table(data, facts)
+            self.assertIn('this choice', table)
+            self.assertNotIn(target, table)
+        self.assertEqual(ps.plain_line('x'*45), '', 'the non-link forty-character check remains')
+
+    def test_bare_urls_show_only_their_host_and_pr_urls_keep_the_number(self):
+        data, facts = self.data()
+        targets = ['https://github.com/org/repo/commit/'+'b'*40,
+                   'https://example.com/tickets/'+'c'*70,
+                   'https://example.com/?sig='+'s'*43,
+                   'https://hooks.example.com/services/'+'w'*43,
+                   'https://share.example.com/'+'r'*43]
+        for target in targets:
+            question = 'Can this choice use '+target+'?'
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=question,
+                                                       a='Yes. See '+target, at=1)]
+            table = self.table(data, facts)
+            self.assertIn('Can this choice use ', table)
+            self.assertNotIn(target, table)
+            self.assertNotIn('/services/', table)
+            self.assertNotIn('?sig=', table)
+            self.assertIn(__import__('urllib.parse', fromlist=['urlsplit']).urlsplit(target).hostname, table)
+        self.assertEqual(ps.plain_line('See https://github.com/org/repo/pull/101.'), 'See #101.')
+        for text in ('token=fixture', 'api_key=fixture', 'password=fixture', 'x'*40):
+            self.assertEqual(ps.plain_line(text), '')
+
+    def test_native_ledger_question_with_a_long_link_keeps_its_words_without_the_target(self):
+        import obligations
+        target = 'https://github.com/org/repo/pull/101/files#diff-'+'a'*64
+        with native_ledger_fixture() as (root, write_ask):
+            write_ask(f'Does #3 retain [these files]({target})?')
+            with patch.object(obligations, 'store_state', return_value=({}, {})), \
+                    patch.object(ps, 'history_source', return_value=(None, False)), \
+                    patch.object(ps, 'decision_history', return_value={}):
+                context = ps.pr_context([root], [3])['3']
+            self.assertEqual(context['questions'][0]['q'], 'Does #3 retain these files?')
+            self.assertNotIn(target, json.dumps(context))
+
+    def test_status_questions_preserve_replies_but_an_unnumbered_order_invalidates_them(self):
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            for question in ('what can i merge now?', 'ok show my q and as'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(question)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            facts['actions']['2']['replies'] = ['show my chosen label']
+            for order in ('merge the ready changes', 'what can i merge now? then merge all', 'show my chosen label'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(order)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+
+    def test_show_my_is_only_a_local_table_question_and_header_work_stays_actionable(self):
+        import obligations
+        requests = ('show my name in the header', 'show my balance in the menu', 'show my avatar beside the title')
+        for request in requests:
+            self.assertFalse(obligations.question_only(request))
+        self.assertFalse(obligations.question_only('ok show my q and as'))
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            for question in ('ok show my q and as', 'show my questions and answers', 'please show my q&as?',
+                             'show my questions', 'show my answers', 'show my prs', 'show my status'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(question)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            for request in requests:
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(request+' for #3')
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
+            facts['actions']['2']['replies'] = ['show my q and as']
+            for order in ('show my q and as', 'ok show my q and as then merge all'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(order)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+
+    def test_worker_listing_timeout_is_not_verified_instead_of_nothing_or_a_refresh_loop(self):
+        import obligations, decision_ledger, machine_allocator
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        row = dict(id='waiting-merge', pr='3', owner='simon', session='fixture', root='/fixture',
+                   needs_you=dict(kind='merge', head='abc1234ef', ready_at=time.time()-1))
+        reader = obligations.GithubReader(Path('/fixture'), time.monotonic()+20)
+        payload = json.dumps(dict(data=dict(viewer=dict(login='owner'), repository={'p3': data['prs'][2]})))
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(obligations, 'ObligationSnapshot', return_value=reader), \
+                patch.object(reader, 'github_read', return_value=payload), \
+                patch.object(decision_ledger, 'policy_states', return_value={}), \
+                patch('monitoring_only.spec_for', return_value=(None, None)), \
+                patch.object(machine_allocator, 'run_hc', side_effect=ps.subprocess.TimeoutExpired('hc ls', 3)) as listing:
+            cache = obligations.needs_observations(Path('/fixture'), 'fixture', [row], inventory=[3])
+        self.assertIsNone(cache['workers'])
+        ready, unknown = obligations.eligible_needs([row], [], cache, [], time.time(), include_head=True)
+        self.assertEqual(ready, [])
+        self.assertTrue(unknown)
+        fresh = dict(facts, actions={}, unknown=unknown, workers_missing=cache['workers'] is None)
+        saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        output = next(line for line in table.splitlines() if line.startswith('| [PR #3 '))
+        self.assertTrue(output.endswith('| not verified |'))
+        self.assertNotIn('merge #3', output)
+        listing.assert_called_once()
+
+    def test_one_unknown_handback_keeps_another_checked_ready_reply_and_unrelated_nothing(self):
+        import obligations, decision_ledger, tempfile
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        now = time.time()
+        row = dict(id='unverified-four', pr='4', owner='simon', session='fixture', root='/fixture',
+                   needs_you=dict(kind='merge', head='abc', ready_at=now-1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(obligations, 'context_directory', return_value=root/'context'), \
+                    patch.object(obligations, 'needs_candidates', return_value=([row], [])), \
+                    patch.object(obligations, 'needs_observations', return_value=dict(at=now, workers=[], prs={})), \
+                    patch.object(obligations, 'current_claims', return_value=set()), \
+                    patch.object(decision_ledger, 'status_decisions', return_value=[]), \
+                    patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(ps, 'ledger_positions', return_value=[]), \
+                    patch.object(ps, 'pr_context', return_value={}), \
+                    patch.object(ps, 'readiness_evidence', return_value={'3': {('report', 'abc1234')}}):
+                fresh = ps.orchestrator_facts(root, data)
+        self.assertEqual(fresh['actions'], {})
+        self.assertTrue(fresh['unknown'])
+        saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=now)
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        rows = {n: next(line for line in table.splitlines() if line.startswith('| [PR #'+n+' '))
+                for n in ('1', '3', '4', '6')}
+        self.assertIn('merge #3', rows['3'])
+        self.assertTrue(rows['4'].endswith('| not verified |'))
+        self.assertTrue(rows['1'].endswith('| nothing |'))
+        self.assertTrue(rows['6'].endswith('| nothing |'))
+        no_checks = json.loads(json.dumps(data))
+        no_checks['prs'][3]['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
+        four = next(line for line in self.table(no_checks, ps.cached_projection(no_checks, saved, live=True)).splitlines()
+                    if line.startswith('| [PR #4 '))
+        self.assertTrue(four.endswith('| not verified |'), 'a handback on a PR without checks is unknown, not nothing')
+        for mutate in (lambda pr: pr.update(isDraft=True),
+                       lambda pr: pr['commits']['nodes'][0]['commit']['statusCheckRollup'].update(state='FAILURE'),
+                       lambda pr: pr.update(autoMergeRequest={'enabledAt': 'fixture'})):
+            changed = json.loads(json.dumps(data))
+            mutate(changed['prs'][3])
+            table = self.table(changed, ps.cached_projection(changed, saved, live=True))
+            fourth = next(line for line in table.splitlines() if line.startswith('| [PR #4 '))
+            self.assertTrue(fourth.endswith('| nothing |'))
+
+    def test_gone_worktree_keeps_policy_closed_and_prints_its_recovery_without_pruning(self):
+        import tempfile, decision_ledger, obligations
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gone = root/'gone-worktree'
+            listing = b'worktree '+os.fsencode(root)+b'\0worktree '+os.fsencode(gone)+b'\0'
+            def origin(path):
+                return 'org/repo' if Path(path) == root else ''
+            with patch.object(ps, 'facts_path', return_value=root/'view.json'), \
+                    patch('monitoring_only.origin_slug', side_effect=origin), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(decision_ledger, '_run', return_value=ps.subprocess.CompletedProcess([], 0, listing, b'')) as native:
+                ps.save_facts(root, data, facts)
+                result = ps.full_orchestrator_facts(root, data, 120)
+                saved = ps.saved_facts(root)
+                projected = ps.cached_projection(data, saved, live=True)
+                answer = ps.render_orchestrator(data, projected)
+            self.assertTrue(result['source_unavailable'])
+            self.assertNotEqual(saved['phase'], 'complete')
+            self.assertIn('A worktree folder is gone:', answer)
+            self.assertIn('`git worktree prune`', answer)
+            self.assertIn('`'+str(root)+'`', answer)
+            self.assertTrue(all('prune' not in call.args[0] for call in native.call_args_list))
+
+    def test_every_row_says_refreshing_when_fresh_complete_facts_are_unavailable(self):
+        data, facts = self.data()
+        for saved, live in ((None, True), (dict(snapshot=data, facts=facts, phase='complete',
+                refresh_end_at=time.time()-601), True), (dict(snapshot=data, facts=facts, phase='complete',
+                refresh_end_at=time.time()), False)):
+            rows = self.table(data, ps.cached_projection(data, saved, live=live)).splitlines()[2:]
+            self.assertEqual(len(rows), len(data['prs']))
+            self.assertTrue(all(row.endswith('| being refreshed |') for row in rows))
+
+    def test_policy_and_ledger_read_failure_do_not_replace_last_complete_facts(self):
+        import tempfile, decision_ledger, obligations
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'), \
+                patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'):
+            root = Path(tmp)
+            for mode in ('policy', 'ledger'):
+                ps.save_facts(root, data, facts, questions_at=123)
+                before = (root/'view.complete.json').read_bytes()
+                failure = (patch.object(decision_ledger, 'policy_roots', side_effect=decision_ledger.PolicyStateUnavailable('fixture'))
+                           if mode == 'policy' else patch.object(ps, 'orchestrator_facts', side_effect=PermissionError('fixture ledger')))
+                with failure, contextlib.redirect_stderr(__import__('io').StringIO()):
+                    ps.full_orchestrator_facts(root, data, 120)
+                current = json.loads((root/'view.json').read_text())
+                self.assertNotEqual(current['phase'], 'complete')
+                self.assertEqual(current['questions_at'], 123)
+                self.assertEqual((root/'view.complete.json').read_bytes(), before)
+
+    def test_replaced_or_truncated_native_ledger_invalidates_saved_action_words(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            write_ask('keep #3')
+            path = obligations.ledger_path(root)
+            for replacement in (False, True):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                if replacement:
+                    new = path.with_suffix('.replacement')
+                    new.write_text('')
+                    os.replace(new, path)
+                else:
+                    path.write_text('')
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+                write_ask('keep #3')
+
+    def test_unbound_bookkeeping_and_nonanswer_asks_do_not_invalidate_all_worktrees(self):
+        import decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                         phase='complete', refresh_end_at=time.time())
+            for n in range(20):
+                decision_ledger.append(root, dict(t='surfaced', id=str(n), pr=''))
+            write_ask('what is the status?')
+            self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            write_ask('keep')
+            self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                             {str(pr['number']) for pr in data['prs']} | {''})
+
+    def test_unbound_native_merge_in_another_recorded_worktree_invalidates_all(self):
+        import decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            other = root.parent/'other-worktree'
+            other.mkdir()
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root, other])),
+                         phase='complete', refresh_end_at=time.time())
+            decision_ledger.append(other, dict(t='decision', id='global', action='merge', pr='',
+                                              target_text='all ready changes'))
+            self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                             {str(pr['number']) for pr in data['prs']} | {''})
 
 
 if __name__ == "__main__":

@@ -12,6 +12,9 @@ every running agent on every machine (`bin/subscription_switch.py`).
 
 ## Read the meter
 
+Simon's words, 2026-12-11: "i hope you researched online how to check codex and claude usage because you need to know when to
+stop".
+
 DO read the CLI's own signal first: Claude Code hands every status-line command
 `rate_limits.five_hour` / `seven_day` `used_percentage` and `resets_at`
 ([status line § rate-limit usage](https://code.claude.com/docs/en/statusline)). `settings.json`
@@ -35,6 +38,8 @@ DON'T switch a session or worker to API billing or another paid route to keep go
 
 ## Soft stop at the threshold
 
+Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so that workers etc can keep checking".
+
 NUMBER: 95 percent of either window (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
 until that window's reset. The weekly window and a "Heads up" pace warning count the same.
 The hooks enforce it, so no session polls the meter:
@@ -52,6 +57,9 @@ DEFAULT: still check at every task boundary and before a heavy agent or walk; wi
 reading, read the meter page every 30 to 60 minutes of agent work.
 
 ## Priority triage at a reset
+
+Simon's words, 2026-12-16: "at 6am when the quota resets stop the low priority tasks and focus on the high priority ones
+which are actually important".
 
 DO create every priority/reset triage wake with this contract, adapting only its target time and named
 priorities. A priority pause reorders existing authorization; it does not cancel work or require a new
@@ -74,6 +82,8 @@ after firing; its paused rows and resume trigger remain in the queue (the fix fo
 “stop” while the lower queue waited for another human word).
 
 ## Resume after the reset
+
+Simon's words, 2026-12-11: "be able to pick up gracefully after the reset".
 
 `checkpoint` (and the StopFailure `rate_limit` hook, for a turn that dies on the hard limit anyway;
 [hooks § StopFailure](https://code.claude.com/docs/en/hooks)) arms ONE timer per machine at the

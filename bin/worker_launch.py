@@ -51,7 +51,7 @@ AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins 
 LOG = 'agent-worker-provider.jsonl'
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
-                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+                       r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
 PLATFORM_NEEDS = ('macos', 'linux', 'any')
 
@@ -115,7 +115,7 @@ def bare_linux_preference(args):
 def macos_operation(text):
     """One shared recognition of a real native operation, including Swift and device tooling."""
     native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
-              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
+              r'\bagent-config-sync\b|\bconfig land(?:ing|s)?\b|'
               # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
               r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
               r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
@@ -149,7 +149,14 @@ MACOS_SOURCE = re.compile(
     r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
     r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
 
-CONFIG_JOB = re.compile(r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
+CONFIG_DRAFT = re.compile(r'\bagent-config-update\b|\bconfig draft(?:ing)?\b|\bhome[ -]machine config\b', re.I)
+CONFIG_STEP = ('\n\nConfig draft on this server: use an owned config-update/<slug> worktree and run affected checks. '
+               'Review and secret-scan before committing locally. Keep the remote push URL no_push; never push, '
+               'land or activate here. Report the committed branch, exact head and checkout to your Config Orchestrator. '
+               'At home it uses config_land_queue.py adopt, claims the branch, reviews --diff and runs --check '
+               'before the normal reviewed-hash queue. Keep all native approvals and credential boundaries.')
+
 MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assigned native step remains pending: '
             'preserve the source head and report its exact native command to your parent. '
             'The parent places only that step with `machine_allocator.py place --kind ios --stage native`, '
@@ -157,13 +164,30 @@ MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assig
             'until that native result comes back.')
 
 
+def config_draft(args):
+    if CONFIG_DRAFT.search(task_brief(args.brief or '')):
+        return True
+    cwd=getattr(args,'cwd',None)
+    if not cwd:
+        return False
+    def origin(folder):
+        try:
+            p=subprocess.run(['git','-C',str(folder),'remote','get-url','origin'],capture_output=True,text=True,timeout=3)
+            return p.stdout.strip() if p.returncode==0 else ''
+        except (OSError,subprocess.SubprocessError):
+            return ''
+    actual=origin(cwd); expected=origin(Path(__file__).resolve().parent.parent)
+    return bool(actual and expected and same_origin(actual,expected))
+
+
 def native_parts(brief):
     """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
+    task = agent_setup.worker_task_text(task_brief(brief or ''))
     try:
-        files = [text for _, text in brief_files(brief)]
+        files = [text for _, text in brief_files(task)]
     except ValueError:
         files = []
-    return [agent_setup.worker_task_text(task_brief(brief or '')), *files]
+    return [task, *files]
 
 
 def native_line(text):
@@ -958,6 +982,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
     if session_rotate.restart_running():  # every terminal keeps its own worker: a launch now is a duplicate
         return 75, {'name': args.name, 'error': 'session_rotate.py restart-all is restarting every terminal; retry '
                                                 'when state/quota/restart-all.json is gone'}
+    args.brief = agent_setup.worker_brief_task(args.brief)
     args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     args.parent_scope=parent_scope
@@ -1043,7 +1068,7 @@ def worker_role(args, run):
         return args.role, None
     text = agent_setup.worker_task_text(task_brief(args.brief))
     try:
-        text += ''.join('\n' + body for _, body in brief_files(args.brief))
+        text += ''.join('\n' + body for _, body in brief_files(text))
     except ValueError:
         pass  # an oversized brief file: the launch itself refuses or keeps it local
     policy = agent_setup.model_policy()
@@ -1168,6 +1193,8 @@ def launch_worker(args, run, sleep, placement, before_start):
             return 2, {'name': args.name, 'error': str(exc)}
     if ssh_on and platform_need(args) == 'any' and has_mac_step(args.brief) and MAC_STEP not in args.brief:
         args.brief += MAC_STEP
+    if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
+        args.brief += CONFIG_STEP
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
@@ -1305,7 +1332,7 @@ def queue_when_full(args, result, brief, claimed=None):
     return work_queue.enqueue_busy_launch(dict(
         label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
         boundary=context['boundary'], project_origin=context.get('project_origin'),
-        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(brief),
+        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
         platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
         priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
         agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
@@ -1356,6 +1383,7 @@ def main(argv=None):
                    help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
+    args.brief = agent_setup.worker_brief_task(args.brief)
     if bare_macos_preference(args):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)

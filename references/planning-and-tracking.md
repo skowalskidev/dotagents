@@ -55,6 +55,10 @@ explicitly dropped is simply no longer in the document, and the plan still reads
   TEST: zero source-free criteria presented as requirements; a generic “nothing clipped at rest”
   criterion cannot override a requested overlay. Re-check the mapping after every correction.
 
+DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.
+TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+DO compare the finished result too, not only the plan.
+
 ## Check every decided rule against the goal it serves
 
 A criterion can be met and still work against the reason the ticket exists. Judged one by one, a rule
@@ -71,6 +75,8 @@ from a review round passes; judged against the goal, it undoes it.
   prompt, built and judged met, when the ticket's purpose was to encourage upgrades).
 
 ## A pre-existing ticket is a claim about the past — verify it against today's code
+
+Simon's words, 2026-12-21: "ensure that maybe it's not redundant because we moved on".
 
 An older ticket, spec or plan was written against the codebase as it stood then. Some of it has since
 been built, some has been made irrelevant by other work, and some was always wrong.
@@ -131,6 +137,8 @@ after its handoff.
 TEST: every URL in an ask has a read before the plan, or a named blocker in the first reply.
 
 ## Capture the inputs the code cannot show you — ask now, and make each ticket ask too
+
+Simon's words, 2026-12-11: "do you need me to run any sudo lines before i go in advance so you can do everything?"
 
 Why front-load (moved from `rules/process.md`): assume Simon may hand the session over and walk away.
 
@@ -202,6 +210,9 @@ requirement left only in chat becomes a missed point.
   is not ready to build.
 
 ## Track every ask to completion — never drop items
+
+Simon's words, 2026-12-23 on the check of open asks: "should also ensure of things like this ie getting done what was asked
+just as im telling you now so that in itself should be its function".
 
 Owned by **`~/.agents/rules/process.md` § "Track every task to completion"**, which is always-on and
 so already loaded. Not restated here — two copies of a completion rule is how one of them ends up
@@ -370,6 +381,8 @@ reply stays open and OVERDUE, a mock codex-app reader's thread reply is recorded
 
 ### Standing orders
 
+Simon's words, 2026-12-18: "the sre bot fixes should be automerged ie the ones which fix sre bot".
+
 DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
 merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
 standing order; it ends only on Simon's later hold or cancel, never when one task completes.
@@ -414,6 +427,9 @@ ends it. Dashboard regeneration replaces a hand edit and leaves finite tasks sep
 repeated orders (ask coverage).
 
 ### Heartbeat
+
+Simon's words, 2026-12-11 (spoken; "conflict" is the config): "fix the conflict so it doesn't force me to do that. Like, if I
+tell you to do something in any orchestrator or anywhere, actually, then you should do that."
 
 DO keep a driving session (outside Herdr, or a Herdr terminal with no parent) from going quiet while an
 ask is open. `bin/obligations.py heartbeat` is the one owner: its explicit heartbeat reads what exists (open obligations, today's ledger asks
@@ -485,6 +501,9 @@ heartbeat or explicit status commands to inspect outstanding work between prompt
 
 ## Asked-for work ends built
 
+Simon's words, 2026-12-24 when a list of finished parts waited for a night: "finish all confit thigns ie work till
+completion".
+
 Owned by `rules/process.md` § "Run to completion". This section holds the detail.
 
 WHY (moved from `rules/process.md`): "work till completion" recurred in 8 of 17 sessions, so run to
@@ -505,9 +524,11 @@ DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
-TEST: every item Simon asked to have done is, at hand-back, done or blocked by a named Simon-only step;
-a verdict alone is never a completed item (the fix for a batch of asked-for follow-ups handed back as
-verdicts and plans).
+Asked-for work ends built: `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
+
+For an automatic work phase, keep the consolidation rule below; Simon-requested pacing still follows § Phased execution.
+
+A phase boundary is a commit, not a stopping point.
 
 ## Do it better before deferring
 
@@ -600,6 +621,13 @@ the server route, its fallback and its tests, and asked only the read-only role 
 "NOT DONE, needs Simon" item).
 TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
 case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
+
+A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
+never a repair.
+
+A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+
+Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 
 ## Close the session
 
@@ -699,6 +727,8 @@ stranded in a transcript or a workflow result.
 
 ## Make long work resumable after a quota/usage cut-off — commit stages, resume from them
 
+Simon's words, 2026-12-11: "be able to pick up gracefully after the reset".
+
 DO commit every finished-and-verified STAGE of a long multi-stage task as its own green,
 self-contained checkpoint (one logical unit per commit), and keep a durable STAGE-CHECKLIST in the
 worktree's `.context/` — the plan, the restore point, one line per stage marked done as it lands.
@@ -740,6 +770,8 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
   09:05 prompt surface it as OVERDUE with its prompt (the fix for a resume that vanished silently).
 
 ## The intent ledger — the record of what was asked, and whether it got built
+
+Simon's words, 2026-12-08: "so that tasks, everything I have asked for about anything is always done and not forgotten."
 
 WHY: a gate proves the code runs. A summary proves you can describe it. Neither proves point four of
 a five-point ask was built.
@@ -915,6 +947,8 @@ second kept its old final screens as a default and three hand-offs each failed a
 
 ## Port parity: mirror the source state by state
 
+Simon's words, 2026-12-15: "making [one platform] same as [the other] handling of the app and payments".
+
 DO apply this to every port, counterpart, clone or "same as X" build: a platform port ("port to
 Android", "the iPhone app's counterpart"), a redesign that keeps a flow's behaviour, a copy of another
 product's flow. The source's behaviour is the spec; the port reproduces it, never a new design.
@@ -945,6 +979,9 @@ only an error line in a state the iPhone app handles differently, and whose firs
 instead of mirroring the iPhone states, 10 Dec 2026).
 
 ## Runtime asks
+
+Simon's words, 2026-12-16: "after you actually observed the result and the real world. Performance of the result, then that's
+where you can verify and validate".
 
 Every change, including this config, names `outcome:` (the intended result and metric) and `observe:`
 (the next N real opportunities or a time bound, owner, and required consecutive clean observations)
@@ -1066,6 +1103,9 @@ forked skill (`context: fork`) edits outside the session's checkpoints, and noth
 checkpointed. For those, commit the good state or branch before starting.
 
 ## Fix the class of failure (moved from `rules/process.md`)
+
+Simon's words, 2026-12-18: "i think you need a root cause fix not a patch otherwise itll keep runining into new single
+cases".
 
 Register each reported symptom at intake in the existing obligation store. Run `obligations.py
 symptom "<exact report>" --surface "<the affected session, chat or production path>" --live-log

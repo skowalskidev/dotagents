@@ -155,6 +155,8 @@ default, because only Opus 5.5 had an entry).
 
 ## Image generation
 
+Simon's words, 2026-12-15: "use codex for illustrations and make it match our other illustrations".
+
 DO generate images through the Codex ChatGPT subscription's built-in image tool, never a paid API:
 `~/.agents/bin/codex-launch.py exec -i <reference.png> --sandbox workspace-write "<prompt naming the
 absolute output path and size>"`, with `AGENT_ALLOW_CROSS_PROVIDER=1` when Simon named the host from
@@ -287,6 +289,9 @@ TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.
 
 ## Lean long-running sessions
 
+Simon's words, 2026-12-21: "When the, um, the computer is under heavy load, then I am hardly able to even scroll the terminal
+for the orchestrator."
+
 A long-lived agent process slows its own terminal: the orchestrator's Claude Code process reached 15.7 days,
 1.8 GB and 40 compactions, and scrolling it stalled at load 79-106 on 8 cores (2026-12-21). Four levers, all
 automatic:
@@ -329,6 +334,8 @@ OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp 
 progress note.
 
 ## Restart the whole fleet
+
+Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessions because they don't have the new model".
 
 DO run `/sk:meta-restart-all-sessions` (`bin/session_rotate.py restart-all`) when a Claude update or a model change must
 reach running sessions: an installed update applies at the next start (https://code.claude.com/docs/en/setup), and a
@@ -380,6 +387,8 @@ The native adapter and launchers require Python 3.11+ for TOML. On an older hook
 
 ## Fleet Claude login
 
+Simon's words, 2026-12-16: "you are supposed to open those for me and fix the config so i don't need to do it myself".
+
 For a requested fleet login, run `python3 ~/.agents/bin/claude_login.py open --show` in the turn of his request (`--show` moves his view to the first login, and only his own login ask lets it through: `hooks/view-focus-guard.py`). If multiple native addresses are recorded, ask once which listed account Simon wants and rerun with `--account EMAIL`. Tell him the target account before he signs in. Each machine gets a visible Login space with a claude-login tab in the already trusted config checkout or a trusted current or registered Git checkout matching the selected account’s profile. A project requiring launcher-enforced instruction exclusions is ineligible for this bare interactive login. Billing labels without native email addresses use the explicitly recorded work-login choices. Name each tab.
 
 After Simon finishes, run `python3 ~/.agents/bin/claude_login.py verify`. Report the machine/account table, reopen only mismatches, and verify again after his input. The flow closes its own verified login spaces and checks native worker screens. The exact four-option account-mismatch picker permits “Copy to TARGET and continue” when both accounts are Simon's recorded logins in one work boundary. Report moved and unconfirmed workers. Leave other choices and permission prompts to Simon. Each key requires a fresh reported native auth picker, unchanged worker identity and foreground, and fresh verification in the worker’s own work profile. Herdr reads, key delivery and space closure are separate operations. An intervening change can race delivery. Creation receipts identify the space, tab and terminal. Changed spaces remain visible for review. An uncertain copy stays pending until confirmed or its original worker is verified finished. The private receipt retains an ended, unconfirmed outcome for later review. Native account verification uses the JSON default of `claude auth status`. [Claude CLI reference](https://code.claude.com/docs/en/cli-reference)
@@ -388,4 +397,4 @@ Herdr CLI calls share `bin/herdr.py`; `machine_allocator.run_hc` retains machine
 
 ### Worker role context
 
-DO load `skills/sk/skills/work-worker/SKILL.md` through the existing native startup hooks. `agent_setup.worker_page` resolves the worker skill from `contracts/agent_roles.json`; SessionStart covers launcher-marked worker terminals at startup, resume and compaction; in-chat subagents keep their existing context. Both providers receive additional context before the task; the brief and its platform/model inference contain no role page. Native trust, caller system prompts, billing and permission settings retain their existing owners. Only terminal workers started by `worker_launch.py` carry `AGENT_WORKER_LAUNCH_ID` and receive the full role. Other delegated headless calls keep their supervisor ownership notice and the file-operations rule. Both launchers validate this context before native exec; the existing destination executable probe rejects a missing or broken page before dispatch.
+DO load `skills/sk/skills/work-worker/SKILL.md` through the existing native startup hooks. `agent_setup.worker_page` resolves the worker skill from `contracts/agent_roles.json`; SessionStart covers launcher-marked worker terminals at startup, resume and compaction; in-chat subagents keep their existing context. Both providers receive additional context before the task; the brief and its platform/model inference contain no role page, except a managed Codex start in a checkout with its own Codex hooks: the destination launcher announces and adds the canonical page once to the brief, retaining native hook review and only the generic native worker notice. In that exception the original brief survives resume; restoring it after compaction is not guaranteed. Platform, model and size inference still read only the task text. Native trust, caller system prompts, billing and permission settings retain their existing owners. Only terminal workers started by `worker_launch.py` carry `AGENT_WORKER_LAUNCH_ID` and receive the full role. Other delegated headless calls keep their supervisor ownership notice and the file-operations rule. Both launchers validate this context before native exec; the existing destination executable probe rejects a missing or broken page before dispatch.

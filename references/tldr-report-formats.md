@@ -18,6 +18,9 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 
 ## Human-facing messages
 
+Simon's words, 2026-12-14 and 2026-12-11: "stop asking me to run things, you should do everything and all by yourself." and
+"i don't know what you're asking me more context".
+
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
@@ -52,6 +55,32 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
+The one exception is a command only he can run:
+
+**Do everything yourself; a command only he can run comes as one block ready to paste.**
+Simon's words (24 Dec 2026): "both are true ie do all yourself but if it's a necessity for me to paste
+them then give me ready to paste ones eg due to permission blocks etc but by default do everything youself"
+**DO** run every command yourself, by every allowed route (`rules/connectors.md`).
+**DO** give him one complete block when it can't be done without him (a permission block, a login, something
+only he may run): the reason, where to paste it, the full command, what he should see.
+**DON'T** hand him a command you could have run, or one he has to fill in.
+EXAMPLE:
+
+~~~
+Action needed: start the worker once
+Only you can run this: the permission check refused it for every agent.
+Paste it in Herdr tab `worker-a setup`.
+
+```sh
+bash /tmp/start-worker.sh --name demo
+```
+
+You should see: `worker started`.
+~~~
+
+TEST: `check-action` passes this block and fails it without the reason, the place, what he should see, or
+with a `<gap>` or a second command block (`hooks/outbound-message-guard.test.py`).
+
 For human input, open a visible named Herdr space on the target machine in its trusted project folder. Open it with `focus: false` and name the space and tab in the ask: Herdr's sound and toast bring him there. Name an existing blocked agent's tab the same way.
 For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
@@ -62,7 +91,7 @@ If a native takeover is required, invoke it before asking and wait for returned 
 Return to the terminal/browser after his input and finish the command's verification yourself.
 A command explicitly requested as information may be shown outside an Action needed block;
 it is never assigned to Simon. `check-action` rejects shell-command fences and inline shell commands inside
-Action needed. TEST: a long SSH ask fails; the named-terminal password ask passes.
+Action needed, the ready block above excepted. TEST: a long SSH ask fails; the named-terminal password ask passes.
 
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 
@@ -129,6 +158,8 @@ passes (`bin/reply_shape.test.py`). Before, 7 days to 22 Dec: 42% over the cap, 
 
 ## Priority line
 
+Simon's words, 2026-12-24: "also remember that teh [feature] is no 1 priority above all else".
+
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and
 TEST. The priority classes are `references/parallelization.md` § Place tasks across machines.
 
@@ -156,6 +187,9 @@ priority PR that sat merge-ready, its worker asking for `merge #N`, while replie
 low-priority credential walkthrough until Simon said the priorities were not being prioritised).
 
 ## Answer the prompt
+
+Simon's words, 2026-12-08: "I also asked you a bunch of questions just now and they kind of disappeared, so can you just give
+me the questions and answers summary here?"
 
 The rule and TEST live in `rules/communication.md` § Answer first. This section holds the shape, the
 pre-send check and the WHY.
@@ -213,6 +247,8 @@ work turn. It does not detect a missing answer: whether a line answers a questio
 a second Stop block would add the very wall of text this rule removes.
 
 ## App build line
+
+Simon's words, 2026-12-19: "will the fix not require a new build?"
 
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and
 TEST.
@@ -387,6 +423,8 @@ sessions in the 14 days to 27 Nov 2026, because answers outside the full workflo
 
 ## Data table
 
+Simon's words, 2026-12-14: "i've noticed that you're breaking md tables formatiing here and on prs so fix config".
+
 **DO keep terminal-chat tables outside list items:** rows start at column 0, and text following
 one starts at column 0 after a blank line. `outbound_message.py check-markdown <draft>` flags
 indented rows and text glued to a table as an indented continuation; it does not reject adjacent
@@ -460,6 +498,8 @@ API evidence and action links in one block and typed every id twice.
 
 ## The glance test — what every block must pass
 
+Simon's words, 2026-12-10: "What is this about? I don't know what you're talking about."
+
 Simon reads these while switching between several things at once, so a block that needs a run-up has
 failed. Each one has to answer, at a glance: what is this about, what is happening, what does it do.
 
@@ -474,6 +514,8 @@ failed. Each one has to answer, at a glance: what is this about, what is happeni
   named question, or request a specific change.
 
 ## Before/after unit
+
+Simon's words, 2026-12-10: "show me before after screenshots of proposed change".
 
 The one owner of how any BEFORE/AFTER is shown: a proposal or decision card
 (`/sk:work-ask-reply-in-full-before-after-artifact`, `bin/decision-artifact.py`), a mockup plan part
@@ -577,6 +619,8 @@ rebuild hand-back and PR body carries the table with a link in every Mainstream 
 judge cell; `bin/pr-landing-gate.py` fails a posted section missing its columns or a link.
 
 ## Block 1 · User journey
+
+Simon's words, 2026-12-15: "Give me more context of like a user journey for this so I can understand it."
 
 The short, human-readable walk of what the user actually does and sees, from the moment the feature
 becomes reachable to the moment they get the result. It goes ABOVE the technical detail, always, not
@@ -736,9 +780,18 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 ## Links
 
-Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
+Simon's words, 2026-12-15: "links you always need to respond with links".
+
+Link **every mention** of a PR, issue, commit, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
 The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans other than his reply words (those hold the reply once), fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
+
+Simon's words: "you're still not providing links alywas" (23 Dec 2026).
+
+**DO write the link yourself, every time.** `hooks/link-display.py` adds a forgotten one to the shown reply; it refuses nothing, costs no turn and can't know what the PR does.
+DON'T rely on it for a ticket of an unknown tracker or a PR of another repository: only you know where that lives.
+EXAMPLE: "#123 waits" is shown as "[#123](https://github.com/org/repo/pull/123) waits".
+TEST: a reply on his screen with a bare PR number of this repository = 0.
 
 The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
 
@@ -761,6 +814,8 @@ or open in the same turn (the fix for "where is the pdf i want to open in finder
 and "open the pdf for me").
 
 ## Needs you
+
+Simon's words, 2026-12-14: "ok what's waiting on me to merge".
 
 **DO answer “what is waiting on me” with one derived `Needs you`
 list.** Append the current list at the end of every orchestrator reply that changes it, including
@@ -819,6 +874,9 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 
 ## Status table
 
+Simon's words, 2026-12-10: "i want a progress bar table of all pending tasks and i want this to be the default progress check
+and ordered by priority".
+
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
@@ -864,6 +922,8 @@ obligation exactly once, highest priority first (the fix for status answers writ
 unordered, with no sense of how far along each task was).
 
 ## PR inventory
+
+Simon's words, 2026-12-10: "Next to the links, give me the ready to merge verdict."
 
 **DO put the PR’s question history below each row in status and Needs you, its Conclusion line first** (the latest
 delivered answer or Simon's latest decision). `pr_status.py` collects it from every source: each Claude transcript of
@@ -988,6 +1048,9 @@ long session whose hand-backs mixed merged, queued and waiting PRs on one `Merge
 Simon asked "which prs are approved and to be merged and which ones need my ok").
 
 ## Pasted example (moved from `rules/communication.md`)
+
+Simon's words, 2026-12-22: "i caught this luckily but there are more probably which i didn't catch so this was just an
+example".
 
 **DO read a concrete prompt or example Simon pastes as an illustration of the intent, and act on the
 rule behind it — not the example's specifics.**

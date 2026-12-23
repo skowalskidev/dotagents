@@ -17,7 +17,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
    - TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.
 
-   Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion".
+   Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion"; `/sk:ship-report-and-ensure-correct-user-system-journey` §§ Phase 2, Phase 3, Phase 5, Phase 6; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice.
 
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
    rework he has to request.
@@ -34,7 +34,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
    - TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.
 
-   Full rules: `references/testing-strategy.md` §§ Regression check, Defects first.
+   Full rules: `references/testing-strategy.md` §§ Regression check, Defects first; `rules/engineering-standards.md` § Acceptance criteria and live verification.
 
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
@@ -56,7 +56,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a new text colour is one edit, one check, one commit.
    - TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
-   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages.
+   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages; `references/session-performance.md` § End-of-session learning.
 
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
@@ -73,7 +73,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.
    - TEST: 100% of finished changes have their real-use checks read by the deadline.
 
-   Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`.
+   Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`; `references/machine-monitoring.md` § Cadence and findings; `rules/engineering-standards.md` § Acceptance criteria and live verification; `rules/process.md` § "Run to completion"; `references/git-pr-deploy.md` § Shipping is not done.
 
 5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
    facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
@@ -95,7 +95,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
    - TEST: 100% of new capabilities have a recorded check for a maintained, popular package.
 
-   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table.
+   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table; `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools.
 
 6. **Accuracy.** (new, 23 Dec 2026)
 
@@ -108,7 +108,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.
    - TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
 
-   Full rules: `references/workflow-loops.md` § Build from a supplied design source; `references/testing-strategy.md` § Production source fidelity.
+   Full rules: `references/workflow-loops.md` § Build from a supplied design source; `references/testing-strategy.md` § Production source fidelity; `/sk:ship-report-and-ensure-correct-user-system-journey` §§ Phase 2, Phase 3, Phase 5, Phase 6; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice; `rules/process.md` § Prove every point of the ask was built, before handing back.
 
 7. **Business result.** (new, 23 Dec 2026)
 
@@ -121,7 +121,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: turning off an A/B test arm.
    - TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
 
-   Full rules: `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`; `references/research.md` § Independent judges.
+   Full rules: `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`; `references/research.md` § Independent judges; `rules/process.md` § Claims about third parties; `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` §§ Corroborated data verdict, 1 · Frame.
 
 8. **Don't water down the config.** (new, 23 Dec 2026)
 
@@ -129,6 +129,9 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent regresssions. also i like the kpis as specific examples and the general advice not watered down statements." (23 Dec)
    - "so once again keep original verbatim and add to it" (23 Dec)
    - "this should be a kpi in itslef" (23 Dec)
+   - "to always include, like the original words, which I have spoken, such that the Config contains them" (24 Dec)
+   - "I want you to have it such that the config when it's self-improves, it includes the raw references." (24 Dec)
+   - "if any raw references are sensitive, then of course the security check should flag those and we should not expose any project sensitive data, which we're working on. Even if I say it myself. So those parts need to be made generic instead." (24 Dec)
 
    Added 23 Dec 2026:
    - DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.
@@ -136,8 +139,12 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
    - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
    - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
+   - DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.
+   - DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.
+   - EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.
+   - TEST: rules that came from him without his words beside them = 0; sensitive details in a quote = 0.
 
-   Full rules: `/sk:agent-config-update`.
+   Full rules: `/sk:agent-config-update`; `references/config-writing-standard.md` § Keep the existing words; `references/config-writing-standard.md` § Simon's raw words stand beside the rule.
 
 9. **Written in the config's language.** (new, 23 Dec 2026)
 
@@ -154,7 +161,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.
    - TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
 
-   Full rules: `references/config-writing-standard.md`.
+   Full rules: `references/config-writing-standard.md`; `references/config-writing-standard.md` §§ The shape, The three things, Reference a config part, Keep the existing words.
 
 Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9. Every change is judged against them too, so against all nine.
 

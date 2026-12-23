@@ -114,6 +114,8 @@ reader was live). TEST: every live-root change follows a `validate` PASS from th
 
 ## Resolve, try, record
 
+Simon's words, 2026-12-12: "fix the config so it always looks for connectors first".
+
 A route in the registry carries Simon's standing authorization to use it (the fix for asking him to
 reconnect a chat connector while a recorded fallback route for it worked; moved from `rules/connectors.md`).
 
@@ -358,6 +360,8 @@ TEST: each blocker names its host/profile, exact action, checked paths and evide
 tool listing or blank browser never becomes a service-wide auth diagnosis.
 
 ## Connector-first browser and login checks
+
+Simon's words, 2026-12-12: "doesn't try roundabout workarounds when connectors are accessible".
 
 DO apply this section alongside Capability diagnosis before reporting a route failed.
 
@@ -615,6 +619,9 @@ pre-commit scans content on commit (the `~/.agents` repo gates with gitleaks; te
 own CI). DON'T commit or force-add a personal or secret file past `.gitignore`; git commands themselves stay unblocked.
 
 ## Remote data requests: the server's read-only role first, then the home machine
+
+Simon's words, 2026-12-15: "should we not create tokens for each server instead so the server can make reads directly to
+increase efficiency".
 
 A remote agent machine holds no personal connectors and exactly one production credential, the server
 read-only role below; every other key stays on the home machine. When a remote session needs a read its

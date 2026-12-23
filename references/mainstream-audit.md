@@ -15,6 +15,9 @@ DO update a row when its script changes job or a follow-up lands. TEST: every ro
 
 ## Table
 
+Simon's words, 2026-12-11: "make my config do an audit and use libs and packages to but mainstream popular ones not niche
+virus ones".
+
 | Our script | What it does | Mainstream option | Adoption | Verdict |
 |---|---|---|---|---|
 | `bin/local-capacity.py` (heavy leases) | Admits heavy jobs by a memory and load check at start | cgroup v2 limits via `systemd-run -p MemoryMax=` [1]; GNU parallel `--memfree` / `--memsuspend` [2] | systemd 17.1k stars, the init system of every major Linux distro; GNU project | **Wrap** on Linux, owned by the `config-update/dedicated-box` branch (cgroup limits). A start-time check cannot stop a job growing later; the kernel limit can. Not touched here. |

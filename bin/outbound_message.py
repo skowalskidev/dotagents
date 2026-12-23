@@ -167,9 +167,42 @@ def decision_question_problems(text: str) -> list[str]:
     return found
 
 
+# references/tldr-report-formats.md § Human-facing messages: the one command block only he can run.
+ONLY_HE = re.compile(r"^\W*Only you can run this:.*\b(?:refus\w+|den(?:y|ied)|block(?:s|ed)?|permission|log[ -]?in|sign[ -]?in|"
+                     r"password|passkey|passcode|touch id|face id|one-time code|sudo|administrator|your (?:own )?(?:account|phone|"
+                     r"device|approval|consent|yes))\b", re.I)
+PASTE_WHERE = re.compile(r"^\W*Paste (?:it|this) in(?:to)?\s+\S", re.I)
+SHOULD_SEE = re.compile(r"^\W*You should see:\s*\S", re.I)
+HALF_COMMAND = re.compile(r"<[A-Za-z](?:[\w .-]*[\w.-])?>|\bYOUR[_-][A-Z]|(?<!\S)(?:\.\.\.|…)(?!\S)|\[(?:your|the) [^\]]+\]")
+
+
+def ready_paste_block(text: str) -> set:
+    """Line numbers of the ONE complete command block only he can run: the reason (a refusal, a login, or something
+    of his) and the place stand before it, what he will see stands after it, and nothing in it is left to fill in. Empty when any part is missing."""
+    lines, blocks, start, fence = text.splitlines(), [], 0, ""
+    for i, raw in enumerate(lines, 1):
+        line, mark = raw.strip(), FENCE.match(raw.strip())
+        if fence:
+            if _closes(line, fence):
+                blocks.append((start, i))
+                fence = ""
+        elif mark:
+            start, fence = i, mark.group(1)
+    commands = [(a, b) for a, b in blocks if any(SHELL_START.search(l.strip()) for l in lines[a:b - 1])]
+    if len(commands) != 1:
+        return set()
+    a, b = commands[0]
+    before, inside, after = lines[:a - 1], lines[a:b - 1], lines[b:]
+    whole = (any(ONLY_HE.search(l) for l in before) and any(PASTE_WHERE.search(l) for l in before)
+             and any(SHOULD_SEE.search(l) for l in after) and not any(HALF_COMMAND.search(l) for l in inside))
+    return set(range(a, b + 1)) if whole else set()
+
+
 def action_needed_problems(text: str) -> list[str]:
-    """A human action is complete here and asks for input, never a pasted shell command."""
+    """A human action is complete here and asks for input. A shell command stands in it only as the one complete
+    block that nobody but him can run (ready_paste_block)."""
     seen, active, found, fence, action_fence = False, False, [], "", False
+    ready = ready_paste_block(text)
     for i, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if line.startswith('>'):
@@ -177,16 +210,16 @@ def action_needed_problems(text: str) -> list[str]:
         if fence:
             if _closes(line, fence):
                 fence = ""
-            elif action_fence and SHELL_START.search(line):
-                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
+            elif action_fence and i not in ready and SHELL_START.search(line):
+                found.append(f"Action needed line {i} hands over a shell command; run it yourself by every allowed route; if only he can run it, say so in one complete block (tldr-report-formats.md § Human-facing messages)")
             continue
         mark = FENCE.match(line)
         if mark:
             fence = mark.group(1)
             action_fence = active
             label = line[len(fence):].strip()
-            if active and (re.match(r'^(?:sh|bash|zsh|shell|console|terminal)\b', label) or SHELL_START.search(label)):
-                found.append(f"Action needed line {i} hands over a command block; run it in a named Herdr terminal and ask only for human input")
+            if active and i not in ready and (re.match(r'^(?:sh|bash|zsh|shell|console|terminal)\b', label) or SHELL_START.search(label)):
+                found.append(f"Action needed line {i} hands over a command block; run it yourself by every allowed route; if only he can run it, say so in one complete block (tldr-report-formats.md § Human-facing messages)")
             continue
         plain = line.lstrip('#* ').rstrip('*')
         if re.match(r'^(?:Action needed|Your part)\b', plain, re.I):
@@ -201,7 +234,7 @@ def action_needed_problems(text: str) -> list[str]:
             if match:
                 found.append(f"Action needed line {i} refers back ({match.group(0)}); repeat the exact terminal, link, reply words and facts here")
             if any(SHELL_START.search(code.strip()) for code in re.findall(r'`([^`]+)`', line)):
-                found.append(f"Action needed line {i} hands over a shell command; run it in a named Herdr terminal and ask only for human input")
+                found.append(f"Action needed line {i} hands over a shell command; run it yourself by every allowed route; if only he can run it, say so in one complete block (tldr-report-formats.md § Human-facing messages)")
     return found
 
 def markdown_table_problems(text: str) -> list[str]:

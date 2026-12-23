@@ -216,7 +216,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/config_home.py": {
-        "mission": "Simon's config has one writer, his home machine, while every remote session's learning still "
+        "mission": "Simon's config has one publisher, his home machine, while every remote session's learning still "
                    "reaches it.",
         "purpose": "Decides the home machine, disables pushing ~/.agents elsewhere, and pulls remote sessions' "
                    "learning evidence read-only over SSH into state/remote-evidence/<host>/.",
@@ -266,6 +266,15 @@ CONTRACTS: dict[str, dict] = {
             "On any exception the temp is unlinked and the target keeps its old content; replacing() commits only on a clean exit.",
             "Stdlib only and runs under /usr/bin/python3 (3.9); callers import it from their own directory on sys.path.",
             "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
+        ],
+    },
+    "bin/config_text.py": {
+        "mission": "Existing config wording survives each landing, and the owner's own words stand beside his rules without a private detail.",
+        "purpose": "Reads the real Git range of a landing: a removed or reworded line needs its reason, a new quote its privacy check.",
+        "criteria": [
+            "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
+            "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
+            "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
         ],
     },
     "bin/herdr.py": {
@@ -347,6 +356,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "A managed Codex project-hook start announces canonical-page brief delivery once; native review stays, helper/Claude briefs stay unchanged, and task inference ignores the agent envelope (bin/agent_runtime.test.py; bin/worker_launch.test.py).",
             "PostToolUse delivers the Needs you advisory once per native tool, including Bash and Skill aliases. An advisory failure leaves sibling hooks and their decisions intact.",
             "Native context includes the same private boundary catalog; shared connector Stop decisions are preserved, with no fabricated Claude-only failure event support.",
             "Native hook and launcher entry points select installed Python 3.11+ before reading TOML, preserve caller arguments and environment, and report the prerequisite if unavailable. Importing a shared helper does not replace its caller.",
@@ -849,6 +859,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
         "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED, and each Herdr worker's screen and status (BLOCKED, NO_WORK, WEDGED, RUNNING, STALLED); next-input context reports newly stalled workers.",
         "criteria": [
+            "A non-error completed Agent/Task result returned in the native parent call counts as a hand-back for that exact agent. Async launch, another tool, another agent and stale completion never claim DONE. Use the shared transcript index with a bounded read; while that proof is not readable yet the earlier verdict stays, with a note, so a stalled helper is never hidden (worker_liveness.test.py test_a_report_returned_in_the_parent_agent_call_is_done).",
             "A worker's message that hc refused is kept, marked on its own terminal and answered with an order to repeat it as the final message; a leader's failed send to its own worker is not (bin/worker_liveness.test.py).",
             "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
@@ -979,6 +990,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
@@ -989,7 +1001,7 @@ CONTRACTS: dict[str, dict] = {
             "Fail a body with more than one level-1/2 Screenshots or Verification runs section or more than one video (Evidence set row), and any PR comment by the authenticated gh login carrying evidence media, minimized included, with no fallback (Evidence comments row); bin/pr-landing-gate.test.py replays a body with 3 stacked sets.",
             "Fail a body image with no width cap: a non-phone Markdown image, or an <img> with no width or wider than 800 px (Image widths row); and a BEFORE sha that is a commit of the PR, a BEFORE sha with no <!-- evidence-base --> marker, or one differing from it (Evidence base row); bin/pr-landing-gate.test.py holds a failing and a passing case for each.",
             "A Deep or Hotfix PR whose changed files touch a payment path fails without a ### Price match table (cohort, displayed, submitted and provider line-item columns, PASS and amounts on every row) or a reasoned does-not-apply (references/testing-strategy.md § Price match on every payment walk).",
-            "Own the PR body's section headings and their body order in SECTIONS (Existing accounts and Review named, not gated); /sk:ship-pr, references/tldr-report-formats.md and the ship harness name this file instead of restating them.",
+            "Own the PR body's section headings and their body order in SECTIONS (Existing accounts named, not gated; Review gated at Standard and Deep); /sk:ship-pr, references/tldr-report-formats.md and the ship harness name this file instead of restating them.",
             "Match a heading with any emoji or punctuation prefix and any case; ignore headings inside code fences; a summary row under another heading never counts.",
             "Fail when the first heading is not TLDR with a table whose header names Before, After and Why in that order and a **Do:** line, or the Deploy TLDR does not follow it, or either journey heading is missing.",
             "When the fetched PR carries a head sha, fail a Test matrix heading that names no head sha or names one the PR head does not start with, so a body written for an earlier head never passes.",
@@ -1141,7 +1153,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "An ask is written in full once, with every required human step and fact, exact terminals, links and reply words; every later mention is one line naming the thing itself and his reply words until he asks or it changed (bin/obligations.py stated_before), never a bare option letter. The Action needed lint is owned by outbound_message.py and the examples by tldr-report-formats.md.",
             "Default orchestrator status includes every authored open PR, actionable first. Changed reply endings use Needs you. Full PR inventory remains repository-wide; session scope applies only to non-PR status. bin/pr_status.test.py preserves complete inventories.",
-            "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
+            "Run commands and render pending steps directly. Never ask Simon to paste or type a command or a ! line; the one exception is the complete ready-to-paste block for a command only he can run. Start interactive commands in a named Herdr terminal, observe its human-input prompt, then ask only for that input there; open login URLs in the test browser. Explicit requests for command information may be answered outside action blocks.",
             "Questions consolidate into one block at the END of a turn.",
             "Owns the shape of every human-facing message (chat reply, Slack/DM, PR comment, message sent for Simon): line 1, or line 2 after an answer, is `Your part: <the exact step>` whenever anything waits on Simon (count first when several, Claude/CI-waiting items labelled `nothing needed from you`) else `Nothing needed from you`; `Action needed` and `No action needed` count too; then at most 5 one-line bullets of at most 20 words, one per distinct issue or outcome, then required actions as numbered steps in the end block; no prose paragraph or background that does not change the action. The default cap is 5 bullets and 5 steps per message; pending-item lists render one line per item.",
             "A message for anyone but Simon, or a draft he sends as himself (Slack/DM, email, PR or ticket comment), carries its ask or fact on line 1 and at most 5 lines in all, no preamble, detail only on request; multi-step work an AI agent could do rides in ONE fenced paste-ready agent prompt in the same message, never a ticket, and the caps skip it; its shape and pre-send check live in references/tldr-report-formats.md § Message for someone else and hooks/outbound-message-guard.py enforces the cap on Slack and Gmail sends.",
@@ -1430,6 +1442,7 @@ CONTRACTS: dict[str, dict] = {
             "violation. A rule with no test is a topic, not a rule.",
             "Carries the banned hedge-word list that config-contract.test.py enforces. Each banned "
             "word hides a missing number; the fix is the number, never a narrower check.",
+            "Orders each rule that came from Simon: the rule, his raw words with the date, DO, DON'T, EXAMPLE, TEST, pointer; private parts become a generic word in square brackets and media becomes a description in words.",
             "Defines a mission as an OUTCOME that can decide a diff, distinct from `purpose` which "
             "states what the part is.",
             "Bans re-explaining a config part the file already references or that self-describes: name "
@@ -1612,7 +1625,7 @@ CONTRACTS: dict[str, dict] = {
             "A brief numbers its required outputs and the hand-back answers each with evidence or a reason before acceptance; a cause in a brief cites its evidence read or premise verdict, or is labelled `Unverified hypothesis:` with its confirming check, which the worker runs first.",
             "A brief quotes the raw-ask clauses and recorded Simon decisions it serves, per workflow-loops, including a brief built from an investigation's findings.",
             "A dispatch prompt names the one device, port or path a worker may touch, by id, and never the machine-wide form.",
-            "Every brief for a worker that runs a ship stage carries the ship-worker receipt block verbatim: right after each stage's skill run (Skill call, or SKILL.md read on Codex), run intent-ledger.sh receipt <stage skill> <checkout dir>, and on the final pushed head run stages <tier> <final head sha> and return its output; the contract suite fails a block missing either command or the final head; the ship harness points here and does not restate it.",
+            "Every brief for a worker that runs a ship stage carries the ship-worker receipt block verbatim: after each stage completes with saved output, run intent-ledger.sh receipt <stage skill> <checkout dir> PASS|SHIP|FIX|FAIL|BLOCKED <output path>, and on the final pushed head run stages <tier> <final head sha> and return its output; the contract suite fails a block missing either command or the final head; the ship harness points here and does not restate it.",
             "A brief holds no literal capacity owner id; the worker passes its own agent id as --owner to local-capacity.py and native-slot.sh.",
             "A worker's outward writes name only the brief's PR or branch; a remark on any other PR, issue or ticket returns to the parent as a Note for parent line.",
             "Never trust a subagent's self-report; verify on disk.",
@@ -2178,6 +2191,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A signed manual mitigation scope always blocks automatic writes; required companion roles must match their owning adapters, latest exact-window source evidence and supported coverage predicates. Diagnostics and unknown coverage never clear a requirement.",
             "HARD errors and SRM are computed from source-bound aggregates and immutable template thresholds; soft, equal-control, incomplete, stale and confounded results never mitigate.",
+            "A pinned gh merge that ended with exit code 0 and no output counts as a merge or queue entry of that session, since gh prints its merge line only to a terminal; background, failed, already-merged and wrapped commands never do. Another machine answers for its own sessions together with the holds typed there (bin/guarded_rollback.test.py test_a_silent_successful_merge_is_owned, test_another_machine_answers_for_its_own_merges).",
             "Native successful merge execution plus GitHub MERGED proves ownership; deployed-only proof pins the workflow, completed run and original merge SHA, never an agent-written assertion.",
             "Switch-off uses only the named provisioned zero-value adapter with strict single-row bounds and no redirects; an uncleared zero or explicit absent switch permits an exact inverse revert.",
             "Every revert retains native holds, current-head CI and landing-gate PASS, same-repository ownership, an exact reverse tree and the normal queue; one bounded subscription verifier finishes pending checks.",
@@ -2216,9 +2230,12 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/public_repo_scan.py": {
         "mission": "Simon's own public tooling repos merge with no ask only on a head whose tests pass, and none of his work or personal names, paths, hosts or accounts ever reach them.",
-        "purpose": "Owns SCANNED_REPOS, the one list of Simon's own tooling repos that merge at their bar with no word; scans a PR there (the repo's own tests on the head, secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed.",
+        "purpose": "Reads repos kept like the config from the private keptLikeConfig policy; scans and merges an own PR there only with native holds clear and existing exact-head gate proof; scans a PR there (the repo's own tests on the head, secret and identity scan, home path, hostnames, registry machines, private IPs, changed images' bytes and metadata) and records the head that passed.",
         "criteria": [
             "A clean PR head is recorded as pass; a failed scan names the files or tests that need repair.",
+            "The merge entry requires an exact private owner/repo entry, an own open non-draft PR with a same-repository head, both differing native session IDs readable, no session or signed journal hold (including unnumbered holds in every registered worktree), no hold label or latest changes-requested review, the existing exact-head local and live gates and a fresh scan; it pins one squash merge with head-branch deletion. Only his strictly later native merge word naming this PR, after the first interactive message, clears a numbered or unnumbered hold, without expiry; Codex release source must be cli. Running-session words apply regardless of repository, other sessions remain repository-scoped, and kindless signed hold rows count. Running Claude holds use the shared broad typed reader after directory changes; releases keep native human-origin/queued/first-message checks with only folder comparison disabled for that running session. Standing grants retain strict defaults. The final check also reads visible running-session Claude queue-operation/enqueue rows as hold candidates, never releases, before finished frames exist. Native byte cursors are reused between the two checks and source frames reverified. A later named native release must also pass agent_sends.not_his using its own timestamp and transcript; an unlabelled recorded agent send grants no release. Refusal names the words, date, exact reply and either this session or a repository session he already typed in. Missing or malformed policy and stale receipts grant nothing (bin/public_repo_scan.test.py KeptLikeConfig).",
+            "A changed image scan resolves Git metadata through git rev-parse --git-path, including a linked worktree whose .git is a file (test_worktree_image_uses_git_resolved_path).",
+            "Read merge policy only from the OS account home; environment overrides and workOrgMatch repositories grant no standing authority. Require a known native session, exact positive PR number, and an explicit passed-local-gatelist PASS clause when CI reports no workflows; bounded unknown-mergeability reads never repeat a finished scan, and confirmed merge plus failed branch deletion reports cleanup separately (KeptLikeConfig).",
             "A home path, a registry machine or ssh host, the hostname or a private or Tailscale IP in the diff or in a changed image is a hold that names each hit (bin/public_repo_scan.test.py).",
             "Every tracked *.test.py and *.test.mjs runs on the head in a throwaway detached worktree; a failing or timed-out file is a hold naming it, and the live checkout's HEAD and worktree list are unchanged after (bin/public_repo_scan.test.py).",
         ],
@@ -2336,7 +2353,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A mode word Simon types in any session, host or machine counts in every session, and no agent can forge one.",
         "purpose": "The one shared record of Simon's typed exit words, merge orders and draft entries, written by the UserPromptSubmit hook (bin/draft_mode.py hook) and read by every session's draft check and bin/obligations.py's heartbeat.",
         "criteria": [
-            "bin/human_record.test.py verifies the exact native human event, session, project, timestamp and complete message. Bounded page reads resume across partial records. Relay, first launch brief, unavailable source, spoofed home and altered event fields supply no class grant.",
+            "bin/human_record.test.py verifies the exact native human event, session, project, timestamp and complete message. Bounded page reads resume across partial records. same_project defaults true in the frame/page/event/verifier APIs; only the running merge-hold reader disables folder comparison, preserving human-origin, queued-message and prior-frame checks. Existing standing_verified/capture_standing callers still reject a grant after directory changes (test_folder_opt_out_does_not_loosen_standing_grants). Relay, first launch brief, unavailable source, spoofed home and altered event fields supply no class grant.",
             "A line counts only when its relay-key signature verifies and its quote is re-found in a message Simon typed in its own session transcript (Claude typed_messages or a Codex rollout's own user message): a hand-written line, a signed line whose words were only relayed, and a relayed exit through the hook are all rejected (bin/draft_mode.test.py test_an_agent_written_entry_is_rejected).",
             "The file has no write command; receive accepts another machine's lines only with a valid signature, and sync pushes verified recent lines to every registered machine.",
             "backfill records an exit or merge order only from a message Simon typed in a host's native transcript (Claude typed_messages, a Codex rollout's own user message), stamped with that message's time, never a relay, an assistant message or a launch brief another agent passed as a terminal's first prompt; a rerun adds nothing, and a line whose words the current draft_mode rule no longer reads as its mode is ignored (bin/draft_mode.test.py test_backfill_reads_only_typed_words_from_native_transcripts).",
@@ -2366,6 +2383,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "Open orchestrator status with one questions-and-answers table over every authored open PR, unanswered first. Only the viewer's typed questions count; unread history says not read yet and the newest three retain their original sentence words (bin/pr_status.test.py QuestionsGlance).",
+            "Print saved facts before reading policy, actions or chats. A cold view bounds its live inventory to three seconds. Publish list, actions and newest-chat progress privately with question age and refresh end time; cached heads never authorize a merge reply (bin/pr_status.test.py QuestionsGlance).",
+            "A second ask during a status refresh starts no second reader and queues no extra pass; the existing prompt-hook lock and capacity limits remain in force (bin/prompt_hook.test.py).",
             "A PR that merged or closed while GitHub's search index still lists it as open leaves the open inventory; a row of another repository or author, or one with no readable state, refuses the whole read (bin/pr_status.test.py test_native_queue_rollup_uses_complete_current_head_and_checked_author).",
             "Show each PR’s native questions with the latest attributable answer and marked corrections. List finding dispositions and reasons. Ready to merge requires completed findings and current-head proof. Status and Needs you share the format.",
             "Paginate authored open PRs and review requests, include session-pushed PRs and authored PRs merged today, deduplicate rows and reject incomplete reads (bin/pr_status.test.py).",
@@ -2387,6 +2407,8 @@ CONTRACTS: dict[str, dict] = {
             "Ordinary foreground intake reads cached guidance without a store fold or live probe. PR-choice settlement uses the deferred snapshot and its original intake-time boundary, independent of later replies or prompts. Native exact-text answers must follow the question, belong to this session and remain unambiguous; prior-question capture uses that same boundary. It refreshes only after an actual answer changes its hold; ordinary deferred reconciliation costs one fold (bin/obligations.test.py ordinary intake).",
             "Keep one existing-ledger observation obligation per merged original PR. Merged status alone cannot close its smoke and real-use checks. Join independent inventory to actual source-offset observations, preserving missing and unknown entries.",
             "A merged PR without a frozen plan closes only on a successful deploy that carried its merge commit plus a passing product-smoke record with evidence. A failed deploy or smoke, no deploy result after 2 h, no Smoke line, or no smoke record after 36 h is reported by PR number. Merges before 22 Dec 2026 read not-observed: neither work nor a pass.",
+            "A confirmed merge of our own product PR starts five watch checks from the deploy, each queued when due, unread ones reported after 30 min, failed ones at once. Docs-only and foreign PRs get none (bin/obligations.test.py deploy_watch_contract).",
+            "A watch asks for a revert only after two hard or SRM reads by different readers from different sources, with no hold. A retry, a soft or shared read, manual mode or an unreadable hold state never does (bin/obligations.test.py deploy_watch_contract).",
             "needs-you projects existing human-referenced obligations, current source readiness and native actions into one newest-ready list. Feedback handbacks pin source ask and head; unknown, active, failed-check, closed and merging items remain absent.",
             "Changed-view presentation fingerprints include the empty state and acknowledge delivery only after a native human turn; a footer shown in an uncorrected final before a wake is recorded as shown and stays quiet on later wakes until it changes or Simon writes. The Stop handler notes to the agent, never to Simon, a final that repeats the last shown Questions, Your call or Needs you block unchanged with no human message since (bin/obligations.test.py repeated_ask_contract, the 40-wake replay). Explicit status always renders; local native actions suppress matching readiness immediately. Hooks perform no synchronous remote reads or approval grants.",
             "Capture ticket, data and re-dispatch requests from native worker envelopes without READY. Wake scans inspect every owned live worker's available history; deduplicated request items survive PR completion and status replies until explicitly answered (bin/obligations.test.py).",
@@ -2442,6 +2464,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No machine sits idle while work it can do is queued: when a worker finishes, the next fitting item goes out at once, and Simon hears every ready or blocked result in the next reply.",
         "purpose": "Moves machine_allocator.py's parked store (the one work queue) through running and waiting-human: next hands the freed machine its item, report records a worker's done, ready or blocked, check finds idle slots, unlaunched hand-outs and unnamed waits; its hook reads worker reports and injects QUEUE NEXT lines.",
         "criteria": [
+            "Merge removal repair accepts only failed_checks or merge_conflict from actor Bot; manual or unknown removals are reported without suppressing independent PR-head failures. The merge-group Actions read receives the remaining caller budget and is skipped with a log when less than one second remains (work_queue.test.py MergeQueueWaits).",
+            "A merge wait reads queue-removal events and the matching merge_group run separately from head checks; a current removal or queued DIRTY returns repair work, a reentry or newer run retires old failures, and human holds win. Ordinary draft/base drift stays deferred (bin/work_queue.test.py MergeQueueWaits).",
             "Capacity-blocked ordinary CLI launches are accepted once into the durable work queue, retaining declared size, source identity, boundary, role and native constraints through restart. Existing owners and human holds win; the next capacity event launches once, and failed journal writes never claim acceptance (bin/work_queue.test.py AutomaticBacklog, ProactiveReconciliation).",
             "A row leaves the merge lane with its old priority once its PR's order is carried out; a missing, empty or unverifiable ledger moves none, and another project's rows and bin/ask_watch.py's keep theirs. An ordered row held only by the agent cap prints one MAKE ROOM line naming this project's working agents and what each is doing, leaving out ordered PRs, every terminal the closer keeps, walks and unreadable ones; nothing is stopped by it (bin/work_queue.test.py test_a_row_leaves_the_merge_lane_with_its_order, test_ordered_work_that_waits_for_a_place_names_who_can_make_room).",
             "A failed PR read holds PR rows only, is retried by the next event, and logs one line per outage plus one on recovery. The deferred reconcile reads with PR_READ_S (15 s) once per drain; the prompt hook keeps its 5 s budget (bin/work_queue.test.py test_failed_pr_read_holds_pr_rows_only, test_one_outage_logs_once_and_names_its_recovery).",
@@ -2655,6 +2679,8 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Appends MERGE/CLOSE/FLAG verdicts to the untracked state/finish-line-verdicts.jsonl and "
                    "classifies each against the PR's later state.",
         "criteria": [
+            "Recording FLAG requires the exact current head and disarms only that verified repository/PR/head through the existing scoped write route, naming the open point. Non-FLAG records make no service write; failed disarm stays a named hold (finish_line_ledger.test.py test_record_flag_uses_the_disarm_owner_and_requires_exact_head).",
+            "The operational reader never skips corrupt verdict data. A matching FLAG ends on a later current-head MERGE verdict or later native merge authority verified by decision_ledger.order_quote; relay forwarding time or a peer choice is not a newer human word. A new head can be judged but cannot merge unjudged. No FLAG leaves existing merge authority unchanged, and repository/PR scopes stay separate (finish_line_ledger.test.py test_flag_guard_and_disarm).",
             "record refuses a verdict outside MERGE, CLOSE, FLAG and an empty reason.",
             "outcomes marks WRONG a MERGE reverted or still open, a CLOSE reopened or merged, and a FLAG merged at "
             "the flagged head; an unreadable PR or an open FLAG stays undecided.",
@@ -3730,7 +3756,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Agents continue through available connector routes after failures and keep blocked claims honest without disrupting previews.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
-            "Record connector outcomes by session and capability, including hosted 404, auth, quiet-window and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
+            "Record connector outcomes by session and capability, including hosted 404, auth and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
+            "A quiet-window refusal that sent nothing remains a wait on the same route with --wait guidance, no failed health outcome and no route fallback; a later actual success or failure retires that wait (bin/connector_fallback.test.py).",
             "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
             "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
@@ -3769,7 +3796,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "The one measure of a message to someone else, imported by hooks/outbound-message-guard.py and run as `check <file|->` on routes the hook cannot see (codex-app, gh comments).",
         "criteria": [
             "check-markdown rejects indented chat table rows and glued indented continuation outside fences. PR drafts use check-pr-markdown with GitHub /markdown mode gfm; the fetched gate checks actual body_html table elements. Adjacent prose alone never fails PR tables; #1967 is the false-positive control.",
-            "check-action flags from earlier, above, my earlier message, my last message and as before in Action needed blocks and numbered human steps; terminal names, links and reply words are repeated; shell-command fences and backticks in action requests are rejected. Outbound check composes this rule, while Simon-only drafts avoid the outbound length cap (hooks/outbound-message-guard.test.py).",
+            "check-action flags from earlier, above, my earlier message, my last message and as before in Action needed blocks and numbered human steps; terminal names, links and reply words are repeated; shell-command fences and backticks in action requests are rejected, except the one complete block only he can run (Only you can run this: reason, Paste it in place, full command with no gap, You should see: result). Outbound check composes this rule, while Simon-only drafts avoid the outbound length cap (hooks/outbound-message-guard.test.py).",
             "bare_option_problems flags a line naming options by letter (your a/b/c answer, a or b pick) or number (option 2) with no `a)`, `(a)`, `2.` or `option 2:` definition in the same message, and a waiting line on your answer/decision or the two decisions with no question in it; A/B test wording, code spans and quotes pass. check-action composes it, and the bin/obligations.py Stop hook blocks once on it (never with stop_hook_active or for a delegated worker); the 15 Dec waiting on your a/b/c and spend answer line fails and its restated version passes (bin/obligations.test.py, hooks/outbound-message-guard.test.py).",
             "MAX_LINES (5, matching rules/communication.md § Answer first), MAX_WORDS (100), MAX_LINE_WORDS (25, the rule's 20 plus slack) and BULLETS_FROM_LINES (3) are the one source of the shape; a leading greeting, a trailing sign-off, quoted reply lines and every line of a closed fenced code block (a paste-ready agent prompt) are not counted, so the caps measure the human-read part only; an unclosed fence counts.",
             "A line's bullet marker is not a word and a URL-only line is exempt from the per-line cap; a message of 3+ counted lines with no bullet or numbered step after line 1 fails.",
@@ -3782,12 +3809,32 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A teammate's answer to a question sent for Simon reaches the Orchestrator within one wake, and Simon never confirms twice a choice he already delegated.",
         "purpose": "Reply watch for Slack messages sent as Simon that ask or offer a choice: capture on send or relayed worker report, an Orchestrator obligation row, reply ingestion from Slack reads, and the delegated-choice authority.",
         "criteria": [
+            "A native observed thread read hydrates an unknown original message: a known statement closes the watch with evidence, and a known asking message retains its text. Agent-fed reads and missing text never close it; delegated-reply authorization remains unchanged (reply_watch.test.py test_unknown_original_text_is_hydrated_only_from_an_observed_read).",
             "A Slack MCP send whose text asks (a question mark, quoted reply words, or a can-you ask) opens one watch; a statement opens none; a relayed <hc> worker report naming a sent permalink opens one; the same channel/ts never opens two; a worker session's send waits in state/reply-watch-inbox.jsonl until the same repository's Orchestrator adopts it.",
             "The watch is a bin/obligations.py row (source reply-watch, owner t1, no pr field so a merge never drops it): waiting, then OVERDUE 20 min after its last check naming the exact Slack reads, and after 72 h with no reply it goes to Simon.",
             "A slack_read_channel or slack_read_thread result observed by the PostToolUse hook records the first later message from another person (never the sender's own account or a bot) and prints INBOUND '<name> replied: <text>' in the same turn; no reply records the check.",
             "A reply is data, not Simon's approval, unless all hold: it is in a DM read the PostToolUse hook observed (never the CLI), it equals word for word an option offered in the sent message it answers, and the same option is quoted un-negated in a message Simon typed in this session (bin/typed_messages.py, timestamped, within 48 h before the reply) naming that teammate. Then the row records the delegation and reply evidence, and a merge or hold option becomes a signed delegated-choice decision in bin/decision_ledger.py bound only to the one PR named in that sent message or in Simon's words. An off-menu reply, a pick he never typed, a negated quote, a group channel, a sibling transcript file and a CLI-fed reply go to Simon; a pick after a holding reply still counts.",
             "While a watch is due, each Orchestrator prompt spawns at most one detached poll (a lock bounds it to one in flight) that reads every due thread in one read-only slack/codex-app run, needing no Slack login in the Orchestrator, ingests the marked JSON it prints and records the route outcome; a refused or unparsable read prints REPLY WATCH READ FAILED naming the next slack.read route. A repeat sent of a watched message prints 'watch already open: <id>', never 'asks nothing'.",
             "bin/reply_watch.test.py replays session e9268729 with mocked Slack responses only (no network, no send): in-options pick, off-menu reply, no delegation, CLI reply, no reply, bot and own follow-ups, send capture, inbox adoption, a mock reader's thread reply through poll and the spawned poll, a refused read, and a repeat sent.",
+        ],
+    },
+    "hooks/link-display.sh": {
+        "mission": "Showing a reply costs nothing extra unless there is a link to add.",
+        "purpose": "MessageDisplay entry point: reads one batch of shown lines and hands it to hooks/link-display.py when it holds a reference or a code fence.",
+        "criteria": [
+            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+        ],
+    },
+    "hooks/link-display.py": {
+        "mission": "Every PR and ticket Simon reads in a reply opens with one click, also when the agent forgot the link.",
+        "purpose": "Completes the shown text of a reply (MessageDisplay displayContent); hooks/link-display.sh starts it only for a batch that holds a reference or a code fence.",
+        "activation": {"mode": "manual", "check_args": ["--check"], "expected": "ok"},
+        "criteria": [
+            "A bare #123, owner/repo#123 or ticket key gets its link, and reply words such as `merge 123` get it behind them; code, code blocks across batches, quotes, existing links, step and rank numbers stay as written (hooks/link-display.test.py).",
+            "\"PR 123\" and a commit that a remote branch holds are linked too; an unpushed or unknown commit and a number the repository has not reached stay bare (hooks/link-display.test.py).",
+            "An existing link is never replaced, whatever it points at, and GitHub is asked for the newest number only apart from the reply (hooks/link-display.test.py).",
+            "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
+            "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
         ],
     },
     "hooks/bare-reference-guard.py": {
@@ -3957,6 +4004,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A finished config branch lands within 30 min without its agent waiting: one marshal owns the landing queue.",
         "purpose": "Merge-queue owner for config landings: enqueue a reviewed config-update/* worktree and hand off; one detached marshal per machine lands the queue serially through bin/config-land-check.py and records each outcome; status, kick, lag and waiting report it.",
         "criteria": [
+            "adopt runs only at home and pulls a clean committed config-update branch over the existing ruled-out-host gateway. The source origin is checked before reading its bundle; advertised head and bundle prerequisites must match; an existing branch or worktree is preserved. No remote push, landing, overlay or credential transfer occurs (bin/config_land_queue.test.py test_remote_draft_adoption, test_bad_remote_draft_is_not_adopted).",
             'Withdrawal holds only the exact branch operation lock: an in-flight attempt refuses without mutation, an unrelated marshal continues, and stale snapshots cannot start removed or replaced entries; branch/worktree remain (config_land_queue.test.py).',
             "enqueue retains queued_by separately from the drafting owner; blocked and landed history retain by, so next-input context assigns a refused submission to the session that queued it.",
             "One full run covers up to 5 landings: it waits at most 30 min, only while something is queued or a branch was committed in the last 30 min, and starts at once otherwise. A change to a guard, the landing step or the ask recorder shares no run.",
@@ -3980,6 +4028,8 @@ CONTRACTS: dict[str, dict] = {
             "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
+            "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
+            "KPI_HOMES maps every DO, DON'T and TEST line to all full-rule homes, reachable from that KPI's own Full rules; missing mappings, missing pointers and missing sections fail (hooks/kpi-homes.test.py).",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
     },
@@ -4177,6 +4227,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every ask Simon makes survives verbatim, so no plan finishes with a point silently missing.",
         "purpose": "Records complete redacted asks, prompts gauntlet updates and checks reconciliation freshness at hand-back.",
         "criteria": [
+            "Completed stage receipts for new PRs carry PASS or SHIP, saved output relative to the existing ledger, byte size and sha256. OPENED never replaces a completed result; later FIX, FAIL and BLOCKED do. Scratch cleanup and a worker-to-landing evidence bundle preserve proof; missing or damaged saved bytes fail. Already-open PRs get a note and keep their earlier format; Light stays unchanged (bin/pr-landing-gate.test.py stage_completion_contract, completion_cutoff_contract).",
+            "New PRs whose diff matches the shared real Deep path matcher require security-review; author, display, payload and creditor do not. Already-open PRs get a note and retain their earlier stages, based on verified home push or bounded ancestral server fetch proof; unknown proof stays strict (bin/pr-landing-gate.test.py security_cutoff_contract; bin/obligations.test.py result_publication_fetch_contract).",
             "Supervisor note feature captures source-tagged accepted criteria in one private repository-bound feature thread. Known parents and prior clauses remain across worktrees; reconciliation and gate PASS require current-head per-clause test or screenshot proof from feature_criteria.py. Workers only read exported baselines and return proof; no supervisor records or human merge authority change (feature_criteria.test.py).",
             "Delegated workers record ship stage/design/gate-list evidence and PASS/BLOCKED gates only in ignored worker-ship-evidence.md in their current checkout; they write no asks, plan or intent ledger and cannot record N/A waivers. The same tier, required-stage, PR-body and exact-head CI checks remain. Readiness reports read this evidence; supervisor asks, plans and intent ledgers remain untouched.",
             "On ledger contention a native human input retains its durable pointer for canonical retry. Other inputs use the serialized per-session spill. Deferred context with the owning session payload archives a complete peer-only spill byte-for-byte inside the ignored ledger directory while unrelated inputs remain pending. A pending byte receipt for that spill preserves its file until acknowledgement. Stamped reads and gates decline unresolved inputs. Note, gate and receipt retain their 10 s lock wait (bin/obligations.test.py and bin/pr-landing-gate.test.py).",
@@ -4231,7 +4283,7 @@ CONTRACTS: dict[str, dict] = {
             "ls-remote inside a 3 s budget; a superseded head never blocks once its newer head is gated.",
             "Stage receipts: the hook's STAGES_HOTFIX/LIGHT/STANDARD/DEEP list is the one home of the stage skills each tier "
             "requires. PostToolUse `skill` (Skill tool), a typed leading /sk:<stage> prompt, and a Codex read of a stage "
-            "SKILL.md mapped by bin/agent_runtime.py append `receipt: <skill> <branch> <head>` for the HEAD of the checkout "
+            "SKILL.md mapped by bin/agent_runtime.py append `receipt: <skill> <branch> <head> OPENED -` for the HEAD of the checkout "
             "the work runs in: the payload cwd, or for a subagent (agent_id, whose cwd resets) the checkout its last "
             "Bash `cd`/`git -C` named, recorded per agent by PostToolUse `push`; the receipt still lands in the "
             "session's ledger. Any other skill records nothing. `gate PASS` names its tier (an untiered PASS exits 2) and exits 2 "
@@ -4379,6 +4431,7 @@ CONTRACTS: dict[str, dict] = {
             "minute, or with --wait sleep until every window (its own and a vault pointer's reader's) has ended and then run; "
             "guard-facts --tool and quiet-check report it for an MCP tool; AGENT_QUIET_NOW stands in for now. No window, no change.",
             "quiet-command distinguishes offline hostname text from network-capable invocations, retains unknown-script and substitution checks, and never exempts a compound sibling merely because another command invokes registry run.",
+            "Delegate only an exact-route run --wait producer to its own wait; allow its output filters, timeout wrapper and simple loop body while bare sibling/consumer calls, other-route wrappers, env, Python -c and substitutions retain quiet checks. Parse --wait before or immediately after the route and before -- without taking a child's flag (bin/connector_registry.test.py).",
             "validate DIR exits 1 unless this engine reads every file of a candidate root, so a record shape is staged and checked by the live engine before it reaches a live root.",
             "Migration keeps every legacy project and connector field reachable; check-migration fails on any missing value.",
             "Python 3.9 standard library only, so the /usr/bin/python3 guard can import nothing else.",
@@ -4710,25 +4763,29 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/decision_ledger.py": {
-        "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded, bound to the PR that work becomes and carried out, so he never repeats it.",
-        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit logs explicit orders with no model step and extracts the rest with one Haiku step, the next input binds them to new PRs, surfaces changed merge instructions and follows queued merges, PostToolUse marks a PR merge queued, and readiness reports read it.",
+        "mission": "An order Simon types that describes work instead of naming a PR (\"when you're done, merge it\", \"the one you're working on now\") is recorded and bound only through his own description or a saved single-PR reply; carried out so he never repeats it; an ambiguous one is asked once instead of guessed.",
+        "purpose": "Durable, signed decision log in <project>/.context/decisions.jsonl: UserPromptSubmit logs explicit orders with no model step and extracts the rest with one Haiku step, code grounds unnamed targets in the quote or saved single-PR answered message, surfaces changed merge instructions and follows queued merges, PostToolUse marks a PR merge queued, and readiness reports read it.",
         "criteria": [
             "Record each finite named PR or deliverable as a task and each open-ended policy as a standing order. Mixed messages retain both. Store the typed clause, event time and scope. Repeated backfill adds nothing. Exclude credentials, pasted examples and relay instructions (bin/decision_ledger.test.py standing_cases).",
             "An ambiguous remember message, reported request or dated reminder does not establish a permanent policy. Replay omits only stale display policies and preserves the signed journal, genuine grants and vetoes.",
             "A class grant requires the complete same-project native human event. When source cleanup removes proof, preserve the journal and plan entry as unverified. Both typed and queued human frames require exact native bytes, project and session. Reconcile older source cursors before applying a grant. Class-only words cannot supply ordinary per-PR approval. An unverified grant supplies no waiver; proof loss cannot release a hold. Retain per-PR vetoes while class policies persist (bin/state_retention.test.py).",
             "The dashboard exports Standing orders before Tasks or the first ordinary section. Each policy survives completion of a matching PR. Replay holds and cancellations by event time, including controls received before an older grant's backfill (bin/workflow-dashboard.test.py and bin/decision_ledger.test.py).",
             "Bind a class grant only to the exact repository, PR and current head using complete changed-file facts, within both the registered monitoringOnly class and the typed paths and exclusions. The ship workflow verifies base moves, class checks, CI, ownership and method. A verified SRE order uses registered App provenance or the authenticated session/worker author within workerPaths, a same-repository head, CLEAN status and green named checks. Session/worker authors and other classes require a real exact-head gate PASS. A class may waive screenshot and comparison-video evidence only; a whole-gate N/A supplies no PASS.",
-            "forward signs a decision this ledger logged from a typed prompt (bound to a PR) into a relay token; receive verifies it on the worker machine; relayed_for exposes only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
+            "forward signs a finite merge for a worker only when his own quote names that PR, preserving existing carried-head proofs; descriptive/reply-bound orders stay parent-only, and standing forwarding retains its proof; receive verifies it on the worker machine; relayed_for exposes only that PR and repo while the newest unexpired relay is a merge; relayed text is never an order (git-pr-deploy.md Relayed merge orders).",
             "A standing merge order forwards per PR pinned to its head; when its source transcript ran ahead of the capture cursor (source backfill incomplete), forward runs that capture once and decides again, so a new hold in the tail still refuses (bin/decision_ledger.test.py standing_relay_cases, bot-only #2623).",
             "A typed merge hold always wins and needs no model step: it takes the PRs its own message names, a plain `don't merge before i tell you` ends every open order of that session, and only his later order lifts it. Agent text (an opener with the sender's name, a scheduled task's prompt, a relay) writes no decision (bin/decision_ledger.test.py test_a_typed_hold_always_wins_and_agent_text_orders_nothing).",
-            "sync sends each open order and later hold once to every worker machine of the repo's boundary, retries an unreachable one, drafts Simon's own held PR, readies it on his new order and tells the PR's live worker once; it runs apart from the prompt (bin/decision_ledger.test.py test_each_order_and_hold_reaches_the_worker_machines_once).",
+            "sync sends only worker-eligible orders and later holds to machines of the repo boundary, retries unreachable deliveries, drafts held PRs and readies them on his new order. A cancellation or superseding hold after a delivered merge instruction also sends exactly one withdrawal to that worker, marks it only on success, retries an unreachable worker and sends no withdrawal for an untold order; it runs apart from the prompt (bin/decision_ledger.test.py test_each_order_and_hold_reaches_the_worker_machines_once).",
             "Words he quotes from one of the session's newest replies order nothing, also when they stand on one line with his own words; reply words he types himself, alone or beside plain assent, still do, and a hold stays (bin/typed_messages.py without_quote; bin/decision_ledger.test.py case 1b).",
             "Logs a typed finish-line order (the /sk:ship-finish-line-merge-or-close call opening the prompt, or 'finish line' with PR numbers outside pasted text and not negated) as a signed merge decision per PR with no model step (bin/decision_ledger.test.py finish_line).",
             "UserPromptSubmit runs the extractor only when a decision word is present or an order still waits for its PR; each decision records action, target (a PR number, else the described work), exclusions, condition and a quote that must appear verbatim in the typed message.",
             "A merge or approve decision stands only with a merge-family verb in its quote (merge, land, ship, deploy, approve, auto-merge) or inside a merge exchange (the previous message logged a merge, or the previous reply asked a merge question); bin/decision_ledger.test.py case 8b replays the 5 Dec 2026 recording order 'Go ahead: #1298 base, then the heads' and logs nothing. A quote whose every merge-family word is negated or part of a slash command or path ('No main merge, no merge.', '/sk:ship-full-detailed-workflow <url>') logs nothing even inside a merge exchange (void_merge_words).",
-            "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
+            "An unnamed target is code-grounded at capture and bind in his own quoted object words matching exactly one open PR, or a complete saved answered reply naming exactly one PR by number/link in this repository. Model target/target_text/exclusions cannot manufacture uniqueness; plural, generic, ambiguous and do-not-merge title cases stay unbound and use the existing once-shown merge #N clarification. Capture/retry retains the complete reply proof separately from the short model excerpt. Old bound rows remain readable; a later hold or cancel supersedes covered orders.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only typed prompts create human decisions; supersession retargets existing signed decisions without a new quote or approval.",
             "Close only after the immutable source delta adds zero changes to the live destination and replacement scope is verified. Comment with evidence, retain branches, preserve holds, transfer exact-scope orders only and grant none for default-branch closure.",
+            "A PR GitHub reports merged starts close-replaced once in the background: it closes the PRs its Supersedes line names and our own open PRs already on the default branch, through supersede (bin/decision_ledger.test.py test_a_merge_closes_the_prs_it_replaced).",
+            "One bad number on a Supersedes line stops no other close: each PR is fetched on its own, another repository's reference is ignored, and a number that is no PR here is dropped with one note (bin/decision_ledger.test.py test_one_bad_number_stops_no_other_close).",
+            "A delegated worker's merge starts nothing itself: it waits in the main checkout's state file until a home session's next prompt or merge runs it, and one made in another clone runs when note_product_merges first sees it (bin/decision_ledger.test.py test_a_merge_made_in_another_clone_is_closed_from_home, test_a_workers_merge_is_closed_from_home).",
+            "A PR close-replaced cannot close stays open with one note naming the reason and is tried again at the next merge; the merge result never waits for it or fails with it (bin/decision_ledger.test.py test_a_failed_closure_never_reaches_the_merge).",
             "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it remains pending until GitHub reports MERGED; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged or bound; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
@@ -4767,6 +4824,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A timed resume or follow-up promised to Simon happens even when the session restarts, and a missed one is run once and named late instead of vanishing.",
         "purpose": "Durable copy of every CronCreate task in <project>/.context/scheduled-tasks.json with missed-run catch-up: PostToolUse records and cancels, SessionStart and UserPromptSubmit surface OVERDUE (run now, once) and PENDING-not-armed (re-arm after CronList) tasks.",
         "criteria": [
+            "An explicit CLI --root wins for another Git common directory or a non-Git folder. A worktree of the chat repository keeps the chat project journal; ordinary cwd lookup retains the native project fallback. Scheduled-task completion and obligation journal writes stay in the selected project and never change the chat project (scheduled_tasks.test.py test_explicit_root_cli_does_not_mutate_another_project; obligations.test.py test_explicit_root_add_stays_in_its_own_journal).",
             "Observe active fleet and system parts on owner-bound five-minute ticks, including quiet intervals. Preserve unknown hosts and expired coverage; avoid persistent OS registrations and detached unbounded watchers.",
             "Include allocator rebalance --event wake in the durable session wake prompt before dispatch; retain its stable infrastructure marker and delegated-worker exemption (scheduled_tasks.test.py).",
             "PostToolUse CronCreate records cron, prompt, recurring, job id and creating session; re-creating the same cron and prompt in that session re-links its record. A different session cannot rearm, fire, cancel, unarm or list-proof its tasks.",
@@ -4827,12 +4885,27 @@ CONTRACTS: dict[str, dict] = {
                    "bin/session-reaper.py runs it on every tick, and from any session's next command while memory, swap "
                    "or a memory-backed temp folder is over 80%.",
         "criteria": [
+            "Require readable exact recovery copies before originals leave; reviewed holding batches share that proof, preserving activation, quarantine and owner gates. Reports distinguish proven and unknown ownership (ended_sessions.test.py).",
             "Stops a process group adopted by init only when its folder belongs to an ended session (Claude Code's folder number, an own-repo clone no live transcript names, a test prefix, or an ended session's transcript naming it) and it is idle 12 h, 2 h over 80%, or 48 h when it listens on a port; an unknown owner is listed, a phone preview and a leased stack stay (bin/ended_sessions.test.py real processes).",
             "Keeps every temp folder that a live or paused session, any .context note (subfolders too), a brief, a worker report or a resume note names, by path or number; the home machine sends its names to each server with the pass, and one unreadable source removes nothing. bin/state_retention.py's 7-day scratch rule keeps the same folders.",
             "Waits 12 h, or 2 h over 80% only in a temp folder that lives in memory and only for a folder with no picture, video, note or data file missing from git. The first real pass on a machine moves folders to ~/.cache/agents-removed for 7 days instead of deleting; each pass logs every folder it took and `put-back` returns one without overwriting. A session's folders stay or go together: one that is named, young or open keeps the rest.",
             "Removes an ended session's folder or a clone only when no process has a file or cwd in it and every git checkout in it is committed and on its remote (a pull request head counts); one with unsaved work is copied to ~/.cache/agents-kept, compared, and listed; a failed copy keeps the original.",
             "Leaves every repo of an owner other than the config's and the work org's alone, inside a scratch folder too; a live, parked or quota-paused session's folders stay; an unreadable session, open-file, port or capacity list stops and removes nothing.",
             "Changes nothing on a machine whose registry row says runs none: the home machine reads the registry, a remote needs a pass whose first line is the home machine's yes, dated in the last 24 h and naming that machine's own id. A missing, copied, touched, future or old pass allows a dry run only, whatever RELEASED says (bin/ended_sessions.test.py).",
+        ],
+    },
+    "bin/app_leftovers.py": {
+        "mission": "An app Simon removed is gone completely without him tidying up; an app he still has is never touched, and no file of his own goes without him being told where it is.",
+        "purpose": "Moves the recorded folders of a removed Mac app to the sweep's holding folder and names its lines in "
+                   "SSH and tool configs. bin/ended_sessions.py runs it in every sweep, behind the same release switch.",
+        "criteria": [
+            "Acts only on an app listed under removedApps with a name, bundle id and removal day, and only when no bundle, process or launch item of it exists; an unreadable list counts as still installed (bin/app_leftovers.test.py).",
+            "Moves only recorded folders, plus exact paths carrying the bundle id from the recorded Homebrew cask, to ~/.cache/agents-removed for 7 days; it deletes nothing itself, and a similar folder name is untouched.",
+            "Only tells a folder with uncommitted, unpushed or bare git work, a worktree elsewhere, a file newer than the removal, an open file, a link, or a shared or protected place such as ~/.ssh.",
+            "Keeps and names a folder holding a file saved nowhere else, git-ignored ones included; packages, caches and build output do not count, nor files the app wrote in its own ~/Library storage outside a git checkout.",
+            "Names every moved folder once at session start with its place in the holding folder and its last day.",
+            "Proposes an unrecorded app once, with the paths its bundle id and cask point to, after it was missing in two sweeps at least a day apart; an empty application folder proves nothing, and nothing of it moves.",
+            "Never writes an SSH or tool config and never prints a line's text: the session-start line names file and line numbers, and is gone once he deleted them.",
         ],
     },
     "bin/session-reaper.py": {
@@ -5013,4 +5086,197 @@ CONTRACTS: dict[str, dict] = {
     },
     # --- The connector registry is local data outside this repo (connectorRoots); the tracked
     #     templates are connectors/*.json.example. No per-record contract entries. ---
+}
+
+
+# Exact KPI instruction text -> every full-rule home. Numbers and definitions may live in KPIS.md.
+KPI_HOMES = {
+    'Ask coverage': {
+        'DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.': (
+            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': 'TEST: every ask clause in the ledger has a verdict against it.'},
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
+            {'home': '`references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built', 'phrase': 'One verdict per clause of each recorded ask'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'Repeat until it comes back with nothing actionable.'},
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
+        ),
+        "DON'T stop with a part missing, and don't wait for him to run the skill.": (
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
+        ),
+        'TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'Quality of results': {
+        'DO check features, quality, quantity and speed of the results against how they were before the change.': (
+            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'Prove on the refreshed head that people see only the same or better'},
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': 'task batch.'},
+        ),
+        "DON'T let a change remove a feature, or make results worse, fewer or slower.": (
+            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': "DON'T let a change remove a feature, or make results worse, fewer or slower."},
+        ),
+        'TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.': (
+            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.'},
+        ),
+    },
+    'Speed of delivery': {
+        'DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.': (
+            {'home': '`references/testing-strategy.md` § Size the checks to the change', 'phrase': 'DO classify every change into ONE tier before dispatching any check'},
+            {'home': '`references/testing-strategy.md` § Quick path', 'phrase': 'one-surface copy or colour change'},
+        ),
+        'DO run tests once at the end, fix everything, then run them again to confirm.': (
+            {'home': '`references/testing-strategy.md` § Verify once, at convergence', 'phrase': 'DEFAULT: build all the fixes first'},
+            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': 'DO fix ALL of them in one batch'},
+        ),
+        "DO work in parallel, on other machines too, whenever the parts don't depend on each other.": (
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO read Linux CPU through the shared averaged probe'},
+            {'home': '`references/parallelization.md` § Parallelize across tasks AND stages', 'phrase': 'Parallelize across BOTH tasks and stages'},
+        ),
+        "DON'T judge speed by the clock alone, because a busy computer distorts it.": (
+            {'home': '`references/session-performance.md` § End-of-session learning', 'phrase': "DON'T judge speed by the clock alone"},
+        ),
+        'TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: a new text colour is one edit, one check, one commit.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'Observability and monitoring': {
+        'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
+            {'home': '`references/machine-monitoring.md` § Cadence and findings', 'phrase': 'two hours after the prior attempt'},
+            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'Capture CPU, load per vCPU, available RAM'},
+        ),
+        'DO give everything we build logs and tests.': (
+            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': 'DO give everything we build logs and tests.'},
+        ),
+        "DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.": (
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'No reading is not a good reading.'},
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'Tests alone leave a reported fix landed, unverified'},
+            {'home': '`references/git-pr-deploy.md` § Shipping is not done until the deploy is verified', 'phrase': 'A merge is a request to deploy, not a deployment.'},
+        ),
+        'TEST: 100% of finished changes have their real-use checks read by the deadline.': (
+            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'missed deadlines are visible and reopen the repair'},
+        ),
+        "EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.": (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'Build on giants': {
+        'DO search first for a popular, maintained package, before building and before patching our own again.': (
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'before writing a new utility'},
+            {'home': '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools', 'phrase': 'DO use the maintained mainstream package, model or service'},
+        ),
+        "DO still take it when it lacks something small we don't need, and check again whether it really lacks it.": (
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'Keep the mainstream option for minor or unrequested gaps.'},
+        ),
+        'DO let it replace the whole part where it can, and leave to the model what the model can do.': (
+            {'home': '`references/code-best-practices.md` § Reuse table: one row per component, model-native first', 'phrase': 'DO let it replace the whole part where it can'},
+        ),
+        'TEST: 100% of new capabilities have a recorded check for a maintained, popular package.': (
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'each declared new capability has a valid maintained mainstream receipt'},
+        ),
+        'EXAMPLE: the ready-made real-time voice model worked far better than our own handling.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'Accuracy': {
+        'DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.': (
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
+            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
+            {'home': '`references/testing-strategy.md` § Production source fidelity', 'phrase': 'Export the raw records the changed code reads'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
+        ),
+        "DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.": (
+            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': "DON'T change a point he gave without his OK."},
+        ),
+        "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.": (
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match."},
+            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
+        ),
+        'EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'Business result': {
+        'DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.': (
+            {'home': '`rules/process.md` § Claims about third parties must come from primary sources', 'phrase': 'DO decide every business, revert'},
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § Corroborated data verdict: one deciding number in the KPI frame', 'phrase': 'LTV:CAC decides; revenue per user leads beside it.'},
+        ),
+        "DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.": (
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': "DON'T invent a number for something that isn't built."},
+        ),
+        "TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.": (
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': 'TEST: 100% of business decisions carry both numbers'},
+        ),
+        'EXAMPLE: turning off an A/B test arm.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    "Don't water down the config": {
+        'DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.': (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO keep every existing line of a rule, reference, skill or goal word for word'},
+        ),
+        "DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.": (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO change or remove a line only when it is'},
+        ),
+        "DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.": (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': "DON'T shorten Simon’s own words."},
+        ),
+        'TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.': (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'The landing check reads the removed lines and refuses the change.'},
+        ),
+        'EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.': (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'the loop was gone and nobody noticed.'},
+        ),
+        "DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.": (
+            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'DO write every new or changed rule in this order:'},
+        ),
+        "DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.": (
+            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'DO replace each sensitive part with a generic word in square brackets, even when he said it himself,'},
+        ),
+        "EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.": (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: rules that came from him without his words beside them = 0; sensitive details in a quote = 0.': (
+            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'TEST: rules that came from him without his words = 0; sensitive details in a quote = 0;'},
+        ),
+    },
+    "Written in the config's language": {
+        'DO write every part of the config, these KPIs included, the way `references/config-writing-standard.md` says. That file owns the language.': (
+            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO write the instruction as a DO line.'},
+            {'home': '`references/config-writing-standard.md` § The three things a rule must state', 'phrase': 'the DEFAULT to apply, the NUMBER or threshold, the TEST'},
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO apply this standard to `KPIS.md` and `CLAUDE.md` too.'},
+        ),
+        'DO write specific examples and the general advice together.': (
+            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO give a specific example beside the general rule'},
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO write the specific example together with the general advice.'},
+        ),
+        'DO keep the full rule in one place, and point to it from every other place that needs it.': (
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+        ),
+        "DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.": (
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+        ),
+        "TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.": (
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+        ),
+        'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
 }

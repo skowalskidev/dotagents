@@ -4,6 +4,9 @@ A user-scope MCP for verifying UI changes in a **real, logged-in browser** — t
 
 ## The test browser — every browser operation runs in Chrome for Testing
 
+Simon's words, 2026-12-16: "Yeah, but I want to test it in the chrome for testing so that we can reliably keep testing it in
+the future, et cetera, and not run into this problem again."
+
 **DO run every browser operation in Chrome for Testing, the visibly marked test browser: co-pilot
 walks, eyeball passes, screenshots, login flows, and any state Simon is to look at or click.** Launch
 it with `~/.agents/bin/test-browser.sh launch` (resolves the newest Playwright build at run time) and
