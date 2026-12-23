@@ -536,6 +536,92 @@ def test_the_marshal_reloads_when_a_landing_changes_its_script(tmp):
     check(q.marshal_pid(config) == 0, "reload: the marshal lock was still held across the re-exec")
 
 
+def test_withdrawal_removes_only_the_queued_attempt_and_preserves_work(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "withdrawn")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    q.withdraw(config, entry["branch"], "hold this repair for the combined batch")
+    check(q.entries(config) == [], "withdrawn branch remained runnable in the queue")
+    check(wt.exists() and git(config, "branch", "--list", entry["branch"]), "withdrawal deleted durable work")
+    check(cb.load(config, entry["branch"])["status"] == "blocked", "withdrawal lost the branch owner/next action")
+    check(q.history(config)[-1]["result"] == "withdrawn", "withdrawal has no outcome receipt")
+    with patch.object(q, "land_cmd", side_effect=AssertionError("withdrawn snapshot started a lander")):
+        q.land_one(config, entry)
+    check(q.entries(config) == [], "a stale marshal snapshot recreated a withdrawn entry")
+    code, message = q.wait(config, entry["branch"], timeout=0)
+    check(code == 2 and "withdrawn" in message, "wait did not report the actual withdrawn attempt")
+
+
+def test_withdrawal_refuses_its_own_active_attempt_even_when_attempts_is_zero(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "active")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    check(entry["attempts"] == 0, "control is not the reported attempts=0 case")
+    with q.entry_lock(config, entry["branch"]):
+        try:
+            q.withdraw(config, entry["branch"], "hold until its attempt completes")
+            check(False, "withdrawal claimed to cancel an in-flight attempt")
+        except ValueError as error:
+            check("active queue operation" in str(error), "active refusal hides its meaning")
+    check(q.entry_path(config, entry["branch"]).is_file(), "active refusal removed the queued attempt")
+    check(not q.history(config), "active refusal fabricated a withdrawal receipt")
+
+
+def test_withdrawal_during_another_branchs_marshal_is_allowed(tmp):
+    import fcntl
+    config = make_repo(tmp)
+    one, other = draft(config, "withdraw-me"), draft(config, "other")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(one, HASH, "s1")
+        q.enqueue(other, HASH, "s2")
+    branches = {e["root"]: e["branch"] for e in q.entries(config)}
+    fd = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        with q.entry_lock(config, branches[str(other)]):
+            q.withdraw(config, branches[str(one)], "another branch may keep landing")
+        check([e["branch"] for e in q.entries(config)] == [branches[str(other)]],
+              "withdrawal changed the other branch or kept its own entry")
+    finally:
+        os.close(fd)
+
+
+def test_the_marshal_outlives_an_enqueue_of_the_branch_it_picks_up(tmp):
+    import threading
+    config = make_repo(tmp)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = fake_lander(tmp)
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(draft(config, "busy", 5), HASH, "s1")
+    held, done = threading.Event(), []
+    def other():
+        with q.entry_lock(config, "config-update/busy"):
+            held.set()
+            time.sleep(0.5)
+            done.append(len(q.history(config)))
+    thread = threading.Thread(target=other)
+    thread.start()
+    held.wait(5)
+    check(q.marshal(config) == 0, "the marshal ended on a short lock of another operation")
+    thread.join()
+    check(done == [0] and q.history(config)[-1]["result"] == "landed", f"it did not wait its turn: {done} {q.history(config)}")
+
+
+def test_a_superseded_queue_snapshot_never_starts_the_old_lander(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "newattempt")
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(wt, HASH, "s1")
+    entry = q.entries(config)[0]
+    q.write_json(q.entry_path(config, entry["branch"]), dict(entry, enqueued_at=entry["enqueued_at"] + 1))
+    with patch.object(q, "land_cmd", side_effect=AssertionError("stale attempt started the lander")):
+        q.land_one(config, entry)
+    check(q.entries(config)[0]["enqueued_at"] != entry["enqueued_at"], "old snapshot changed the replacement attempt")
+
+
 def test_wait_reports_this_attempt_only(tmp):
     """`wait` answers for the attempt it saw queued: an older blocked row of the same branch never answers
     (the hand-written status loops of 2026-12-12 matched any row for the branch name)."""
@@ -613,7 +699,12 @@ def main():
                  test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,
                  test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
-                 test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers):
+                 test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers,
+                 test_withdrawal_removes_only_the_queued_attempt_and_preserves_work,
+                 test_withdrawal_refuses_its_own_active_attempt_even_when_attempts_is_zero,
+                 test_withdrawal_during_another_branchs_marshal_is_allowed,
+                 test_the_marshal_outlives_an_enqueue_of_the_branch_it_picks_up,
+                 test_a_superseded_queue_snapshot_never_starts_the_old_lander):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)

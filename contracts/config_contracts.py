@@ -3846,6 +3846,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A finished config branch lands within 30 min without its agent waiting: one marshal owns the landing queue.",
         "purpose": "Merge-queue owner for config landings: enqueue a reviewed config-update/* worktree and hand off; one detached marshal per machine lands the queue serially through bin/config-land-check.py and records each outcome; status, kick, lag and waiting report it.",
         "criteria": [
+            'Withdrawal holds only the exact branch operation lock: an in-flight attempt refuses without mutation, an unrelated marshal continues, and stale snapshots cannot start removed or replaced entries; branch/worktree remain (config_land_queue.test.py).',
             "enqueue retains queued_by separately from the drafting owner; blocked and landed history retain by, so next-input context assigns a refused submission to the session that queued it.",
             "One full run covers up to 5 landings: it waits at most 30 min, only while something is queued or a branch was committed in the last 30 min, and starts at once otherwise. A change to a guard, the landing step or the ask recorder shares no run.",
             "numbers prints wait per landing, quick-check breaks, full-run breaks and full runs per landing; the marshal logs one row after each full run, and a failed write holds no landing.",

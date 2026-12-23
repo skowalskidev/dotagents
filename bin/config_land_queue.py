@@ -12,6 +12,9 @@ check, records the result and keeps going until the queue is empty, so an agent 
             (branch, worktree, head, hash, finished and enqueued times) to <git-common-dir>/agent-config-land-queue/,
             marks the branch `queued` in bin/config_branches.py (so the owner's Stop gate lets it go) and starts
             the marshal, detached, when none runs. Prints the queue position and the marshal log.
+  withdraw --branch config-update/NAME --reason TEXT
+            refuses only while this branch has an active operation; otherwise records and removes its queued attempt;
+            preserves its branch/worktree. Never unlink an entry or edit its handed-off worktree to cancel it.
   marshal   the serial owner (one per machine: a non-blocking flock on agent-config-marshal.lock; a second start
             exits 0). Per entry: refuse a head that moved since review (blocked: re-run --diff, enqueue again),
             run the branch's own bin/config-land-check.py --reviewed with a long lock wait, then on exit 0 record
@@ -37,6 +40,7 @@ AGENT_MARSHAL_LAND_CMD and AGENT_MARSHAL_POST_MERGE_CMD replace the land-check a
 AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of detached (tests).
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -104,6 +108,23 @@ def qdir(root):
 
 def entry_path(root, branch):
     return qdir(root) / (branch.replace("/", "__") + ".json")
+
+
+@contextlib.contextmanager
+def entry_lock(root, branch, wait=False):
+    """Serialize an enqueue, landing or withdrawal of one branch, without waiting on an active lander."""
+    folder = qdir(root) / "locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (branch.replace("/", "__") + ".lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"{branch} has an active queue operation; nothing changed") from error
+        yield
+    finally:
+        os.close(fd)
 
 
 def now_iso(t=None):
@@ -308,13 +329,14 @@ def enqueue(root, reviewed, by=""):
                          "background, fix everything it names in one batch, then enqueue")
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
-    write_json(entry_path(root, branch), {
-        "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
-        "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0, "started_by": started_by, **derive_priority(root)})
-    data = cb.load(root, branch)
-    cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
-                               note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
+    with entry_lock(root, branch):
+        write_json(entry_path(root, branch), {
+            "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
+            "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
+            "attempts": 0, "not_before": 0, "started_by": started_by, **derive_priority(root)})
+        data = cb.load(root, branch)
+        cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
+                                   note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
     pid = start_marshal(root)
     order = [e["branch"] for e in entries(root)]
     pos = order.index(branch) + 1 if branch in order else 0
@@ -366,7 +388,52 @@ def block(repo, entry, reason, out_log):
     note(f"blocked {entry['branch']}: {reason}")
 
 
+def withdraw(root, branch, reason):
+    """Withdraw under the branch operation lock; keep the branch and worktree."""
+    if not branch.startswith(cb.PREFIX) or not reason.strip():
+        raise ValueError("withdraw needs a config-update branch and its reason")
+    if not git(root, "rev-parse", "--git-common-dir"):
+        raise ValueError("cannot identify this repository; nothing was withdrawn")
+    with entry_lock(root, branch):
+        path = entry_path(root, branch)
+        if not path.is_file():
+            raise ValueError(f"{branch} is not queued; nothing was withdrawn")
+        entry = json.loads(path.read_text())
+        if entry.get("branch") != branch:
+            raise ValueError("queue entry does not match the requested branch; nothing was withdrawn")
+        receipt = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
+        held = qdir(root) / "held" / (path.stem + "--" + receipt + ".json")
+        held.parent.mkdir(parents=True, exist_ok=True)
+        if held.exists():
+            raise ValueError("withdrawal receipt already exists; inspect it before changing the queue")
+        os.rename(path, held)
+        cb.block(root, branch, entry.get("by") or "marshal",
+                 f"withdrawn: {reason}; keep {entry['root']} and enqueue again after a fresh review")
+        append_history(root, dict(branch=branch, result="withdrawn", sha=entry["head"],
+                                  enqueued_at=entry["enqueued_at"], at=time.time(), reason=reason,
+                                  log=str(held)))
+        return entry
+
+
 def land_one(repo, entry):
+    # A queue snapshot is not ownership. Re-read under the same lock as enqueue/withdraw, so a
+    # removed or replaced attempt never starts, and re-enqueue cannot replace an active attempt. It waits: an enqueue
+    # or a withdrawal holds the lock for a moment only, and refusing here would end the marshal.
+    with entry_lock(repo, entry["branch"], wait=True):
+        path = entry_path(repo, entry["branch"])
+        try:
+            current = json.loads(path.read_text())
+        except FileNotFoundError:
+            note(f"skipped {entry['branch']}: its queued attempt was withdrawn")
+            return
+        identity = ("branch", "head", "reviewed", "enqueued_at")
+        if any(current.get(key) != entry.get(key) for key in identity):
+            note(f"skipped {entry['branch']}: its queued attempt changed")
+            return
+        return _land_one(repo, current)
+
+
+def _land_one(repo, entry):
     branch = entry["branch"]
     path = entry_path(repo, branch)
     logs = qdir(repo) / "logs"
@@ -574,6 +641,8 @@ def wait(root, branch, timeout=LAND_TIMEOUT_S, interval=WAIT_POLL_S, sleep=time.
             r = rows[-1]
             if r.get("result") == "landed":
                 return 0, f"landed {branch} as {r.get('sha', '')[:12]}"
+            if r.get("result") == "withdrawn":
+                return 2, f"withdrawn {branch}: {r.get('reason', '')} (receipt {r.get('log', '-')})"
             return 2, f"blocked {branch}: {r.get('reason', '')} (log {r.get('log', '-')})"
         if not queued and attempt is None:
             return 3, f"{branch} is not queued and has no landing record: enqueue it first"
@@ -611,6 +680,9 @@ def main(argv=None):
     p = sub.add_parser("enqueue")
     p.add_argument("--reviewed", required=True)
     p.add_argument("--session", default="")
+    p = sub.add_parser("withdraw")
+    p.add_argument("--branch", required=True)
+    p.add_argument("--reason", required=True)
     sub.add_parser("marshal")
     sub.add_parser("kick")
     sub.add_parser("status")
@@ -631,6 +703,9 @@ def main(argv=None):
                   f"log {common(a.root) / MARSHAL_LOG}. Hand off and end the turn: the marshal lands it, removes "
                   f"the worktree, and records a blocker in config_branches.py if it cannot. To be told the outcome, "
                   f"run `config_land_queue.py wait --branch {branch}` in the background (0 landed, 2 blocked).")
+        elif a.cmd == "withdraw":
+            withdraw(a.root, a.branch, a.reason)
+            print(f"withdrawn {a.branch}; branch and worktree retained for a fresh review")
         elif a.cmd == "marshal":
             return marshal(a.root)
         elif a.cmd == "kick":
