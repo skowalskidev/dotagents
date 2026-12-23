@@ -53,7 +53,7 @@ def save_case(case):
 def result(was, should):
     if was == should or was in OPEN and should in OPEN:
         return "right"
-    if should in OPEN and was in ("done", "answered", "dropped", "kept"):
+    if should in (*OPEN, "landed") and was in ("done", "answered", "dropped", "kept"):
         return "called done, was open"
     return "false alarm" if was in OPEN else "wrong"
 

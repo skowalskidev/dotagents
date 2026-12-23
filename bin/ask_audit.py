@@ -11,6 +11,9 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   5. CHECK, by code: an ask starts as missing and only proof of the right kind changes that. Done needs a merged pull request,
      a commit on main or a row closed with evidence; dropped needs his own later words; an agent's sentence is never proof.
 
+     A merged pull request whose check on production is still open is "landed", never done; that check is its row, so it gets no
+     second one. An open ask names the last step that has a receipt.
+
   6. ROWS: with --file each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
@@ -54,6 +57,9 @@ import typed_messages  # noqa: E402
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
 STATES = ("done", "running", "waiting", "answered", "dropped", "kept", "missing")
+# The one order of steps, read from receipts that exist already: his message, an owner's row, a worker's brief, a pull request,
+# its merge, its check on production. "landed" is given by code only, when the last of them is still open.
+STEPS = ("asked", "owned", "briefed", "in work", "landed", "seen working")
 OPEN_STATES = ("missing", "claimed", "unread")
 HEAD, TAIL = 2400, 800      # of one long message: his ask opens or closes it, a pasted document fills the middle
 BATCH_CHARS, BATCH_ASKS = 14_000, 10
@@ -420,7 +426,7 @@ def holds(ask, state, proof, until):
 
 def seen(found, until):
     """What a verdict rested on; the same again means the same verdict."""
-    return digest(JUDGE_RULES, *sorted(f"{d['id']} {until - d['t'] < STALE_S if d['kind'] == 'worker' else d['state']}" for d in found))
+    return digest(JUDGE_RULES, *sorted(f"{d['id']} {until - d['t'] < STALE_S if d['kind'] == 'worker' else d['state']}{' unseen' if d.get('unseen') else ''}" for d in found))
 
 
 def judge(every, proof, until, model, meter, memory):
@@ -432,7 +438,7 @@ def judge(every, proof, until, model, meter, memory):
             if not kept or kept["seen"] != seen(found[a["id"]], until):
                 asks.append(a)
                 continue
-        a.update({k: kept[k] for k in ("state", "proof", "why", "said")})
+        a.update({k: kept[k] for k in ("state", "proof", "why", "said", "step") if k in kept})
         meter["kept"] += 1
 
     def show(a):
@@ -459,12 +465,15 @@ def judge(every, proof, until, model, meter, memory):
         named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and proof.docs[p] not in named]
         state = v.get("state") if v.get("state") in STATES else "missing"
         wrong = holds(a, state, named, until)
-        a.update(state=("claimed" if state in ("done", "answered") else "missing") if wrong else state, proof=[d["id"] for d in named],
-                 why=str(v.get("why") or "no verdict came back") + (f" ({wrong})" if wrong else ""), said=state)
+        waits = [f"{d['id']} is merged, its check on production is still open ({d['unseen']})" for d in named if d.get("unseen")] if state == "done" and not wrong else []
+        state = "landed" if waits else state
+        why = str(v.get("why") or "no verdict came back") + "".join(f" ({w})" for w in waits)
+        a.update(state=("claimed" if state in ("done", "answered") else "missing") if wrong else state, step=step(named), proof=[d["id"] for d in named],
+                 why=why + (f" ({wrong})" if wrong else ""), said=state)
         if v:  # no answer is no verdict: the next run asks again
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
             memory.show({k: x for k, x in a.items() if k != "id"}, list(near.values()), until)
-            memory.verdicts[a["key"]] = {"seen": seen(found[a["id"]], until), **{k: a[k] for k in ("state", "proof", "why", "said")}}
+            memory.verdicts[a["key"]] = {"seen": seen(found[a["id"]], until), **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
 
 
@@ -488,6 +497,28 @@ def audit(said, docs, until, model=auditor.model, memory=None):
     return sorted(asks, key=lambda a: a["t"]), {**meter, "seconds": round(time.monotonic() - started), "messages": len(said)}
 
 
+def unseen(root, docs):
+    """Each merged pull request whose production check is still open says so (bin/obligations.py product rows). One merged before
+    those checks existed is `not-observed` there: no work, so its ask stays done, yet nobody saw it work."""
+    checks = {str(r.get("pr")): r for r in obligations.store_state(Path(root))[0].values() if r.get("source") == "product"}
+    for d in docs:
+        r = checks.get(str(d.get("number"))) if d["kind"] == "pr" and d["state"] == "merged" else None
+        if r and r.get("state") in ("open", "blocked", "closed"):
+            d["seen" if r["state"] == "closed" else "unseen"] = r["id"]
+    return docs
+
+
+def step(proof):
+    """The furthest step with a receipt."""
+    prs, rows_ = [d for d in proof if d["kind"] == "pr"], [d for d in proof if d["kind"] == "row"]
+    landed = [d for d in prs if d["state"] == "merged"] + [d for d in proof if d["kind"] == "commit"]
+    if landed:
+        return "seen working" if any(d.get("seen") for d in landed) and not any(d.get("unseen") for d in landed) else "landed"
+    if any(d["state"] == "open" for d in prs):
+        return "in work"
+    return "briefed" if any(d["kind"] == "worker" for d in proof) else "owned" if rows_ else "asked"
+
+
 def reply_docs(replies):
     """Replies by paragraph: the answer to one ask often stands far down in a long reply."""
     out = []
@@ -503,7 +534,7 @@ def gather(root, since, until, words="", at=0):
     said, replies = read_chats(root, since, until)
     if words:  # a practice run on one saved message
         said = [{"id": "m1", "t": at, "sid": "practice", "text": words}] + [{**m, "id": f"m{i}"} for i, m in enumerate((m for m in said if m["t"] > at), 2)]
-    return said, pull_requests(root, until) + commits(until) + rows(root, until) + workers(until) + reply_docs(replies)
+    return said, unseen(root, pull_requests(root, until)) + commits(until) + rows(root, until) + workers(until) + reply_docs(replies)
 
 
 def table(asks, meter):
@@ -516,7 +547,7 @@ def table(asks, meter):
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
     order = sorted(asks, key=lambda a: (a["state"] not in OPEN_STATES, -a["t"]))
-    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''} | {', '.join(a['proof'][:4])} | {cell(a['why'])}"
+    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''}{f" (step: {a['step']})" if a.get('step') and a['state'] in OPEN_STATES else ''} | {', '.join(a['proof'][:4])} | {cell(a['why'])}"
                             + (f" (not compared with {', '.join(a['not compared'])})" if a.get("not compared") else "") + " |" for a in order])
 
 

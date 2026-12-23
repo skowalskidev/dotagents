@@ -64,6 +64,27 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
                            ([doc("worker")], "claimed"), ([doc("row", closed=True)], "claimed"), ([pr(1, "merged", t=T - 30)], "claimed"), ([], "claimed")):
             self.assertEqual(verdict("done", docs), want, docs)
 
+    def test_merged_is_not_done_while_its_check_on_production_is_open(self):
+        waiting = {**pr(1, "merged"), "unseen": "product-1"}
+        self.assertEqual(verdict("done", [waiting]), "landed")
+        self.assertEqual(verdict("done", [pr(1, "merged")]), "done")
+        self.assertEqual(verdict("done", [pr(2, "merged"), waiting]), "landed")
+        self.assertEqual(verdict("running", [waiting, pr(3, "open")]), "running")
+        self.assertNotIn("landed", aa.SETTLED + aa.OPEN_STATES)   # looked at again, and its own row is the production check
+        rows = {"a": {"id": "a", "source": "product", "pr": "1", "state": "open"}, "b": {"id": "b", "source": "product", "pr": "2", "state": "not-observed"},
+                "c": {"id": "c", "source": "product", "pr": "3", "state": "closed"}, "d": {"id": "d", "source": "request", "pr": "4", "state": "open"}}
+        with patch.object(aa.obligations, "store_state", return_value=(rows, {})):
+            got = aa.unseen("/r", [pr(1, "merged"), pr(2, "merged"), pr(3, "merged"), pr(4, "merged"), pr(5, "open")])
+        self.assertEqual(([d["number"] for d in got if d.get("unseen")], [d["number"] for d in got if d.get("seen")]), ([1], [3]))
+
+    def test_an_ask_names_the_last_step_that_has_a_receipt(self):
+        for docs, want in (([], "asked"), ([doc("reply")], "asked"), ([doc("row")], "owned"), ([doc("row"), doc("worker")], "briefed"),
+                           ([doc("worker"), pr(1, "open")], "in work"), ([{**pr(1, "merged"), "unseen": "x"}], "landed"), ([doc("commit")], "landed"),
+                           ([pr(1, "merged"), pr(2, "open")], "landed"),
+                           ([{**pr(1, "merged"), "seen": "x"}], "seen working"), ([{**pr(1, "merged"), "seen": "x"}, {**pr(2, "merged"), "unseen": "y"}], "landed")):
+            self.assertEqual(aa.step(docs), want, docs)
+            self.assertIn(want, aa.STEPS)
+
     def test_a_reply_never_proves_that_a_rule_or_hold_is_kept(self):
         for kind in ("rule", "hold"):
             self.assertEqual(verdict("done", [doc("reply", "kept: calendar export button")], kind), "claimed")

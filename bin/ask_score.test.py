@@ -65,6 +65,7 @@ class Scores(unittest.TestCase):
         self.judged("done")
         self.assertIn("right", self.mark("done")[1])
         self.assertEqual(sc.saved(), {})
+        self.assertEqual(sc.result("done", "landed"), "called done, was open")
         self.assertIn("called done, was open", self.mark("missing")[1])
         case, = sc.saved().values()
         self.assertEqual((case["should"], "state" in case["ask"], case["docs"][0]["id"]), ("missing", False, "PR#1"))
