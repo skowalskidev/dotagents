@@ -887,7 +887,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
   launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
-  (`product-missing-N`) closes on its deploy and its `product-smoke` result, or retires unread as `not-observed`
+  (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
+  (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`
   when its merge predates that reading; `close` refuses it.
   TEST: `bin/work_queue.test.py QueueLock` (the fix for a check that held the lock over 7 minutes on
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
