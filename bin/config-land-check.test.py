@@ -756,9 +756,6 @@ def test_suites_run_on_a_remote_linux_machine_unless_local():
     try:
         os.environ["AGENT_LAND_SUITE_HOST"] = "local"
         check(mod.suite_host() is None, "suite_host: 'local' did not run here")
-        os.environ["AGENT_LAND_SUITE_HOST"] = "box"
-        check(mod.suite_host() == "box", "suite_host: a named host was not used")
-        os.environ.pop("AGENT_LAND_SUITE_HOST")
         import types
         import machine_allocator as actual
         machines = [
@@ -767,7 +764,10 @@ def test_suites_run_on_a_remote_linux_machine_unless_local():
             {"name": "other", "ssh": "other-ssh", "audit": {"os": "linux"}}]
         fake = types.SimpleNamespace(read_registry=lambda: {"machines": machines},
                                      quiet_active=actual.quiet_active, is_ruled_out=actual.is_ruled_out, machine_alias=actual.machine_alias)
-        sys.modules["machine_allocator"] = fake
+        sys.modules["machine_allocator"] = fake  # never the real registry: a real quiet order there holds unknown names
+        os.environ["AGENT_LAND_SUITE_HOST"] = "box"
+        check(mod.suite_host() == "box", "suite_host: a named host was not used")
+        os.environ.pop("AGENT_LAND_SUITE_HOST")
         check(mod.suite_host() == "srv-ssh", f"suite_host: the remote Linux machine was not chosen: {mod.suite_host()}")
         machines[1]['_quiet_order'] = dict(quiet=True)
         check(mod.suite_host() == "other-ssh", "suite_host: quiet machine received default suite work")
