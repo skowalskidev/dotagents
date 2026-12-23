@@ -356,6 +356,8 @@ def targets(on, run):
     if not on:
         return None, None
     machine = registry_machine(on)
+    if machine_allocator.is_ruled_out(machine or {}):
+        raise machine_allocator.RuledOut(f'{on} {machine_allocator.SKIPPED}')
     listing = machine_allocator.herdr_machines(run)
     machine = dict(machine or {'name':on,'herdr':on}, ssh=(machine or {}).get('ssh') or on)
     name, _ = machine_allocator.herdr_name(machine, listing, run=run)

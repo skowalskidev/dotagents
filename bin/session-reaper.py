@@ -1052,7 +1052,8 @@ def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
 def ruled_out_here() -> bool:
     """True on a machine Simon ruled out: no cleanup runs, not from its own timer or sessions either. The home machine
     reads its registry; another machine has the file `settings_split.py stop-cleanup` put there, which the first
-    landing after he allows the machine removes. An unreadable registry stops the cleanup too."""
+    landing after he allows the machine removes. No registry (the normal state of a server) rules nothing out; one that
+    is there and cannot be read stops the cleanup."""
     if RULED_OUT.exists():
         return True
     try:

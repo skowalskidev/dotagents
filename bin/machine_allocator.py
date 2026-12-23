@@ -656,9 +656,9 @@ def read_sleep_source(args, data):
     argv.extend(['--zone', args.zone])
     if getattr(args, 'reference', None):
         argv.extend(['--reference', json.dumps(args.reference)])
-    probe = subprocess.run(['hc','exec','--on',source.get('herdr') or source['name'],'--',
-                            'python3','.agents/bin/machine_allocator.py',*argv],
-                           capture_output=True, text=True, timeout=45)
+    probe = run_hc(['hc','exec','--on',source.get('herdr') or source['name'],'--',
+                    'python3','.agents/bin/machine_allocator.py',*argv],
+                   capture_output=True, text=True, timeout=45)
     if probe.returncode:
         return None
     return json.loads(probe.stdout)
