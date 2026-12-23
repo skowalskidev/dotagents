@@ -2241,6 +2241,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
         "criteria": [
             "An ask starts as missing. Done needs a merged pull request, a commit on main or a row closed with evidence; dropped needs his own later words; an agent's sentence proves nothing (bin/ask_audit.test.py OnlyProofChangesAnAsk).",
+            "A closed row proves an ask only when its closing evidence names a pull request, a commit or a link, at the time it was closed; a row this check closed itself proves nothing (test_a_closed_row_proves_an_ask_only_by_naming_its_proof).",
             "One order of steps (asked, owned, briefed, in work, landed, seen working) is read from receipts that exist: a merged pull request whose production check is still open is landed, never done, and an open ask names its last proven step (test_merged_is_not_done_while_its_check_on_production_is_open, test_an_ask_names_the_last_step_that_has_a_receipt).",
             "Only text he typed is an ask: agent messages, briefs, notices and summaries are left out, and words he did not type are refused (HisWordsOnly, test_words_he_never_typed_are_refused).",
             "A message no model answer accounts for is listed as unread, and a run with a failed call is no good run (EveryMessageIsAccountedFor, test_a_run_with_failed_calls_is_no_good_run).",

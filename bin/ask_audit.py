@@ -223,18 +223,23 @@ def commits(until):
     return [{"id": f"COMMIT {h}", "kind": "commit", "state": "on main", "t": int(t), "text": body[:1500]} for h, t, body in rows if int(t) <= until]
 
 
+NAMES_PROOF = re.compile(r"#\d+|https?://|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")  # a pull request, a link or a commit; a bare sentence proves nothing
+
+
 def rows(root, until):
     """The obligations file: what someone wrote down to do."""
     out = []
     for r in obligations.store_state(Path(root))[0].values():
-        t = float(r.get("closed_at") or r.get("ts") or r.get("since") or 0)
         closed = r.get("state") == "closed"
-        if t > until or r.get("source") == SOURCE and not (closed and r.get("evidence")):
+        t = float(closed and r.get("since") or r.get("ts") or r.get("since") or 0)
+        why = str(r.get("reason") or "") if closed else ""  # the obligations file keeps the closing evidence here
+        proven = bool(NAMES_PROOF.search(why))
+        if t > until or r.get("source") == SOURCE and (not proven or why.split(":")[0] in SETTLED):
             continue  # what this check wrote down itself proves nothing
-        out.append({"id": f"ROW {r.get('id')}", "kind": "row", "t": t, "evidence": bool(r.get("evidence")), "closed": closed,
+        out.append({"id": f"ROW {r.get('id')}", "kind": "row", "t": t, "evidence": proven, "closed": closed,
                     "simon": str(r.get("owner") or "").lower() == "simon",
                     "state": ("closed" if closed else "open") + f", owner {r.get('owner') or 'none'}",
-                    "text": " ".join(str(r.get(k) or "") for k in ("item", "next", "evidence"))[:900]})
+                    "text": " ".join(str(r.get(k) or "") for k in ("item", "next", "reason"))[:900]})
     return out
 
 

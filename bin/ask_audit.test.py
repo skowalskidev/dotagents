@@ -270,6 +270,18 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         row, = aa.obligations.store_state(self.root)[0].values()
         self.assertEqual((row["state"], row["reason"]), ("closed", "done: PR#1"))
 
+    def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
+        def closed(evidence, source="chat"):
+            aa.obligations.store_add(self.root, {"t": "open", "id": "r1", "ts": T - 999, "source": source, "item": "calendar export button"})
+            aa.obligations.store_add(self.root, {"t": "close", "id": "r1", "ts": T + 500, "evidence": evidence})
+            return verdict("done", aa.rows(self.root, NOW))
+        for good in ("#12 merged", "https://example.com/run/3", "landed as 3c41aa0f"):
+            self.assertEqual(closed(good), "done", good)  # opened before he asked, closed after
+        for bad in ("an agent says so", "all tests are defaced now"):
+            self.assertIn(closed(bad), aa.OPEN_STATES, bad)
+        self.assertIn(closed("done: PR#1", aa.SOURCE), aa.OPEN_STATES, "this check cannot prove itself")
+        self.assertEqual(closed("#12 merged", aa.SOURCE), "done", "someone else closed it with proof")
+
     def test_a_row_closed_without_proof_opens_again(self):
         aa.put_down(self.root, self.one("missing"), NOW)
         rid, = aa.obligations.store_state(self.root)[0]
