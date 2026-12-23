@@ -735,6 +735,21 @@ all the time is not a realistic case).
 - Interactions must never freeze the interface: use optimistic updates; on navigation, show the next page immediately with a loading state instead of blocking until data arrives.
 - Every item/state the feature surfaces to the user must be resolvable/actionable — no dead ends.
 
+### Tell people their own facts
+
+Simon's words, 2026-12-21, on a message that said only that there was a note about the cards: "why are you conservative? We
+are talking about their cards and their interests." and, on whether it would work, "if they get a generic message like this?"
+
+**DO name the thing itself in every message, notice and email to a person about their own account:** which card, which
+amount, which rate, which date, and the next step.
+**DON'T make a text vague out of caution** ("a note about your cards", "there's an update"), and DON'T write a rule, prompt
+or PR text that tells an agent to. Hiding a person's own data from them protects nobody.
+**DO keep out only what no message ever holds:** a full card number, a password, a code or a key, and other people's data.
+WHY: a message without the fact is not acted on ([NN/g, error messages: generic messages lack context](https://www.nngroup.com/articles/error-message-guidelines/)).
+EXAMPLE: "You have a note about your cards." becomes "Your [bank] card ending 1234 charges 24.9% on $1,200. Pay it by 3 March
+to save $25."
+TEST: read each changed user text alone: it says which item and which number. A text that fits every user the same = fail.
+
 ## Scope discipline
 
 - Don't invent new things: if the existing system already provides a behavior, the new feature retains that behavior and scope — do not change present behavior unless explicitly asked.
