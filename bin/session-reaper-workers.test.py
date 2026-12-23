@@ -603,6 +603,21 @@ class Fleet(unittest.TestCase):
         self.assertTrue(sent[1][1].startswith("[from lost-report] box/t9 (pr-1757) could not deliver this to t17y at "), sent)
         self.assertIn("#1757 done, PASS", sent[1][1])
 
+    def test_the_hourly_wake_leaves_a_quiet_machine_alone(self):
+        import machine_allocator
+        started = []
+        machines = [{"name": "home", "local": True}, {"name": "box", "_quiet_order": {"quiet": True, "until": None}}, {"name": "rack"}]
+        with tempfile.TemporaryDirectory() as td, patch.object(r, "STATE", Path(td)), patch.object(r, "log"), \
+                patch.object(r, "sweep_names", return_value=os.devnull), \
+                patch.object(machine_allocator, "read_registry", return_value={"machines": machines}), \
+                patch.object(machine_allocator, "ruled_out", return_value=set()), \
+                patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}):
+            got = r.fleet("test", popen=lambda argv, **kw: started.append(argv), now=5000)
+            self.assertEqual((got["kicked"], got["skipped"]), (["home", "rack"], {"box": "quiet on his order"}))
+            self.assertFalse(any("box" in argv for argv in started), "a quiet machine was woken")
+            machines[1]["_quiet_order"]["until"] = 4000
+            self.assertIn("box", r.fleet("test", popen=lambda argv, **kw: started.append(argv))["kicked"], "it stays asleep after the order ended")
+
     def test_cleanup_tells_the_parent_once_about_every_worker_it_ended(self):
         def info(addr, name, parent, state="finished", **labels):
             return {"address": addr, "name": name, "parent": parent, "state": state,
