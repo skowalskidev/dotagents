@@ -488,10 +488,12 @@ to perform steps 3 and 4 together. It requires an exact private policy entry, an
 whose head belongs to that same repo, with no hold in either native session or any registered worktree's
 signed journal, including unnumbered holds, and no hold label or changes-requested review, the existing passing local gate on this exact head, current landing
 checks and a fresh scan, then pins the squash merge. A listed repository may itself be a fork.
-When both native session IDs differ, read both; an unreadable session refuses. An unnumbered hold has
-no expiry. Only Simon's later native typed reply in that repository, in any session, releases it:
-`merge #N`, `merge it`, `go on` or `continue`. Apply that same rule to session and journal holds.
-The refusal quotes his words and date and names the exact release reply; an agent's journal entry grants none.
+When both native session IDs differ, read both; an unreadable session refuses. Running sessions apply
+regardless of their repository; other sessions stay scoped to the target repository. Holds have no expiry.
+Only Simon's later native merge word naming this PR (`merge #N`) releases a numbered or unnumbered hold.
+Codex releases require session_meta source `cli`; exec, sub-agent and unknown sources grant none.
+A first native message grants no release. The refusal quotes his words and date, names the exact reply,
+and says "type it in a session you already typed in". An agent's journal entry grants no release.
 With `-R`, head-branch deletion covers GitHub only; remove the local branch and worktree through the
 usual task-owned cleanup. A missing, empty or
 malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned

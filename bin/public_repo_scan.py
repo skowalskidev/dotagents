@@ -134,8 +134,8 @@ def native_hold(clone, repo, pr):
             os.environ["DECISION_LEDGER_HOME"] = before
 
 
-def session_messages(payload, clone, roots):
-    """Read native user words with their repository and original time, never assistant/tool text."""
+def session_messages(payload, clone, roots, running=False):
+    """Running sessions apply regardless of cwd; other sessions remain scoped to this repository."""
     import human_record
     path, sid = Path(payload["transcript_path"]), payload["session_id"]
     try:
@@ -157,10 +157,17 @@ def session_messages(payload, clone, roots):
                 if row.get("type") == "response_item" and body.get("type") == "message" and body.get("role") == "user":
                     stamp = str(row.get("timestamp") or "")
                     scopes[stamp] = scopes.get(stamp, True) and bool(cwd and Path(cwd).resolve() in roots)
-            return [{"quote": text, "ts": stamp} for text, stamp in human_record._typed_stamped(str(path))
-                    if scopes.get(stamp)]
+            return [{"quote": text, "ts": stamp, "release_eligible": meta.get("source") == "cli" and index > 0}
+                    for index, (text, stamp) in enumerate(human_record._typed_stamped(str(path)))
+                    if running or scopes.get(stamp)]
         if rows[0].get("type") == "response_item":
             raise ValueError("native Codex session metadata is missing")
+        if running:
+            native_roots = {row["cwd"] for row in rows if isinstance(row.get("cwd"), str)
+                            and path.parent.name == re.sub(r"[^A-Za-z0-9]", "-", row["cwd"])}
+            if len(native_roots) != 1:
+                raise ValueError("native session project unknown or ambiguous")
+            clone = Path(native_roots.pop())
         events = human_record.standing_events(str(path), sid, clone, native_text=True)
         return [{"quote": event["message"], "ts": event["ts"], "release_eligible": event.get("eligible_for_grant", False)}
                 for event in events
@@ -202,7 +209,7 @@ def repo_sessions(roots):
             continue  # An unrelated unreadable session grants no release.
 
 
-def hold_release(text, repo, pr, numbered=False):
+def hold_release(text, repo, pr):
     """One release predicate for journal and current-session holds. Call only on native user words."""
     import decision_ledger
     typed = decision_ledger._typed()
@@ -213,8 +220,7 @@ def hold_release(text, repo, pr, numbered=False):
         return False
     if typed.holds(text, pr):
         return False
-    return bool(typed.explicit_order(text, pr) or not numbered and (
-        typed.unnamed_order(text) or re.fullmatch(r"\s*(?:please\s+)?(?:go on|continue)[.!\s]*", text, re.I)))
+    return bool(typed.explicit_order(text, pr))
 
 
 def unreleased_hold(holds, messages, repo, pr):
@@ -222,15 +228,17 @@ def unreleased_hold(holds, messages, repo, pr):
     import decision_ledger
     typed = decision_ledger._typed()
     for hold in holds:
+        if hold.get("policy_veto"):
+            return hold
         quote = str(hold.get("quote") or "")
         target = str(hold.get("target") or "")
-        if (target and target != pr or not typed.holds(quote, pr)
-                or not typed._hold_scope_covers(quote, set(), pr)):
+        if (target and target != pr or not target and (not typed.holds(quote, pr)
+                or not typed._hold_scope_covers(quote, set(), pr))):
             continue
         at = decision_ledger._instant(hold.get("ts"))
         if not at or not any((later := decision_ledger._instant(message.get("ts"))) and later > at
-                             and message.get("release_eligible", True)
-                             and hold_release(message["quote"], repo, pr, numbered=bool(target)) for message in messages):
+                             and message.get("release_eligible", False)
+                             and hold_release(message["quote"], repo, pr) for message in messages):
             return hold
     return None
 
@@ -243,25 +251,22 @@ def _native_hold(clone, repo, pr):
     payloads = [current_session(clone, sid) for sid in ids] if len(ids) > 1 else [current_session(clone)]
     state = decision_ledger.policy_states(clone, repo)
     roots = {Path(root).resolve() for root in decision_ledger.policy_roots(clone, repo)}
-    holds = []
+    typed = decision_ledger._typed()
+    holds = [{**row, "target": row.get("pr") or ""} for row in state.values()
+             if row.get("action") in ("hold", "cancel") and (row.get("pr") == pr or
+                not row.get("pr") and typed.holds(str(row.get("quote") or ""), pr))]
     for root in roots:
         holds.extend(row for row in decision_ledger.signed_rows(root, ("decision",))
-                     if row.get("kind") == "typed-hold" and row.get("action") == "hold" and not row.get("target"))
-    typed = decision_ledger._typed()
-    messages = []
+                     if row.get("action") in ("hold", "cancel") and not row.get("target"))
+    messages, control_cache = [], {}
     for payload in payloads:
-        control = decision_ledger.policy_native_control(payload, clone, repo, pr, state)
+        control = decision_ledger.policy_native_control(payload, clone, repo, pr, state, cache=control_cache)
         if control and not control[1]:
             event = control[2]
             quote = str(event.get("matched_clause") or event.get("message") or "")
-            if (not quote or typed.PR_REF_RE.search(quote) or decision_ledger.standing_clause(quote)
-                    or not typed.holds(quote, pr)):
-                raise RuntimeError("explicit hold on this PR in the native ledger")
-            holds.append({"quote": quote, "ts": event.get("ts")})
-        elif not control and any(d.get("action") in ("hold", "cancel") and (d.get("pr") == pr or
-                not d.get("pr") and typed.holds(str(d.get("quote") or ""), pr)) for d in state.values()):
-            raise RuntimeError("explicit hold on this PR in the native ledger")
-        messages.extend(session_messages(payload, clone, roots))
+            holds.append({"quote": quote, "ts": event.get("ts"), "policy_veto":
+                          not quote or decision_ledger.standing_clause(quote) or not typed.holds(quote, pr)})
+        messages.extend(session_messages(payload, clone, roots, running=True))
     holds.extend({**message, "target": pr if typed.PR_REF_RE.search(message["quote"]) else ""}
                  for message in messages if typed.holds(message["quote"], pr))
     if not holds:
@@ -276,9 +281,9 @@ def _native_hold(clone, repo, pr):
             pass  # Cannot clear a signed hold using an unreadable source.
     held = unreleased_hold(holds, messages, repo, pr)
     if held:
-        words = " ".join(str(held.get("quote") or "").split())[:300]
+        words = " ".join(str(held.get("quote") or "original hold words unavailable").split())[:300]
         raise RuntimeError(f'explicit hold: "{words}" ({held.get("ts") or "date unknown"}); '
-                           f'type "merge #{pr}" in this repository to release it')
+                           f'type "merge #{pr}" to release it; type it in a session you already typed in (a first message does not count)')
 
 
 def local_gate(clone, head, branch):
