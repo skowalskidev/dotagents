@@ -680,28 +680,45 @@ def product_producers(criteria):
 PRODUCT_GENERATION_SCHEMA = 2
 
 
-def product_rollout_epoch(config=None):
+def product_rollout_epoch(config=None, *, marker=None, path="bin/obligations.py", allow_fetch=False):
     """Require the native publication transition; an authored date or an environment flag cannot grant migration."""
     import feature_criteria as fc
     config=Path(config or Path.home()/'.agents')
-    marker='PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
+    marker=marker or 'PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
     commits=fc.git(config,'log','--first-parent','--reverse','--format=%H','-S'+marker,'refs/remotes/origin/main',
-                   '--','bin/obligations.py').splitlines()
+                   '--',path).splitlines()
     if not commits:
         raise ValueError('product requirement has no confirmed production publication')
     first=commits[0]
     log=fc.common(config)/'logs/refs/remotes/origin/main'
+    server_fetch=False
+    if allow_fetch:
+        import config_home
+        server_fetch=not config_home.is_home()[0]
+    commit_time=None
+    if server_fetch:
+        commit_time=int(fc.git(config,'show','-s','--format=%ct',first))
     with log.open() as stream:
         for line in stream:
-            m=re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}	update by push',line.rstrip())
+            m=re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip())
             if not m or m[1]=='0'*40:
                 continue
+            pushed=m[4]=='update by push'
+            fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])
+            if not pushed and not fetched:
+                continue
+            if fetched and not 0 <= int(m[3])-commit_time <= 24*3600:
+                continue
+            if allow_fetch:
+                if subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',m[1],m[2]],
+                                  capture_output=True,timeout=3).returncode != 0:
+                    continue
             def contains(sha):
                 return subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',first,sha],
                                       capture_output=True,timeout=3).returncode
             if contains(m[2])==0 and contains(m[1])==1:
                 return int(m[3])
-    raise ValueError('recover the verified config push transition before migrating a product PR')
+    raise ValueError('recover the verified config publication transition before migrating a product PR')
 
 
 def prior_product_pr(root,repo,branch,head,number):

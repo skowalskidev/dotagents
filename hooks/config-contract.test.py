@@ -2688,6 +2688,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/x", "HEAD", "PASS", "Light", light).returncode == 0,
               "A light PASS with a reason and every light receipt was not recorded.")
         # references/testing-strategy.md § Hotfix tier: its receipts are a subset, so no Standard stage blocks it.
+        receipt("security-review")  # the fixture changes db/, so the conditional security stage is due
         check(stages("hotfix", "HEAD").stdout.strip() == "All stages ran"
               and stages("hotfix").stdout.split() == ["sk:ship-resolve-pr-comments", "sk:ship-pr"],
               "`stages hotfix` did not list exactly the hotfix stages: " + stages("hotfix", "HEAD").stdout)
@@ -2897,7 +2898,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         commit(repo, "shared", 10, "src/shared.ts")
         git(repo, "checkout", "-q", "-b", "feature/carry")
         k1 = commit(repo, "k1")
-        for st in stages("deep").stdout.split():
+        for st in [*stages("deep").stdout.split(), "security-review"]:
             receipt(st)
         k2 = commit(repo, "k2", 300, "tests/k2_test.ts")
         out = stages("standard", k2).stdout.strip()
@@ -2952,7 +2953,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
 
         git(repo, "checkout", "-q", "-b", "feature/other", k4)
         o1 = commit(repo, "other", 3, "src/other.ts")
-        for st in stages("standard").stdout.split():
+        for st in [*stages("standard").stdout.split(), "security-review"]:
             receipt(st)
         git(repo, "checkout", "-q", "-b", "feature/mine", o1)
         m1 = commit(repo, "mine", 2, "src/mine.ts")
@@ -3097,7 +3098,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 2 and 'no receipt' in result.stderr,
               'A delegated PASS skipped its missing stages: '+result.stdout+result.stderr)
-        required = run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split()
+        required = [*run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split(), 'security-review']
         for stage in required:
             result = run('skill',{'tool_name':'Skill','tool_input':{'skill':stage}},cwd=proofwt,extra=worker)
             check(result.returncode == 0,'Delegated stage receipt failed: '+result.stderr)

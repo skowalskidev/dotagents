@@ -1140,6 +1140,31 @@ def check_parity(text, claimed=False):
     return out
 
 
+# One existing policy source, loaded once for this bounded gate run.
+DEEP_RECEIPT_PATH = re.search(r"^DEEP_PATH_RE='([^']+)'",
+                             (HERE.parent / "hooks/intent-ledger.sh").read_text(), re.M).group(1)
+
+DEEP_FALSE_PATTERN = re.search(r"^DEEP_FALSE_WORDS='([^']+)'", (HERE.parent/"hooks/intent-ledger.sh").read_text(), re.M).group(1)
+
+def deep_path(path):
+    """Keep existing substrings; remove only the explicitly named false path words."""
+    norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path)
+    norm = re.sub(r"(?<![a-z0-9])(?:"+DEEP_FALSE_PATTERN+r")(?![a-z0-9])", '_', norm, flags=re.I)
+    return bool(re.search(DEEP_RECEIPT_PATH, norm, re.I))
+
+
+def result_required(created_at, marker=None, path="bin/pr-landing-gate.py", epoch=None):
+    import obligations
+    from datetime import datetime
+    try:
+        marker = marker or ("REVIEW_RESULT_SCHEMA" + " = " + str(REVIEW_RESULT_SCHEMA))
+        published = obligations.product_rollout_epoch(marker=marker, path=path, allow_fetch=True) if epoch is None else epoch
+        opened = datetime.fromisoformat(str(created_at).replace('Z','+00:00')).timestamp()
+        return opened >= published
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return True  # An unknown publication or PR date never invents grandfathering.
+
+
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
                design_boards=(), carry=None, title="", brief=""):
     """Return one 'row: what is missing' string per failing landing-gate row.
@@ -1699,6 +1724,7 @@ def main():
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
     ap.add_argument("--class-evidence-waiver", action="store_true",
                     help="check the evidence-only stage waiver for an exact current class-policy head")
+    ap.add_argument("--security-policy", action="store_true", help="read the existing-PR security-stage cutoff")
     ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
     ap.add_argument("--rerun-plan", metavar="SHA",
                     help="the head that last passed: print CARRY or RERUN for the commits after it, then exit")
@@ -1706,6 +1732,19 @@ def main():
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         print(f"pr-landing-gate: usage: --repo must be owner/name, got {args.repo}", file=sys.stderr)
         return 2
+    if args.security_policy:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):
+            return 2
+        try:
+            record = gh('api', f'repos/{args.repo}/pulls/{args.pr}')
+            if record.get('head',{}).get('sha') != args.head:
+                return 1
+            if result_required(record.get('created_at'), 'SECURITY_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh'):
+                return 1
+            print(f'LEGACY_SECURITY:{args.repo}#{args.pr}@{args.head}')
+            return 0
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            return 1
     if args.feedback_count:
         try:
             print(feedback_count(args.repo, args.pr))

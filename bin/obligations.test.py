@@ -2488,5 +2488,77 @@ needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
 
+def result_publication_fetch_contract():
+    import contextlib, datetime, io, subprocess
+    from unittest.mock import patch
+    import config_home
+    with tempfile.TemporaryDirectory(prefix='result-publication-') as tmp:
+        root=Path(tmp)
+        def git(*args, env=None):
+            return subprocess.check_output(['git','-C',str(root),'-c','user.name=Fixture',
+                '-c','user.email=fixture@example.invalid',*args],text=True,env=env).strip()
+        subprocess.run(['git','init','-q',str(root)],check=True,capture_output=True)
+        stamp=1700000000
+        def commit(value,at):
+            (root/'engine.py').write_text('RESULT_SCHEMA='+str(value)+'\n')
+            git('add','engine.py')
+            when=datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat()
+            git('commit','-qm','fixture',env={**os.environ,'GIT_AUTHOR_DATE':when,'GIT_COMMITTER_DATE':when})
+            return git('rev-parse','HEAD')
+        old=commit(0,stamp)
+        new=commit(1,stamp+100)
+        git('update-ref','refs/remotes/origin/main',new)
+        log=root/'.git/logs/refs/remotes/origin/main';log.parent.mkdir(parents=True,exist_ok=True)
+        def entry(before,at,action='fetch origin: fast-forward'):
+            log.write_text(f'{before} {new} Fixture <fixture@example.invalid> {at} +0000\t{action}\n')
+        original=ob.product_rollout_epoch
+        def epoch():
+            return original(root,marker='RESULT_SCHEMA=1',path='engine.py',allow_fetch=True)
+        with patch.object(config_home,'is_home',return_value=(False,'fixture server')):
+            observed=stamp+160
+            entry(old,observed)
+            check(epoch()==observed,'bounded server fetch did not establish the local result cutoff')
+            gate_spec=importlib.util.spec_from_file_location('publication_gate',Path(__file__).with_name('pr-landing-gate.py'))
+            gate=importlib.util.module_from_spec(gate_spec);gate_spec.loader.exec_module(gate)
+            def scoped_epoch(*args,**kwargs):
+                check(kwargs.get('allow_fetch') is True,'format gate failed to request the bounded server proof')
+                return epoch()
+            def policy(created):
+                record={'head':{'sha':'a'*40},'created_at':created}
+                with patch.dict(sys.modules,obligations=ob), patch.object(ob,'product_rollout_epoch',side_effect=scoped_epoch), \
+                     patch.object(gate,'gh',return_value=record),patch.object(sys,'argv',['gate','--repo','acme/app','--pr','7','--security-policy','--head','a'*40]),contextlib.redirect_stdout(io.StringIO()) as out:
+                    result=gate.main()
+                return result,out.getvalue()
+            date=lambda at:datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat()
+            result,text=policy(date(observed-1))
+            check(result==0 and 'LEGACY_SECURITY:' in text,'PR opened before the server fetch was not eligible for the migration note')
+            result,text=policy(date(observed+1))
+            check(result==1 and 'LEGACY_SECURITY:' not in text,'PR opened after the server fetch skipped the new stage')
+            try:
+                original(root,marker='RESULT_SCHEMA=1',path='engine.py')
+                check(False,'default product-plan publication policy started accepting fetches')
+            except ValueError:
+                check(True,'product-plan default stays unchanged')
+            for before,at,why in (('0'*40,observed,'fresh clone'),(old,stamp+100+2*86400,'late fetch')):
+                entry(before,at)
+                try: epoch(); check(False,why+' supplied a result cutoff')
+                except ValueError: check(True,why+' stays strict')
+                check(policy(date(stamp))[0]==1,why+' grandfathered an existing PR')
+            orphan=git('commit-tree',git('rev-parse',old+'^{tree}'),'-m','unrelated fixture')
+            entry(orphan,observed)
+            try: epoch(); check(False,'rewritten history supplied a result cutoff')
+            except ValueError: check(True,'rewritten history stays strict')
+            check(policy(date(stamp))[0]==1,'rewritten history grandfathered an existing PR')
+        entry(old,observed)
+        with patch.object(config_home,'is_home',return_value=(True,'fixture home')):
+            try: epoch(); check(False,'home used fetch evidence instead of its push')
+            except ValueError: check(True,'home fetch stays strict')
+            entry(old,stamp+100+2*86400,'update by push')
+            check(epoch()==stamp+100+2*86400,'home lost its verified push transition')
+
+
+result_publication_fetch_contract()
+
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

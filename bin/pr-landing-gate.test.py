@@ -1422,14 +1422,14 @@ with tempfile.TemporaryDirectory() as tmp:
     serve(stub, PASSING, feedback=())
     r = subprocess.run(["bash", str(HOOK), "stages", "hotfix", "HEAD", "feature/x"], text=True,
                        capture_output=True, cwd=repo, env=env)
-    check(r.returncode == 1 and r.stdout.splitlines()[-1] == "Not run: sk:ship-pr"
+    check(r.returncode == 1 and r.stdout.splitlines()[-1] == "Not run: sk:ship-pr, security-review"
           and "Stood in for by the open PR: sk:ship-resolve-pr-comments" in r.stdout
           and "sk:ship-screenshot-changes" not in r.stdout,
           f"A Hotfix head did not need exactly sk:ship-pr: {r.stdout}{r.stderr}")
     serve(stub, None, prs=())
     r = subprocess.run(["bash", str(HOOK), "stages", "hotfix", "HEAD", "feature/x"], text=True,
                        capture_output=True, cwd=repo, env=env)
-    check(r.stdout.strip() == "Not run: sk:ship-resolve-pr-comments, sk:ship-pr",
+    check(r.stdout.strip() == "Not run: sk:ship-resolve-pr-comments, sk:ship-pr, security-review",
           f"A Hotfix head with no open PR waived a stage: {r.stdout}{r.stderr}")
     serve(stub, PASSING, feedback=())
     r = subprocess.run(["bash", str(HOOK), "stages", "standard", "HEAD", "feature/x"], text=True,
@@ -1874,6 +1874,65 @@ check(all(gate.PORT_CLAIM.search(t) for t in ("Port iOS to Android", "porting th
       and not any(gate.PORT_CLAIM.search(t) for t in ("Retry: same as before", "Bump dev port to 3001",
                                                       "Airport codes", "Ported the fix to main")),
       "PORT_CLAIM matched a non-port title or missed a port one")
+
+DEEP_MATCH_CASES = dict.fromkeys((
+    'src/auth/login.ts','src/auth.ts','src/AuthGate.ts','src/payment-service.ts','db/migrate.ts',
+    'src/webhooks/stripe.ts','src/tenant.ts','ios/App.swift','src/payer-access.ts','src/PayersCard.tsx',
+    'src/payout.ts','src/provider-oauth/page.tsx','src/paywalls/card.ts','src/paypal.ts','src/applepay.ts',
+    'src/auth0.ts','src/oauth2.ts','src/authn.ts','src/authz.ts','src/subscriber.ts','src/payable.ts'), True)
+DEEP_MATCH_CASES.update(dict.fromkeys(('app/(auth)/login/page.tsx', 'app/(billing)/plan/page.tsx', 'src/@auth/page.tsx', 'app/[...nextauth]/route.ts', 'nextauth', 'authenticator', 'authorizer', 'reauth', 'SSOAuth', 'HTTPAuth', 'IAPPurchase', 'SKPaymentQueue', 'wallets', 'checkouts', 'unsubscribe', 'entitled', 'pricelist', 'prepay', 'repayment', 'stripe2', 'stripewebhook', 'autopay', 'checkoutpage', 'paymentsheet', 'purchaser', 'unauthorized', 'repricing'), True))
+DEEP_MATCH_CASES.update(dict.fromkeys(('src/payload.ts','src/author.ts','src/display.ts',
+                                     'src/copyright.ts','src/authorship.ts','src/creditor.ts'), False))
+
+
+def security_paths_contract():
+    for path, expected in DEEP_MATCH_CASES.items():
+        check(gate.deep_path(path)==expected, 'Deep path classification changed: '+path)
+
+
+security_paths_contract()
+
+def security_cutoff_contract():
+    check(not gate.result_required('2000-01-01T00:00:00Z','SECURITY_RESULT_SCHEMA=1','hooks/intent-ledger.sh',1700000000),
+          'already-open security PR did not retain its stages')
+    check(gate.result_required('2100-01-01T00:00:00Z','SECURITY_RESULT_SCHEMA=1','hooks/intent-ledger.sh',1700000000),
+          'new security PR skipped its required stage')
+    source = HOOK.read_text()
+    fn = source[source.index('security_stage_required() {'):source.index('# stage_status TIER SHA')]
+    # Exclude following receipt-output helpers: this case isolates the native cutoff wrapper.
+    fn = fn.split('# Durable output bytes')[0]
+    sha='a'*40
+    shell = ('CFG_ROOT=.; open_pr() { repo=acme/app; num=7; }; security_required() { return 0; }; '
+             'python3() { printf \'%s\\n\' "$POLICY"; };\n'+fn+
+             '\nif security_stage_required '+sha+' topic; then echo required; else echo legacy; fi')
+    for policy,legacy in ((f'LEGACY_SECURITY:acme/app#7@{sha}',True),('required',False),
+                          ('LEGACY_SECURITY:acme/app#7@'+'b'*40,False)):
+        result = subprocess.run(['bash','-c',shell],capture_output=True,text=True,
+                                env={**os.environ,'POLICY':policy},timeout=wait_s(5))
+        check(result.returncode == 0 and ('legacy' in result.stdout)==legacy,
+              'security cutoff applied to the wrong generation: '+result.stdout+result.stderr)
+        check(('existing PR' in result.stderr)==legacy, 'already-open security PR had no migration note')
+
+
+security_cutoff_contract()
+def security_history_contract():
+    with tempfile.TemporaryDirectory(prefix='security-history-') as tmp:
+        base=Path(tmp)
+        for name in ('bin','stub','home','repo'):(base/name).mkdir()
+        repo=base/'repo';env=hook_fixture_env(base,'security-history')
+        def git(*args):return subprocess.check_output(['git','-C',str(repo),'-c','user.name=test','-c','user.email=test@example.test',*args],text=True,stderr=subprocess.DEVNULL).strip()
+        git('init','-q','-b','main');(repo/'.gitignore').write_text('.context/\n');(repo/'src/auth').mkdir(parents=True);(repo/'src/auth/gate.ts').write_text('auth')
+        git('add','.');git('commit','-qm','seed');git('checkout','-qb','topic');git('mv','src/auth/gate.ts','src/gate.ts');git('commit','-qm','rename')
+        opened=subprocess.run(['bash',str(HOOK),'receipt','sk:ship-review',str(repo)],cwd=repo,env=env,capture_output=True,text=True)
+        check(opened.returncode==0,'security history fixture has no opened ledger: '+opened.stderr)
+        result=subprocess.run(['bash',str(HOOK),'stages','standard','HEAD','topic'],cwd=repo,env=env,capture_output=True,text=True)
+        check('security-review' in result.stdout,'renaming out of auth hid its original sensitive path')
+        git('branch','-D','main');(repo/'author.ts').write_text('author');git('add','.');git('commit','-qm','ordinary last commit')
+        result=subprocess.run(['bash',str(HOOK),'stages','standard','HEAD','topic'],cwd=repo,env=env,capture_output=True,text=True)
+        check('security-review' in result.stdout,'unknown base read only the ordinary final commit')
+
+
+security_history_contract()
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

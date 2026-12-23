@@ -721,7 +721,7 @@ gate_pairs() { saved_gate_pairs gates "$1"; }
 # The stage skills each tier requires on the recorded head: the ONE home of this list. The gate, the
 # gate context, `stages` and the receipt recorder read it; skills/sk/skills/ship-full-detailed-workflow
 # runs the stages and references/testing-strategy.md § Size the checks to the change sizes them.
-# Conditional legs (/security-review, test-eyeball, test-copilot) are not required stages.
+# Security review is conditional on the same Deep paths that invalidate receipt carry; Light keeps its stages.
 STAGES_LIGHT="sk:ship-resolve-pr-comments sk:ship-screenshot-changes sk:ship-pr"
 STAGES_STANDARD="sk:plan-stable-persistent-dynamic-complete-full-plan sk:ship-check-merge-readiness \
 sk:ship-review sk:ship-resolve-pr-comments sk:ship-report-and-ensure-correct-user-system-journey \
@@ -781,6 +781,7 @@ gate_reason() { # reason, tier, waived stages; preserve the final monitoring-bar
 }
 
 stage_name() { # stage_name NAME — print the canonical stage skill for a Skill name or typed command, or fail
+  case "${1#/}" in security-review) printf '%s' security-review; return 0 ;; esac
   n="$(printf '%s' "$1" | tr -d '[:space:]')"; n="${n#/}"
   case "$n" in *:*) ;; *) n="sk:$n" ;; esac
   case " $STAGES_DEEP " in *" $n "*) printf '%s' "$n"; return 0 ;; esac
@@ -788,7 +789,7 @@ stage_name() { # stage_name NAME — print the canonical stage skill for a Skill
 }
 
 receipt_pairs() { # skill, head and branch of every recorded receipt, outside prompt fences
-  section_lines receipt "$1" | awk '/^receipt: sk:[a-z0-9-]+ [^ ]+ [0-9a-f]+$/ && length($4) >= 7 { print $2, $4, $3 }'
+  section_lines receipt "$1" | awk '/^receipt: (sk:[a-z0-9-]+|security-review) [^ ]+ [0-9a-f]+$/ && length($4) >= 7 { print $2, $4, $3 }'
 }
 
 # RECEIPT CARRY (references/testing-strategy.md § Follow-up pushes). A light or standard receipt on an
@@ -803,7 +804,8 @@ CARRY_MAX_LINES=200
 # Not product code: tests, fixtures, snapshots, docs and lockfiles.
 NOT_PRODUCT_RE='(^|/)(tests?|e2e|__tests__|__snapshots__|fixtures?|docs?)/|[._-](test|spec)\.[a-z0-9]+$|_test\.[a-z0-9]+$|\.(md|snap)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|deno\.lock|Cargo\.lock|Podfile\.lock|Gemfile\.lock|go\.sum|poetry\.lock|uv\.lock)$'
 # A product file here may hold a Deep trigger (money, auth, stored data, native builds): it never carries.
-DEEP_PATH_RE='(^|/)(migrations?|db|ios|android)/|\.sql$|pay|billing|stripe|checkout|pric|entitle|auth|purchase|subscri|refund|webhook|credit|wallet'
+DEEP_PATH_RE='(^|/)(migrations?|db|ios|android)/|\.sql$|pay|billing|stripe|checkout|pric|entitle|auth|purchase|subscri|refund|webhook|credit|wallet|tenant|permission|allowlist|injection'
+DEEP_FALSE_WORDS='payload|author|authorship|creditor|copyright|display'
 CARRY_DIR=""   # the checkout whose git answers carry questions; empty means the shell's cwd
 
 # Per-invocation memos, so each commit costs one diff-tree however many candidate heads reach it:
@@ -823,6 +825,31 @@ load_bases() { # set CARRY_BASES to the default-branch refs in the carry checkou
   CARRY_BASES_DIR="$d"; CARRY_BASES="$out"
 }
 
+# security_required HEAD — inspect the PR delta in this checkout, sharing carry's real-path matcher.
+security_required() {
+  local d="${CARRY_DIR:-$PWD}" base paths
+  load_bases
+  base="${CARRY_BASES%% *}"
+  if [ -n "$base" ]; then
+    base="$(git -C "$d" merge-base "$base" "$1" 2>/dev/null)" || return 0
+    paths="$(git -C "$d" diff --no-renames --name-only "$base" "$1" 2>/dev/null)" || return 0
+  else
+    return 0  # An unknown PR base cannot prove that earlier sensitive paths are absent.
+  fi
+  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk '
+    $0 ~ ENVIRON["NP"] { next }
+    { path=$0; norm=""; prev=""
+      for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "_"; norm=norm c; prev=c }
+      norm=tolower(norm)
+      while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
+        first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
+        if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
+        norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
+      }
+      if(norm ~ ENVIRON["DP"]) found=1 }
+    END { exit !found }'
+}
+
 # commit_weight DIR COMMIT NPARENTS — print COMMIT's own product lines, or D when a product file it
 # changes sits behind DEEP_PATH_RE (matched case-insensitively). A merge adds only its conflict
 # resolution: the combined diff's lines new against both parents. NOT_PRODUCT_RE files count nothing.
@@ -834,12 +861,20 @@ commit_weight() {
       inh && f != "" && (substr($0,1,2) ~ /\+/ || substr($0,1,2) == "--") { n[f]++ }
       END { for (k in n) print n[k] "\t" k }'
   else
-    git -C "$1" diff-tree --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
+    git -C "$1" diff-tree --no-renames --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
       { a=($1=="-")?0:$1; r=($2=="-")?0:$2; print a+r "\t" $3 }'
-  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" awk -F'\t' '
+  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk -F'\t' '
     $2 == "" { next }
     $2 ~ ENVIRON["NP"] { next }
-    tolower($2) ~ ENVIRON["DP"] { deep = 1; exit }
+    { path=$2; norm=""; prev=""
+      for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "_"; norm=norm c; prev=c }
+      norm=tolower(norm)
+      while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
+        first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
+        if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
+        norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
+      }
+      if(norm ~ ENVIRON["DP"]) { deep=1; exit } }
     { lines += $1 }
     END { if (deep) print "D"; else print lines + 0 }'
 }
@@ -894,6 +929,21 @@ carriable_heads() {
   printf '%s' "$out"
 }
 
+# A security stage also uses its own verified native publication cutoff.
+SECURITY_RESULT_SCHEMA=1
+security_stage_required() {
+  security_required "$1" || return 1
+  local policy
+  if [ -n "${2:-}" ] && open_pr "$2"; then
+    policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --security-policy --head "$1" 2>/dev/null)" || return 0
+    if [ "$policy" = "LEGACY_SECURITY:$repo#$num@$1" ]; then
+      echo "stages: note: existing PR retains its pre-publication stages; record the security reader line for new PRs" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
 # stage_status TIER SHA [BRANCH] [CARRIABLE] — line 1: the tier's stages with no receipt on SHA (any
 # branch: a sha names one commit) or on a carriable head of BRANCH (never for deep), comma-separated;
 # line 2: the short heads a receipt carried from. CARRIABLE defaults to carriable_heads SHA BRANCH.
@@ -901,7 +951,10 @@ stage_status() {
   local have="" carry="" miss="" from="" sfrom s ok rs rh rb h
   [ -f "$LEDGER" ] && have="$(receipt_pairs "$LEDGER")"
   [ "$1" = deep ] || carry="${4-$(carriable_heads "$2" "${3:-}")}"
-  for s in $(tier_stages "$1"); do
+  local required
+  required="$(tier_stages "$1")"
+  if [ "$1" != light ] && security_stage_required "$2" "${3:-}"; then required="$required security-review"; fi
+  for s in $required; do
     ok=0; sfrom=""
     while read -r rs rh rb; do
       [ -n "$rs" ] || continue
