@@ -3272,7 +3272,9 @@ def check_test_browser_tabs_stay_labelled_and_swept() -> None:
     browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
     for phrase in ("test-browser-tabs.py label --task", "pass it as `initScript` on EVERY `navigate_page`",
                    "DON'T set `document.title` once", "test-browser-tabs.py sweep --task",
-                   "before step 1 and before every later step message", "whichever session opened it"):
+                   "before step 1 and before every later step message", "whichever session opened it",
+                   "test-browser-tabs.py open --url", "step --task", "closes only earlier windows carrying your exact owner label",
+                   "notice never blocks a reply"):
         check(phrase in browser, f"browser-debugging.md § Tab labels and stale tabs lost: {phrase}")
 
 
