@@ -408,7 +408,7 @@ class KeptLikeConfig(unittest.TestCase):
         path = self.home / ".codex/sessions/2026/12/23" / ("rollout-fixture-" + sid + ".jsonl")
         path.parent.mkdir(parents=True)
         path.write_text('{"type":"session_meta"}\n')
-        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": sid, "CLAUDE_TRANSCRIPT_PATH": ""}), \
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": sid}), \
              patch.object(human_record, "transcript_for", return_value=str(path)) as lookup:
             self.assertEqual(_REAL_CURRENT_SESSION(self.clone), {"session_id": sid, "transcript_path": str(path)})
         lookup.assert_called_once_with(sid, "")
