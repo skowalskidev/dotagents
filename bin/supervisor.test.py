@@ -73,12 +73,15 @@ class AsksCadence(Base):
         repo = self.tmp / "shop"
         (repo / "sub").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        started = []
+        started, envs = [], []
         def offer(t, cwd=str(repo / "sub"), dry=False, home=True):
             with mock.patch.object(config_home, "is_home", return_value=(home, "test")):
-                return ASKS_PASS(t, cwd, dry, start=lambda argv, **_: started.append(argv))
+                return ASKS_PASS(t, cwd, dry, start=lambda argv, **kw: (started.append(argv), envs.append(kw["env"])))
         self.assertEqual([offer(1e6, dry=True), offer(1e6, home=False), offer(1e6, cwd="")], ["not here"] * 3)
-        self.assertEqual([offer(1e6), offer(1e6 + 60), offer(1e6 + 1801)], ["started", "not due", "started"])
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID="t9", AGENT_DELEGATED_WORKER="1"):
+            self.assertEqual([offer(1e6), offer(1e6 + 60), offer(1e6 + 1801)], ["started", "not due", "started"])
+        self.assertFalse([k for e in envs for k in sv.CHAT_IDENTITY if k in e], "it would write as the chat that was typed in")
+        self.assertIn("PATH", envs[0])
         self.assertEqual((len(started), started[0][-1]), (2, str(repo.resolve())))
         self.assertNotIn("--file", started[0], "it writes no rows before it is switched on")
         with mock.patch.object(sv, "HOME", self.tmp):

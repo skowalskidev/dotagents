@@ -270,6 +270,63 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         self.assertEqual(aa.put_down(self.root, self.one("running", docs=[pr(1, "open")]), NOW), ([], []))
 
 
+class OpenAsksGoToTheirOwner(unittest.TestCase):
+    """Naming a gap is not enough (23 Dec 2026): it goes to the agent that must do it, and again while it stays open."""
+
+    def setUp(self):
+        self.sent, self.told, self.filed, self.live = [], {}, {}, True
+
+    def asks(self, n=1, state="missing", config=False, t=NOW - 900):
+        return [{"key": f"k{i}", "state": state, "config": config, "t": t + i, "quote": f"add export {i}", "why": "no pull request"} for i in range(n)]
+
+    def go(self, asks, now=NOW, root="/work/shop", send=None):
+        for a in asks:
+            self.filed.setdefault(a["key"], "/work/shop")
+        return aa.hand_over(root, asks, self.told, self.filed, now, send or (lambda *a: self.sent.append(a) or self.live))
+
+    def test_his_words_go_once_a_day_and_the_repeated_one_leads(self):
+        self.assertEqual(self.go(self.asks()), (1, 0))
+        self.assertIn('"add export 0"', self.sent[0][2])
+        self.assertEqual(self.go(self.asks(), NOW + 7200), (0, 0), "told two hours ago")
+        self.assertEqual(self.go(self.asks(3), NOW + aa.TELL_AGAIN_S), (3, 0))
+        first = self.sent[1][2].split("\n")[1]
+        self.assertTrue(first.startswith("- STILL OPEN, told 1 times") and "add export 0" in first, first)
+
+    def test_settled_waiting_and_held_asks_are_left_alone(self):
+        for state in ("done", "answered", "dropped", "kept", "waiting", "running"):
+            self.assertEqual(self.go(self.asks(state=state)), (0, 0), state)
+        self.assertEqual(self.sent, [])
+
+    def test_config_asks_go_to_the_config_orchestrator_and_no_project_sends_anothers(self):
+        self.go(self.asks(config=True))
+        self.assertEqual([s[1] for s in self.sent], ["config"])
+        self.told.clear()
+        self.assertEqual(self.go(self.asks(), root="/work/other"), (0, 0))
+
+    def test_nobody_there_or_a_failed_send_is_tried_again(self):
+        self.live = False
+        self.assertEqual(self.go(self.asks()), (0, 1))
+        def broken(*_):
+            raise SystemExit("unconfirmed")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.go(self.asks(), send=broken), (0, 1))
+        self.live = True
+        self.assertEqual(self.go(self.asks(), NOW + 60), (1, 0))
+
+    def test_a_long_list_stays_short_and_counts_the_rest(self):
+        self.assertEqual(self.go(self.asks(20)), (aa.TELL_MAX, 0))
+        self.assertIn("12 more", self.sent[0][2])
+        self.go(self.asks(20), NOW + 60)
+        self.assertIn("add export 11", self.sent[1][2], "the next ones follow in the next run")
+
+    def test_nothing_is_started_when_no_orchestrator_is_live(self):
+        import agent_roles
+        with patch.object(agent_roles, "find", return_value=None), patch.object(agent_roles, "profile_here", return_value=("p", True)), \
+                patch.object(agent_roles, "send") as send:
+            self.assertFalse(aa.role_send("/work/shop", "project", "x"))
+        send.assert_not_called()
+
+
 class ItRunsByItself(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

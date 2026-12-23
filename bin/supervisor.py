@@ -775,6 +775,8 @@ def pass_lock():
         fh.close()
 
 
+# A pass starts from whichever chat was typed in; what it launches must not act or write as that chat.
+CHAT_IDENTITY = ("HC_TERMINAL_ID", "AGENT_DELEGATED_WORKER", "CLAUDE_CODE_SESSION_ID", "CLAUDECODE")
 ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check itself runs at most every 2 h
 
 
@@ -793,7 +795,8 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen) -> str:
     stamp.write_text(json.dumps({**kept, str(root): t}))
     try:
         start(["nice", "-n", "15", sys.executable, str(HERE / "ask_audit.py"), "tick", "--root", str(root)], stdin=subprocess.DEVNULL,
-              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+              env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY})
     except OSError as error:
         return type(error).__name__
     return "started"

@@ -24,7 +24,8 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
 The asks of one message are listed once and kept, so a second run counts the same asks; a newer version of the instructions may
 add asks to that list, never remove one. A verdict stands until its proof changes, so the model reads only what is new.
 
-It never merges, sends, spends, answers for him or closes anything. Records stay in state/auditor (his words are private).
+With --file an open ask also goes to the live Orchestrator that must do it, in his words, once a day until it is settled.
+It never merges, spends, answers him, writes to people or starts an agent. Records stay in state/auditor (his words are private).
 """
 # mainstream: {"capability":"ask-audit","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/sqlite3.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 import argparse
@@ -309,17 +310,17 @@ class Memory:
     """The asks of each message and the last verdict on each ask, on this machine only (his words are private)."""
 
     def __init__(self, path=None):
-        self.path, self.lists, self.verdicts, self.filed = path, {}, {}, {}
+        self.path, self.lists, self.verdicts, self.filed, self.told = path, {}, {}, {}, {}
         if path and Path(path).exists():
             kept = json.loads(Path(path).read_text(encoding="utf-8"))  # unreadable: stop, never start an empty list over his asks
-            self.lists, self.verdicts, self.filed = kept["lists"], kept["verdicts"], kept.get("filed", {})
+            self.lists, self.verdicts, self.filed, self.told = kept["lists"], kept["verdicts"], kept.get("filed", {}), kept.get("told", {})
 
     def save(self):
         if self.path:
             Path(self.path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             new = Path(f"{self.path}.{os.getpid()}")
             with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-                json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed}, f, ensure_ascii=False)
+                json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed, "told": self.told}, f, ensure_ascii=False)
             os.replace(new, self.path)
 
 
@@ -532,6 +533,51 @@ def put_down(root, asks, now=None, filed=None):
     return opened, closed
 
 
+TELL_AGAIN_S, TELL_MAX = 24 * 3600, 8
+
+
+def role_send(root, scope, message):
+    """True once it reached the live Orchestrator of that scope. None live: the rows wait, nothing is started unattended."""
+    import agent_roles
+    roles, cwd = agent_roles.load(), str(CONFIG if scope == "config" else root)
+    profile, owner = agent_roles.profile_here(cwd)
+    if not agent_roles.find(roles, "orchestrator", profile=profile, owner=owner, cwd=cwd, scope=scope):
+        return False
+    return agent_roles.send(roles, "orchestrator", cwd, message, scope=scope)[0] == 0
+
+
+def hand_over(root, asks, told, filed, now=None, send=role_send):
+    """Each open ask goes to the agent that must do it, as work. One still open a day later goes again, before the new ones.
+    (asks handed over, asks nobody was there for). `told`: ask -> times told and when last."""
+    now, sent, waiting = now or time.time(), 0, 0
+    for scope in ("project", "config"):
+        due = [a for a in asks if a["state"] in OPEN_STATES and a["config"] == (scope == "config") and filed.get(a["key"]) == str(root)
+               and now - told.get(a["key"], {}).get("at", 0) >= TELL_AGAIN_S]
+        due.sort(key=lambda a: (-told.get(a["key"], {}).get("times", 0), -a["t"]))
+        if not due:
+            continue
+        lines = []
+        for a in due[:TELL_MAX]:
+            times = told.get(a["key"], {}).get("times", 0)
+            lines.append(f"- {'STILL OPEN, told %d times: ' % times if times else ''}he asked, {local(a['t'])}: \"{a['quote']}\" "
+                         + ("Nobody could read this one: list its asks and answer them." if a["state"] == "unread" else f"Open: {a['why']}") + f" (row ask-{a['key']})")
+        more = f"\n{len(due) - TELL_MAX} more: python3 ~/.agents/bin/obligations.py open --root {root}" if len(due) > TELL_MAX else ""
+        message = ("[from the check on open asks] Simon asked for these and no proof shows they happened. Do each one, or give it to a worker; "
+                   "ask him only when it needs his choice. A hold, spend or merge word of his stays as it is.\n" + "\n".join(lines) + more)
+        try:
+            reached = send(root, scope, message)
+        except (Exception, SystemExit) as error:  # the rows stay; the next run tries again
+            print(f"ask_audit: not handed over ({type(error).__name__})", file=sys.stderr)
+            reached = False
+        if not reached:
+            waiting += len(due)
+            continue
+        sent += len(lines)
+        for a in due[:TELL_MAX]:
+            told[a["key"]] = {"at": now, "times": told.get(a["key"], {}).get("times", 0) + 1}
+    return sent, waiting
+
+
 RUNS = auditor.STATE / "ask-runs.jsonl"
 
 
@@ -584,7 +630,7 @@ def report(a, now=None):
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
-              + f"; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls"))
+              + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls"))
     return 0 if good else 1
 
 
@@ -600,8 +646,9 @@ def one_run(a, until):
     asks, meter = audit(said, docs, until, memory=memory)
     if getattr(a, "file", False) and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
+        told, nobody = hand_over(a.root, asks, memory.told, memory.filed)
         memory.save()
-        meter.update(opened=len(opened), closed=len(closed))
+        meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
     return asks, meter
 
 

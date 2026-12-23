@@ -2207,7 +2207,8 @@ CONTRACTS: dict[str, dict] = {
             "With --file each open ask is one row in his words with an owner, closed on proof and opened again when it was closed without; its own open row is no proof (EveryOpenAskHasAnOwner).",
             "tick runs at most once per interval, one at a time, and writes a failed run down; report exits 1 when no good run exists (ItRunsByItself).",
             "The background pass of bin/supervisor.py offers a run at most every 30 minutes per project, on the home machine only, detached and at low priority; near the subscription limit the run waits and the report says so (bin/supervisor.test.py AsksCadence, test_near_the_subscription_limit_it_waits_and_says_so). No ask gets a row in two projects.",
-            "It merges, sends, spends and answers nothing. His words stay in state/auditor on this machine, never in the repo.",
+            "With --file each open ask goes to the live Orchestrator of its scope in his words, once per 24 hours until it is settled, repeated ones first, 8 per message with a count of the rest. Holds, waiting and settled asks are never sent; with nobody live the row waits and no agent is started (bin/ask_audit.test.py OpenAsksGoToTheirOwner).",
+            "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
         ],
     },
     "bin/agent_door.py": {
