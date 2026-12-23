@@ -220,8 +220,17 @@ def scratch_case():
     old = NOW - 8 * 86400
     for p in (old_dir / "tasks", old_dir):
         os.utime(p, (old, old))
+    named_dir = base / "s" / "123456789012"
+    named_dir.mkdir(parents=True)
+    os.utime(named_dir, (old, old))
     os.environ["AGENT_SCRATCH_ROOTS"] = str(base)
+    real, sr.named_folders = sr.named_folders, lambda: None
     r = sr.prune_scratch(cwds=set())
+    check(old_dir.exists() and "skipped" in r, f"an unreadable plan or session removes nothing: {r}")
+    sr.named_folders = lambda: {"123456789012"}
+    r = sr.prune_scratch(cwds=set())
+    sr.named_folders = real
+    check(named_dir.exists() and r["named"] == 1, f"a folder a plan or report names stays past 7 days: {r}")
     check(not old_dir.exists() and new_dir.exists(), f"an idle session's scratch goes, a fresh one stays: {r}")
     os.environ["AGENT_SCRATCH_ROOTS"] = ""
     check(sr.scratch_roots() == [], "an empty AGENT_SCRATCH_ROOTS disables the scratch sweep")

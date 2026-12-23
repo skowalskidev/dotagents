@@ -867,8 +867,11 @@ removes a session's leftovers only once `bin/session_learning.py covered <sid>` 
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
 **What an ended session leaves in a temp folder goes the same way** (`bin/ended_sessions.py`, Simon, 23 Dec 2026:
 "auto close those because sometimes i forget"): its programs after 12 h idle, a preview after 48 h, then its
-scratch folder and repo clones; unsaved work moves to `~/.cache/agents-kept`, an unknown owner is only listed. Over
-80% of memory, swap or a memory-backed `/tmp` the wait is 2 h and any session's next command starts the sweep.
+scratch folder and repo clones; unsaved work moves to `~/.cache/agents-kept`, an unknown owner is only listed. A
+folder that a live session, a `.context` note, a brief, a report or a resume note names stays, so name the folder
+there when someone still needs it. Over 80% of memory, swap or a memory-backed `/tmp` any session's next command
+starts the sweep, and only folders in memory with no pictures or notes wait 2 h instead of 12. The first real pass on
+a machine moves folders to `~/.cache/agents-removed` for 7 days instead of deleting them.
 systemd-tmpfiles (10 days) keeps the rest: it knows neither an ended session nor an unpushed commit, and a
 `systemd-run --scope` per worker would end the previews that are meant to outlive it. On Linux the launchers set
 `TMPDIR=/var/tmp` when `/tmp` is memory (systemd's own guidance for big files). Under 15% free it sweeps at once (`references/session-performance.md` § State retention).

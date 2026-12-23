@@ -904,10 +904,21 @@ def scratch_roots() -> list:
     return sorted({Path(os.path.realpath(r)) for r in roots})
 
 
+def named_folders():
+    """Temp folders a live or paused session, plan, brief or report names (bin/ended_sessions.py); None = unreadable."""
+    try:
+        import ended_sessions
+        return ended_sessions.named_here(_load("_reaper_for_names", "session-reaper.py"), now()) | ended_sessions.home_names()
+    except Exception:  # noqa: BLE001 - what is named is unknown, so nothing goes
+        return None
+
+
 def prune_scratch(cwds, dry: bool = False) -> dict:
     """Claude Code's per-session temp dirs (<tmp>/claude-<uid>/<project>/<session>/ and s/<n>/) of sessions idle
-    SCRATCH_IDLE_D days with no process inside (Claude Code runs from the project folder, so idleness decides). The session's transcript, not the temp dir, decides idleness when it exists."""
-    out = {"removed": 0, "bytes": 0}
+    SCRATCH_IDLE_D days with no process inside (Claude Code runs from the project folder, so idleness decides). The session's transcript, not the temp dir, decides idleness when it exists. One that a
+    session, plan, brief or report still names stays."""
+    out, named = {"removed": 0, "bytes": 0, "named": 0}, None
+    from ended_sessions import mention_of
     projects = HOME / ".claude" / "projects"
     for base in scratch_roots():
         for proj in base.iterdir():
@@ -923,6 +934,13 @@ def prune_scratch(cwds, dry: bool = False) -> dict:
                 except OSError:
                     continue
                 if idle < SCRATCH_IDLE_D * DAY or _busy(d, cwds):
+                    continue
+                if named is None:
+                    named = named_folders()
+                    if named is None:
+                        return {**out, "skipped": "a session, plan or report is unreadable"}
+                if mention_of(d) in named:
+                    out["named"] += 1
                     continue
                 out["bytes"] += _du(d)
                 out["removed"] += 1
