@@ -208,7 +208,8 @@ def is_brief(text: str, terminal: str | None = None, *, native=True) -> bool:
     flat = _flat(text)
     if len(flat) < 20:
         return False
-    if (os.environ.get('AGENT_WORKER_LAUNCH_ID') and os.environ.get('AGENT_WORKER_BRIEF_SHA256')
+    if (terminal in (None, os.environ.get('HC_TERMINAL_ID'))
+            and os.environ.get('AGENT_WORKER_LAUNCH_ID') and os.environ.get('AGENT_WORKER_BRIEF_SHA256')
             == hashlib.sha256(flat.encode()).hexdigest()):
         return True
     directory = Path.home() / '.agents/state/worker-launches'
