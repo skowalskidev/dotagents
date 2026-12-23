@@ -12,7 +12,7 @@ in the § PR evidence template bands.
 
 DO refresh screenshot and walkthrough evidence by default when the current ticket's requested
 follow-ups, review fixes and required checks are finished, unless Simon explicitly waives it (his merge
-order is that waiver once he walked the change: `references/testing-strategy.md` § A merge order waives
+order is that waiver, walked by him or not: `references/testing-strategy.md` § A merge order waives
 evidence-only rows).
 Track one pending evidence refresh in the existing plan. Capture for diagnosis during implementation
 is allowed; publish the final evidence only after the whole current batch converges, not after each
