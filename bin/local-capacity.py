@@ -2122,6 +2122,9 @@ def waiting_holder_text(root, slot, lease):
     return holder_text(lease) + ("; " + hint if hint else "")
 
 
+LSOF_SECONDS = 5  # a busy Mac can take longer: the line then says so instead of blaming a hidden process
+
+
 def flock_with_grace(fd):
     """Take a legacy flock, polling briefly: another waiter holds it only while checking state."""
     deadline = time.monotonic() + LEGACY_LOCK_GRACE_SECONDS
@@ -2137,17 +2140,19 @@ def flock_with_grace(fd):
 
 def legacy_holder_text(path):
     """Name the live processes holding a legacy lock (PID and command name only, never arguments)."""
-    holders = []
+    holders, unnamed = [], "a process lsof cannot see"
     try:
         result = subprocess.run(["/usr/sbin/lsof", "-t", "--", path], capture_output=True, text=True,
-                                timeout=5, check=False)
+                                timeout=LSOF_SECONDS, check=False)
         for pid in sorted({int(item) for item in result.stdout.split() if item.isdigit()} - {os.getpid()}):
             name = capacity_probe(["/bin/ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True,
                                   timeout=3, check=False).stdout.strip()
             holders.append("pid %d (%s)" % (pid, os.path.basename(name) or "exited"))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        unnamed = "a process not named yet (lsof gave no answer within %d s)" % LSOF_SECONDS
+    except (OSError, ValueError):
         pass
-    who = ", ".join(holders) if holders else "a process lsof cannot see"
+    who = ", ".join(holders) or unnamed
     return ("legacy native lock %s is held for over %ss by %s, outside the heavy slots; a native build or a "
             "supervisor of an older engine is running. Waiting for it to exit; never signal it. Inspect: lsof %s"
             % (path, LEGACY_LOCK_GRACE_SECONDS, who, path))
@@ -2446,6 +2451,20 @@ def group_alive(pgid):
         return False
     except PermissionError:
         return True
+
+
+GROUP_EXIT_SECONDS = 2  # a busy kernel still lists a group for a moment after its last process ended
+
+
+def group_left_running(pgid):
+    """True when a finished command left something running. Without the wait, one ended build in 48 on a busy Mac was
+    reported as busy (75) and kept its slot (23 Dec 2026)."""
+    deadline = time.monotonic() + GROUP_EXIT_SECONDS
+    while group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def owner_gone(lease):
@@ -2971,7 +2990,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
         if interrupted[0] is not None:
             print("command interrupted; lease retained for inspection; token=%s" % token, file=sys.stderr)
             return 128 + interrupted[0]
-        if group_alive(child.pid):
+        if group_left_running(child.pid):
             print("command group still running; lease retained for inspection; token=%s" % token, file=sys.stderr)
             return BUSY
         return code if code >= 0 else 128 - code
