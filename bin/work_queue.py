@@ -598,12 +598,30 @@ def human_pr_actions(items):
     return holds
 
 
+def finish_line_holds(root,prs,items):
+    """Read the shared verdict owner once for each open PR; never grant a human merge word."""
+    import finish_line_ledger
+    import monitoring_only
+    holds=human_pr_actions(items)
+    repo=monitoring_only.origin_slug(root)
+    for pr in prs:
+        status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
+        pr['finishLineSafety']=status
+        if status['state']=='hold':
+            holds[str(pr['number'])]='hold'
+        elif status['state']=='review' and holds.get(str(pr['number']))!='hold':
+            holds[str(pr['number'])]='repair'
+    return holds
+
+
 def pr_assignment(pr, holds):
     number = str(pr['number'])
     action = holds.get(number)
     if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
         return None
-    why = pr_repair(pr) if action == 'repair' else pr_work(pr)
+    safety=pr.get('finishLineSafety') or {}
+    why = ('Judge this current head through the finish-line flow and record its verdict; '+safety['reason'] if safety.get('state')=='review' else
+           pr_repair(pr) if action == 'repair' else pr_work(pr))
     if not why:
         return None
     if action == 'repair':
@@ -622,9 +640,10 @@ def open_work(root, sid='', prs=None, obligation_rows=None):
             obligation_rows, _ = obligations.collect(root, obligations._ledger_text(root), sid)
         except Exception:  # noqa: BLE001 - a missing ledger or hc never hides the PR half
             obligation_rows = []
-    holds = human_pr_actions(obligation_rows)
+    prs=open_prs(root) if prs is None else prs
+    holds = finish_line_holds(root,prs,obligation_rows)
     out = []
-    for pr in (open_prs(root) if prs is None else prs):
+    for pr in prs:
         assignment = pr_assignment(pr, holds)
         if assignment:
             out.append(assignment[:2])
@@ -1394,6 +1413,31 @@ def checkout_origins(paths, ssh_on, run, deadline):
     return origins
 
 
+def finish_line_launch_hold(row):
+    """A previously queued merge cannot outlive its FLAG; an unflagged PR keeps the old path."""
+    import finish_line_ledger
+    import monitoring_only
+    number=row_pr(row)
+    if not number or not row.get('cwd'):
+        return None
+    root=Path(row['cwd']);repo=monitoring_only.origin_slug(root)
+    status=finish_line_ledger.merge_status(root,repo,number,'')
+    if status['state']=='clear':
+        return None
+    if not status.get('flag'):
+        return status['reason']
+    prs=open_prs(root,fresh=True)
+    pr=next((p for p in prs or [] if str(p['number'])==number),None)
+    if not pr:
+        return 'FLAG head cannot be revalidated; keep the queued merge stopped'
+    status=finish_line_ledger.merge_status(root,repo,number,pr.get('headRefOid') or '')
+    if status['state']=='clear':
+        return None
+    if status['state']=='review' and 'Judge this current head through the finish-line flow' in (row.get('brief') or ''):
+        return None
+    return status['reason']
+
+
 def prepare_launch(args):
     """Revalidate a claimed row and run its single reserved launch through the normal worker entry point."""
     import worker_launch
@@ -1401,6 +1445,12 @@ def prepare_launch(args):
     row = next((r for r in rows if r.get('decision_id') == args.claim and r.get('state') == 'running'), None)
     if not row or row.get('worker'):
         print('claim is no longer awaiting launch')
+        return 1
+    flag_hold=finish_line_launch_hold(row)
+    if flag_hold:
+        if not row.get('launch_attempted'):
+            return release_claim(rows,row,flag_hold)
+        print(flag_hold)
         return 1
     parent = None
     if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1':
@@ -2392,7 +2442,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         numbers = [str(labels['queue.pr'])] if labels.get('queue.pr') else PR_IN_NAME.findall(t.get('name') or '')
         for number in numbers:
             sources.setdefault(number, []).append(t)
-    holds = human_pr_actions(obligations_rows)
+    holds = finish_line_holds(root,prs,obligations_rows)
     human_prs = set(holds)
     for pr in prs:
         number = str(pr['number'])
@@ -2695,8 +2745,8 @@ def cmd_check(args):
     import worker_launch
     root = Path(args.root).resolve() if args.root else obligations._root(None)
     items, _ = obligations.collect(root, obligations._ledger_text(root), '')
-    holds = human_pr_actions(items)
     prs = open_prs(root)
+    holds = finish_line_holds(root,prs,items)
     if needs_refill(rows):
         work = open_work(root, '', prs=prs, obligation_rows=items)
     hold = quota_hold()
@@ -2720,7 +2770,8 @@ def cmd_check(args):
         if terms:
             rows, restarts = restart_ownerless(rows, root, hc_state, None if prs_unread(root) else prs, terms, holds, now_ts())
             bound += restarts
-    found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
+    found = ['FINISH LINE: #%s %s' % (p['number'],p['finishLineSafety']['reason']) for p in prs if (p.get('finishLineSafety') or {}).get('state') in ('hold','review')]
+    found += stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     orders = alloc.merge_orders(root)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
@@ -2732,7 +2783,7 @@ def cmd_check(args):
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     watch_state = ask_watch.read_state()
     ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
-        items, rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
+        [dict(o,status='simon') if str(o.get('pr')) in {str(p['number']) for p in prs if (p.get('finishLineSafety') or {}).get('state') in ('hold','review')} else o for o in items], rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
         apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)}, terms=terms)
     found = ask_lines + found
     ask_watch.write_state(watch_state)

@@ -1912,6 +1912,32 @@ class PromptHookBudget(unittest.TestCase):
         self.assertIn('source placement requirements unverified', later[0])
 
 
+class FinishLineHolds(unittest.TestCase):
+    def test_an_old_queued_merge_cannot_outlive_its_flag(self):
+        import finish_line_ledger
+        task=dict(row('merge-1042'),cwd='/fixture',source_id='key/pr/1042')
+        with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='hold',reason='FLAG: open point')):
+            self.assertIn('FLAG',wq.finish_line_launch_hold(task))
+        with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='clear',reason='no FLAG')),patch.object(wq,'open_prs') as read:
+            self.assertIsNone(wq.finish_line_launch_hold(task))
+        read.assert_not_called()
+
+
+    def test_current_flag_blocks_but_new_head_can_be_judged_without_merging(self):
+        import finish_line_ledger
+        pr=dict(number=42,state='OPEN',headRefOid='a'*40,isDraft=True,title='change')
+        with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='hold',reason='FLAG: open point')):
+            holds=wq.finish_line_holds(Path('/fixture'),[pr],[])
+        self.assertIsNone(wq.pr_assignment(pr,holds))
+        with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='review',reason='new head unjudged')):
+            holds=wq.finish_line_holds(Path('/fixture'),[pr],[])
+        assignment=wq.pr_assignment(pr,holds)
+        self.assertIn('Judge this current head',assignment[1])
+        self.assertIn('Leave merge and close pending',assignment[1])
+        with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='review',reason='new head unjudged')):
+            holds=wq.finish_line_holds(Path('/fixture'),[pr],[dict(pr='42',kind='simon',on='hold all work')])
+        self.assertIsNone(wq.pr_assignment(pr,holds))
+
 class BaseMergesOnceAtMergePrep(unittest.TestCase):
     """2026-12-13: one PR branch carried 22 'Merge main' commits (12 in two days) because BEHIND and DIRTY drafts
     were queued as 'merge origin/main' work. The base merges in once, at merge prep."""

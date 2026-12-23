@@ -2569,6 +2569,8 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Appends MERGE/CLOSE/FLAG verdicts to the untracked state/finish-line-verdicts.jsonl and "
                    "classifies each against the PR's later state.",
         "criteria": [
+            "Recording FLAG requires the exact current head and disarms only that verified repository/PR/head through the existing scoped write route, naming the open point. Non-FLAG records make no service write; failed disarm stays a named hold (finish_line_ledger.test.py test_record_flag_uses_the_disarm_owner_and_requires_exact_head).",
+            "The operational reader never skips corrupt verdict data. A matching FLAG ends on a later current-head MERGE verdict or later native merge authority verified by decision_ledger.order_quote; relay forwarding time or a peer choice is not a newer human word. A new head can be judged but cannot merge unjudged. No FLAG leaves existing merge authority unchanged, and repository/PR scopes stay separate (finish_line_ledger.test.py test_flag_guard_and_disarm).",
             "record refuses a verdict outside MERGE, CLOSE, FLAG and an empty reason.",
             "outcomes marks WRONG a MERGE reverted or still open, a CLOSE reopened or merged, and a FLAG merged at "
             "the flagged head; an unreadable PR or an open FLAG stays undecided.",
