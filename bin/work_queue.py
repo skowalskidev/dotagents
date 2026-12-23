@@ -1707,9 +1707,8 @@ PR_ROW = re.compile(r'(?:Repair prerequisites for )?#(\d{3,5})\b')
 def repo_name(path) -> str:
     """The repository a checkout path belongs to: a worktree's own link when readable here, else the path's shape."""
     path = re.sub(r'/\.claude/worktrees/.*', '', str(path or '').rstrip('/'))
-    workspace = re.search(r'/conductor/workspaces/([^/]+)', path)
-    if workspace or not path:
-        return workspace.group(1) if workspace else ''
+    if not path:
+        return ''
     try:  # a linked worktree's .git file reads "gitdir: <main>/.git/worktrees/<name>"
         path = re.sub(r'/\.git/worktrees/.*', '', (Path(path) / '.git').read_text().split('gitdir: ')[-1].strip())
     except (OSError, ValueError):
@@ -1803,7 +1802,7 @@ def pr_worker(number, terms, root, skip=()):
     return None
 
 
-CHECKOUT = re.compile(r'/\.claude/worktrees/([\w.-]+)|/conductor/workspaces/([\w.-]+/[\w.-]+)')
+CHECKOUT = re.compile(r'/\.claude/worktrees/([\w.-]+)')
 ITS = r'(?:(?:the|your|this)\s+)?'
 WORKS_IN = re.compile(r'^\W*(?:work(?:s|ing)?(?: only)? in|' + ITS + r'(?:worktree|checkout|repo))\b(?: is| at)?\s*:?\s*' + ITS
                       + r'(?:(?:worktree|checkout|repo)\b\s*:?\s*)?`?([^\s`,;]+)', re.I | re.M)
@@ -1816,7 +1815,7 @@ def checkouts(brief, cwd=None) -> set:
     import worker_launch
     names, own = set(), worker_launch.task_brief(brief) if brief else ''
     for path in filter(None, map(CHECKOUT.search, WORKS_IN.findall(own))):
-        names.add(next(filter(None, path.groups())))
+        names.add(path.group(1))
     for colon, text in ON_BRANCH.findall(own):
         # A name with a slash, or after "Branch:" one with a hyphen; "n/a", "w/o" and "none" are no branch.
         if (re.fullmatch(r'[\w.-]{2,}/[\w./-]{2,}', text) or colon and re.fullmatch(r'\w[\w.]*(?:-[\w.]+)+', text)) \
@@ -1824,7 +1823,7 @@ def checkouts(brief, cwd=None) -> set:
             names.add(text)
     path = CHECKOUT.search(str(cwd or ''))
     if path:
-        names.add(next(filter(None, path.groups())))
+        names.add(path.group(1))
     elif cwd and (Path(cwd) / '.git').is_file():  # a linked worktree kept anywhere
         names.add(Path(cwd).name)
     names = {n.strip('.').lower() for n in names}
