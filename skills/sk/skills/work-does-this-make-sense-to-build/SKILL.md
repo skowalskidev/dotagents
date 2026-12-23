@@ -85,6 +85,8 @@ top of that, in this order, because the cheap sources kill the most tickets:
    the denominator too: "3 occurrences across 40,000" refutes just as hard as zero, and "0 across 12"
    proves nothing. Prod is read-only by default under `rules/connectors.md` — counts and aggregations
    before document dumps, ids and counts in the report, never PII.
+   A part that must reach people in time is settled by two measured delays: how soon we detect the event,
+   and how soon people open such messages.
 3. **Any connector that can corroborate**, when it is relevant to the claim: the billing provider for
    a revenue claim, the telephony or messaging provider for a delivery claim, logs and traces for a
    frequency or latency claim, the issue tracker for whether this was already decided. Same read-only

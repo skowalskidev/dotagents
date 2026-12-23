@@ -294,7 +294,8 @@ DO write it as:
 `references/parallelization.md` § Agent roles): the draft answers only the asks it prints and cites one.
 **DO before drafting:** read the whole thread (every reply, file and image since the message you
 answer), check the person you address is the one acting now, and state as done only what is done
-(never "I'll …" for work an agent can finish first). Under a draft shown to Simon, add one
+(never "I'll …" for work an agent can finish first). Thread a reply to a go-ahead under the message that
+gave it, and name that message in a relayed brief. Under a draft shown to Simon, add one
 `Covers:` line naming each of their asks the draft answers, and any it leaves open.
 
 **DO write a draft Simon sends as himself to a client or the client's team as delivered outcomes:**

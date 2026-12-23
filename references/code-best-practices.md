@@ -537,6 +537,9 @@ Detail moved from the always-on rule (each still binding):
   costly) — a stored copy is one more thing that drifts.
 - **One source per fact.** A number shown in several surfaces (an SMS, a landing page, a call
   script) must all read the SAME source.
+- **DO trace every reader of the old value before raising a limit, timeout or default,** and point each at
+  the one owner. TEST: a search for the old number returns no second copy (the fix for a job limit raised to
+  720 seconds while its caller still stopped at a hard-coded 600).
 - **Single responsibility.** Each module/function/document owns one concern; put a piece of state
   where that concern lives, under a name that says what it is.
 - **Share BEHAVIOUR, not just values.** A convenience — debounced autosave, optimistic update,

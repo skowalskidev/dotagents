@@ -347,6 +347,11 @@ def native_state(terminal: dict):
     return status.get("state") if isinstance(status, dict) else status
 
 
+def prompt_is_empty(screen):
+    """The screen shows an input line with nothing typed in it."""
+    return bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
+
+
 def inspect_terminal(terminal: dict, screen: str) -> dict:
     """Fresh Herdr status plus screen evidence; Codex's input stays visible while working.
 
@@ -362,7 +367,7 @@ def inspect_terminal(terminal: dict, screen: str) -> dict:
         busy = busy or bool(re.search(r"^\s*⏵⏵\s+[^\n]*\besc to interrupt\b", tail, re.I | re.M))
     if terminal.get("agent") == "codex":
         busy = busy or (bool(DURATION_STATUS.search(tail)) if status == "working" else codex_duration_footer(tail))
-    idle = bool(re.search(r"(?:^|\n)\s*[❯›>]\s*(?:Ask Codex[^\n]*)?\s*(?:\n|$)", screen or ""))
+    idle = prompt_is_empty(screen)
     alive = terminal.get("state") not in ("finished", "exited", "ended", "dead") and terminal.get("agent") in ("codex", "claude-code")
     queued = bool(re.search(r"Messages to be submitted(?: after next tool call)?", tail, re.I))
     wedged = alive and queued and idle and not busy

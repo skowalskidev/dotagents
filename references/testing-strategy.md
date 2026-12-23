@@ -389,6 +389,10 @@ command is always safe to run, in a loop, in CI, by anyone.
 
 **DO name, in every automated walk agent's brief, each app control that triggers a paid AI call (e.g. a "build my plan" button backed by a paid model) and the free alternative (a seeded record, a stub or the mocked path).** DON'T let a walk agent on a shared test server press such a control. TEST: the brief lists each paid control by label, and the walk's network log shows zero paid-provider requests (`rules/spend-approval.md`).
 
+**DO open every walk kit for another machine with the project's no-spend setting, applied before the first
+stack boot, then a check that names which provider keys are loaded, never their values.** TEST: the kit's first
+step is that setting (the fix for a kit that left it out, so the stack could have used real supplier keys).
+
 Real-call coverage is worth having, and it lives behind an explicit environment gate that is off by
 default, so reaching it is a decision rather than an accident. Where a whole class of call must never
 escape, mock it globally in the test setup file rather than per-test: a per-test mock protects the
@@ -668,6 +672,8 @@ merge onto Simon.
    one walk of a returning payer's flow on the real local stack, its amounts in § Price match on every
    payment walk's table. NUMBER: zero added blocking requests
    and zero new error or warning lines on the happy path, read from the walk's network and console log.
+   Check an amount or rate against a source outside the system under test (the issuer's or provider's own
+   page or record), never our own table on both sides (the fix for a missing rate that passed 10 of 10).
 2. **Failure re-enacted.** Re-enact the production failure end to end on a real environment, on every
    platform it occurred on, with the user's own steps (e.g. pay as a guest, leave, come back, sign in):
    the walk fails on the base and passes on the head, per § Reproduce a reported bug first. A PR fixing
@@ -915,7 +921,9 @@ the first route equals `entry`. Later steps may name new routes and override cha
 step state/switch maps over the common prerequisites; never copy the whole row per step.
 Add `revenuecat_active` when that provider participates. Use the exact
 project tier names. A returning paid-member scenario requires an existing paid account; a fresh
-guest never substitutes for it. Keep fixture aliases, collectors and reset commands in the project's
+guest never substitutes for it. A store price or purchase scenario requires, in `state`, a device that has
+that store and a signed-in tester (an emulator image without Google Play cannot show a Play price).
+Keep fixture aliases, collectors and reset commands in the project's
 playbook or auto-memory per `project-instructions.md`, never in generic config.
 DO set `tier` or `stripe_active` to explicit `null` only when the project has no entitlement model
 or Stripe integration. Require a fresh source observation with `not_applicable: true` and
@@ -1186,6 +1194,9 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
   local data, where a warm local cache answers in milliseconds. TEST: each changed budget has a
   production-measured figure next to it (the fix for a 2 second budget on three parallel cache reads
   that took about 3 seconds in production, so a feature passed every local check and was missing live).
+- **DO read a time-limited job's production run time before adding work to it,** and add the new work's
+  measured time. TEST: the PR states both figures against the job's limit (the fix for reads guessed at 30 to
+  40 seconds that took a job from 295 seconds to its 600 second limit and left rows unprocessed).
 - **DO judge a nondeterministic system (an LLM agent, a ranker, any sampled output) against its baseline
   with at least 3 runs per side and a per-case paired diff.** Compare each case's checks and outcomes
   across the runs on both sides; a case that drops in most runs on one side is a regression even when
@@ -1352,6 +1363,10 @@ the changed code, run the test, record `mutant <break>: FAILED` and restore the 
 NUMBER: one mutant per guarded rule; a mutant the test passes is a GAP row until the test is
 strengthened and the mutant fails. A row with no behaviour of its own (an ordering or manifest check)
 holds `n/a: <why>`.
+**DO run a comparison that swaps whole files, or copies part of the tree, in its own detached worktree**
+(`git worktree add -d <path> <sha>`), and commit first. TEST: no comparison writes to a checkout another run
+or edit is using (the fix for a background run that overwrote live edits, and two partial copies that missed
+sibling folders). Practice: [git worktree](https://git-scm.com/docs/git-worktree).
 **DO post it as the `Fails without the change` column of the `## Test matrix` table.**
 `bin/pr-landing-gate.py` fails a Standard or Deep matrix whose COVERED rows lack the column or a filled
 cell, or whose cell records a surviving mutant.
@@ -1640,6 +1655,10 @@ BEFORE/AFTER pair), in four steps:**
    the server version it ran against (the fix for walk takes lost twice to team pushes that redeployed
    the shared server mid-walk). Why hermetic: a shared system under test leaves tests nondeterministic
    (https://testing.googleblog.com/2012/10/hermetic-servers.html).
+   DO play each new video or audio element once in real iOS Safari (simulator or phone) from the preview
+   URL before merge: Playwright's WebKit is not Safari and its media support differs per platform
+   ([Playwright, browsers](https://playwright.dev/docs/browsers)). TEST: the pass table has that play as a
+   row (the fix for a clip that passed WebKit and Chrome and failed for both real iPhone visitors).
    DO run every config test that reaches a fleet or terminal command (`hc`, `herdr-app`, ssh) on a recorded fake.
    TEST: it passes with those tools absent from PATH, and a stub of each on PATH records zero calls (the fix for a
    handover case that moved role labels through the live `hc`, 2026-12-22).

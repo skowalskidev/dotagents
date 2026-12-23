@@ -1985,6 +1985,10 @@ DO spell out any data contract two workers share: field names, units and the tim
 TEST: both prompts quote the same contract (the fix for a report written in UTC days while its reader
 allocated spend by Pacific days, caught only by reading both reports).
 
+DO name the Orchestrator by role in a brief, resolved when the worker sends (`agent_roles.py send
+orchestrator`), never by a terminal address. TEST: no queued brief holds a fixed Orchestrator address (the
+fix for first reports that failed because the Orchestrator had restarted under a new one).
+
 `rules/communication.md`'s five rules apply to the spawn prompt, not just to what you write Simon;
 they are always-on and not restated here. The two that bite hardest on a delegation: state the
 expected result (an agent told only what to do cannot tell you it failed), and name the real thing

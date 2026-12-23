@@ -501,6 +501,9 @@ CSS viewport size and are never upscaled, so a larger `size` pads the canvas gre
 raise the viewport or `deviceScaleFactor`, never `size`.
 DO start every take from a reset seed: a reset script per persona restores the account, its records
 and every per-account one-time state (an intro already seen, a reward already claimed) before each take.
+DO record only while the 1-minute load average is at or under the core count, and retake a clip recorded
+above it before reading a defect from it (the fix for blank logos in a clip recorded at load 117 that quiet
+retakes did not show).
 DO drive each step at human pace: web-first waits (`await expect(locator).toBeVisible()`), typing
 through `locator.pressSequentially(text, { delay: 50-90 })`, one fixed 1 s pause after each screen
 settles and a 1 s pause after the outcome. Drive every control a human would use (e.g. tap a Stop

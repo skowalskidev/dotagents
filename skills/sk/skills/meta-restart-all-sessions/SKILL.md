@@ -29,6 +29,11 @@ Simon's order to restart is the approval: DO run it at once, ask nothing, checkp
    - A machine listed as NOT restarted: reconnect it (`hc machine ls`), then rerun with `--only` its names.
    - A Claude process outside Herdr: name it to Simon with the one step, type `/restart` in it.
 
+5. For every Codex session resumed by hand (`restart-all` leaves Codex running): after its first message, read the
+   screen once (`hc read <terminal>`). The turn runs: done. The prompt is empty and no turn started: send the same
+   message once more. Text stands in the prompt: send nothing and read again. `session_rotate.py rotate` does this by
+   itself. Codex can swallow the first input after a resume (seen 2026-12-24).
+
 DO say "restarted" only for a row marked `OK`: version, model and effort there come from what the new process
 wrote. DON'T close a terminal and launch a fresh worker, send `/exit` with `hc send`, or start work while the
 restart runs: launches answer 75 until it ends.

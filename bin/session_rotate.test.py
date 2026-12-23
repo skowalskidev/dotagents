@@ -104,11 +104,15 @@ elif cmd == 'send':
             t['fg'] = ['x', '--resume', t['session']]
         t['fg'] = t['fg'] if t.get('dies') else line if line == ['/bin/zsh'] else ['/usr/bin/python3'] + [a for a in line if a != 'env' and '=1' not in a]
         touch(t, 'idle')
+    elif text.startswith('[from session-rotate]') and t.get('swallows', 0) > 0:
+        t['swallows'] -= 1
     elif text.startswith('[from session-rotate]'):
         if t.get('pickup', True) and 'touch' in text:
             open(re.search(r"touch '?([^'`]+)'?`", text).group(1), 'w').close()
         touch(t, 'idle')
-elif cmd in ('read', 'wait'):
+elif cmd == 'read':
+    print(term(args[1]).get('screen', ''))
+elif cmd == 'wait':
     print('')
 elif cmd == 'exec':
     sys.exit(1)
@@ -222,7 +226,7 @@ def env_for(tmp):
                 SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
                 SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
                 SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
-                SESSION_ROTATE_LOCK_WAIT_S='1', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'))
+                SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'))
 
 
 def run(tmp, *args):
@@ -275,6 +279,23 @@ def test_a_dropped_relaunch_is_typed_once_more():
     r, state = run(tmp, 'rotate', 't1', '--ack-wait', '30', '--step-wait', '3', '--pickup-wait', '30')
     typed = [t for t in sent(state, 't1') if t.startswith('clear && ')]
     check(r.returncode == 0 and len(typed) == 2 and typed[0] == typed[1], 'a lost Enter left the agent down: %s %s' % (r.stdout, typed))
+
+
+def test_a_swallowed_first_message_is_sent_once_more_only_into_an_empty_prompt():
+    """2026-12-24: two resumed Codex sessions lost their first input, the prompt stood empty and no turn started."""
+    footer = '\n\n  Model high - ~/project\n  ? for shortcuts'
+    for swallows, screen, sends, code in ((1, 'older output\n\n› Ask Codex to do anything' + footer, 2, 0),
+                                          (5, 'older output\n\n› Ask Codex to do anything' + footer, 2, 1),
+                                          (5, 'older output\n\n› half a sentence somebody typed' + footer, 1, 1),
+                                          (0, '› Ask Codex to do anything' + footer, 1, 0)):
+        tmp, _ = setup()
+        state = json.loads((tmp / 'state.json').read_text())
+        next(t for t in state['terminals'] if t['address'] == 't20').update(swallows=swallows, screen=screen)
+        (tmp / 'state.json').write_text(json.dumps(state))
+        r, state = run(tmp, 'rotate', 't20', '--no-compact', '--ack-wait', '30', '--step-wait', '30', '--pickup-wait', '3')
+        briefs = [t for t in sent(state, 't20') if t.startswith('[from session-rotate]') and 'SESSION ROTATION' not in t]
+        check((len(briefs), r.returncode) == (sends, code) and len(set(briefs)) == 1,
+              'swallowed %d with %r: %d sends, exit %d: %s' % (swallows, screen[:45], len(briefs), r.returncode, r.stdout[-200:]))
 
 
 def test_codex_agent_resumes_its_thread():
@@ -787,7 +808,7 @@ def main() -> int:
              test_a_restart_never_loosens_a_restricted_session,
              test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
              test_orchestrator_rotates_in_place_on_the_same_session, test_a_dropped_relaunch_is_typed_once_more,
-             test_codex_agent_resumes_its_thread,
+             test_codex_agent_resumes_its_thread, test_a_swallowed_first_message_is_sent_once_more_only_into_an_empty_prompt,
              test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
              test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,
              test_simon_typing_or_a_migration_holds_the_exit, test_worker_and_self_are_refused,
