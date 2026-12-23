@@ -16,6 +16,7 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
              pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H. The first real pass
              on a machine moves folders to HOLD on the main disk instead of deleting them; a later pass empties
              HOLD after HOLD_D days.
+  app        what an app he removed left on the Mac: bin/app_leftovers.py, run at the end of each sweep.
   not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
              folder with no known owner is only reported.
 
@@ -289,18 +290,20 @@ def home_names() -> set:
     return names
 
 
-def only_here(path) -> bool:
-    """True when the folder holds a picture, video, note or data file that no git remote has."""
+def only_here(path, mine=OWN_FILE.search, skip=("node_modules",), built=()) -> str:
+    """The first picture, video, note or data file in the folder that no git remote has, '' when there is none. MINE
+    decides by name which files count, SKIP names folders never looked in, BUILT those that git ignores as output."""
     for base, dirs, files in os.walk(path):
         if ".git" in dirs or ".git" in files:
             rc, extra = git(base, "ls-files", "--others", "-z")  # ignored files too: `git status` hides them
-            files, dirs[:] = [f for f in extra.split("\0") if "node_modules/" not in f], []
+            files, dirs[:] = [f for f in extra.split("\0") if not {*skip, *built} & set(f.split("/")[:-1])], []
             if rc:
-                return True
-        if any(OWN_FILE.search(f) for f in files):
-            return True
-        dirs[:] = [d for d in dirs if d != "node_modules"]
-    return False
+                return base
+        for f in files:
+            if mine(f):
+                return os.path.join(base, f)
+        dirs[:] = [d for d in dirs if d not in skip]
+    return ""
 
 
 # ---------------------------------------------------------------- what is in use
@@ -701,6 +704,11 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
             out[what][path] = why
         out["bytes"] += size if what != "kept" else 0
     out["tool_temp"] = leftovers_of_tools(opened, now, dry, named, hold)
+    try:
+        import app_leftovers  # an app he removed: same switch, same holding folder
+        out["apps"] = app_leftovers.sweep(reaper, dry, now, opened)
+    except Exception as e:  # noqa: BLE001 - this part never stops the sweep
+        out["apps"] = {"skipped": type(e).__name__}
     if not dry:
         first.parent.mkdir(parents=True, exist_ok=True)
         first.touch()
