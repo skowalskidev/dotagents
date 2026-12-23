@@ -24,7 +24,9 @@ def main():
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:acme/app.git"], check=True)
         git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.invalid", *a],  # noqa: E731
-                                        check=True, capture_output=True, text=True).stdout.strip()
+                                        check=True, capture_output=True, text=True,
+                                        env={**os.environ, "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}).stdout.strip()
+        # Fixed dates give the same commits each run: one of digits alone reads as a plain number and stays bare.
         git("commit", "-q", "--allow-empty", "-m", "pushed")
         pushed = git("rev-parse", "HEAD")
         git("update-ref", "refs/remotes/origin/main", "HEAD")
