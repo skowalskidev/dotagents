@@ -433,7 +433,7 @@ def timing_path():
                                os.path.expanduser('~/.local/state/agents/split-timings.jsonl')))
 
 
-def sleep_intent(text, at, zone=None):
+def sentence_sleep_intent(text, at, zone=None):
     """Recognize a complete present-tense order. Configuration, citations and relays do not match."""
     words = " ".join(text.strip().lower().replace("’", "'").split())
     words = words.rstrip(".!")
@@ -456,6 +456,138 @@ def sleep_intent(text, at, zone=None):
             wake += datetime.timedelta(days=1)
         until = wake.timestamp()
     return {"quiet": True, "until": until}
+
+
+# Admission cues only; naming the configured quiet source also admits paraphrases.
+SLEEP_CUE = re.compile(r"\b(?:sleep\w*|bed|night|tonight|goodnight|silent|fans?|loud\w*|nois\w*|quiet\w*|awake|woke|wake|morning|"
+                       r"work\s+day|i(?:'m|m| am) up)\b", re.I)
+
+
+def sleep_machine_aliases(data=None, source=None):
+    """Cheap local identity/registry reads only; the existing private source remains authoritative."""
+    try:
+        if source is None:
+            identity = Path(os.environ.get('AGENT_IDENTITY_FILE') or agents_home() / 'identity.local.json')
+            source = (json.loads(identity.read_text()).get('sleepPlacement') or {}).get('source')
+        if not isinstance(source,str) or not source.strip():
+            return []
+        machine = machine_alias(read_registry() if data is None else data,source) or {}
+        return list(dict.fromkeys(v for v in (source,machine.get('name'),machine.get('herdr'),machine.get('ssh')) if v))
+    except (OSError,ValueError,TypeError,AttributeError):
+        return []
+
+
+def sleep_cue(text, machines=None):
+    import typed_messages
+    words = typed_messages.own_text(text) if isinstance(text,str) else ''
+    words = words.replace("’", "'")
+    if SLEEP_CUE.search(words):
+        return True
+    names = sleep_machine_aliases() if machines is None else machines
+    return any(re.search(r'(?<![\w.-])'+re.escape(name)+r'(?![\w.-])',words,re.I) for name in names)
+
+
+def sleep_until(value, message, at, zone=None):
+    """Resolve only an explicit quoted end time. Invalid or absent times keep quiet indefinite."""
+    from zoneinfo import ZoneInfo
+    flat = lambda t: " ".join(t.lower().replace("’", "'").split())
+    if not isinstance(value, str) or not value or flat(value) not in flat(message):
+        return None
+    wall = datetime.datetime.fromtimestamp(at, ZoneInfo(zone) if zone else datetime.timezone.utc)
+    duration = re.fullmatch(r"(?:in |for )?(\d+(?:\.\d+)?)\s*(minutes?|mins?|hours?|hrs?)", flat(value))
+    if duration:
+        amount = float(duration[1]) * (60 if duration[2].startswith('m') else 3600)
+        return at + amount if amount > 0 else None
+    clock = re.fullmatch(r"(?:until |till |at )?(tomorrow(?: at)? )?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", flat(value))
+    if not clock:
+        try:
+            wake = datetime.datetime.fromisoformat(value.replace('Z','+00:00'))
+            if wake.tzinfo is None:
+                wake = wake.replace(tzinfo=wall.tzinfo)
+            return wake.timestamp() if wake.timestamp() > at else None
+        except ValueError:
+            return None
+    hour, minute = int(clock[2]), int(clock[3] or 0)
+    if minute > 59 or (clock[4] and not 1 <= hour <= 12) or (not clock[4] and hour > 23):
+        return None
+    hour = hour % 12 + (12 if clock[4] == 'pm' else 0) if clock[4] else hour
+    wake = wall.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if wake <= wall or clock[1]:
+        wake += datetime.timedelta(days=1)
+    return wake.timestamp()
+
+
+def sleep_verdict_intent(verdict):
+    data = verdict.get('data') or {}
+    intent = data.get('intent') if isinstance(data,dict) else None
+    if verdict.get('ok') is True and intent in ('sleep','wake','none'):
+        return intent
+    if verdict.get('ok') is False and intent in (None,'none'):
+        return 'none'
+    return None
+
+
+def sleep_judge(words, machines, budget=None):
+    """Persist a three-call budget per captured message; cache only definite verdicts."""
+    import haiku_judge
+    def ask():
+        return haiku_judge.judge('sleep-words', {'message':words,'machines':list(machines)},timeout=15)
+    if budget is None:
+        return ask()
+    directory, generation = budget
+    with (directory/'sleep-judge.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        path = directory/'sleep-judge.json'
+        state = read_quiet(path)
+        if state.get('generation') != generation:
+            state = dict(generation=generation,calls=0)
+        if 'verdict' in state:
+            return state['verdict']
+        if state['calls'] >= 3:
+            return dict(ok=None,source='budget',reason='message model-call budget exhausted')
+        state['calls'] += 1
+        _write_rows(path,state)
+        verdict = ask()
+        if sleep_verdict_intent(verdict) is not None:
+            state['verdict'] = verdict
+            _write_rows(path,state)
+        return verdict
+
+
+def sleep_intent(text, at, zone=None, machines=None, budget=None):
+    """Judge native own words; keep unanswered paraphrases pending for the drainer."""
+    import typed_messages
+    words = typed_messages.own_text(text)
+    machines = sleep_machine_aliases() if machines is None else machines
+    if not sleep_cue(words,machines):
+        return None
+    verdict = sleep_judge(words,machines,budget)
+    data = verdict.get('data') or {}
+    intent = sleep_verdict_intent(verdict)
+    if intent is not None:
+        if intent == 'wake':
+            return {'quiet': False}
+        if intent == 'sleep':
+            return {'quiet': True, 'until': sleep_until(data.get('until'), words, at, zone)}
+        return None
+    log_rows([dict(t='sleep-intent-fallback', at=now(), source=verdict.get('source','error'),
+                   reason='shared reader gave no valid verdict; using sentence list')])
+    return sentence_sleep_intent(words, at, zone) or {'pending':True}
+
+
+def native_sleep_words(frame, transcript):
+    """Use the shared typed-message reader after the existing native origin/turn proof."""
+    import human_record
+    import typed_messages
+    import agent_sends
+    own = frame.get('own_message',typed_messages.own_text(frame['message']))
+    if not own or agent_sends.not_his(own, str(transcript), at=datetime.datetime.fromisoformat(
+            frame['ts'].replace('Z','+00:00')).timestamp()):
+        return ''
+    # The host reader carries timestamps; choose only this proven source event, never another turn.
+    matches = [text for text, stamp in human_record._typed_stamped(str(transcript))
+               if stamp == frame.get('typed_ts',frame['ts']) and typed_messages.own_text(text) == own]
+    return matches[0] if len(matches) == 1 else ''
 
 
 def quiet_active(order, at=None):
@@ -510,12 +642,20 @@ def native_sleep_frame(session, path, cwd, reference=None):
                 or all(path not in (home / 'sessions').glob('*/*/*/rollout-*' + session + '.jsonl') for home in homes)):
             raise ValueError('unexpected native subscription transcript')
         turn, messages, event, offset, user_count = '', [], None, 0, 0
-        matches = []
+        matches, said, rejected = [], [], False
+        import typed_messages
 
         def finish_turn():
-            if (event and turn and messages and messages[-1] == event['message']
-                    and submit_matches(event, reference)):
-                matches.append(event)
+            candidate = event
+            # Current native Codex may persist just a response-item user message. The
+            # foreground digest/birth/turn receipt is required for that admitted input.
+            if candidate is None and not rejected and reference is not None and turn and messages:
+                candidate = messages[-1]
+            if (candidate and not rejected and turn and messages and messages[-1]['message'] == candidate['message']
+                    and submit_matches(candidate, reference)):
+                candidate['typed_ts'] = messages[-1]['ts']
+                candidate['own_message'] = messages[-1]['own_message']
+                matches.append(candidate)
         with path.open('rb') as stream:
             meta = json.loads(stream.readline())
             m = meta.get('payload', {})
@@ -533,7 +673,7 @@ def native_sleep_frame(session, path, cwd, reference=None):
                     new_turn = p.get('turn_id') or ''
                     if new_turn != turn:
                         finish_turn()
-                        turn, messages, event = new_turn, [], None
+                        turn, messages, event, rejected = new_turn, [], None, False
                     if p.get('cwd') and p['cwd'] != str(Path(cwd).resolve()):
                         turn = ''
                 if row.get('type') == 'event_msg' and p.get('type') == 'user_message':
@@ -545,14 +685,26 @@ def native_sleep_frame(session, path, cwd, reference=None):
                             or p.get('turnOrigin') not in (None,'human') or p.get('promptSource') not in (None,'typed')
                             or p.get('origin') not in (None,{'kind':'human'}) or p.get('source') not in (None,'user','human')
                             or p.get('turn_id') and p['turn_id'] != turn):
-                        event = None
+                        event, rejected = None, True
                         continue
                     event = dict(message=text, ts=row.get('timestamp'), first_frame=user_count==1, turn_id=p.get('turn_id') or turn,
                                  event_id=hashlib.sha256(f'{session}/{turn}/{offset}'.encode()).hexdigest())
                 if row.get('type') == 'response_item' and p.get('type') == 'message' and p.get('role') == 'user':
                     content = p.get('content') or []
                     text = ''.join(c.get('text','') for c in content if c.get('type') == 'input_text')
-                    messages.append(text)
+                    if (any(p.get(k) or row.get(k) for k in ('via','sender','from','relayed','isMeta','is_meta','queued',
+                                                                 'isSidechain','isCompactSummary'))
+                            or p.get('origin') not in (None,{'kind':'human'})
+                            or p.get('promptSource') not in (None,'typed')
+                            or p.get('turnOrigin') not in (None,'human')
+                            or p.get('source') not in (None,'user','human')
+                            or any(c.get('type') != 'input_text' for c in content)):
+                        text, rejected = '', True
+                    messages.append(dict(message=text,ts=row.get('timestamp'),turn_id=turn,
+                        own_message=typed_messages.strip_echoes(typed_messages.own_text(text),said),
+                        event_id=hashlib.sha256(f'{session}/{turn}/{offset}'.encode()).hexdigest()))
+                if row.get('type') == 'response_item' and p.get('type') == 'message' and p.get('role') == 'assistant':
+                    said.append(''.join(c.get('text','') for c in p.get('content') or [] if isinstance(c,dict)))
         finish_turn()
         if reference is None:
             return event if matches and matches[-1] is event else None
@@ -574,11 +726,10 @@ def native_sleep_frame(session, path, cwd, reference=None):
     return row
 
 
-def sleep_order(session, transcript, cwd, reference=None, zone=None):
+def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=(), acknowledge=False):
     frame = native_sleep_frame(session, transcript, cwd, reference)
     if not frame:
         return None
-    text = frame['message']
     at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
     if reference is not None:
         root, directory = event_session(cwd,session)
@@ -589,8 +740,12 @@ def sleep_order(session, transcript, cwd, reference=None, zone=None):
             return None
     elif not 0 <= time.time() - at <= 600:
         return None
-    intent = sleep_intent(text, at, zone)
-    return dict(intent, ordered_at=at, event_id=frame['event_id']) if intent else None
+    words = native_sleep_words(frame, transcript)
+    budget = (directory,reference.get('generation') or frame['event_id']) if reference is not None else None
+    intent = sleep_intent(words, at, zone, machines, budget) if words else None
+    if intent:
+        return dict(intent, ordered_at=at, event_id=frame['event_id'])
+    return {'ignored': True} if acknowledge else None
 
 
 def apply_sleep_order(order, data, aliases, push=None):
@@ -647,7 +802,8 @@ def retry_quiet_delivery(data):
 def cmd_sleep_evidence(args):
     """Verify only on the source host. Give the fleet leader the decision and native timestamp."""
     reference = getattr(args,'reference',None) or read_quiet(event_session(args.cwd,args.session)[1]/'sleep-submit.json')
-    order = sleep_order(args.session,args.transcript,args.cwd,reference,args.zone) if reference else None
+    order = sleep_order(args.session,args.transcript,args.cwd,reference,args.zone,
+                        getattr(args,'quiet_sources',()),acknowledge=True) if reference else None
     print(json.dumps(order))
     return 0 if order is not None else REFUSED
 
@@ -658,9 +814,10 @@ def read_sleep_source(args, data):
         raise ValueError('unknown native input machine')
     if not source or source.get('local'):
         reference = getattr(args,'reference',None) or read_quiet(event_session(args.cwd,args.session)[1]/'sleep-submit.json')
-        return sleep_order(args.session,args.transcript,args.cwd,reference,args.zone) if reference else None
+        return sleep_order(args.session,args.transcript,args.cwd,reference,args.zone,
+                        getattr(args,'quiet_sources',()),acknowledge=True) if reference else None
     argv = ['sleep-evidence', '--session', args.session, '--transcript', args.transcript, '--cwd', args.cwd]
-    argv.extend(['--zone', args.zone])
+    argv.extend(['--zone', args.zone, '--quiet-sources', json.dumps(getattr(args,'quiet_sources',()))])
     if getattr(args, 'reference', None):
         argv.extend(['--reference', json.dumps(args.reference)])
     probe = run_hc(['hc','exec','--on',source.get('herdr') or source['name'],'--',
@@ -686,8 +843,12 @@ def cmd_sleep_order(args):
         print('Configure sleepPlacement source, destination and timeZone in the orchestrator private identity.')
         return REFUSED
     args.zone = aliases['timeZone']
+    args.quiet_sources = sleep_machine_aliases(data,aliases['source'])
     order = read_sleep_source(args, data)
-    if not order or args.expect and order['quiet'] != (args.expect == 'sleep'):
+    if order and order.get('ignored'):
+        print('Native input needs no sleep placement change.')
+        return 0
+    if not order or order.get('pending') or args.expect and order['quiet'] != (args.expect == 'sleep'):
         print('Awaiting the matching native input on its source machine.')
         return BUSY
     if read_quiet(quiet_order_path()).get('event_id') == order['event_id']:
@@ -4070,7 +4231,7 @@ def capture_sleep_reference(payload):
             or os.environ.get('AGENT_PROMPT_BACKGROUND') == '1'):
         return ''
     text = payload.get('prompt') or ''
-    if not isinstance(text, str) or len(text) > 100 or not sleep_intent(text, 0):
+    if not sleep_cue(text):
         return ''
     sid, cwd = payload.get('session_id'), payload.get('cwd')
     if not cwd or not event_session(cwd, sid):
@@ -4102,7 +4263,9 @@ def capture_sleep_reference(payload):
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     ref = dict(session=sid, cwd=str(root), transcript=payload.get('transcript_path') or '',
                submitted=time.time(), turn_id=payload.get('turn_id') or '', terminal=terminal, terminal_birth=native['created_ms'],
-               digest=hashlib.sha256(text.encode()).hexdigest(), expect='sleep' if sleep_intent(text,0)['quiet'] else 'awake')
+               digest=hashlib.sha256(text.encode()).hexdigest())
+    fallback = sentence_sleep_intent(text,0)
+    ref['expect'] = ('sleep' if fallback['quiet'] else 'awake') if fallback else ''
     ref['generation'] = uuid.uuid4().hex
     with sleep_reference_lock(directory):
         _write_rows(directory / 'sleep-submit.json', ref)
@@ -4135,7 +4298,9 @@ def sleep_submit_status(root, sid, directory):
     if not native:
         return BUSY
     flags = ['sleep-order','--session',sid,'--cwd',str(root),'--transcript',native,'--source-machine',source['name'],
-             '--expect',ref['expect'],'--reference',json.dumps(ref)]
+             '--reference',json.dumps(ref)]
+    if ref.get('expect'):
+        flags.extend(['--expect',ref['expect']])
     cmd = ([sys.executable, str(Path(__file__).resolve())] if leads[0].get('local') else
            ['hc','exec','--on',leads[0].get('herdr') or leads[0]['name'],'--timeout','120','--','python3',
             '.agents/bin/machine_allocator.py'])
@@ -4339,6 +4504,7 @@ def main(argv=None):
         p.add_argument('--transcript', required=True)
         p.add_argument('--reference', type=json.loads)
         p.add_argument('--zone')
+        p.add_argument('--quiet-sources',type=json.loads,default=[])
         p.add_argument('--cwd', required=True)
         if name == 'sleep-order':
             p.add_argument('--expect', choices=('sleep', 'awake'))

@@ -125,6 +125,9 @@ def test_helper() -> None:
         v = hj.judge("secret-output", {"command": "pgrep -fl docker", "rule": "x"})
         hj.KINDS["secret-output"] = asked
         check(v["source"] == "model", "a reworded question was answered from the old question's cache")
+        for _ in range(2):
+            v = hj.judge("sleep-words", {"message": "worker-a is loud", "machines": ["worker-a"]})
+            check(v["source"] == "model", "an answer without its needed part was remembered")
         os.environ["FAKE_SLEEP"] = "3"
         v = hj.judge("secret-output", {"command": "other", "rule": "x"}, timeout=1)
         check(v["ok"] is None and v["source"] == "timeout", f"a slow model gave a verdict: {v}")
