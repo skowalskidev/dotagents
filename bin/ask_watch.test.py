@@ -67,6 +67,13 @@ class MergeOrder(unittest.TestCase):
         self.assertFalse(aw.tried_out(row, ORDER, {'headRefOid': 'new head'}))
         self.assertNotIn('attempts', row)
 
+    def test_an_ask_written_down_late_waits_for_a_verdict(self):
+        late = dict(REQUEST, late=True)
+        lines, launches, _, rows, _ = run([late], [])
+        self.assertEqual((launches, rows), ([], []), 'a recovered ask makes no queue row')
+        self.assertIn('triage them', lines[0])
+        self.assertTrue(run([REQUEST], [])[3], 'an ask of today still gets its row')
+
     def test_done_row_reopened_while_order_open(self):
         _, _, _, rows, _ = run([ORDER], [dict(CLAIMED, state='done', worker='t9')])
         row = rows[0]
