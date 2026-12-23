@@ -7,6 +7,7 @@ Use --fixture-env-only for the bounded parallel session-root isolation proof.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1763,28 +1764,49 @@ check(not limit_rows(PASSING, ["site/web/app/menu.tsx", "e2e/replay.spec.ts"]),
       "a PR with no long-running route (or only a replay test) was held to check 5")
 
 # Merge-order waiver (references/testing-strategy.md § A merge order waives evidence-only rows): with Simon's logged
-# order and his own walk, the comparison video and screenshot rows print WAIVED; every other row still fails; with no
-# order, or a visible PR he did not walk, nothing is waived.
-EVIDENCE_MISSING = ["Verification runs: no posted video", "Verification runs: scenario needs a chapter timestamp (mm:ss)",
-                    "Screenshots: no image and no stated no-visible-surface reason",
-                    "Test matrix: no Real-environment walk line", "Review threads: 1 unresolved"]
-WALKED = PASSING + "\n**Walked by Simon:** iPhone preview, 9 Dec, every onboarding scenario\n"
-kept, waived = gate.evidence_waiver(EVIDENCE_MISSING, WALKED, True)
-check(waived == EVIDENCE_MISSING[:3] and kept == EVIDENCE_MISSING[3:],
-      f"merge-order waiver, walked: waived {waived}, kept {kept}")
-check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING, []),
-      "merge-order waiver: a PR with no logged order waived evidence")
-check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING, []),
-      "merge-order waiver: a visible PR Simon did not walk waived evidence")
-check(gate.evidence_waiver(EVIDENCE_MISSING,PASSING,{'standard_change':True})==
-      (EVIDENCE_MISSING[3:],EVIDENCE_MISSING[:3]),
-      'A verified standard-change order did not waive only evidence rows; test/CI/review rows must stay.')
-check(gate.evidence_waiver(EVIDENCE_MISSING, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
-      == (EVIDENCE_MISSING, []), "merge-order waiver: a walk line inside a code fence counted")
-NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "
-                                                     "and the admin page on base and head.\n")
-check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
-      "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
+# order the comparison video and screenshot rows print WAIVED, walked by him or not; every other row still fails, and so
+# does a posted scenario that did not pass on a visible PR he did not walk; with no order nothing is waived.
+def check_merge_word_waiver():
+    EVIDENCE_MISSING = ["Verification runs: no posted video", "Verification runs: scenario needs a chapter timestamp (mm:ss)",
+                        "Screenshots: no image and no stated no-visible-surface reason",
+                        "Test matrix: no Real-environment walk line", "Review threads: 1 unresolved"]
+    WALKED = PASSING + "\n**Walked by Simon:** iPhone preview, 9 Dec, every onboarding scenario\n"
+    kept, waived = gate.evidence_waiver(EVIDENCE_MISSING, WALKED, True)
+    check(waived == EVIDENCE_MISSING[:3] and kept == EVIDENCE_MISSING[3:],
+          f"merge-order waiver, walked: waived {waived}, kept {kept}")
+    check(gate.evidence_waiver(EVIDENCE_MISSING, WALKED, False) == (EVIDENCE_MISSING, []),
+          "merge-order waiver: a PR with no logged order waived evidence")
+    check(gate.evidence_waiver(EVIDENCE_MISSING, PASSING, True) == (EVIDENCE_MISSING[3:], EVIDENCE_MISSING[:3]),
+          "merge-order waiver: a visible PR he ordered merged but did not walk still demanded the video")
+    FAILED = gate.failed_scenarios("| Scenario | Verdict |\n|---|---|\n| Pay | FAIL |\n") if hasattr(gate, "failed_scenarios") else ["?"]
+    check(len(FAILED) == 1 and FAILED[0].endswith(": Pay"), f"a failed scenario with no media and no Time column was not found: {FAILED}")
+    check(gate.evidence_waiver(FAILED, PASSING, True) == (FAILED, []),
+          "merge-order waiver: a posted scenario that failed was waived on a PR he did not walk")
+    check(gate.evidence_waiver(FAILED, WALKED, True) == ([], FAILED), "merge-order waiver: his own walk no longer covers it")
+    BROKE = gate.failed_scenarios("| Scenario | Kind | Verdict |\n|---|---|---|\n| Pay | CHANGED | FAIL |\n| List | UNCHANGED | FAIL |\n")
+    check(len(BROKE) == 2 and gate.evidence_waiver(BROKE, WALKED, True) == (BROKE[1:], BROKE[:1]),
+          f"his walk of the change waived a failed regression check: {BROKE}")
+    def kept_after(verdict, media=True):
+        body = PASSING.replace("| PASS |", f"| {verdict} |")
+        if not media:
+            body = "\n".join(l for l in body.splitlines() if not re.search(r"<img|<video|!\[|user-attachments", l))
+        return [m for m in gate.evidence_waiver(gate.check_body(body, HTML, 0), body, True)[0] if m.split(":")[0] in gate.EVIDENCE_ROWS]
+    for media in (True, False):
+        left = kept_after("FAIL", media)
+        check(len(left) == 1 and "FAILED" in left[0], f"a merge order let a failed scenario pass (media {media}): {left}")
+        check(kept_after("BLOCKED", media) == [], f"a merge order still demanded evidence for a scenario not proven (media {media})")
+    check(gate.evidence_waiver(EVIDENCE_MISSING,PASSING,{'standard_change':True})==
+          (EVIDENCE_MISSING[3:],EVIDENCE_MISSING[:3]),
+          'A verified standard-change order did not waive only evidence rows; test/CI/review rows must stay.')
+    check(gate.evidence_waiver(FAILED, "```\nWalked by Simon: in a code block only, never\n```\n" + PASSING, True)
+          == (FAILED, []), "merge-order waiver: a walk line inside a code fence counted")
+    NO_SURFACE_BODY = section(PASSING, "Screenshots", "## Screenshots\n\nNo visible surface. Checked outputs: chat replies "
+                                                         "and the admin page on base and head.\n")
+    check(gate.evidence_waiver(EVIDENCE_MISSING, NO_SURFACE_BODY, True)[1] == EVIDENCE_MISSING[:3],
+          "merge-order waiver: a no-surface PR with a logged order did not waive its evidence rows")
+
+
+check_merge_word_waiver()
 
 # One current evidence set (references/screenshot-review.md): a body whose follow-up pushes stacked 3 evidence sets
 # (each a Verification runs section with its own video, then a Screenshots section) fails, naming the stacking.
