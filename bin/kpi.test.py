@@ -139,6 +139,12 @@ with tempfile.TemporaryDirectory() as d:
     (st / "local-capacity" / "telemetry.jsonl").write_text("".join(json.dumps(r) + "\n" for r in tele))
     u = kpi.units(7, state=st, now=now)
     check(u["finishLine"] == {"verdicts": 3, "merge": 2, "close": 0, "flag": 1, "followUps": 1}, f"units finish line {u['finishLine']}")
+    orders = kpi.merge_orders([{"t": "ordered-unowned", "pr": "1", "minutes": 11}], 0, now, roots=[st])
+    check(orders.get("unownedCaught") == 1 and orders.get("unownedMinutesMax") == 11 and orders.get("merged") == 0, f"merge orders {orders}")
+    from unittest.mock import patch
+    import decision_ledger
+    with patch.object(decision_ledger, "replay", side_effect=PermissionError):
+        check(kpi.merge_orders([], 0, now, roots=[st]) == {"error": "PermissionError"}, "an unreadable ledger must be named, never read as zero")
     check(u["placement"] == {"idleWhileAnotherWaited": 1, "movesFinished": 1, "movesThatLostTime": 1}, f"units placement {u['placement']}")
     check(u["admission"] == {"deferred": 1, "waitHours": 2.0, "handOffs": 1}, f"units admission {u['admission']}")
     check("wholeSystem" not in u, "units read GitHub without --with-gh")

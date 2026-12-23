@@ -2111,7 +2111,9 @@ class NoDuplicateLaunch(unittest.TestCase):
         def run(ts, hc=up, rows=(), holder=lambda n: 'box/t2' if n == '2' else None, prs=prs):
             return lost_machine.ownerless(list(rows), hc, prs, {'1', '2', '3', '5'}, {'3'}, ts, '/repo', holder,
                                           {'1': ['box/t9']}, lambda a: {'brief': 'Fix the gift copy.'}, ruled_out=('gone',))
-        with tempfile.TemporaryDirectory() as tmp, patch.object(lost_machine, 'path', return_value=Path(tmp) / 's.json'):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lost_machine, 'path', return_value=Path(tmp) / 's.json'), \
+                patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / 'log.jsonl')):
+            log = Path(tmp) / 'log.jsonl'
             self.assertEqual(run(1000), ([], []), 'a relaunch may be on its way')
             down = {'machines': [{'name': 'box', 'state': 'down'}], 'terminals': []}
             self.assertEqual(run(1700, down), ([], []), 'an unreachable machine may hold its worker')
@@ -2120,6 +2122,8 @@ class NoDuplicateLaunch(unittest.TestCase):
             rows, notes = run(1700, out)
             self.assertEqual(rows, [], 'the clock starts again after it was queued')
             rows, notes = run(2400, out)
+            self.assertEqual((lost_machine.unowned_now(2400), lost_machine.unowned_now(1500)), (['5'], []))
+            self.assertEqual([(r['pr'], r['minutes']) for r in map(json.loads, log.read_text().splitlines())], [('1', 11)])
             self.assertEqual([(r['label'], r['priority']) for r in rows], [('merge-1 carry on', 'high')],
                              'not #2 (held), #3 (waits on Simon) or #4 (no order)')
             self.assertIn('Fix the gift copy.', rows[0]['brief'])

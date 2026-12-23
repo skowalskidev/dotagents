@@ -3878,6 +3878,7 @@ CONTRACTS: dict[str, dict] = {
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
+            "units reports mergeOrders: minutes from his first order to the merge, orders typed again before it (a hold between starts a new one, a cancelled row counts for nothing), and ordered PRs without a live worker now and in the window; an unreadable ledger is named, never a zero (bin/decision_ledger.test.py, bin/kpi.test.py, bin/work_queue.test.py).",
             "units reads an orchestrator-log row whose `at` is an epoch number or missing instead of failing the whole report (bin/kpi.test.py test_units_survives_a_row_with_an_epoch_at).",
             "units and session report loadBalancing from orchestrator_log.lb_metrics: units over the window, session over the transcript's first timestamp to now, so each session measures its own live waits, idle capacity while work was parked and overload minutes against their SLOs (bin/kpi.test.py).",
             "Counts requests from the shared typed-message rule (queued mid-turn messages included), model turns by message id, output tokens, tool calls, repeated checks with no edit or mutating command since that check's last run, Stop blocks, polls of task output, subagents, corrections and re-asks.",

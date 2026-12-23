@@ -108,6 +108,9 @@ never trades one unit's SLI for another's.
 | Load balancing | Seconds a live item (Simon waiting on it now) sat before an agent acknowledged it or it was re-routed, max per session | ≤ 120 | `machine_allocator.py route`/`ack`/`live-check` rows; `orchestrator_log.lb_metrics` → `kpi.py session` and `units` → `loadBalancing` |
 | Load balancing | Idle-capacity minutes: a machine free with its reserve slot while work sat parked, per session | ≤ 10 | `cap` rows from `place`, `fill` and `status`; same |
 | Load balancing | Overload minutes: a machine thrashing or overloaded, per session | ≤ 15 | same |
+| Merge orders | Minutes from his first order for a PR to its merge as the ledger saw it, median and longest | down | the decision ledger; `kpi.py units` → `mergeOrders` |
+| Merge orders | Ordered PRs with no live worker and no queue row past 10 minutes: now, and caught in the window | = 0 | `lost_machine.py` state and its `ordered-unowned` rows in `state/orchestrator-log.jsonl`; same |
+| Merge orders | Orders he typed again for a PR before it merged (over 2 minutes apart, no hold between) | = 0 | the decision ledger; same |
 | Review belt | Simon's idle wait between belt items (his `finished` to the next `served`), max seconds | ≤ 60 | `orchestrator_log.py belt` rows; `kpi.py units` → `reviewBelt` |
 | Review belt | Priority inversions: an item served while a higher-priority one was ready | = 0 | same rows |
 | Review belt | Lead time, first ready to merged, median hours: priority 1 vs the rest | top < rest, both down | same rows |

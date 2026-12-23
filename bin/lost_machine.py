@@ -185,11 +185,27 @@ def ownerless(rows, hc_state, prs, ordered, holds, ts, cwd, holder_of, reports=N
         saved = receipt_of(last) if last else {}
         rows.append(ordered_row(pr, last, saved, cwd, ts))
         del now_seen[number]
+        log_unowned(number, (ts - since) // 60, ts)
         notes.append('ORDERED, NO WORKER: #%s had none for %d min; queued first, from its pushed head'
                      % (number, (ts - since) // 60))
     if now_seen != before:
         write(dict(read(), **{ORDERED: now_seen}))
     return rows, notes
+
+
+def log_unowned(number, minutes, ts) -> None:
+    """One row for KPIS.md § Units, "Merge orders". A failed write never stops the restart."""
+    try:
+        import orchestrator_log
+        orchestrator_log._append([{'t': 'ordered-unowned', 'at': orchestrator_log._iso_at(ts), 'pr': number,
+                                   'minutes': int(minutes)}], orchestrator_log.log_path())
+    except OSError:
+        pass
+
+
+def unowned_now(ts) -> list:
+    """The ordered PRs that have no live worker and no queue row right now, past OWNERLESS_S."""
+    return sorted(n for n, since in (read().get(ORDERED) or {}).items() if ts - since >= OWNERLESS_S)
 
 
 def ordered_row(pr, last, saved, cwd, ts) -> dict:

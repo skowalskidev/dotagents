@@ -1083,6 +1083,23 @@ def apply_models(result, path):
     return changes
 
 
+def merge_orders(rows, since, now, roots=None):
+    """Simon's merge orders (KPIS.md § Units): minutes to the merge, orders he had to repeat, and ordered PRs that had no
+    live worker: caught and restarted in the window, and the ones without one now. {"error"} when a record is unreadable."""
+    try:
+        import decision_ledger
+        import lost_machine
+        if roots is None:
+            import obligations
+            roots = {Path(p).resolve().parent.parent for p in obligations.registered()}
+        states = [decision_ledger.replay(r) for r in sorted({decision_ledger.root_of(r) for r in roots})]
+        caught = [r for r in rows if r.get("t") == "ordered-unowned"]
+        return dict(decision_ledger.order_metrics(states, since), unownedNow=lost_machine.unowned_now(now),
+                    unownedCaught=len(caught), unownedMinutesMax=max((r.get("minutes") or 0 for r in caught), default=0))
+    except Exception as why:  # noqa: BLE001 - one unreadable record never hides the other units
+        return {"error": type(why).__name__}
+
+
 def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     """One view over every unit's own record, judged together (KPIS.md § Units): the finish-line verdicts and
     post-deploy follow-ups, placement and rebalancing, heavy-step admission, split or whole. With --with-gh it
@@ -1140,6 +1157,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                                                  if r["handoff_s"] + done[r["space"]]["actual_s"] >= r["stay_s"])}
     out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
     out["loadBalancing"] = orchestrator_log.lb_metrics(rows)
+    out["mergeOrders"] = merge_orders(rows, now - days * DAY, now)
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
             if r.get("event") == "deferred" and r.get("time", 0) >= now - days * DAY]
     out["admission"] = {"deferred": len(tele),

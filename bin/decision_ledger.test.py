@@ -1402,6 +1402,24 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
         check((root / dl.STORE).read_text().splitlines()[:-1] == lines, "closing a row deletes no line")
 
 
+def test_the_order_numbers_count_what_he_typed(dl):
+    """KPIS.md § Units "Merge orders": minutes from the first order to the merge, and orders he had to repeat."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        def add(ident, pr, at, action="merge", **more):
+            dl.append(root, dict({"t": "decision", "id": ident, "session": "s", "action": action, "kind": "explicit", "target": pr,
+                                  "target_text": "", "quote": action + " " + pr, "supersedes": [], "ts": "2026-12-22T" + at}, **more))
+        add("a1", "1", "10:00:00"); add("a2", "1", "10:01:00"); add("a3", "1", "10:20:00")
+        dl.append(root, {"t": "executed", "pr": "1", "ts": "2026-12-22T10:36:00"})
+        dl.append(root, {"t": "executed", "pr": "1", "ts": "2026-12-22T11:36:00"})
+        add("b1", "2", "10:00:00"); add("b2", "2", "10:05:00", action="hold"); add("b3", "2", "10:30:00")
+        add("c1", "3", "10:00:00"); dl.append(root, {"t": "cancel", "id": "c1", "ts": "2026-12-22T10:01:00"})
+        got = dl.order_metrics([dl.replay(root)], 0)
+        check(got == {"merged": 1, "minutesMedian": 36, "minutesMax": 36, "repeated": 1, "repeatedPrs": ["1"]}, f"order numbers: {got}")
+        check(dl.order_metrics([dl.replay(root)], time.time() + 9e8)["merged"] == 0, "an order before the window was counted")
+
+
 def test_an_order_and_its_link_in_two_messages_are_one_order(dl):
     """23 Dec 2026: "merge when ready v", then the #2709 link one second later (queued mid-turn, so no prompt hook saw
     it), logged nothing, and the PR's worker waited for an order he had given."""
@@ -1979,6 +1997,7 @@ def main() -> int:
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
+    test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)

@@ -699,6 +699,8 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                 if (d["status"] in frm and d["pr"] == str(e.get("pr", "")) and d["action"] == "merge"
                         and (not e.get("id") or e["id"]==d["id"])):
                     d["status"] = to
+                    if t == "executed":
+                        d["executed_at"] = str(e.get("ts") or "")
                     if t == "queued":
                         d["queued_at"] = str(e.get("ts") or "")
                     if t == "ejected":
@@ -751,6 +753,33 @@ LAPSED = "lapsed: named no PR in time"
 # "Merge it when you're done" waits for the PR its own work opens, which can take longer than a day. Past the first day
 # only a PR opened after the order counts (bind).
 WORK_TTL_S = 7 * 86400
+
+
+REPEAT_S = 120  # an order and its link, or one sentence typed twice in a row, is one order
+
+
+def order_metrics(states: list, since: float) -> dict:
+    """KPIS.md § Units, "Merge orders": minutes from his first order for a PR to its merge as the ledger saw it, and the
+    orders he typed again before that merge. A hold in between starts a new order; a cancelled row is not his order."""
+    import statistics  # here, not at the top: every prompt hook loads this file
+    minutes, repeated = [], []
+    for state in states:
+        byid = {}
+        for d in state.values():
+            if d.get("action") == "merge" and d.get("kind") != "standing" and d.get("pr") and _instant(str(d.get("ts") or "")) \
+                    and d["status"] in ("pending", "queued", "executed"):
+                byid.setdefault((d["pr"], d.get("executed_at", "")), []).append(_instant(str(d["ts"])))
+        for (pr, done), typed in byid.items():
+            typed, end = sorted(typed), _instant(done)
+            if (end or typed[-1]).timestamp() < since:
+                continue
+            if end:
+                minutes.append(max(0, round((end - typed[0]).total_seconds() / 60)))
+            again = sum(1 for a, b in zip(typed, typed[1:]) if (b - a).total_seconds() > REPEAT_S)
+            repeated += [pr] * again
+    minutes.sort()
+    return {"merged": len(minutes), "minutesMedian": statistics.median(minutes) if minutes else None,
+            "minutesMax": minutes[-1] if minutes else None, "repeated": len(repeated), "repeatedPrs": sorted(set(repeated))}
 
 
 def for_work(d: dict) -> bool:
