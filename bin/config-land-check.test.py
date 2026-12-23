@@ -1307,6 +1307,56 @@ def test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite():
         check(mod.recorded_suite_pass(str(wt), tree) is not None, "record: a later entry dropped an earlier tree")
 
 
+def test_a_branch_checked_before_queuing_is_not_checked_again():
+    """--check records the affected pass; the landing reuses it for that exact tree and runs the criteria again on
+    the merged tree whenever main moved, in the branch's own files or elsewhere."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        calls = Path(tmp) / "calls"
+        def go(wt, *args, **env):
+            return repo.run(wt, *args, STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="", **env)
+        (repo.config / "shared.txt").write_text("".join(f"line {i}\n" for i in range(40)))
+        git(repo.config, "add", "shared.txt")
+        git(repo.config, "commit", "-q", "-m", "fix: shared", "-m", FIXTURE_BODY)
+        git(repo.config, "push", "-q", "origin", "main")
+        same = repo.worktree("same", "s.txt")
+        elsewhere = repo.worktree("elsewhere", "e.txt")
+        overlap = repo.worktree("overlap", "o.txt")
+        (overlap / "shared.txt").write_text("branch\n" + "".join(f"line {i}\n" for i in range(1, 40)))
+        git(overlap, "commit", "-q", "-am", "fix(overlap): first line", "-m", FIXTURE_BODY)
+        failing = repo.worktree("failing", "f.txt")
+        for wt in (same, elsewhere):
+            r = go(wt, "--check")
+            check(r.returncode == 0 and "ready to queue" in r.stderr + r.stdout, f"check: a good branch was refused: {r.stderr!r}")
+        check(len(calls_of(calls)) == 2 and all(c.startswith("--affected") for c in calls_of(calls)),
+              f"check: expected one affected run each, got {calls_of(calls)}")
+        go(same, "--check")
+        check(len(calls_of(calls)) == 2, "check: an unchanged branch ran its criteria twice")
+        r = go(same, "--reviewed", repo.digest(same))
+        check(r.returncode == 0 and len(calls_of(calls)) == 2, f"reuse: the same tree was tested again: {calls_of(calls)} {r.stderr!r}")
+        r = go(elsewhere, "--reviewed", repo.digest(elsewhere))
+        check(r.returncode == 0 and len(calls_of(calls)) == 3 and calls_of(calls)[2].startswith("--affected"),
+              f"reuse: main moved elsewhere, expected the affected criteria on the merged tree: {calls_of(calls)} {r.stderr!r}")
+        # main edits another line of the branch's own file: the review stands, the recorded pass does not
+        n = len(calls_of(calls))
+        check(go(overlap, "--check").returncode == 0 and len(calls_of(calls)) == n + 1, "check: overlap branch refused")
+        reviewed = repo.digest(overlap)
+        git(repo.config, "fetch", "-q", "origin")
+        git(repo.config, "merge", "-q", "--ff-only", "origin/main")
+        (repo.config / "shared.txt").write_text("".join(f"line {i}\n" for i in range(39)) + "main\n")
+        git(repo.config, "commit", "-q", "-am", "fix: another line on main", "-m", FIXTURE_BODY)
+        git(repo.config, "push", "-q", "origin", "main")
+        r = go(overlap, "--reviewed", reviewed)
+        ran = calls_of(calls)[n + 1:]
+        check(r.returncode == 0 and ran and ran[0].startswith("--affected"),
+              f"reuse: main changed the branch's own file, yet its criteria did not run again: {ran} {r.stderr!r}")
+        n = len(calls_of(calls))
+        r = go(failing, "--check", STUB_SUITE_EXITS=",".join(["1"] * (n + 4)))
+        check(r.returncode == 1 and "ready to queue" not in r.stderr + r.stdout, "check: a failing branch was called ready")
+        r = go(failing, "--reviewed", repo.digest(failing))
+        check(any(c.startswith("--affected") for c in calls_of(calls)[n + 2:]), "reuse: a failed check was reused as a pass")
+
+
 def test_a_landing_records_its_own_pass():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
@@ -1648,6 +1698,22 @@ def test_diff_preflight_names_missing_receipts():
     check(not any("KPI" in p for p in problems), "a present KPI line was reported missing: " + joined)
 
 
+def test_the_preview_runs_the_added_package_gate_too():
+    """The actual --diff entry must name a package the landing gate refuses."""
+    with tempfile.TemporaryDirectory() as td:
+        repo = Repo(td)
+        wt = repo.worktree("preview-package", "package.json")
+        (wt / "package.json").write_text('{"dependencies":{"left-pad":"1.3.0"}}')
+        git(wt, "add", "package.json")
+        git(wt, "commit", "-q", "-m", "fix: add package", "-m", FIXTURE_BODY)
+        shown = repo.run(wt, "--diff")
+        check(shown.returncode == 0, "preview failed to show the diff: " + shown.stderr)
+        check("left-pad" in shown.stdout and "receipts MISSING" in shown.stdout,
+              "preview omitted the added-package refusal: " + shown.stdout[-2000:])
+        problems = mod.receipt_problems(FIXTURE_BODY, str(wt), (), "HEAD", "HEAD")
+        check(not any("left-pad" in p for p in problems), "unchanged manifest blamed for an added package")
+
+
 def test_receipt_logging_failure_is_isolated():
     with tempfile.TemporaryDirectory() as td:
         with patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": td + "/log.jsonl"}):
@@ -1660,7 +1726,7 @@ def test_receipt_logging_failure_is_isolated():
 
 
 def main():
-    tests = [test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+    tests = [test_the_preview_runs_the_added_package_gate_too, test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
@@ -1671,7 +1737,7 @@ def main():
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
-             test_a_landing_records_its_own_pass, test_a_timeout_under_load_retries_once,
+             test_a_landing_records_its_own_pass, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not]
     for test in tests:
         try:

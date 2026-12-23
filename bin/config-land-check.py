@@ -4,6 +4,8 @@
 The config repo's standing authorization (rules/self-healing-config.md) covers landing a validated
 repair with no question. This script verifies the reviewed head before pushing:
 
+  0. --check           before queuing: receipts, secret scan and the affected criteria on the branch's own tree. The
+                       pass is recorded; the landing reuses it only when the merged tree is that same tree.
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
                        the checks below WITHOUT the landing lock; then, holding the lock only to land,
@@ -937,6 +939,66 @@ def retry_load_timeout(root, suite, timeout):
     return rerun_failed_once(root, suite, "load-limited contract run", timeout)
 
 
+AFFECTED_PASS = "agent-config-affected-pass.json"
+
+
+def _pass_key(affected, required):
+    return hashlib.sha256(json.dumps([sorted(affected), sorted(required or [])]).encode()).hexdigest()
+
+
+def affected_pass(root, tree, affected, required, now=None):
+    """The recorded pass of the affected criteria on this exact tree and file list, if still fresh."""
+    now, key = time.time() if now is None else now, _pass_key(affected, required)
+    for entry in reversed(_read_passes(os.path.join(common_dir(root), AFFECTED_PASS))):
+        if entry["tree"] == tree and entry.get("key") == key and 0 <= now - float(entry.get("epoch", 0)) <= SUITE_PASS_MAX_AGE_S:
+            return entry
+    return None
+
+
+def record_affected_pass(root, tree, affected, required):
+    path = os.path.join(common_dir(root), AFFECTED_PASS)
+    entries = _read_passes(path)[-SUITE_PASS_KEEP:]
+    entries.append({"tree": tree, "key": _pass_key(affected, required), "at": now_iso(), "epoch": time.time()})
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"passes": entries}, f, indent=1)
+    os.replace(tmp, path)
+
+
+def scope_of(root, base, head, bodies):
+    """(affected files, required criteria) of a branch: what its pre-land run covers."""
+    import outcome_verification
+    rows = outcome_verification.acceptance_rows(bodies)
+    tests = {row[field].partition('#')[0] for row in rows for field in ('test', 'isolation_test')}
+    return (sorted(changed_files(root, base, head) | tests),
+            {cid for row in rows for cid in (row['catalog'], row.get('isolation_catalog', row['catalog']))})
+
+
+def check_branch(root, remote, base):
+    """--check, before the branch joins the queue: its receipts, then the criteria it affects, on its own tree. The
+    pass is recorded, so the queued landing runs them again only when merging main changed the tree (23 Dec 2026: 15
+    of 43 blocked landings missed a line in a commit body, found after waiting their turn)."""
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
+    git(root, "fetch", "--quiet", remote, "main")
+    head, start = git(root, "rev-parse", "HEAD"), git(root, "merge-base", "HEAD", base)
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{start}..{head}")
+    problems = receipt_problems(bodies, root, changed_files(root, start, head), start, head)
+    if problems:
+        fail("receipts missing: " + "; ".join(problems))
+    secret_scan(root, start, head)
+    affected, required = scope_of(root, start, head, bodies)
+    if affected_pass(root, tree_of(root), affected, required):
+        note(f"affected criteria already passed on {head[:12]}; not run again")
+        return 0
+    contract_suite(root, tree_of(root), affected=affected, required=required)
+    if git(root, "rev-parse", "HEAD") != head:
+        fail("HEAD moved while the checks ran")
+    record_affected_pass(root, tree_of(root), affected, required)
+    note(f"checked {head[:12]}: ready to queue")
+    return 0
+
+
 def contract_suite(root, tree, affected=None, required=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
@@ -1105,7 +1167,7 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
-def receipt_problems(bodies, root, files=()):
+def receipt_problems(bodies, root, files=(), base=None, head=None):
     """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import outcome_verification
@@ -1120,7 +1182,7 @@ def receipt_problems(bodies, root, files=()):
         problems.append("no " + reuse)
     if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
         problems.append("no `Outcome:` and bounded `Observe:` lines")
-    capabilities, _, errors = mainstream_errors(bodies)
+    capabilities, _, errors = mainstream_errors(bodies, root if base else None, base, head)
     problems += ["mainstream: " + e for e in errors]
     problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root, capabilities)]
     return problems
@@ -1229,10 +1291,12 @@ def validate(root, remote, reviewed, base):
     acceptance = outcome_verification.acceptance_errors(bodies, root, capabilities)
     if acceptance:
         fail('acceptance evidence: '+ '; '.join(acceptance))
-    rows = outcome_verification.acceptance_rows(bodies)
-    test_files = {row[field].partition('#')[0] for row in rows for field in ('test','isolation_test')}
-    contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | test_files),
-                   required={cid for row in rows for cid in (row['catalog'],row.get('isolation_catalog',row['catalog']))})
+    affected, required = scope_of(root, base, head, bodies)
+    if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected, required):
+        note(f"affected criteria already passed on this exact tree {tree_of(root)[:12]}; not run again")
+    else:
+        contract_suite(root, tree_of(root), affected=affected, required=required)
+        record_affected_pass(root, tree_of(root), affected, required)  # a retry of this landing starts from here
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
@@ -1687,6 +1751,8 @@ def main():
                     help=f"longest wait for another lander's lock before exit {EXIT_LOCK_TIMEOUT}")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
+    mode.add_argument("--check", action="store_true",
+                      help="before queuing: receipts, secret scan and the affected criteria on this branch, recorded")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
     mode.add_argument("--post-merge-pending", action="store_true",
@@ -1725,13 +1791,17 @@ def main():
     if args.post_merge_pending:
         return post_merge_pending(root, args.remote, max(args.lock_wait, 7200), from_marshal=args.from_marshal)
 
+    if args.check:
+        return check_branch(root, args.remote, base)
+
     if args.diff:
         git(root, "fetch", "--quiet", args.remote, "main")
         git(root, "rev-parse", "--verify", base)
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
         bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
-        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"))
+        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"),
+                                    git(root, "merge-base", base, "HEAD"), "HEAD")
         record_receipts(problems)
         for decision in reuse_decisions(bodies):
             print(f"Simon decision for the hand-back: {decision}")

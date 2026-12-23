@@ -285,6 +285,8 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
     bare = draft(config, "bare")
     (bare / "bin").mkdir(exist_ok=True)
     shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
+    (bare / "hooks").mkdir(exist_ok=True)
+    shutil.copy(HERE.parent / "hooks" / "mainstream-first-guard.py", bare / "hooks" / "mainstream-first-guard.py")
     try:
         q.enqueue(bare, HASH, "s1")
         FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
@@ -300,8 +302,14 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
         q.enqueue(bare, HASH, "s1")
+        FAILS.append("enqueue took a branch whose own checks never ran")
     except ValueError as e:
-        FAILS.append(f"enqueue refused a branch whose commit carries the lines: {e}")
+        check("--check" in str(e), f"the refusal does not name the command to run: {e}")
+    try:
+        with patch.object(q, "unchecked", return_value=""):
+            q.enqueue(bare, HASH, "s1")
+    except ValueError as e:
+        FAILS.append(f"enqueue refused a checked branch whose commit carries the lines: {e}")
     finally:
         os.close(lock)
 

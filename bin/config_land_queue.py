@@ -259,6 +259,26 @@ def landing_lines_missing(root):
     return missing
 
 
+def unchecked(root):
+    """Why this branch has not passed its own checks yet, or ''. The land check's --check records the pass; a queue
+    wait is no place to learn that a test or a commit line is missing (23 Dec 2026: 15 of 43 blocks were the latter)."""
+    import importlib.util
+    script = Path(root) / "bin" / "config-land-check.py"
+    if not script.exists() or "def check_branch(" not in script.read_text():
+        return ""  # a branch drafted before --check existed: the landing runs everything, as before
+    spec = importlib.util.spec_from_file_location("config_land_check", script)
+    lc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lc)
+    base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
+    problems = lc.receipt_problems(bodies, str(root), lc.changed_files(str(root), base, "HEAD"), base, "HEAD")
+    if problems:
+        return "receipts missing: " + "; ".join(problems)
+    if not lc.affected_pass(str(root), lc.tree_of(str(root)), *lc.scope_of(str(root), base, "HEAD", bodies)):
+        return "no recorded pass of the criteria it affects on this exact head"
+    return ""
+
+
 def enqueue(root, reviewed, by=""):
     root = Path(root).resolve()
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -276,6 +296,10 @@ def enqueue(root, reviewed, by=""):
         raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
                          "Add them in a commit body (references/session-performance.md § Local evidence for a config "
                          "change), run --diff again, then enqueue")
+    why = unchecked(root)
+    if why:
+        raise ValueError(f"not queued: {why}. Run `python3 {root}/bin/config-land-check.py --root {root} --check` in the "
+                         "background, fix everything it names in one batch, then enqueue")
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
     write_json(entry_path(root, branch), {
