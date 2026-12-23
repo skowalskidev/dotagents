@@ -1242,10 +1242,11 @@ def release_sim(root, udid, owner):
         if udid in legacy_claims():
             raise Busy("simulator %s has an unverified legacy claim; inspect and migrate it" % udid)
         claims = read_claims(root)
-        if udid not in claims:
+        held = simulator_lease_text(root, udid)
+        if udid not in claims and not held:
             return  # its finished run gave it back already
-        if claims[udid] != owner:
-            raise GateError("simulator claim owner does not match" + simulator_lease_text(root, udid))
+        if claims.get(udid) != owner:
+            raise GateError("simulator claim owner does not match" + held)
         if udid in observe_booted():
             raise Busy("simulator %s is still booted; shut it down before releasing its claim" % udid)
         del claims[udid]
