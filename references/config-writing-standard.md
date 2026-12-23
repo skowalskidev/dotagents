@@ -59,6 +59,10 @@ DON'T delete or trim an existing instruction, example or TEST to fit:
 TEST: each line removed from `rules/` reappears in a reference the rule
   points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
 
+DO keep existing examples word for word too.
+DON'T shorten Simon’s own words.
+The landing check reads the removed lines and refuses the change.
+
 ## Reference a config part; never re-explain it
 
 The config is abstraction: every skill, `references/*.md` catalog and hook states its own purpose ONCE,
