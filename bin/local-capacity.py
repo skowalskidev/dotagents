@@ -1242,7 +1242,9 @@ def release_sim(root, udid, owner):
         if udid in legacy_claims():
             raise Busy("simulator %s has an unverified legacy claim; inspect and migrate it" % udid)
         claims = read_claims(root)
-        if claims.get(udid) != owner:
+        if udid not in claims:
+            return  # its finished run gave it back already
+        if claims[udid] != owner:
             raise GateError("simulator claim owner does not match" + simulator_lease_text(root, udid))
         if udid in observe_booted():
             raise Busy("simulator %s is still booted; shut it down before releasing its claim" % udid)
@@ -2424,6 +2426,13 @@ def release(root, token, orphan_inspected=False):
         if claimed:
             raise Busy("simulators %s claimed by this owner are still booted; shut them down, then release this token"
                        % ",".join(claimed))
+        # A completed simulator lease owns the matching shut-down claim too. Keep every other
+        # device and any replaced claim owner; a failed safety check above keeps both resources.
+        claims = read_claims(root)
+        simulator = lease["simulator"]
+        if simulator and claims.get(simulator) == lease["owner"]:
+            del claims[simulator]
+            write_claims(root, claims)
         write_state(root, None, slot)
         allowance_token(root)  # clears only a receipt whose retained lease is now gone
 
