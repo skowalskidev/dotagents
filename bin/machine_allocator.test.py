@@ -1387,7 +1387,7 @@ class SSHTransport(unittest.TestCase):
                 for argv in (['exec', '--on', 'box', 'true'], ['exec', '--timeout', '5', '--on=box-1', '--', 'true'],
                              ['run', '--on', 'box', 'claude'], ['put', 'box/t1', 'a'], ['kill', 'box/t1'],
                              ['get', 'box/t1', '--json'], ['read', 'box/t1b', '--lines', '0'], ['label', 'box/t1', 'a=b'],
-                             ['send', '--wait', 'box/t1', 'hello'], ['wait', 'box/t1'], ['keys', 'box/t1', 'enter']):
+                             ['send', '--wait', 'box/t1', 'hello'], ['send', '--json', '--', 'box/t1', 'hello'], ['wait', 'box/t1'], ['keys', 'box/t1', 'enter']):
                     got = alloc.run_hc(['hc', *argv])
                     self.assertEqual((got.returncode, got.stderr), (125, 'skipped: ruled out'), argv)
                 with self.assertRaises(subprocess.CalledProcessError):

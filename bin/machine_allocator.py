@@ -1228,7 +1228,9 @@ def run_hc(argv, run=None, **kw):
     """Run one `hc` command, unless it names a machine Simon ruled out or a terminal there: that one comes back as a failed
     result (exit 125, as a container that never started) and nothing is sent. hc's own core keeps a standing line to every
     added machine, so its reports still arrive here. A registry that cannot be read refuses every machine but this one."""
-    words = list(itertools.takewhile(lambda w: w != '--', (str(w) for w in argv[1:])))
+    words = [str(w) for w in argv[1:]]
+    if words[:1] in (['exec'], ['run']):  # what follows `--` is the command's own
+        words = list(itertools.takewhile(lambda w: w != '--', words))
     if words[:1] and words[0] not in HC_LOCAL:
         named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')} | {b for a, b in zip(words, words[1:]) if a == '--on'}
         named |= {m[1] for m in (re.fullmatch(r'(?:--[a-z-]+=)?([^/\s=]+)/t[0-9a-z]+', w) for w in words[1:]) if m}
