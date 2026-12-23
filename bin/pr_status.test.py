@@ -1294,8 +1294,10 @@ class QuestionsGlance(unittest.TestCase):
             ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
                        deadline=time.monotonic()+3)
         self.assertFalse(any(call.args[2] == 'fail' for call in records.call_args_list))
-        self.assertEqual(events.call_args.args[0], [dict(t='pr-status-list', outcome='deferred',
-                                                       provider='github', route='fixture')])
+        event = events.call_args.args[0][0]
+        self.assertEqual({key: event[key] for key in ('t', 'outcome', 'provider', 'route')},
+                         dict(t='pr-status-list', outcome='deferred', provider='github', route='fixture'))
+        self.assertIn('at', event, 'native outcomes need a timestamp to survive the log age filter')
 
     def test_normal_route_timeouts_still_fail_and_write_routes_cannot_defer(self):
         import guarded_rollback as gr

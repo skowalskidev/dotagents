@@ -781,7 +781,7 @@ def github(cwd, capability="github.write", *, deadline=None, advisory_timeout=Fa
                     with contextlib.suppress(Exception):
                         import orchestrator_log
                         orchestrator_log._append([dict(t='pr-status-list', outcome='deferred', provider=provider,
-                                                      route=route_id)], orchestrator_log.log_path())
+                                                      route=route_id, at=orchestrator_log._now())], orchestrator_log.log_path())
                 else:
                     cr.record(provider, route_id, "fail", cwd, reason="scoped GitHub operation unavailable")
                 raise
