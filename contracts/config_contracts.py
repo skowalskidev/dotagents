@@ -3714,8 +3714,11 @@ CONTRACTS: dict[str, dict] = {
     "hooks/link-display.py": {
         "mission": "Every PR and ticket Simon reads in a reply opens with one click, also when the agent forgot the link.",
         "purpose": "Completes the shown text of a reply (MessageDisplay displayContent); hooks/link-display.sh starts it only for a batch that holds a reference or a code fence.",
+        "activation": {"mode": "manual", "check_args": ["--check"], "expected": "ok"},
         "criteria": [
             "A bare #123, owner/repo#123 or ticket key gets its link, and reply words such as `merge 123` get it behind them; code, code blocks across batches, quotes, existing links, step and rank numbers stay as written (hooks/link-display.test.py).",
+            "\"PR 123\" and a commit that a remote branch holds are linked too; an unpushed or unknown commit and a number the repository has not reached stay bare (hooks/link-display.test.py).",
+            "An existing link is never replaced, whatever it points at, and GitHub is asked for the newest number only apart from the reply (hooks/link-display.test.py).",
             "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
             "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
         ],

@@ -76,7 +76,7 @@ EVENTS = {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostT
 # StopFailure handler), so the
 # Codex dispatcher leaves them out instead of refusing to launch.
 CLAUDE_ONLY_EVENTS = {'StopFailure', 'PostToolUseFailure', 'PermissionDenied',
-                      'WorktreeCreate', 'WorktreeRemove'}
+                      'WorktreeCreate', 'WorktreeRemove', 'MessageDisplay'}
 
 
 def read_json(path, default=None):

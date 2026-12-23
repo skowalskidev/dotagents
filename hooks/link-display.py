@@ -4,18 +4,25 @@
 Simon, 2026-12-23: "you're still not providing links alywas". Asking the agent for a second reply costs a turn and
 refusing one stalls it, so the text on screen is completed instead: `#123` becomes a link into the repository the session
 works in, a ticket key one into the tracker named by `ticketUrls` in the untracked identity file, and reply words such as
-`merge 123` get the link behind them. Code, quotes and existing links stay as they are. Any failure shows the original.
+`merge 123` get the link behind them; "PR 123" and a pushed commit of that repository are linked too. Code, quotes and
+existing links stay as they are. A number the repository has not reached yet belongs to another one and stays bare.
+Any failure shows the original.
 """
 import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+PLAIN_PR = re.compile(r"\b(PRs?|pull request)\s+(\d{3,6})\b(?![\w/:.-]*\d)", re.I)
+COMMIT = re.compile(r"(?<![\w/.#=@-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-])")
+NEWEST_S = 6 * 3600   # how long the newest number of a repository is trusted
+AHEAD = 100           # numbers opened since that read
 FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
@@ -45,11 +52,78 @@ def url_of(token, slug, trackers):
     return base.rstrip("/") + "/" + token if base else ""
 
 
-def linked(text, slug, trackers, guard):
+def newest_file(slug):
+    folder = Path(os.environ.get("AGENT_LINK_STATE") or HERE.parent / "state" / "link-newest")
+    return folder / (re.sub(r"[^\w.-]", "_", slug) + ".json")
+
+
+def refresh_newest(slug):
+    """`--newest <slug>`, apart from the reply: save the newest PR or issue number of a repository."""
+    done = subprocess.run(["gh", "api", f"repos/{slug}/issues?state=all&sort=created&direction=desc&per_page=1", "--jq", ".[0].number"],
+                          capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    path = newest_file(slug)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(done.stdout.strip() if done.returncode == 0 and done.stdout.strip().isdigit() else "")
+
+
+def reached(slug, number):
+    """False when this repository has no such number yet. Reads the saved newest one and never waits for GitHub."""
+    path = newest_file(slug)
+    try:
+        saved, age = path.read_text().strip(), time.time() - path.stat().st_mtime
+    except OSError:
+        saved, age = "", NEWEST_S
+    if age >= NEWEST_S and not os.environ.get("AGENT_LINK_OFFLINE"):
+        subprocess.Popen([sys.executable, __file__, "--newest", slug], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    return not saved.isdigit() or int(number) <= int(saved) + AHEAD
+
+
+def commit_url(sha, slug, cwd):
+    """The page of a commit this checkout knows and a remote branch holds, else ''."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=1).stdout.strip()
+    try:
+        full = git("rev-parse", "--verify", "--quiet", sha + "^{commit}")
+        pushed = full and git("for-each-ref", "--count=1", "--format=x", "--contains", full, "refs/remotes/origin")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return f"https://github.com/{slug}/commit/{full}" if pushed and slug.count("/") == 1 else ""
+
+
+def outside(text, kept, change):
+    """`change` applied to the text between the parts `kept` matches; those stay exactly as written."""
+    out, end = [], 0
+    for m in kept.finditer(text):
+        out += [change(text[end:m.start()]), m.group()]
+        end = m.end()
+    return "".join(out) + change(text[end:])
+
+
+def linked(text, slug, trackers, guard, cwd="."):
     """One stretch of text outside code fences."""
-    found = {t: url_of(t, slug, trackers) for t in guard.bare_references(text)}
+    found = {t: url_of(t, slug, trackers) for t in guard.bare_references(text)
+             if "#" not in t or not t.startswith("#") or reached(slug, t[1:])}
     urls = {t.split("#")[-1] if "#" in t else t: u for t, u in found.items() if u}
-    text = guard.transform_references(text, urls)[0].replace(guard.UNAVAILABLE, "") if urls else text
+    links = re.compile("|".join(p.pattern for p in (guard.MD_LINK, guard.AUTOLINK, guard.BARE_URL)), re.I | re.S)
+    code = re.compile("|".join(p.pattern for p in (guard.INLINE, guard.AUTOLINK, guard.BARE_URL)), re.I | re.S)
+    def references(part):
+        return guard.transform_references(part, urls)[0].replace(guard.UNAVAILABLE, "") if urls else part
+    def plain(part):
+        part = PLAIN_PR.sub(lambda m: f"[{m.group()}]({url_of('#' + m[2], slug, trackers)})"
+                            if url_of("#" + m[2], slug, trackers) and reached(slug, m[2]) else m.group(), part)
+        return outside(part, links, lambda rest: COMMIT.sub(commit, rest))
+    def commit(m):
+        page = commit_url(m.group().strip("`"), slug, cwd)
+        return f"[{m.group()}]({page})" if page else m.group()
+    in_code = re.compile("`" + COMMIT.pattern + "`")
+    def line_of(line):
+        if guard.BLOCKQUOTE.match(line):
+            return line
+        line = outside(line, links, lambda part: in_code.sub(commit, part))
+        line = outside(line, code, references)
+        return outside(line, code, plain)
+    text = "".join(map(line_of, text.splitlines(keepends=True)))
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if guard.BLOCKQUOTE.match(line):
@@ -59,7 +133,7 @@ def linked(text, slug, trackers, guard):
             words = m.group().strip("` ")
             numbers = guard.ITEM_NUMBER.findall(words) if guard.REPLY_ITEM.match(words) else []
             new = [(n, url_of("#" + n, slug, trackers)) for n in dict.fromkeys(numbers)
-                   if not any(guard.covers(u, "#" + n, False) for u in seen)]
+                   if reached(slug, n) and not any(guard.covers(u, "#" + n, False) for u in seen)]
             seen.extend(u for _, u in new if u)
             links = ", ".join(f"[#{n}]({u})" for n, u in new if u)
             return m.group() + (f" ({links})" if links else "")
@@ -96,14 +170,24 @@ def state_file(message):
     return folder / re.sub(r"[^\w-]", "", message)[:64]
 
 
+def check():
+    """`--check` by hand: the text on stdin as he would see it, or `ok` when no link is added."""
+    text = sys.stdin.read()
+    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(os.getcwd())
+    new = outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, os.getcwd()))[0]
+    print("ok" if new == text else new)
+
+
 def main():
     payload = json.loads(sys.stdin.read())
     text, message = payload.get("delta") or "", str(payload.get("message_id") or "")
     state = state_file(message)
     fence = state.read_text() if payload.get("index") and state.is_file() else ""
     guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
-    slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(payload.get("cwd") or os.getcwd())
-    new, fence = outside_code(text, fence, lambda part: linked(part, slug, tickets(), guard))
+    cwd = payload.get("cwd") or os.getcwd()
+    slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(cwd)
+    new, fence = outside_code(text, fence, lambda part: linked(part, slug, tickets(), guard, cwd))
     if fence and not payload.get("final"):
         for old in state.parent.iterdir():  # a message cut off inside a code block never closes its own file
             if time.time() - old.stat().st_mtime > 86400:
@@ -117,6 +201,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        refresh_newest(sys.argv[2]) if sys.argv[1:2] == ["--newest"] else check() if sys.argv[1:] == ["--check"] else main()
     except Exception as exc:  # the original text is shown; the reason goes to the debug output
         print(f"link-display: {type(exc).__name__}: {exc}", file=sys.stderr)
