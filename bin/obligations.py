@@ -2380,12 +2380,16 @@ def _alert(root, send, now, target, items, out):
     """Send one summary of these due rows to the root's own Orchestrator (target '') or that profile's; count into out."""
     from config_events import scrub
     from shlex import quote
-    due, unknown = len(items), sum(not known for _,_,known in items)
+    # Every project hands its config asks to the config ledger, so there a row with no route may come from any of them.
+    shared = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
+    lost = {row['id'] for row,_,_ in items if shared and 'reply_to' not in row}
+    due, unknown = len(items), sum(not known or row['id'] in lost for row,_,known in items)
     out['due'] += due; out['unknown'] += unknown
     lines = [f"[from obligation safety net] {due} rows due for alert; {unknown} with unknown fields."]
     for row,_,known in items[:5]:
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
         missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
+        if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)

@@ -181,6 +181,18 @@ class OverdueRowsAcrossRoots(Base):
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
 
+    def test_a_config_row_with_no_recorded_origin_says_so(self):
+        self.seed(id='ask-old')
+        sent=[]
+        keep=lambda root,text:sent.append(text) or True
+        with mock.patch.dict(os.environ,{'AGENT_HOME':str(self.root)}):
+            got=self.passing(10100,send=keep)['overdue_rows']
+        self.assertEqual((got['sent'],got['unknown']),(1,1))
+        self.assertIn('no record of who asked',sent[0])
+        self.seed(id='ask-shop')
+        self.passing(10100+7200,send=keep)
+        self.assertNotIn('no record of who asked',sent[1])  # a project's own row stays with its own Orchestrator
+
     def test_a_failed_delivery_is_counted_and_the_rest_of_the_pass_still_runs(self):
         self.seed()
         def gone(root,text): raise SystemExit('agent_roles: hc ls failed: fixture')
