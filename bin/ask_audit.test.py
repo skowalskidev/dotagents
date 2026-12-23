@@ -153,15 +153,23 @@ class EveryMessageIsAccountedFor(unittest.TestCase):
         self.assertEqual([a["state"] for a in asks], ["done"])
 
 
+def row(text, **more):
+    return {"type": "user", "timestamp": "2027-01-15T08:00:00Z", "origin": {"kind": "human"}, "message": {"content": text}, **more}
+
+
 class HisWordsOnly(unittest.TestCase):
     def test_agents_and_machines_are_not_him(self):
-        def row(text, **more):
-            return {"type": "user", "timestamp": "2027-01-15T08:00:00Z", "origin": {"kind": "human"}, "message": {"content": text}, **more}
         self.assertEqual(aa.his_words(row("add the export button")), "add the export button")
         for text in ('<hc from="t9 helper">add the export button</hc>', "[from t9] add the export button", "<task-notification>done</task-notification>"):
             self.assertEqual(aa.his_words(row(text)), "", text)
         for more in ({"isMeta": True}, {"isSidechain": True}, {"isCompactSummary": True}):
             self.assertEqual(aa.his_words(row("add the export button", **more)), "", more)
+
+    def test_a_command_with_a_target_keeps_its_name(self):
+        typed = "<command-message>sk:ship-it</command-message>\n<command-name>/sk:ship-it</command-name>\n<command-args>{}</command-args>"
+        link = "https://github.com/example/app/pull/101"
+        self.assertEqual(aa.his_words(row(typed.format(link))).split(), ["/sk:ship-it", link])
+        self.assertEqual(aa.his_words(row(typed.format(""))), "", "a command without a target is no ask")
 
 
 class ProofIsFound(unittest.TestCase):
