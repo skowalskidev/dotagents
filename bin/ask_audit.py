@@ -554,8 +554,9 @@ def table(asks, meter):
            f"{meter['not compared']} done but never shown compared with the original he supplied", loops_line(meter.get("loops")), "",
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
+    at_step = lambda a: f" (step: {a['step']})" if a.get("step") and a["state"] in OPEN_STATES else ""  # noqa: E731
     order = sorted(asks, key=lambda a: (a["state"] not in OPEN_STATES, -a["t"]))
-    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''}{f" (step: {a['step']})" if a.get('step') and a['state'] in OPEN_STATES else ''} | {', '.join(a['proof'][:4])} | {cell(a['why'])}"
+    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''}{at_step(a)} | {', '.join(a['proof'][:4])} | {cell(a['why'])}"
                             + (f" (not compared with {', '.join(a['not compared'])})" if a.get("not compared") else "") + " |" for a in order])
 
 
