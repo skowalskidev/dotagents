@@ -97,7 +97,7 @@ class LoopTests(unittest.TestCase):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}
         with mock.patch.object(park, 'pressure_reason', return_value='load 3.1 per core at or over 1.5'):
             code, run = self.run_auto({'swap_io_mib_s': 0.0, 'free_gib': 9}, {'swap_io_mib_s': 0.0, 'free_gib': 9.5}, [row])
-        self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't2'])
+        self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
 
     def test_no_pressure_parks_nothing(self):
         code, run = self.run_auto({'swap_io_mib_s': 0.0, 'free_gib': 9}, None, [{'address': 't2'}])
@@ -107,7 +107,7 @@ class LoopTests(unittest.TestCase):
     def test_pressure_parks_records_resume_and_keeps_when_memory_returns(self):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}
         code, run = self.run_auto({'swap_io_mib_s': 10.0, 'free_gib': 7.5}, {'swap_io_mib_s': 1.0, 'free_gib': 8.5}, [row])
-        self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't2'])
+        self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
         lines = [json.loads(l) for l in self.ledger.read_text().splitlines()]
         self.assertEqual(lines[0]['resume'], 'cd /w/t2 && claude --resume sid-1')
         self.assertEqual(lines[-1]['verdict'], 'keep')
@@ -130,7 +130,8 @@ class ParkWithItem(unittest.TestCase):
             queue = Path(tmp) / 'parked.json'
             queue.write_text('[]')
             row = {'address': 't7', 'where': 'pr-2432 push', 'cwd': str(cwd), 'idle_s': 7200, 'agent': 'codex',
-                   'tree': [], 'item': 'PR #2432 is open; this terminal is its resume point', 'session': 'sess-7'}
+                   'tree': [], 'item': 'PR #2432 is open; this terminal is its resume point', 'session': 'sess-7',
+                   'parent': 'mac/t1'}
             queue.write_text(json.dumps([{'label': 'resume old', 'kind': 'resume', 'at': 1.0},
                                          {'label': 'other work', 'state': 'queued', 'at': 1.0}]))
             os.environ['AGENT_RESUME_NOTES'] = str(Path(tmp) / 'notes')
@@ -141,7 +142,19 @@ class ParkWithItem(unittest.TestCase):
                     mock.patch.object(park.machine_allocator, 'read_parked',
                                       side_effect=lambda: json.loads(queue.read_text())):
                 out = park.park([row], path=Path(tmp) / 'ledger.jsonl')
-            self.assertEqual(run.call_args.args[0], ['hc', 'kill', 't7'])
+            self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't7'])
+            send, label = run.call_args_list[1].args[0], run.call_args_list[2].args[0]
+            self.assertEqual(send[:3], ['hc', 'send', 'mac/t1'])
+            for want in ('was parked by cleanup: PR #2432 is open', 'codex resume sess-7', 'not a crash'):
+                self.assertIn(want, send[3])
+            self.assertEqual(label[:3], ['hc', 'label', 't7'])
+            for want in ('cleanup.ended=parked', 'cleanup.why=' + row['item'], 'where=parked by cleanup',
+                         'cleanup.note=' + str(Path(tmp) / 'notes' / 't7-sess-7.md')):
+                self.assertIn(want, label)
+            self.assertNotIn('cleanup.told=no', label, 'its parent has the message')
+            with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=1)) as run:
+                park.mark_ended('t7', 'parked', 'x', parent='mac/t1')
+            self.assertIn('cleanup.told=no', run.call_args.args[0], 'an unreached parent is left to the home pass')
             note = Path(tmp) / 'notes' / 't7-sess-7.md'
             self.assertTrue(note.is_file())
             self.assertIn('PR #2432 is open', note.read_text())
@@ -149,8 +162,9 @@ class ParkWithItem(unittest.TestCase):
             self.assertFalse((cwd / '.context').exists(), 'no note inside the repo')
             rows = json.loads(queue.read_text())
             self.assertEqual([(r.get('state'), r.get('on'), r.get('kind')) for r in rows],
-                             [('queued', None, None), ('waiting-human', row['item'], 'resume')],
+                             [('queued', None, None), ('waiting-parent', row['item'], 'resume')],
                              'a resume row past the 30-day transcript window goes; other work stays')
+            self.assertEqual(rows[1]['owner'], 'mac/t1', 'its parent resumes it, never a person')
             self.assertEqual(out[0]['note'], str(note))
 
     def test_a_failed_kill_leaves_no_queue_row(self):
@@ -232,6 +246,84 @@ class ParkWithItem(unittest.TestCase):
     def test_resume_command_quotes_the_folder(self):
         cmd = park.resume_command({'cwd': '/a b/c', 'agent': 'claude-code'}, 'abc')
         self.assertEqual(cmd, "cd '/a b/c' && claude --resume abc")
+
+
+class OpenSteps(unittest.TestCase):
+    def path(self, *events):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = Path(d.name) / 's.jsonl'
+        path.write_text(''.join(json.dumps(e) + '\n' for e in events))
+        return path
+
+    def said(self, text):
+        return {'type': 'user', 'message': {'role': 'user', 'content': text}}
+
+    def ran(self, command):
+        return {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'name': 'Bash', 'input': {'command': command}}]}}
+
+    def test_a_report_counts_until_someone_writes_back(self):
+        brief, report = self.said('<hc from="t1">do it</hc>'), self.ran('hc send mac/t1 "PR #9 is green, may I merge?"')
+        note = self.said('<task-notification>build done</task-notification>')
+        for events, open_ in (((brief, report), True), ((brief, report, note), True),
+                              ((brief, report, self.said('<hc from="t1">yes</hc>')), False),
+                              ((brief, report, self.said('go on')), False), ((brief,), False),
+                              ((brief, self.ran('hc send mac/t2 "hello"')), False),
+                              ((brief, self.ran('hc send mac/t1 "done, preserved: abc, learned: s"')), False)):
+            with self.subTest(events=len(events), open=open_):
+                self.assertEqual(bool(park.unanswered_report([self.path(*events)], 'mac/t1')), open_)
+        self.assertEqual(park.unanswered_report([self.path(brief, report)], None), '', 'no parent, nobody to answer')
+        why = park.open_step('t7', {'parent': 'mac/t1'}, [self.path(brief, report)])
+        self.assertIn('its report to mac/t1 is unanswered: PR #9 is green', why)
+
+    def test_a_worker_with_its_own_pending_timers_is_kept(self):
+        import datetime as dt
+        now = dt.datetime.now()
+        def stamp(days):
+            return (now + dt.timedelta(days=days)).astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        def tool(name, data, days=-1, result=None):
+            rows = [{'type': 'assistant', 'timestamp': stamp(days), 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'call-' + name, 'name': name, 'input': data}]}}]
+            if result:
+                rows.append({'type': 'user', 'timestamp': stamp(days), 'message': {'role': 'user', 'content': [
+                    {'type': 'tool_result', 'tool_use_id': 'call-' + name, 'content': result}]}})
+            return rows
+        soon, past = now + dt.timedelta(days=2), now - dt.timedelta(hours=12)
+        once = lambda t: {'cron': '%d %d %d %d *' % (t.minute, t.hour, t.day, t.month), 'recurring': False, 'prompt': 'check it'}
+        daily = {'cron': '7 9 * * *', 'recurring': True, 'prompt': 'daily check to 28 Dec'}
+        made = 'Scheduled recurring job fd6dfffe (Every day). Next run: soon.'
+        for name, events, kept in (
+                ('daily', tool('CronCreate', daily, result=made), True),
+                ('daily, expired', tool('CronCreate', daily, days=-31, result=made), False),
+                ('daily, deleted', tool('CronCreate', daily, result=made) + tool('CronDelete', {'id': 'fd6dfffe'}), False),
+                ('once, ahead', tool('CronCreate', once(soon), result='Scheduled one-shot task 193c4dc8'), True),
+                ('once, ran', tool('CronCreate', once(past), result='Scheduled one-shot task 193c4dc8'), False),
+                ('refused', tool('CronCreate', daily, result='Invalid cron'), False),
+                ('wake ahead', tool('ScheduleWakeup', {'delaySeconds': 3600, 'prompt': 'go'}, days=0), True),
+                ('wake past', tool('ScheduleWakeup', {'delaySeconds': 60, 'prompt': 'go'}), False)):
+            with self.subTest(name):
+                self.assertEqual(bool(park.pending_timers([self.path(*events)])), kept)
+        why = park.open_step('t7', {}, [self.path(*tool('CronCreate', daily, result=made))])
+        self.assertIn('has 1 timer(s) still to run: repeats "7 9 * * *": daily check to 28 Dec', why)
+
+    def test_a_codex_report_counts_too(self):
+        call = {'type': 'response_item', 'payload': {'type': 'function_call', 'name': 'shell',
+                                                     'arguments': json.dumps({'command': 'hc send t1 "ready?"'})}}
+        answer = {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': [
+            {'type': 'input_text', 'text': '<hc from="t1">yes</hc>'}]}}
+        self.assertTrue(park.unanswered_report([self.path(call)], 'mac/t1'))
+        self.assertFalse(park.unanswered_report([self.path(call, answer)], 'mac/t1'))
+
+    def test_the_pressure_path_keeps_a_worker_with_an_open_step_or_an_unreadable_one(self):
+        terms, details = [term('t1'), term('t2')], {'t1': detail('t1', 300, 10), 't2': detail('t2', 300, 20)}
+        with mock.patch.object(park, 'descendants', return_value=[]):
+            rows, kept = park.candidates(terms, details, (set(), set()), [], NOW, 30,
+                                         steps=lambda a, _info, _cwd: 'its report is unanswered' if a == 't1' else '')
+        self.assertEqual([r['address'] for r in rows], ['t2'])
+        self.assertEqual(kept['t1'], 'its report is unanswered')
+        with mock.patch.object(park, 'open_step', side_effect=OSError):
+            self.assertIn('unreadable', park.local_step('t1', {'agent': 'codex'}, ''))
 
 
 class Pressure(unittest.TestCase):

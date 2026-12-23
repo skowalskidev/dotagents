@@ -1590,7 +1590,7 @@ CLAIM_SUFFIX = re.compile(r'-[0-9a-f]{10}$')
 BRIEF_KEY_CHARS = 200
 BRIEF_KEY_MIN = 40      # shorter briefs ("Simon: \"pip tests\"") match too much; the name and label still match
 HAND_CLAIM_S = IDLE_MIN * 60
-OPEN_ROW_STATES = ('queued', 'paused', 'running', 'waiting-human')
+OPEN_ROW_STATES = ('queued', 'paused', 'running', 'waiting-human', 'waiting-parent')
 GENERATED_ROW = ('refilled', 'source_id', 'stalled_followup', 'ask_id')
 
 

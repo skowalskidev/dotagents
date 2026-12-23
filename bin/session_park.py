@@ -28,6 +28,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -156,8 +157,154 @@ def protected_reason(info, where=''):
     return ''
 
 
-def candidates(terminals, details, holds, own_pids, now_ms, idle_min, priorities=None):
-    """Pure decision: (parkable rows, lowest queue priority first then longest idle, {address: why kept})."""
+ENDED = 'cleanup.ended'    # labels an ended terminal keeps: parked|closed, why, its resume note, and told=no until its
+WHY = 'cleanup.why'        # parent has the one message (bin/session-reaper.py relay_ended)
+NOTE = 'cleanup.note'
+RESUME = 'cleanup.resume'
+TOLD = 'cleanup.told'
+FINAL = 'done, preserved:'  # a worker's closing report: it asks for nothing
+
+
+def turns(path):
+    """(kind, text) of a Claude or Codex transcript, newest first: 'said' to the agent, or 'ran' by it."""
+    import transcript_index
+    for line in transcript_index.reverse_lines(str(path), max_bytes=8 * 1024 * 1024):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        body = e.get('payload') if e.get('type') == 'response_item' else e.get('message')
+        if not isinstance(body, dict):
+            continue
+        if body.get('type') in ('function_call', 'custom_tool_call'):
+            text = str(body.get('arguments') or body.get('input') or '')
+            try:
+                command = json.loads(text)
+                command = command.get('command') or command.get('cmd') or text if isinstance(command, dict) else text
+                text = ' '.join(command) if isinstance(command, list) else str(command)
+            except ValueError:
+                pass
+            yield 'ran', text
+            continue
+        content = body.get('content')
+        parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content or []
+        for part in reversed(parts):
+            if not isinstance(part, dict):
+                continue
+            if part.get('type') == 'tool_use':
+                yield 'ran', str((part.get('input') or {}).get('command') or '')
+            elif body.get('role') == 'user' and part.get('type') in ('text', 'input_text'):
+                yield 'said', str(part.get('text') or '')
+
+
+def unanswered_report(paths, parent):
+    """The worker's last report to its parent when nobody has written to it since, '' when there is none. A closing
+    report (FINAL) asks for nothing. A hook's or a task's own note is not an answer."""
+    if not parent:
+        return ''
+    report = re.compile(r'\bhc\s+send\s+["\']?(?:[\w.-]+/)?%s\b(.*)' % re.escape(str(parent).rsplit('/', 1)[-1]), re.S)
+    for path in paths:
+        for kind, text in turns(path):
+            if kind == 'said' and ('<hc from=' in text or not text.lstrip().startswith(('<', '['))):
+                break
+            sent = report.search(text) if kind == 'ran' else None
+            if sent:
+                if FINAL in sent.group(1):
+                    break
+                return ' '.join(sent.group(1).strip(' "\'').split())[:160] or 'a report'
+    return ''
+
+
+TIMER_DAYS = 30  # a recurring session timer ends itself then ("Auto-expires after 30 days", CronCreate's own receipt)
+
+
+def pending_timers(paths, at=None):
+    """[line] for each timer a Claude session set for itself (CronCreate, ScheduleWakeup) that has still to run. They live
+    only in that program: ending it drops them without a word (23 Dec 2026: t1b3 held daily checks to 28 Dec)."""
+    import scheduled_tasks
+    at = at or dt.datetime.now()
+    out = []
+    for path in paths:
+        asked, made, wake = {}, {}, None
+        for line in Path(path).open(encoding='utf-8', errors='replace'):
+            if 'Cron' not in line and 'ScheduleWakeup' not in line and not any(k in line for k in asked):
+                continue
+            try:
+                e = json.loads(line)
+                when = dt.datetime.fromisoformat(e['timestamp'].replace('Z', '+00:00')).astimezone().replace(tzinfo=None)
+                parts = e['message']['content']
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            for part in parts if isinstance(parts, list) else []:
+                kind, data = part.get('type'), part.get('input') or {}
+                if kind == 'tool_use' and part.get('name') == 'CronCreate':
+                    asked[part['id']] = dict(data, at=when)
+                elif kind == 'tool_use' and part.get('name') == 'CronDelete':
+                    made.pop(str(data.get('id')), None)
+                elif kind == 'tool_use' and part.get('name') == 'ScheduleWakeup':
+                    wake = None if data.get('stop') else (when + dt.timedelta(seconds=float(data.get('delaySeconds') or 0)), data)
+                elif kind == 'tool_result' and part.get('tool_use_id') in asked:
+                    found = re.search(r'(?:job|task) ([0-9a-f]{8})\b', json.dumps(part.get('content')))
+                    if found:
+                        made[found.group(1)] = asked.pop(part['tool_use_id'])
+        for data in made.values():
+            repeats = data.get('recurring') is not False
+            due = scheduled_tasks.next_fire(str(data.get('cron')), at if repeats else data['at'])
+            if due and due > at and (not repeats or at - data['at'] < dt.timedelta(days=TIMER_DAYS)):
+                out.append('%s "%s": %s' % ('repeats' if repeats else 'once', data.get('cron'),
+                                             ' '.join(str(data.get('prompt')).split())[:120]))
+        if wake and wake[0] > at:
+            out.append('wakes %s: %s' % (wake[0].strftime('%H:%M'), ' '.join(str(wake[1].get('prompt')).split())[:120]))
+    return out
+
+
+def open_step(address, info, paths, root=None):
+    """Why a finished-looking worker still has something open that someone must answer or do, '' when it has not. Such a
+    worker is never parked as idle (Orchestrator, 23 Dec 2026: t19p was parked with its report unread). Raises when the
+    obligations cannot be read, so callers keep it."""
+    if root:
+        import obligations
+        rows, _ = obligations.collect(root, obligations._ledger_text(root))
+        owners = {address, *(Path(p).stem[-36:] for p in paths)}
+        if any(str(r.get('owner') or '') in owners for r in rows):
+            return 'has an open obligation'
+    timers = pending_timers(paths)
+    if timers:
+        return 'has %d timer(s) still to run: %s' % (len(timers), timers[0])
+    said = unanswered_report(paths, info.get('parent'))
+    return 'its report to %s is unanswered: %s' % (info['parent'], said) if said else ''
+
+
+NOTICE = ("Cleanup notice. This is what an 'exited (signal 9)' line about these workers means: our cleanup, not a crash. No "
+          "answer is needed; resume a parked one when its work goes on:\n")
+
+
+def notice_line(who, name, how, why, resume='', note=''):
+    pr = None if '#' in why else re.search(r'(?:^|[^0-9A-Za-z])pr-?([0-9]{2,6})(?![0-9])', str(name), re.I)
+    return '- %s (%s) was %s by cleanup: %s.%s%s%s' % (
+        who, name or 'unnamed', how, why, ' PR #%s.' % pr.group(1) if pr else '',
+        ' Resume it on its machine with: %s' % resume if resume else '', ' Note: %s' % note if note else '')
+
+
+def mark_ended(address, how, why, note='', resume='', name='', parent=''):
+    """Tell the parent now, and say on the terminal itself that our cleanup ended it, so `hc ls --all` shows that beside
+    the bare `signal 9`. A parent this machine cannot reach stays told=no for the home machine's pass. Labels outlive the
+    program."""
+    def call(*args):
+        try:
+            return subprocess.run(['hc', *args], capture_output=True, text=True, timeout=20, check=False).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    why = ' '.join(why.split())[:200]
+    who = '%s on %s' % (address, os.uname().nodename)
+    told = bool(parent) and call('send', parent, NOTICE + notice_line(who, name, how, why, resume, note))
+    call('label', address, '%s=%s' % (ENDED, how), '%s=%s' % (WHY, why), '%s=%s' % (NOTE, note),
+         '%s=%s' % (RESUME, resume), '%s=%s' % (TOLD, int(time.time()) if told else 'no'), 'where=%s by cleanup' % how)
+
+
+def candidates(terminals, details, holds, own_pids, now_ms, idle_min, priorities=None, steps=None):
+    """Pure decision: (parkable rows, lowest queue priority first then longest idle, {address: why kept}). steps(address,
+    info, cwd) names an open step, which keeps the worker."""
     lease_pids, held = holds
     priorities = priorities or {}
     park, kept = [], {}
@@ -189,9 +336,12 @@ def candidates(terminals, details, holds, own_pids, now_ms, idle_min, priorities
             kept[address] = 'this session'
         elif set(tree) & lease_pids or inside(cwd, held):
             kept[address] = 'holds a heavy lease, simulator claim or stack'
+        elif steps and (step := steps(address, info, cwd)):
+            kept[address] = step
         else:
             park.append({'address': address, 'where': where, 'cwd': cwd, 'idle_s': int(idle_s),
-                         'agent': term.get('agent'), 'tree': tree, 'priority': priorities.get(address, 'normal')})
+                         'agent': term.get('agent'), 'tree': tree, 'priority': priorities.get(address, 'normal'),
+                         'parent': info.get('parent') or ''})
     park.sort(key=lambda row: (-machine_allocator.LEVEL_ORDER.get(row['priority'], 1), -row['idle_s']))
     return park, kept
 
@@ -203,6 +353,19 @@ def running_priorities():
                 if r.get('state') == 'running' and r.get('worker')}
     except Exception:  # noqa: BLE001 - no priority is read as normal, never as a reason to park first
         return {}
+
+
+def local_step(address, info, cwd):
+    """open_step for a terminal of this machine; an unreadable transcript or obligation list keeps it."""
+    try:
+        spec = importlib.util.spec_from_file_location('_park_reaper', HERE / 'session-reaper.py')
+        reaper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reaper)
+        import obligations
+        paths = reaper.worker_transcripts(info, str(info.get('agent')))
+        return open_step(address, info, paths, obligations._root(cwd) if cwd else None)
+    except Exception as exc:  # noqa: BLE001 - unknown is kept, never parked
+        return 'open steps unreadable (%s)' % type(exc).__name__
 
 
 def gather():
@@ -221,13 +384,12 @@ def gather():
         raise RuntimeError('capacity state unreadable (%s); nothing parked' % type(exc).__name__)
     own = [os.getpid()] + ancestors(os.getpid())
     return candidates(terminals, details, holds, own, time.time() * 1000, machine_allocator.thresholds()['park_idle_min'],
-                      running_priorities())
+                      running_priorities(), local_step)
 
 
 def mac_free_gib():
     """free + inactive + speculative + purgeable pages, the memory macOS hands out without paging."""
     out = subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True, timeout=5, check=False).stdout
-    import re
     size = int(re.search(r'page size of (\d+) bytes', out).group(1))
     pages = sum(int(n) for k, n in re.findall(r'^Pages (free|inactive|speculative|purgeable):\s+(\d+)\.', out, re.M))
     return round(pages * size / 1024 ** 3, 2)
@@ -347,9 +509,11 @@ def queue_row(row, resume, note, remove=False):
             if remove:
                 machine_allocator._write_rows(machine_allocator.parked_path(), rows)
                 return True
-            rows.append({'label': label.strip(), 'state': 'waiting-human', 'on': row['item'], 'priority': row.get('priority') or 'normal',
+            # Its parent resumes it, never a person: the state is neither fillable nor one that waits on Simon.
+            rows.append({'label': label.strip(), 'state': 'waiting-parent', 'on': row['item'], 'priority': row.get('priority') or 'normal',
                          'machine': None, 'worker': None, 'kind': 'resume', 'at': time.time(),
-                         'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': '', 'where': row.get('where') or '',
+                         'agent': row.get('agent'), 'cwd': row['cwd'], 'owner': row.get('parent') or 'Orchestrator',
+                         'where': row.get('where') or '',
                          'brief': 'Resume from %s: %s' % (note or 'the transcript', resume)})
             machine_allocator._write_rows(machine_allocator.parked_path(), rows)
     except Exception:  # noqa: BLE001 - an unwritten row means no park
@@ -393,6 +557,8 @@ def park(rows, path=None):
             Path(note).unlink(missing_ok=True)
             queue_row(row, resume, note, remove=True)
             continue
+        mark_ended(row['address'], 'parked', row.get('item') or 'idle %d min on a full machine' % (row['idle_s'] // 60), note, resume,
+                   row.get('where') or '', row.get('parent') or '')
         entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
                  'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,
                  'item': row.get('item') or ''}

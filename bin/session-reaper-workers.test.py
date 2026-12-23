@@ -180,6 +180,16 @@ class Workers(unittest.TestCase):
     def test_clean_merged_worktree_does_not_deadlock_terminal_cleanup(self):
         self.assertEqual(self.verdict(), "")
 
+    def test_a_worker_with_an_unanswered_report_is_kept_and_a_quiet_one_is_parked(self):
+        self.prs["state"][123] = "OPEN"
+        self.info["parent"] = "mac/t1"
+        self.assertTrue(self.verdict().startswith(r.PARK))
+        with self.rollout.open("a") as f:
+            f.write(json.dumps({"type": "response_item", "payload": {"type": "function_call", "name": "shell",
+                "arguments": json.dumps({"command": 'hc send mac/t1 "PR #123 is green, may I merge?"'})}}) + "\n")
+        self.assertIn("its report to mac/t1 is unanswered: PR #123 is green", self.verdict())
+        self.assertFalse(self.verdict().startswith(r.PARK))
+
     def test_codex_facts_use_payload_not_claude_record(self):
         facts = r.transcript_facts(self.rollout)
         self.assertEqual(facts["branches"], {"fix"})
@@ -223,9 +233,9 @@ class Workers(unittest.TestCase):
         self.info["status_ms"] = 100000000
         self.assertIn("finished less", self.verdict())
 
-    def test_open_obligation_parks_capacity_hold_and_live_task_each_retain(self):
+    def test_open_obligation_capacity_hold_and_live_task_each_retain(self):
         r.worker_open_obligations.return_value = True
-        self.assertEqual(self.verdict(), r.PARK + "has an open obligation")
+        self.assertEqual(self.verdict(), "has an open obligation", "open work is kept, never parked as idle")
         supervisor.task_files.return_value = [{"sid": "a" * 36, "path": "/task"}]
         with patch.object(supervisor, "holders_of", return_value={"/task": [1234]}):
             self.assertIn("background", self.verdict(), "a live background job is never parked, item or not")
@@ -535,6 +545,39 @@ class Fleet(unittest.TestCase):
             calls.clear()
             self.assertEqual(r.relay_handoffs(9500)["sent"], [])
             self.assertFalse(any(a[0] == "send" for a in calls))
+
+    def test_cleanup_tells_the_parent_once_about_every_worker_it_ended(self):
+        def info(addr, name, parent, state="finished", **labels):
+            return {"address": addr, "name": name, "parent": parent, "state": state,
+                    "labels": {"cleanup." + k: v for k, v in labels.items()}}
+        rows = {i["address"]: i for i in (
+            info("box/t7", "fix-pay", "t1", ended="parked", why="PR #9 is open", note="/n/t7.md", told="no",
+                 resume="cd /w && claude --resume s7"),
+            info("box/t8", "pr-12-copy", "t5", ended="closed", why="its work is finished", told="no"),
+            info("box/t9", "old", "t1", ended="closed", why="x", told="5"),
+            info("t5", "gone", "t1"), info("t1", "Orchestrator", None, "live"))}
+        sent, ok = [], [1]
+        def hc(*a, **kw):
+            if a[0] == "ls":
+                return 0, {"terminals": [dict(address=k) for k, v in rows.items() if v["labels"].get("cleanup.told") == "no"]}
+            if a[0] == "get":
+                return 0, rows[a[1]]
+            if a[0] == "send":
+                sent.append(a[1:])
+                return ok[0], {}
+            rows[a[1]]["labels"].update(x.split("=", 1) for x in a[2:])
+            return 0, {}
+        with patch.object(r, "hc", side_effect=hc):
+            self.assertEqual(sorted(r.relay_ended(9000)["failed"]), ["box/t7", "box/t8"])
+            ok[0] = 0
+            self.assertEqual(len(r.relay_ended(9100)["sent"]), 2, "a failed send is tried again")
+            self.assertEqual(r.relay_ended(9200)["sent"], [])
+        self.assertEqual([to for to, _ in sent], ["t1", "t1"], "one message for both; a gone parent passes it up")
+        text = sent[1][1]
+        for want in ("box/t7 (fix-pay) was parked by cleanup: PR #9 is open", "/n/t7.md", "not a crash",
+                     "Resume it on its machine with: cd /w && claude --resume s7",
+                     "box/t8 (pr-12-copy) was closed by cleanup", "PR #12"):
+            self.assertIn(want, text)
 
     def test_pressure_parks_through_session_park_auto_and_no_pressure_does_nothing(self):
         with patch.object(session_park, "pressure_reason", return_value=""):

@@ -1326,10 +1326,13 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     file, `StackHandoff` (the fix for two Reviewer children idle 90 h beside a preview stack quiet 95 h on a server
     at 8/8 GiB swap: the lease kept the worker and the worker's live terminal kept the lease).
   - **Idle with an open item (parked, not kept):** a worker idle 2 h at its prompt whose item is still open
-    (an open PR it is the resume point for, an open obligation, dirty or unmerged work, no PR yet) is parked
+    (an open PR it is the resume point for, dirty or unmerged work, no PR yet) is parked
     by the same reaper pass: `bin/session_park.py park` writes `~/.agents/state/resume-notes/<address>-<session>.md` (what it
-    waits on, its session, the resume command), adds a `waiting-human` row of kind `resume` to the machine's
-    `parked.json`, then `hc kill`. Its transcript, worktree and files stay; the next event resumes it from the
+    waits on, its session, the resume command), adds a `waiting-parent` row of kind `resume`, owned by its parent, to the machine's
+    `parked.json`, then `hc kill`. A worker with an open obligation, or whose last `hc send` to its parent nobody answered, is
+    kept, memory pressure included, and so is one with its own timer still to run (CronCreate, ScheduleWakeup); a closing `done, preserved:` report asks for nothing. Every worker cleanup parks or closes
+    gets labels, so `hc ls --all` shows `parked by cleanup` beside the bare `signal 9`, and its parent gets
+    one message at once: who, why, PR, resume command and note; the home machine's pass retries one that failed (`relay_ended`). Its transcript, worktree and files stay; the next event resumes it from the
     note. Under memory thrash or a run queue at the allocator's load-per-core line, the idle line drops to
     `park_idle_min`. Simon, 17 Dec 2026: "the config should be auto managing the agents as well" (40 of 54
     agents idle on one box, the Mac at load 271 and 14 of 15 GiB swap); 4 of 5 products checked stop idle work

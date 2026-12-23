@@ -1714,8 +1714,11 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     # Idle past the line, it is parked (bin/session_park.py park: resume note, queue row, hc kill) rather than kept;
     # its conversation stays on disk and resumes from the note (Simon, 17 Dec 2026: "the config should be auto
     # managing the agents"; 40 of 54 agents on one box sat idle while the Mac reached load 271).
-    if worker_open_obligations(root, str(term["address"]), sessions):
-        return PARK + "has an open obligation"
+    # An open obligation or a report nobody answered is work, not idleness: the worker stays (Orchestrator, 23 Dec 2026).
+    step = "has an open obligation" if worker_open_obligations(root, str(term["address"]), sessions) else \
+        session_park.open_step(str(term["address"]), info, found)
+    if step:
+        return step
     nums = {int(n) for n in PR_NAMED.findall(str(term.get("name") or ""))}
     for b in facts.get("branches", ()):
         nums |= prs["by_branch"].get(b, set())
@@ -1839,6 +1842,7 @@ def finished_workers(root: str, dry: bool, idle_hours: float = None) -> dict:
 
 
 def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
+    import session_park
     for term in data.get("terminals") or []:
         addr = str(term.get("address") or "")
         if not addr or "/" in addr or term.get("agent") not in ("claude-code", "codex") or term.get("state") != "live":
@@ -1884,6 +1888,8 @@ def _finished_workers(data, root, dry, prs, slug_, now, listed, out) -> None:
                 elif hc("kill", addr)[0] != 0:
                     why = 'hc kill failed'
                 else:
+                    session_park.mark_ended(addr, "closed", "its work is finished", name=str(term.get("name") or ""),
+                                            parent=str(latest.get("parent") or ""))
                     out.setdefault('children', {})[addr] = stop_owned_children(children)
                     if term.get('_stacks'):
                         out.setdefault('stacks', {})[addr] = stop_worker_stacks(term)
@@ -2029,6 +2035,7 @@ def park_worker(term: dict, info: dict, item: str, children) -> str:
            "cwd": (info.get("foreground") or {}).get("cwd") or term.get("cwd") or "",
            "idle_s": int(time.time() - float(info.get("status_ms") or 0) / 1000), "agent": term.get("agent"),
            "tree": [pid, *children] if pid else [], "item": item, "status_ms": info.get("status_ms"),
+           "parent": info.get("parent") or "",
            "session": (term.get("_sessions") or [None])[-1] if len(term.get("_sessions") or []) == 1 else None}
     return "" if session_park.park([row]) else "park failed"
 
@@ -2212,7 +2219,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
     nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started."""
     now = time.time() if now is None else now
-    out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now)}
+    out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now)}
     try:
         import machine_allocator
         machines = machine_allocator.read_registry().get("machines") or []
@@ -2289,6 +2296,43 @@ def relay_handoffs(now: float) -> dict:
             out["sent"].append(f"{addr} -> {parent}")
         else:
             out["failed"].append(addr)
+    return out
+
+
+def relay_ended(now: float) -> dict:
+    """The retry of session_park.mark_ended's own message: one per parent, naming each worker cleanup parked or closed
+    whose machine could not reach it (label told=no). Runs beside relay_handoffs, where the parents live.
+    A parent that is gone passes it to its own parent. A failed send stays untold, so the next pass retries."""
+    import session_park as sp
+    rc, data = hc("ls", "--all", "--label", sp.TOLD + "=no", "--json")
+    if rc or not isinstance(data, dict):
+        return {"skipped": "hc unavailable"}
+    out, groups = {"sent": [], "failed": []}, {}
+    for term in data.get("terminals") or []:
+        addr = str(term.get("address") or "")
+        rc, info = hc("get", addr, "--json")
+        labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
+        if rc or labels.get(sp.TOLD) != "no" or info.get("state") == "live":
+            continue
+        parent, hops = info.get("parent"), 0
+        while parent and hops < 5:
+            rc, up = hc("get", str(parent), "--json")
+            if rc == 0 and isinstance(up, dict) and up.get("state") == "live":
+                break
+            parent, hops = (up.get("parent") if isinstance(up, dict) else None), hops + 1
+        line = sp.notice_line(addr, info.get("name"), labels.get(sp.ENDED) or "ended", labels.get(sp.WHY) or "",
+                              labels.get(sp.RESUME) or "", labels.get(sp.NOTE) or "")
+        if parent:
+            groups.setdefault(str(parent), []).append((addr, line))
+        else:
+            out["failed"].append(addr)
+    for parent, rows in groups.items():
+        sent = hc("send", parent, sp.NOTICE + "\n".join(line for _, line in rows))[0] == 0
+        for addr, _ in rows:
+            if sent and hc("label", addr, sp.TOLD + "=%d" % int(now))[0] == 0:
+                out["sent"].append(f"{addr} -> {parent}")
+            else:
+                out["failed"].append(addr)
     return out
 
 
