@@ -1335,8 +1335,10 @@ class WorkerPageFailureTests(unittest.TestCase):
         import human_record
         brief = 'Implement this fixture task and return its result to the parent.'
         with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)), \
-             patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID':'launch','AGENT_WORKER_BRIEF_SHA256':hashlib.sha256(' '.join(brief.lower().split()).encode()).hexdigest()}):
+             patch.dict(os.environ, {'HC_TERMINAL_ID':'current-terminal','AGENT_WORKER_LAUNCH_ID':'launch','AGENT_WORKER_BRIEF_SHA256':hashlib.sha256(' '.join(brief.lower().split()).encode()).hexdigest()}):
             self.assertTrue(human_record.is_brief(brief, native=False))
+            self.assertTrue(human_record.is_brief(brief, 'current-terminal', native=False))
+            self.assertFalse(human_record.is_brief(brief, 'another-terminal', native=False))
             self.assertFalse(human_record.is_brief('A different human request for the same task.', native=False))
 
     def test_file_rule_empty_variable_aborts_and_keeps_peer(self):
