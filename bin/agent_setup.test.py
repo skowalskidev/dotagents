@@ -1235,7 +1235,7 @@ class WorkerPageFailureTests(unittest.TestCase):
         role.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
         page = root / 'skills/sk/skills/work-worker/SKILL.md'
         page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n# Worker\nFixture instructions.')
+        page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n# Worker\nFixture instructions.\n\n## File operations\n\nFixture file operations.')
         return role, page
 
     def test_every_bad_page_is_a_clear_value_error(self):
@@ -1283,6 +1283,7 @@ class WorkerPageFailureTests(unittest.TestCase):
         import work_queue
         import worker_launch
         brief = 'Run the portable Linux unit tests for queue ownership and report the complete results.'
+        self.assertTrue(work_queue.brief_key(brief))
         for page in (FileNotFoundError('missing'), ValueError('broken')):
             with patch.object(agent_setup, 'worker_page', side_effect=page):
                 self.assertEqual(work_queue.brief_key(self.LEGACY+'\n\n'+brief), work_queue.brief_key(brief))
@@ -1399,6 +1400,25 @@ class WorkerPageFailureTests(unittest.TestCase):
                 page.write_text(old_page)
             self.assertEqual(len(calls), 6)
             self.assertTrue(all(cmd[:2] == ['hc','exec'] and cmd[cmd.index('--timeout')+1] == '8' for cmd in calls))
+
+    def test_context_refuses_a_page_with_its_file_rule_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, page = self.fixture(root)
+            page.write_text('# Worker\nA truncated role with no file rule.')
+            import agent_runtime
+            (root/'CLAUDE.md').write_text('Fixture canonical instructions.')
+            for marker in ({}, {'AGENT_WORKER_LAUNCH_ID':'launch'}):
+                with self.subTest(marker=marker), \
+                     patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'1', **marker}, clear=True), \
+                     patch.object(agent_runtime, 'ROOT', root), \
+                     patch.object(agent_runtime, 'project', return_value=(None, {}, 'personal')), \
+                     patch.object(agent_runtime, 'subscription_home', return_value=root/'.codex'), \
+                     patch.object(agent_runtime, 'read_json', return_value={}), \
+                     patch.object(agent_runtime, 'origin', return_value=None), \
+                     patch.object(agent_runtime.connector_registry, 'catalog_context', return_value=None), \
+                     self.assertRaisesRegex(ValueError, 'file operations'):
+                    agent_runtime.context(root)
 
 
 if __name__ == '__main__':

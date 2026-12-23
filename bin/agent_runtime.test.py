@@ -1129,7 +1129,7 @@ class RuntimeTests(unittest.TestCase):
         page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n'
-                        '# Worker\nDO preserve the fixture safeguard.\n')
+                        '# Worker\n## File operations\n\nDO preserve the fixture safeguard.\n')
         roles = self.root / 'contracts/agent_roles.json'
         roles.parent.mkdir(exist_ok=True)
         roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))

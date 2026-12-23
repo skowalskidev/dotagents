@@ -209,7 +209,7 @@ class LauncherTests(unittest.TestCase):
         page = shared / 'skills/sk/skills/work-worker/SKILL.md'
         page.parent.mkdir(parents=True)
         page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n'
-                        '# Worker\nDO preserve the fixture safeguard.\n')
+                        '# Worker\n## File operations\n\nDO preserve the fixture safeguard.\n')
         roles = shared / 'contracts/agent_roles.json'
         roles.parent.mkdir()
         roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
