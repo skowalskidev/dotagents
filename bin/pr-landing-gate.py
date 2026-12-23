@@ -101,10 +101,10 @@ per board and state with Board, Report, Failed, Missing, Extra, Unmeasured and V
 row PASS with 0 in each count and a .report.md path, every named board in a row; each exception line
 names its `cause:` from DESIGN_CAUSES. A reasoned does-not-apply passes only when no board was named.
 
-When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered) and the body records his
-own walk (a `Walked by Simon: <where, when, what>` line) or Screenshots states no visible surface, the
+When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered), the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
-(evidence_waiver). Every other row still fails. The acceptance row ('cite the frozen product plan ID')
+(evidence_waiver), walked by him or not. A posted scenario that FAILED (failed_scenarios) is a finding, not missing
+evidence: it still fails unless he walked the change himself or it has no visible surface. Every other row still fails. The acceptance row ('cite the frozen product plan ID')
 prints N/A instead of failing for a PR that cites no plan and either was opened before the plan store
 reached production or carries Simon's logged merge order (obligations.product_plan_waiver).
 
@@ -846,6 +846,22 @@ def check_before_base(body, pr_commits=()):
     return rows
 
 
+def failed_scenarios(*texts):
+    """The rows for posted scenarios that FAILED, with or without media and whatever the table's other columns are: one
+    for the change itself, one for a regression (kind AFFECTED or UNCHANGED). BLOCKED or empty is missing evidence."""
+    names, broke = [], []
+    for table in (t for text in texts if text for t in table_blocks(text)):
+        columns = [c.strip().strip("*").lower() for c in table[0].strip().strip("|").split("|")]
+        if "verdict" not in columns:
+            continue
+        for row in table[2:]:
+            cells = [c.strip().strip("*") for c in re.split(r"(?<!\\)\|", row.strip().strip("|"))]
+            if len(cells) == len(columns) and re.match(r"(?:FAIL|BROKEN)", cells[columns.index("verdict")], re.I):
+                kind = cells[columns.index("kind")].upper() if "kind" in columns else ""
+                (broke if kind in COMPARISON_ORDER[1:] else names).append(cells[0])
+    return [f"Verification runs: {said}: {', '.join(found)[:200]}" for said, found in ((FOUND, names), (REGRESSED, broke)) if found]
+
+
 def check_comparison_video(body, runs, head=None, order=(), carry=None):
     """The single comparison-video row; media playback itself is verified in the recording browser."""
     errors = []
@@ -1274,6 +1290,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
 
     missing += check_one_evidence_set(body, order)
     runs = found.get("Verification runs")
+    missing += failed_scenarios(runs, shots)
     if runs is not None and shots is not None:
         missing += check_runs_above_screenshots(order)
     visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", shots, re.I)
@@ -1555,26 +1572,27 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
 
 # references/testing-strategy.md § A merge order waives evidence-only rows: these rows hold evidence for a human
 # reviewer (the comparison video, its chapters, written scenario verdicts, screenshots and their refresh). Simon's
-# logged merge order covers them when he walked the change himself (a SIMON_WALK line) or the PR states no visible
-# surface. Every other row (tests, CI, review threads, prod data, deploy and value safety) is never waived.
+# logged merge order covers them always; a posted scenario that FAILED (FOUND) is covered only when he walked the
+# change himself (a SIMON_WALK line) or the PR states no visible surface. Every other row (tests, CI, review threads, prod data, deploy and value safety) is never waived.
 EVIDENCE_ROWS = ("Verification runs", "Screenshots")
+FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)
 
 
 def evidence_waiver(missing, body, ordered):
     """(kept, waived): the missing rows split into those Simon's merge order waives and the rest. Nothing is waived
-    unless `ordered` (merge_ordered) and the body records his own walk (SIMON_WALK) or states no visible surface in
-    Screenshots with no image posted there."""
+    unless `ordered` (merge_ordered). A posted scenario that FAILED stays, unless the body records his own walk
+    (SIMON_WALK) or states no visible surface in Screenshots with no image posted there. A failed regression check
+    (REGRESSED) always stays."""
     if not ordered:
         return list(missing), []
     shots = sections(body)[0].get("Screenshots") or ""
     no_surface = bool(shots) and (NO_SURFACE.search(shots) or reasoned_na(shots)) and not re.search(
         r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I)
     standard=isinstance(ordered,dict) and ordered.get('standard_change') is True
-    if not (standard or SIMON_WALK.search(prose_mask(body)) or no_surface):
-        return list(missing), []
-    waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS]
+    seen = standard or SIMON_WALK.search(prose_mask(body)) or no_surface
+    waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     return [m for m in missing if m not in waived], waived
 
 
@@ -1776,7 +1794,7 @@ def main():
             missing.append("Acceptance: product observation could not be armed: "+str(exc))
     for row in waived:
         why = ("standing standard-change policy " + ordered['id'] if isinstance(ordered, dict) else
-               "Simon's logged merge order and his walk or no visible surface")
+               "Simon's logged merge order")
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: {why})")
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
