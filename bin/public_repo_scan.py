@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Scan a PR on one of Simon's own PUBLIC tooling repos before it merges with no ask, and record the scanned head.
 
-SCANNED_REPOS is the one list of Simon's own personal tooling repos that merge at their bar with no per-PR
-word, the same standing authority his ~/.agents config repairs have. Simon, 2026-12-03, on his theme repo's sync
-PRs: "yes ofc you can automerge all of those"; 2026-12-07: "herdr theme is always allowed to automerge like the
-config". A PR on a repo listed here merges under the standing authority in references/git-pr-deploy.md § Stated merges
+Repos kept like the config are read from the private file identity.local.json, under keptLikeConfig.
+A PR on a listed repo merges under the standing authority in references/git-pr-deploy.md § Stated merges
 only once this scan has passed on its exact head sha. It runs, in a clone of the repo:
   - the repo's own tests on that head, in a throwaway detached worktree: every tracked *.test.py with python3
     and every tracked *.test.mjs with node --test (a failing or timed-out file is a hold);
@@ -19,8 +17,11 @@ only once this scan has passed on its exact head sha. It runs, in a clone of the
       exit 0 and record {repo, pr, head, result: pass} when clean; exit 1 naming each hit (the PR is held).
   public_repo_scan.py passed --repo <owner/name> --head <sha>
       exit 0 when that head has a recorded pass (the recorded-head lookup)
+  public_repo_scan.py merge --repo <owner/name> --pr <N> --clone <path>
+      require private policy, an own PR, no native hold, the existing exact-head gate and a fresh scan, then pinned merge
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -32,7 +33,6 @@ from pathlib import Path
 
 CODE = Path(__file__).resolve().parent.parent  # this config checkout: the secret scan
 AGENTS = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))  # the live home: the overlay and the record
-SCANNED_REPOS = {"skowalskidev/dark-night-herdr"}
 RECORD = AGENTS / "state" / "public-repo-scan.jsonl"
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 PRIVATE_IP = re.compile(rb"\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\.\d{1,3}\.\d{1,3}\b"
@@ -41,6 +41,134 @@ PRIVATE_IP = re.compile(rb"\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\
 
 def run(args, cwd=None, **kw):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
+
+
+def kept_repos():
+    """The private, literal owner/repo allowlist. Missing or invalid data grants nothing."""
+    path = Path(os.environ.get("AGENT_IDENTITY_FILE") or AGENTS / "identity.local.json")
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError as error:
+        raise ValueError("keptLikeConfig policy missing: identity.local.json is absent") from error
+    except (OSError, ValueError) as error:
+        raise ValueError("keptLikeConfig policy malformed or unreadable") from error
+    if not isinstance(data, dict):
+        raise ValueError("keptLikeConfig policy malformed: identity must be a JSON object")
+    if "keptLikeConfig" not in data:
+        raise ValueError("keptLikeConfig policy missing")
+    values = data["keptLikeConfig"]
+    if not isinstance(values, list):
+        raise ValueError("keptLikeConfig policy must be a list of strings")
+    if not values:
+        raise ValueError("keptLikeConfig policy empty")
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError("keptLikeConfig policy entries must be strings")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", value) or value.endswith(".git"):
+            raise ValueError("keptLikeConfig policy entries must be exact owner/repo names, without .git")
+    return values
+
+
+def require_repo(repo):
+    if repo not in kept_repos():
+        raise ValueError("repository not exactly in keptLikeConfig policy")
+
+
+def checked(args, cwd=None):
+    result = run(args, cwd=cwd)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout or "command failed").strip())
+    return result.stdout.strip()
+
+
+def native_hold(clone, repo, pr):
+    """Read existing verified native controls; never create a merge order."""
+    import decision_ledger
+    state = decision_ledger.policy_states(clone, repo)
+    payload = {"session_id": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "",
+               "transcript_path": os.environ.get("CLAUDE_TRANSCRIPT_PATH") or ""}
+    control = decision_ledger.policy_native_control(payload, clone, repo, pr, state)
+    if (control and not control[1]) or (not control and any(d.get("pr") == pr and d.get("action") in ("hold", "cancel") for d in state.values())):
+        raise RuntimeError("explicit hold on this PR in the native ledger")
+
+
+def local_gate(clone, head, branch):
+    """Reuse existing gate records and the readiness verdict, including its tier ratchet."""
+    import ship_evidence
+    records = []
+    for name in ("intent-ledger.md", "worker-ship-evidence.md"):
+        try:
+            text = (clone / ".context" / name).read_text()
+        except FileNotFoundError:
+            continue
+        found = ship_evidence._gate_records(text)
+        if found is None:
+            raise RuntimeError("local gate record unreadable: unclosed evidence fence")
+        records += [r for r in found if r[0] == branch]
+    if not any(r[1] == head for r in records):
+        raise RuntimeError("local gate record missing for this exact head")
+    spec = importlib.util.spec_from_file_location("_public_scan_readiness", CODE / "hooks" / "ready-claim-guard.py")
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    ok, reason = reader.verdict(sorted(records, key=lambda r: r[5]), head, ship_evidence.TIER_RANK)
+    if not ok:
+        raise RuntimeError("local gate refused: " + reason)
+
+
+def live_gate(clone, repo, pr, head):
+    checked([sys.executable, str(CODE / "bin" / "pr-landing-gate.py"), "--repo", repo, "--pr", pr], cwd=clone)
+    result = run([sys.executable, str(CODE / "bin" / "pr-ci-wait.py"), "--repo", repo, "--pr", pr,
+                  "--sha", head, "--once"], cwd=clone)
+    # Exit 7 is the existing no-workflow path. The exact-head PASS above was recorded by
+    # intent-ledger.sh only after its local gatelist passed; no new CI waiver or record is created.
+    if result.returncode not in (0, 7):
+        raise RuntimeError("live CI refused: " + (result.stderr or result.stdout or "checks did not pass").strip())
+
+
+def merge(repo, pr, clone):
+    require_repo(repo)
+    import monitoring_only
+    origin = checked(["git", "remote", "get-url", "origin"], cwd=clone)
+    if monitoring_only.repo_slug(origin) != repo:
+        raise ValueError("clone origin does not match the exact policy repository")
+    viewer = checked(["gh", "api", "user", "--jq", ".login"], cwd=clone)
+
+    def view():
+        facts = json.loads(checked(["gh", "api", f"repos/{repo}/pulls/{pr}"], cwd=clone))
+        if facts.get("state") != "open":
+            raise ValueError("PR is not open")
+        if facts.get("draft") is not False:
+            raise ValueError("PR is a draft or its draft status is unavailable")
+        source = (facts.get("head") or {}).get("repo") or {}
+        if source.get("fork") is not False or source.get("full_name") != repo:
+            raise ValueError("PR head is from a fork or another repository")
+        if (facts.get("base") or {}).get("repo", {}).get("full_name") != repo:
+            raise ValueError("PR base does not match the policy repository")
+        if not viewer or (facts.get("user") or {}).get("login") != viewer:
+            raise ValueError("PR author is not the signed-in account")
+        if facts.get("mergeable_state") != "clean":
+            raise ValueError("PR mergeability is not clean")
+        return facts
+
+    facts = view()
+    head, branch = facts["head"].get("sha"), facts["head"].get("ref")
+    if not re.fullmatch(r"[0-9a-f]{40}", head or "") or not branch:
+        raise ValueError("PR head or branch is unavailable")
+    native_hold(clone, repo, pr)
+    local_gate(clone, head, branch)
+    live_gate(clone, repo, pr, head)
+    scanned, problems = scan(repo, pr, clone)
+    if scanned != head:
+        raise RuntimeError("PR head changed during the scan")
+    record(repo, pr, head, "fail" if problems else "pass", problems)
+    if problems:
+        raise RuntimeError("fresh scan refused: " + "; ".join(problems))
+    if view()["head"]["sha"] != head:
+        raise RuntimeError("PR head changed after the scan")
+    require_repo(repo)
+    native_hold(clone, repo, pr)
+    local_gate(clone, head, branch)
+    checked(["gh", "pr", "merge", pr, "-R", repo, "--match-head-commit", head, "--squash", "--delete-branch"], cwd=clone)
 
 
 def private_strings():
@@ -97,7 +225,9 @@ def scan(repo: str, pr: str, clone: Path) -> tuple:
         if not name.lower().endswith(IMAGES):
             continue
         blob = subprocess.run(["git", "show", f"{head}:{name}"], cwd=clone, capture_output=True).stdout
-        tmp = clone / ".git" / "public-scan-image"
+        tmp = Path(checked(["git", "rev-parse", "--git-path", "public-scan-image"], cwd=clone))
+        if not tmp.is_absolute():
+            tmp = clone / tmp
         tmp.write_bytes(blob)
         problems += [f"image {name}: {h}" for h in hits_in(blob + b" " + image_metadata(tmp), strings)]
         tmp.unlink(missing_ok=True)
@@ -148,6 +278,7 @@ def record(repo, pr, head, result, problems):
 
 def passed(repo: str, head: str) -> bool:
     try:
+        require_repo(repo)
         rows = [json.loads(line) for line in RECORD.read_text().splitlines() if line.strip()]
     except (OSError, ValueError):
         return False
@@ -161,10 +292,23 @@ def main(argv):
     p = sub.add_parser("passed")
     p.add_argument("--repo", required=True)
     p.add_argument("--head", required=True)
+    p = sub.add_parser("merge")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--pr", required=True)
+    p.add_argument("--clone", required=True)
     ap.add_argument("--repo")
     ap.add_argument("--pr")
     ap.add_argument("--clone")
     a = ap.parse_args(argv)
+    try:
+        require_repo(a.repo)
+        if a.cmd == "merge":
+            merge(a.repo, a.pr, Path(a.clone).expanduser())
+            print(f"public-repo-scan: merge command completed for {a.repo}#{a.pr}")
+            return 0
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"public-repo-scan: HOLD: {error}", file=sys.stderr)
+        return 1
     if a.cmd == "passed":
         return 0 if passed(a.repo, a.head) else 1
     if not (a.repo and a.pr):

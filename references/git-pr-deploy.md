@@ -468,8 +468,8 @@ then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head
 no wait; Simon stops it by saying hold. Check ownership, open/non-draft status, CLEAN mergeability,
 review requests, hold labels and the pinned head before merging.
 DO merge a PR on Simon's own personal tooling repos at its bar with no merge word and no stated line, the
-same standing authority his `~/.agents` config repairs have. The list is `SCANNED_REPOS` in
-`bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
+same standing authority his `~/.agents` config repairs have. These are repos kept like the config, read from the private file
+`identity.local.json` (`keptLikeConfig`) by `bin/public_repo_scan.py`; add a repo there only on Simon's word, never a work repo. Each listed repo's
 own `CLAUDE.md` owns its ship steps (tests, install, deploy); this section keeps the shared verification bar. Work there on a branch plus a PR, never a direct push or force push to its main. The bar,
 in order:
 1. Close every review finding on the head (no open blocker, no changes-requested review).
@@ -483,6 +483,13 @@ in order:
    one plain command. Check the PR is the authenticated user's own, open, not draft, CLEAN, free of
    changes-requested reviews and hold labels; pin the head the scan passed. Respect Simon's holds.
 TEST: `bin/public_repo_scan.test.py` flags a home path, private IP or failing test file.
+DO use `python3 ~/.agents/bin/public_repo_scan.py merge --repo <owner/name> --pr <N> --clone <checkout>`
+to perform steps 3 and 4 together. It requires an exact private policy entry, an own open non-draft PR
+with no fork head or native hold, the existing passing local gate on this exact head, current landing
+checks and a fresh scan, then pins the squash merge and deletes its head branch. A missing, empty or
+malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned
+merge. A repo without CI keeps the existing exact-head local-gatelist path. Ordinary merges elsewhere
+are unchanged; plain `gh pr merge` is not intercepted by this command.
 Do not push or force-push that repo's main.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page
 changes), or for a Deploy TLDR production write or switch that needs a per-write yes: those still take
