@@ -2108,7 +2108,7 @@ def conditional_promise_contract():
         check(not tell(rows({"2425": "MERGED", "2408": "MERGED"}, "2026-12-17T22:00:00Z")), "closing with evidence clears it")
 
         # A plain `add` of the same promise no longer vanishes on merge (its #PR used to drop it).
-        with patch.object(ob, "_root", lambda _=None: root), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(ob, "_root", lambda _=None, **_kwargs: root), contextlib.redirect_stdout(io.StringIO()):
             ob.main(["add", "tell Ana once #2511 is live", "--next", "DM Ana", "--session", sid])
             check(ob.main(["event", "merged", "--root", ".", "--pr", "2511", "--sha", "abc1234"]) == 0,
                   "event accepts --pr/--sha/--root (the shape that exited 2)")
@@ -2487,6 +2487,52 @@ cut_message_contract()
 needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
+
+
+def test_explicit_root_add_stays_in_its_own_journal():
+    import io
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as folder:
+        a,b=Path(folder)/'explicit',Path(folder)/'chat'
+        a.mkdir();b.mkdir()
+        with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(b)),redirect_stdout(io.StringIO()):
+            result=ob.main(['add','portable root test','--next','finish the local test','--owner','self','--session','root-test','--root',str(a)])
+        check(result==0,'explicit-root obligation add failed')
+        check((a/'.context/obligations.jsonl').exists(),'explicit obligation journal is missing')
+        check(not (b/'.context/obligations.jsonl').exists(),'obligation write escaped into the chat project')
+
+test_explicit_root_add_stays_in_its_own_journal()
+
+
+def test_same_project_worktree_keeps_the_existing_needs_and_status_journal():
+    import io
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as folder:
+        project=Path(folder)/'project';worktree=Path(folder)/'worktree';project.mkdir()
+        subprocess.run(['git','init','-q',str(project)],check=True,capture_output=True)
+        (project/'seed').write_text('seed')
+        message=Path(folder)/'message';message.write_text('test: seed project')
+        subprocess.run(['git','-C',str(project),'add','seed'],check=True,capture_output=True)
+        subprocess.run(['git','-C',str(project),'-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-q','-F',str(message)],check=True,capture_output=True)
+        subprocess.run(['git','-C',str(project),'worktree','add','-q','--detach',str(worktree)],check=True,capture_output=True)
+        ob.store_add(project,dict(t='open',id='existing-project-item',source='promise',session='root-test',owner='self',item='Keep the existing project journal',next='Finish the local check'))
+        def rows(root,*a,**kw):return list(ob.store_state(root)[0].values())
+        with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(project)),patch.object(ob,'needs_view',side_effect=lambda root,*a,**kw:(rows(root),[])),patch.object(ob,'needs_text',return_value='fixture'),patch.object(ob,'needs_footer',return_value='fixture'):
+            output=io.StringIO()
+            with redirect_stdout(output):
+                ob.main(['needs-you','--json','--root',str(worktree),'--session','root-test'])
+            check(any(row['id']=='existing-project-item' for row in json.loads(output.getvalue())['rows']),'needs-you --root worktree lost its project journal')
+        old_cwd=os.getcwd()
+        try:
+            os.chdir(worktree)
+            output=io.StringIO()
+            with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(project)),patch.object(ob,'status',side_effect=rows),redirect_stdout(output):
+                ob.main(['status','--json','--root','.'])
+            check(any(row['id']=='existing-project-item' for row in json.loads(output.getvalue())),'status --root . lost the same-project journal')
+        finally:
+            os.chdir(old_cwd)
+
+test_same_project_worktree_keeps_the_existing_needs_and_status_journal()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

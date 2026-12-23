@@ -3341,10 +3341,10 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
-def _root(cwd):
+def _root(cwd, *, explicit=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
-    return scheduled_tasks.root_of(cwd)
+    return scheduled_tasks.root_of(cwd, explicit=explicit)
 
 
 def _ledger_text(root):
@@ -5606,7 +5606,7 @@ def main(argv):
     if a.cmd == 'symptom':
         if (a.required is not None and a.required < 1) or not all(x.strip() for x in (a.item, a.owner, a.surface)):
             raise SystemExit('a symptom, owner, surface and positive observation count are required')
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         ident = symptom_id(a.session, a.item)
         with store_lock(root):
             old = store_state(root)[0].get(ident, {})
@@ -5624,15 +5624,15 @@ def main(argv):
             print(json.dumps(append_locked(root, row)))
         return 0
     if a.cmd in ('diagnose', 'observe'):
-        print(json.dumps(live_event(_root(a.root), a)))
+        print(json.dumps(live_event(_root(a.root, explicit=True), a)))
         return 0
     if a.cmd == "heartbeat":
-        out = heartbeat(_root(a.root), a.session, a.terminal)
+        out = heartbeat(_root(a.root, explicit=True), a.session, a.terminal)
         print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
               f"heartbeat: {len(out['open'])} open, {len(out['moving'])} moving, no stall")
         return 1 if out["findings"] else 0
     if a.cmd == "wake":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         snap = ObligationSnapshot(root, a.session)
         wake = {"kind": a.kind}
         if a.kind == "gh-event":
@@ -5646,7 +5646,7 @@ def main(argv):
         print("wake bound: " + a.id)
         return 0
     if a.cmd == "asks":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         text = _ledger_text(root)
         asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
         since = _local(a.since) if a.since else 0
@@ -5661,14 +5661,14 @@ def main(argv):
         return 1 if a.open and rows else 0
     if a.cmd == 'handback':
         try:
-            root = _root(a.root)
+            root = _root(a.root, explicit=True)
             add_needs_handback(root, a)
             refresh_needs_in_background(root, a.session)
         except ValueError as exc:
             ap.error(str(exc))
         return 0
     if a.cmd == 'needs-you':
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
         if a.observe_only:
             print('Read the current local Needs you view before replying.')
@@ -5679,7 +5679,7 @@ def main(argv):
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
     if a.cmd == "status":
-        rows = status(_root(a.root), a.plan, a.session, a.max)
+        rows = status(_root(a.root, explicit=True), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
             sup = _supervisor_line()
@@ -5691,12 +5691,12 @@ def main(argv):
         print(json.dumps(rows, default=str) if a.json else render(rows, 0))
         return 0
     if a.cmd == "relayed":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         transcript = a.transcript or session_transcript(a.session, root)
         print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
         return 0
     if a.cmd in ("open", "add", "close", "block"):
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         if a.cmd == "open":
             rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
