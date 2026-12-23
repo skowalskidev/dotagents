@@ -434,6 +434,65 @@ class PriorityResume(unittest.TestCase):
         self.assertIn('Priority triage at a reset', skill)
 
 
+class AutomaticBacklog(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(self.root / 'machines.json'),
+                              AGENT_ORCHESTRATOR_LOG=str(self.root / 'events.jsonl'))
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.job = dict(label='busy-script', cwd=str(self.root), project_root=str(self.root), boundary='work',
+                        brief='Fix the script, then a reviewer walks it elsewhere.', size='small', agent='codex',
+                        platform='any', priority='high', kind='general', role='implementer', task_tier='light')
+
+    def test_busy_job_survives_restart_and_starts_once_when_capacity_returns(self):
+        created = wq.enqueue_busy_launch(self.job)
+        self.assertTrue(created['created'])
+        self.assertFalse(wq.enqueue_busy_launch(self.job)['created'])
+        rows = wq.alloc.read_parked()  # a new dispatcher process reads exactly these durable fields
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]['size'], rows[0]['platform'], rows[0]['boundary']), ('small', 'any', 'work'))
+        hot = {k: dict(LOAD, load_per_core=4, cpu_idle_percent=1) for k in MACHINES}
+        with patch.object(wq, 'provider_hold', return_value=False):
+            picked, why, rows, workers = wq.take_next(rows, {}, 'box', machines=MACHINES,
+                                                      loads=hot, hold=False, reserve=False)
+            self.assertIsNone(picked)
+            self.assertEqual(rows[0]['state'], 'queued')
+            cold = {k: dict(LOAD) for k in MACHINES}
+            picked, why, rows, workers = wq.take_next(rows, {}, 'box', machines=MACHINES,
+                                                      loads=cold, hold=False, reserve=False)
+            self.assertIsNotNone(picked, why)
+            self.assertEqual(picked['label'], 'busy-script')
+            self.assertEqual(rows[0]['size'], 'small')
+            wq.write(rows, workers)
+            self.assertFalse(wq.enqueue_busy_launch(self.job)['created'])
+            self.assertEqual(len(wq.alloc.read_parked()), 1)
+
+    def test_native_and_human_constraints_survive_automatic_queueing(self):
+        native = dict(self.job, label='native', size='big', platform='macos', where='mac')
+        wq.enqueue_busy_launch(native)
+        row = wq.alloc.read_parked()[0]
+        self.assertIn('requires macos', wq.alloc.queue_fits(row, BOX))
+        row.update(state='waiting-human', on='human approval', worker='mac/t2')
+        wq.write([row])
+        self.assertFalse(wq.enqueue_busy_launch(native)['created'])
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'waiting-human')
+
+    def test_failed_journal_write_never_reports_a_durable_job(self):
+        with patch.object(wq, 'write', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                wq.enqueue_busy_launch(self.job)
+        self.assertEqual(wq.alloc.read_parked(), [])
+
+    def test_different_projects_and_declared_sizes_are_not_combined(self):
+        wq.enqueue_busy_launch(self.job)
+        other = dict(self.job, cwd=str(self.root / 'other'), project_root=str(self.root / 'other'), size='big')
+        wq.enqueue_busy_launch(other)
+        self.assertEqual([r['size'] for r in wq.alloc.read_parked()], ['small', 'big'])
+
+
 class ClaimedLaunch(unittest.TestCase):
     def setUp(self):
         import argparse
@@ -792,6 +851,35 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertIn(requirement,picked['brief'])
                 self.assertNotIn('merge origin/main',picked['brief'])
                 self.assertNotIn('failing check Select work',picked['brief'])
+
+    def test_capacity_event_launches_an_automatically_queued_job_once_after_restart(self):
+        import argparse
+        from contextlib import ExitStack
+        root = self.row['cwd']
+        wq.write([])
+        job = dict(label='automatic-capacity-job', cwd=root, project_root=root, boundary='work',
+                   brief='Fix the script.', size='small', agent='codex', platform='any', priority='high', kind='general')
+        wq.enqueue_busy_launch(job)
+        args = argparse.Namespace(root=root, session='queue-owner', event_id='capacity-returned', json=True)
+        def start(request, *, placement, before_start):
+            self.assertEqual(request.job, 'small')
+            self.assertEqual(placement['name'], 'box')
+            before_start()
+            return 0, {'address': 'box/t5'}
+        with ExitStack() as stack:
+            for target, value in [('worker_launch.repo_boundary', 'work'), ('worker_liveness.hc_json', {'terminals': []}),
+                                  ('obligations.collect', ([], 0)), ('obligations._ledger_text', ''),
+                                  ('worker_launch.checkout_origin', 'git@example.test:team/test.git')]:
+                stack.enter_context(patch(target, return_value=value))
+            stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
+            stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=[]))
+            launch = stack.enter_context(patch('worker_launch.launch', side_effect=start))
+            result = wq.reconcile_event(args)
+            self.assertTrue(result['launched'], result)
+            self.assertEqual(wq.alloc.read_parked()[0]['size'], 'small')
+            self.assertEqual(wq.reconcile_event(args), {'duplicate': True})
+            launch.assert_called_once()
 
     def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):
         import argparse
