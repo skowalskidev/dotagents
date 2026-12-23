@@ -37,6 +37,12 @@ API on 2026-08-03 — re-check before adding any pack, and cite the number:
 | impeccable | `[impeccable]` | 54.0k | `pbakaus/impeccable` |
 | Claude plugins marketplace | `plugin:*` | 33.0k | `anthropics/claude-plugins-official` |
 
+### Third-party skill packs (surface at runtime — curated usage in Workflow Rules)
+Installed under `~/.claude/skills/`, discoverable in the runtime skill list (a hardcoded per-skill list only goes stale):
+- **[gstack]** (garrytan/gstack) — design/planning/QA/ship slash-commands (`/design-consultation`, `/design-review`, `/plan-*-review`, `/investigate`, `/ship`, `/land-and-deploy`, the `/careful`·`/freeze`·`/guard` safety set…).
+- **[impeccable]** (pbakaus/impeccable) — design finishing slash-commands; recommended chain before a page goes live: `/audit` → `/normalize` → `/polish`.
+- **[agency-agents]** (msitarzewski/agency-agents) — design/marketing/product agent `.md` files, pasted into chat as context (NOT slash commands).
+
 Anything below roughly ten thousand stars does not go in this table. A clever skill with 29 stars is
 a maintenance and security risk, not a recommendation, and a skill runs with full tool access.
 

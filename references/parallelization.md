@@ -1277,11 +1277,12 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
       `node -e`);
     - ask the parent for a settings or machine fact rather than reading `~/.claude/settings.json`.
 
-    `worker_launch.py` prepends the shared delete-path rule to every provider's brief, including
-    recovery dispatches. Inspect exact task-owned targets first; use literal paths or quote each
+    `worker_launch.py` marks terminal workers for the canonical worker page through native startup
+    context for both providers, including recovery dispatches. Inspect exact task-owned targets first; use literal paths or quote each
     delete-path expansion as `"${VAR:?}"`. Native removal review remains active.
-    TEST: `bin/worker_launch.test.py` checks both providers, idempotent recovery briefs and an
-    empty-variable shell control that leaves the owned and peer fixtures intact.
+    TEST: `bin/agent_setup.test.py` checks frozen recovery briefs and an empty-variable shell control
+    that leaves the owned and peer fixtures intact; `bin/agent_runtime.test.py` and
+    `bin/claude-launch.test.py` check both providers at startup, resume and compaction.
 
     Those shapes caused most of the approval prompts on the server on 2026-12-03 (`cd <worktree> && python3
     - <<EOF`, `node -e`, `git -C <worktree> diff`).

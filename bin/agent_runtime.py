@@ -398,7 +398,7 @@ def worker_environment(args, environment=None, provider='openai'):
         else:
             headless = headless or arg in ('exec', 'review')
             break
-    if headless and env.get('AGENT_SESSION_RESUMED') != '1':
+    if env.get('AGENT_WORKER_LAUNCH_ID') or (headless and env.get('AGENT_SESSION_RESUMED') != '1'):
         env['AGENT_DELEGATED_WORKER'] = '1'
     if 'TMPDIR' not in env and memory_backed('/tmp'):
         env['TMPDIR'] = '/var/tmp'
@@ -817,6 +817,8 @@ def launch():
             reject_project_doc_override(args)
         env = dict(worker_environment(args, subscription_environment()), AGENT_MODEL_PROVIDER='openai', AGENT_CODEX_LAUNCH_CWD=str(cwd),
                    AGENT_CODEX_MANIFEST=str(manifest_path or ''), AGENT_CODEX_BOUNDARY=boundary)
+        if codex_inference(args):
+            agent_setup.worker_context(env, ROOT)
         # Pass TOML as argv, never shell code. Caller overrides retain native precedence
         # except for the active project's instruction exclusion.
         binary = executable()
@@ -850,7 +852,7 @@ def context(cwd):
                                        if path else 'no project matched')]
     lines.append(policy_context(cwd))
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1).\n' + agent_setup.worker_page(ROOT))
+        lines.append(agent_setup.worker_context(os.environ, ROOT))
     catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
     if catalog:
         lines.append(catalog)
@@ -1134,7 +1136,7 @@ def main():
             event = payload.get('hook_event_name', 'SessionStart')
             contexts = [policy_context(cwd)] if project(cwd)[1].get('ignoreProjectInstructions', False) else []
             if event == 'SessionStart' and os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-                contexts.append(agent_setup.worker_page(ROOT))
+                contexts.append(agent_setup.worker_context(os.environ, ROOT))
             if contexts:
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': event,
                     'additionalContext': '\n\n'.join(contexts)}}))

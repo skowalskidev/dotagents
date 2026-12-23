@@ -340,10 +340,6 @@ remaining blocker. For project-specific lessons, use the project's policy;
 this standing config authorization does not grant new remote or production actions in that project.
 (Moved from `rules/self-healing-config.md` § Finish the repair.)
 
-DO use the bounded evidence already collected. A one-off without a durable config cause is a
-no-change result. Generalize per `rules/process.md` § Fix the CLASS of failure.
-(Moved from `rules/self-healing-config.md` § Automatic triggers.)
-
 Safeguard changes land in either direction unasked because Simon asked so, 2026-11-22: "the reverts or
 any updates should be automatic ... ensure that future updates in either direction are automatic"
 (`rules/self-healing-config.md` § Safeguard changes).
