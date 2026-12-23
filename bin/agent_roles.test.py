@@ -52,9 +52,8 @@ check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62"
       "a failed send must be reported, not dropped")
 ar._run = _live_run
 check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
-check(set(roles) == {"orchestrator", "reviewer", "worker", "auditor"}, f"roles: {sorted(roles)}")
+check(set(roles) == {"orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
 check(ar.ROLE_NAMES == ["orchestrator", "reviewer"], f"only a role with a space is started as an agent: {ar.ROLE_NAMES}")
-check(not roles["auditor"]["talks_to_simon"] and not roles["auditor"]["space"], "the auditor holds no chat and never talks to Simon")
 check(ar.route(roles, "reviewer", "update the config so every agent keeps its role") == "up orchestrator",
       "a config ask typed in the Reviewer must go up to the Orchestrator")
 check(ar.route(roles, "reviewer", "load balancing on the server") == "up orchestrator", "load balancing goes up")
@@ -255,6 +254,45 @@ with _tf.TemporaryDirectory() as _td:
                         "--transcript", rt, "--dry-run"])
     check(code == 1, "forward refuses words Simon did not type in the relayer's session")
     _os.environ.pop("ASK_BINDING_STATE", None)
+
+# 23 Dec 2026: config work went straight to five config agents at once. One Config Orchestrator, the same role with
+# another scope, takes it; an agent never holds both scopes.
+_all = [{"address": "t1", "state": "live", "agent": "claude", "where": "Personal / Orchestrator"},
+        {"address": "t2", "state": "live", "agent": "claude", "where": "Personal / Config Orchestrator"}]
+_tags = {"role=orchestrator": ["t1", "t2"], "profile=personal": ["t1", "t2"], "scope=config": ["t2"]}
+with patch.object(ar, '_terminals', side_effect=lambda *a: [dict(t) for t in _all if not a or t["address"] in _tags.get(a[0], [])]):
+    check([ar.find(roles, "orchestrator", profile=p, owner=o, ident=IDENT, scope=s)["address"] for p, o, s in
+           (("personal", True, "project"), ("personal", True, "config"), ("acme", False, "config"))] == ["t1", "t2", "t2"],
+          "the project Orchestrator and the Config Orchestrator are found apart, the second one from every profile")
+import config_home, threading, time as _time
+_live, _made = [], []
+def _slow_herdr(command, args):
+    _time.sleep(0.05)
+    _made.append((args.get("tab") or args.get("name"), args["folder"], args["task"][:26]))
+    _live.append({'address': f't{len(_made)}', 'state': 'live', 'agent': 'claude', 'labels': {}})
+def _label(cmd, **kw):
+    if cmd[:2] == ['hc', 'label']:
+        next(t for t in _live if t['address'] == cmd[2])['labels'].update(x.split('=') for x in cmd[3:])
+    return subprocess.CompletedProcess(cmd, 0, '', '')
+def _seen(*a):
+    return [dict(t, labels=dict(t['labels'])) for t in _live if not a or t['labels'].get(a[0].split('=')[0]) == a[0].split('=')[1]]
+with _tf.TemporaryDirectory() as _td, patch.dict(_os.environ, {'AGENT_ROLES_LOCK': _td + '/lock'}), \
+        patch.object(ar, 'profile_here', return_value=('personal', True)), patch.object(ar, '_herdr', side_effect=_slow_herdr), \
+        patch.object(ar, '_run', side_effect=_label), patch.object(ar, '_spaces', return_value=[]), \
+        patch.object(ar, '_terminals', side_effect=_seen), patch.object(config_home, 'is_home', return_value=(True, 'test')), \
+        patch.object(_wl, 'dispatch', return_value={'delivered': True}), patch('agent_door.check', return_value=''):
+    got = []
+    both = [threading.Thread(target=lambda: got.append(ar.send(roles, 'orchestrator', '/repo', 'a config fault', scope='config'))) for _ in range(2)]
+    [t.start() for t in both]; [t.join() for t in both]
+    check(_made == [("Config Orchestrator", str(ar.CONFIG), "/sk:orchestrator-status a ")] and got == [(0, 't1')] * 2,
+          f"two agents that report a fault at once start exactly one Config Orchestrator, in the config repo: {_made} {got}")
+    check(_live[0]['labels'] == {'role': 'orchestrator', 'profile': 'personal', 'scope': 'config'}, "it carries its scope")
+    with patch.object(config_home, 'is_home', return_value=(False, 'test')):
+        _live.clear()
+        try:
+            ar.send(roles, 'orchestrator', '/repo', 'x', scope='config'); check(False, "a server started a Config Orchestrator")
+        except SystemExit as e:
+            check("home machine only" in str(e), "a server starts none")
 
 print("\n".join("FAIL " + f for f in FAILS) or "agent_roles: PASS")
 sys.exit(1 if FAILS else 0)

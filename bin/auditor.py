@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The auditor: one strong, fresh, read-only look at a plan before its build starts, and once at the end.
+"""The plan check: one strong, fresh, read-only look at a plan before its build starts, and once at the end.
 
-contracts/agent_roles.json `auditor` is its one definition; the Orchestrator, the Reviewer, config work and the nightly
+contracts/agent_roles.json `checks.plan` is its one definition; the Orchestrator, the Reviewer, config work and the nightly
 run call it here, on their own plans too (22 Dec 2026: the Orchestrator started a fix while the work it should learn from
 was still running). It sees only the texts handed to it, never the chat, and approves nothing: a caller that disagrees
 says why and goes on, and every approval, guard and judge a plan needs stays.
@@ -38,8 +38,7 @@ TIMEOUT_S = 600
 
 
 def role():
-    data = json.loads((HERE.parent / "contracts" / "agent_roles.json").read_text())
-    return next(r for r in data["roles"] if r["role"] == "auditor")
+    return json.loads((HERE.parent / "contracts" / "agent_roles.json").read_text())["checks"]["plan"]
 
 
 def brief(words, plan, evidence, moment):

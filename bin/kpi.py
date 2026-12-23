@@ -2,15 +2,16 @@
 """kpi.py: the KPIS.md metrics, computed from Claude Code session transcripts.
 
 Load-independent counts decide; wall minutes are reported beside them, never alone (KPIS.md).
-A request runs from one message Simon typed to the next. Delegated workers and automated pipeline
-sessions are excluded; subagent transcripts are not read, so delegated work shows as agents, not turns. What counts as typed is owned by
+A request is one message Simon typed himself: agents' and relayed messages are not his, a message a resumed chat
+repeats counts once, and it belongs to the day he typed it, however old the session is. It runs until his next one.
+Automated pipeline sessions are excluded; subagent transcripts are not read, so delegated work shows as agents, not turns. What counts as typed is owned by
 bin/typed_messages.py typed_messages (bin/session_learning.py reuses the same reader).
 
 Commands:
   kpi.py session <sid | transcript path> [--record]   one session's metrics (JSON); --record appends
                                                       them to state/kpi-history.jsonl
-  kpi.py trend [--days N]                             the last N days against the N before, over
-                                                      sessions with 3+ typed messages (default 14)
+  kpi.py trend [--days N]                             the requests of the last N days against the N before (default
+                                                      14); each transcript is read again only once it has grown
   kpi.py reuse [--days N] [--record]                  Reuse-table coverage of your standard/deep PRs and
                                                       custom-over-upstream findings per PR (gh; default 7)
   kpi.py reuse-finding --pr URL --component C --upstream U --source URL   record one review finding
@@ -18,6 +19,7 @@ Commands:
 No command text, prompt text or tool input is ever printed or stored: only counts and categories.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
@@ -33,10 +35,12 @@ HOME = Path(os.path.expanduser("~"))
 CONFIG = Path(os.environ.get("AGENT_HOME") or HOME / ".agents")
 CODE = Path(__file__).resolve().parents[1]
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or HOME / ".claude" / "projects")  # Claude Code's, not the config's
+CACHE = Path(os.environ.get("AGENT_KPI_CACHE") or CONFIG / "state" / "kpi-sessions")
 HISTORY = Path(os.environ.get("AGENT_KPI_HISTORY") or CONFIG / "state" / "kpi-history.jsonl")
 # Transcripts are streamed line by line, so size costs time, not memory: a 171 MB orchestrator transcript
 # parses in about 2 s. The old 64 MB cap (whole-file read_text) left out every multi-day orchestrator, the
 # sessions with the most typed asks (11 of the 14-day window on 2026-12-10, a 648-message orchestrator among them).
+READERS_AT_ONCE, OWN_PROCESS, AGAIN = 4, 4 * 1024 * 1024, 5
 MAX_TRANSCRIPT = 4 * 1024 * 1024 * 1024
 DAY = 86400
 
@@ -130,12 +134,21 @@ UNNEEDED_STEP = re.compile(r"\b(?:may|might)? ?(?:not|don'?t) (?:even )?need to 
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
+_MODULES = {}
+
+
+def _module(name):
+    """One of this config's own parts, loaded once per run."""
+    if name not in _MODULES:
+        spec = importlib.util.spec_from_file_location("_kpi_" + name, CODE / "bin" / (name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _MODULES[name] = mod
+    return _MODULES[name]
+
+
 def _typed_reader():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_guard", CODE / "bin" / "typed_messages.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.own_text
+    return _module("typed_messages").own_text
 
 
 def _parse_ts(value):
@@ -177,28 +190,40 @@ def _is_typed(entry, own_text):
     return own_text(_text(content))
 
 
-def session_metrics(path, own_text=None):
-    """Per-request counts for one transcript; None when it is unreadable or too large."""
+def _sent_by_agent(text, stamp):
+    """A message that lost its sender label but stands in the record of what agents sent (bin/agent_sends.py)."""
+    try:
+        return _module("agent_sends").noted(text, stamp)
+    except Exception:  # no record on this machine: the label rules above stand alone
+        return False
+
+
+def session_metrics(path, own_text=None, start=0):
+    """Per-request counts for one transcript, from the request at byte `start` on; None when it is unreadable or too large."""
     path = Path(path)
     try:
         if path.stat().st_size > MAX_TRANSCRIPT:
             return None
-        lines = open(path, encoding="utf-8", errors="replace")
+        lines = open(path, "rb")
+        lines.seek(start)
     except OSError:
         return None
-    own_text = own_text or _typed_reader()
+    own_text, upto = own_text or _typed_reader(), start
     requests, cur = [], None
     last_run, last_edit, step, seen_ids = {}, 0, 0, set()
     for line in lines:
+        at, upto = upto, upto + len(line)
         try:
             e = json.loads(line)
         except ValueError:
             continue
         stamp = _parse_ts(e.get("timestamp", "")) if e.get("timestamp") else None
         typed = _is_typed(e, own_text)
+        if typed and _sent_by_agent(typed, stamp):
+            continue
         if typed:
-            later = bool(requests)
-            cur = {"start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
+            later = bool(requests or start)
+            cur = {"at": at, "key": hashlib.sha256(typed.encode()).hexdigest()[:16], "start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
                    "polls": 0, "agents": 0, "edits": 0, "tokensOut": 0,
                    "correction": bool(later and CORRECTION.search(typed)), "reask": bool(later and REASK.search(typed)),
                    "answerCorrected": bool(later and CHALLENGE.search(typed)), "stepUnneeded": False}
@@ -250,7 +275,7 @@ def session_metrics(path, own_text=None):
     lines.close()
     out = []
     for r in requests:
-        out.append({"turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
+        out.append({"at": r["at"], "t": r["start"], "key": r["key"], "turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
                     "polls": r["polls"], "agents": r["agents"], "edits": r["edits"], "correction": r["correction"],
                     "reask": r["reask"], "answerCorrected": r["answerCorrected"], "stepUnneeded": r["stepUnneeded"],
                     "tokensOut": r["tokensOut"],
@@ -378,11 +403,7 @@ def transcript_for(sid_or_path):
 def automated(path):
     """Sessions a program prompts (bin/session_learning.py automatedSessionPaths) never count."""
     try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_sl", CODE / "bin" / "session_learning.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return bool(mod.automated_root(Path(path)))
+        return bool(_module("session_learning").automated_root(Path(path)))
     except Exception:
         return False
 
@@ -413,34 +434,108 @@ def delegated(sid):
     return source.startswith(("delegated worker", "automated session path"))
 
 
-def trend(days, now=None):
-    """Every session Simon typed in (one message or more), bucketed by when it started."""
-    now = now or time.time()
+def _briefed():
+    """Sessions a launcher started: the first message is a brief an agent wrote (bin/worker_launch.py receipts)."""
+    out = set()
+    for receipt in (CONFIG / "state" / "worker-launches").glob("*.json"):
+        try:
+            out |= {Path(p).stem for p in json.loads(receipt.read_text()).get("transcripts") or []}
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+    return out
+
+
+def _measured(paths):
+    """{path: requests, each with the skill routing it had}. A chat that grew is read on from its AGAIN-th last request:
+    one orchestrator's chat of 800 MB grows all day. Large ones are read side by side. Keeps counts, times and hashes,
+    never his words."""
+    code = hashlib.sha256(b"".join((CODE / "bin" / (n + ".py")).read_bytes() for n in ("kpi", "typed_messages", "skill_match"))).hexdigest()
+    out, stale = {}, []
+    for path in paths:
+        stat, kept = path.stat(), CACHE / f"{path.parent.name}--{path.stem}.json"
+        try:
+            row = json.loads(kept.read_text())
+            if row["code"] != code or row["inode"] != stat.st_ino or row["size"] > stat.st_size:
+                row = {}
+        except (OSError, ValueError, KeyError, TypeError):
+            row = {}
+        done = row.get("requests") or []
+        if row and row["size"] == stat.st_size:
+            out[path] = done
+            continue
+        start = done[-AGAIN]["at"] if len(done) >= AGAIN else 0
+        stale.append((stat.st_size - start, path, start, [r for r in done if r["at"] < start], kept, stat))
+    if not stale:
+        return out
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(READERS_AT_ONCE) as pool:  # each thread waits on a process of its own for a large read
+        reads = [(size, path, start, what) for size, path, start, *_ in stale for what in ("requests", "routing")]
+        got = dict(pool.map(_read_one, sorted(reads, key=lambda r: -r[0])))
+    for _, path, _, before, kept, stat in stale:
+        fresh, routing = got[path, "requests"], got[path, "routing"]
+        out[path] = None if fresh is None else before + [dict(r, routing=routing.get(str(r["at"]), [0, 0])) for r in fresh]
+        try:
+            CACHE.mkdir(parents=True, exist_ok=True)
+            part = kept.with_suffix(f".{os.getpid()}")
+            part.write_text(json.dumps({"code": code, "inode": stat.st_ino, "size": stat.st_size, "requests": out[path]}))
+            part.replace(kept)
+        except OSError:
+            pass  # a full disk costs the next run time, not this one its answer
+    return out
+
+
+def _read_one(job):
+    size, path, start, what = job
+    if size > OWN_PROCESS:
+        done = subprocess.run([sys.executable, __file__, "read-one", what, str(path), str(start)], capture_output=True, text=True)
+        if done.returncode == 0:
+            return (path, what), json.loads(done.stdout)
+    return (path, what), _one(path, what, start)
+
+
+def _one(path, what, start):
+    if what == "requests":
+        return session_metrics(path, start=start)
     own_text = _typed_reader()
+    try:
+        found = _module("skill_match").adherence_by_request(path, lambda entry: _is_typed(entry, own_text), start)
+    except Exception:  # the matcher cannot load: no routing number, the rest stands
+        return {}
+    return {str(at): counts for at, counts in found.items()}
+
+
+def trend(days, now=None):
+    """Every request Simon typed, in the window he typed it in."""
+    now = now or time.time()
+    briefed, seen, mine = _briefed(), set(), []
     windows = {"current": [], "previous": []}
     routed = {name: {"matched": 0, "honored": 0} for name in windows}
     excluded = {"delegatedOrAutomated": 0, "unreadableOrOverCap": 0}
+
+    def window(stamp):
+        age = now - (stamp or 0)
+        return "current" if age < days * DAY else "previous" if age < 2 * days * DAY else None
     for path in PROJECTS.glob("*/*.jsonl"):
-        started = first_stamp(path)
-        if not started:
-            continue
-        age = now - started
-        window = "current" if age < days * DAY else "previous" if age < 2 * days * DAY else None
-        if not window:
+        if path.stat().st_mtime < now - 2 * days * DAY:
             continue
         if delegated(path.stem) or automated(path):
             excluded["delegatedOrAutomated"] += 1
             continue
-        reqs = session_metrics(path, own_text)
+        mine.append(path)
+    for path, reqs in _measured(mine).items():
         if reqs is None:
             excluded["unreadableOrOverCap"] += 1
-        elif reqs:
-            windows[window].extend(reqs)
-            counts = skill_routing(path, own_text)
-            for key in ("matched", "honored"):
-                routed[window][key] += (counts or {}).get(key, 0)
+            continue
+        for r in reqs[1:] if path.stem in briefed else reqs:
+            once = (round(r["t"] or 0), r["key"])
+            if window(r["t"]) and once not in seen:
+                seen.add(once)
+                windows[window(r["t"])].append(r)
+                routed[window(r["t"])]["matched"] += r["routing"][0]
+                routed[window(r["t"])]["honored"] += r["routing"][1]
     return {**{name: with_slos(add_skill_routing(summarize(reqs), routed[name])) for name, reqs in windows.items()},
             "excludedSessions": excluded}
+
 
 STATE = Path(__file__).resolve().parent.parent / "state"
 
@@ -1235,7 +1330,14 @@ def main(argv=None):
     m.add_argument("--days", type=int, default=MODEL_WINDOW_DAYS)
     m.add_argument("--record", action="store_true")
     m.add_argument("--apply", metavar="POLICY", help="write each revert or step into this contracts/model_policy.json")
+    one = sub.add_parser("read-one")  # trend's own helper: one transcript's part, as JSON
+    one.add_argument("what", choices=("requests", "routing"))
+    one.add_argument("path")
+    one.add_argument("start", type=int)
     a = ap.parse_args(argv)
+    if a.cmd == "read-one":
+        print(json.dumps(_one(Path(a.path), a.what, a.start)))
+        return 0
     if a.cmd == "models":
         result = models(days=a.days)
         if a.record:
@@ -1257,8 +1359,10 @@ def main(argv=None):
         print(json.dumps(summary, indent=1))
         if a.record:
             HISTORY.parent.mkdir(parents=True, exist_ok=True)
-            with open(HISTORY, "a", encoding="utf-8") as f:
-                f.write(json.dumps(summary) + "\n")
+            others = [row for row in _jsonl(HISTORY) if row.get("session") != summary["session"]]  # one row per session
+            part = HISTORY.with_suffix(f".{os.getpid()}")
+            part.write_text("".join(json.dumps(row) + "\n" for row in [*others, summary]), encoding="utf-8")
+            part.replace(HISTORY)
         return 0
     if a.cmd == "reuse":
         result = reuse(a.days)

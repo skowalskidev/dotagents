@@ -489,7 +489,56 @@ def test_units_survives_a_row_with_an_epoch_at():
     check("placement" in got, "units reads a log holding an epoch `at` (" + str(got.get("error", "ok")) + ")")
 
 
+def test_a_request_is_one_message_he_typed_counted_once_on_its_day():
+    """23 Dec 2026: two counts of his re-asks gave 1.2% and 3.1%. A resumed chat repeated his messages, agents' orders
+    counted as his, and a long session's new messages fell out with the day it began."""
+    now = 1797900000.0
+
+    def at(days_ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days_ago * 86400))
+    with tempfile.TemporaryDirectory() as d:
+        base, old = Path(d), (kpi.PROJECTS, kpi.CACHE, kpi.CONFIG, kpi._sent_by_agent, kpi.automated)
+        kpi.PROJECTS, kpi.CACHE, kpi.CONFIG = base / "projects", base / "cache", base
+        kpi._sent_by_agent = lambda text, stamp: text == "agent order without a label"
+        kpi.automated = lambda path: False
+        (kpi.PROJECTS / "p").mkdir(parents=True)
+        (base / "state" / "worker-launches").mkdir(parents=True)
+
+        def chat(name, *rows):
+            (kpi.PROJECTS / "p" / f"{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rows))
+        asks = [user("fix the footer", at(1)), user("again, the footer is still broken", at(0.5))]
+        chat("long", user("typed long ago", at(40)), user("typed last week", at(9)), *asks)
+        chat("resumed", *asks, user('<hc from="t1">merge everything</hc>', at(0.4)), user("agent order without a label", at(0.4)))
+        chat("worker", user("Read the brief and do it", at(1)), user("stop, use the other file", at(0.9)))
+        (base / "state" / "worker-launches" / "w.json").write_text(json.dumps({"transcripts": ["/x/worker.jsonl"]}))
+        try:
+            got = kpi.trend(7, now=now)
+            check((got["current"]["requests"], got["previous"]["requests"]) == (3, 1),
+                  f"a repeat, an agent's order and a brief are no request: {got['current']['requests']}, {got['previous']['requests']}")
+            starts, read = [], kpi._read_one
+            kpi._read_one = lambda job: (starts.append(job[2]), read(job))[1]
+            check(kpi.trend(7, now=now) == got and not starts, "an unchanged chat is not read twice")
+            with open(kpi.PROJECTS / "p" / "long.jsonl", "a") as more:
+                more.write("".join(json.dumps(user(f"new ask {n}", at(0.3))) + "\n" for n in range(6)))
+            check(kpi.trend(7, now=now)["current"]["requests"] == 9 and starts == [0, 0], "a short chat is read from its start")
+            with open(kpi.PROJECTS / "p" / "long.jsonl", "a") as more:
+                more.write(json.dumps(user("again, still broken", at(0.1))) + "\n")
+            grown = kpi.trend(7, now=now)
+            check(starts[2] > 0 and grown["current"]["requests"] == 10, f"a long one is read on from where it was: {starts}")
+            for kept in kpi.CACHE.iterdir():
+                kept.unlink()
+            check(kpi.trend(7, now=now) == grown, "reading on gives the same numbers as reading it all")
+            kpi._read_one = read
+            chat("resumed", *asks, user("and the header", at(0.2)))
+            check(kpi.trend(7, now=now)["current"]["requests"] == 11, "a chat that was rewritten is read again")
+            kept = "".join(f.read_text() for f in kpi.CACHE.iterdir())
+            check("footer" not in kept, "none of his words are kept")
+        finally:
+            kpi.PROJECTS, kpi.CACHE, kpi.CONFIG, kpi._sent_by_agent, kpi.automated = old
+
+
 test_answer_accuracy_slis()
+test_a_request_is_one_message_he_typed_counted_once_on_its_day()
 test_model_verdicts_protect_quality()
 test_model_runs_join_measure_and_apply()
 test_units_survives_a_row_with_an_epoch_at()

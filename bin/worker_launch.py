@@ -1101,7 +1101,9 @@ def launch_worker(args, run, sleep, placement, before_start):
                 client_env['env'] = dict(os.environ, HC_TERMINAL_ID=parent_id)
         elif args.parent:
             cmd += ['--parent', args.parent]
-        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+        import agent_door
+        scope = ['--label', 'scope=config'] if agent_door.who(os.environ.get('HC_TERMINAL_ID', '')).get('scope') == 'config' else []
+        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:

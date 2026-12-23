@@ -611,6 +611,10 @@ def send_hook(payload):
         unnamed = next((flag for _, text in sent for flag in untagged_sender(text)), '')
         if unnamed:
             return unnamed
+        import agent_door
+        refused = next((why for to, text in sent for why in [agent_door.check(to, text)] if why), '')
+        if refused:
+            return refused
         agent_sends.note(sent + [('', text) for text in others])
     try:
         tokens = shlex.split(command)
@@ -769,7 +773,7 @@ def main(argv: list) -> int:
             out = send_hook(payload)
             if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
                 body = {'additionalContext': out}
-                if out.startswith(UNTAGGED):
+                if out.startswith((UNTAGGED, 'NOT SENT: ')):
                     body = {'permissionDecision': 'deny', 'permissionDecisionReason': out}
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'], **body}}))
             elif out:

@@ -239,17 +239,26 @@ def _last_request_lines(path, typed):
     return back[::-1]
 
 
-def requests(path, typed=None, last_only=False):
-    """[{prompt, uses: [(name, input)], results: {id: text}, text: str}] per typed request, in order. last_only
-    reads just the newest request from the file's end."""
+def _lines_from(path, start):
+    """(byte offset, line) from `start` on, one at a time: an orchestrator's chat reaches 800 MB."""
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        for raw in stream:
+            yield start, raw.decode("utf-8", errors="replace")
+            start += len(raw)
+
+
+def requests(path, typed=None, last_only=False, start=0):
+    """[{prompt, at, uses: [(name, input)], results: {id: text}, text: str}] per typed request, in order. last_only
+    reads just the newest request from the file's end; `at` is the request's byte offset, and `start` one to read from."""
     typed = typed or _typed()
     out, cur = [], None
     try:
-        lines = (_last_request_lines(path, typed) if last_only
-                 else Path(path).read_text(encoding="utf-8", errors="replace").splitlines())
+        lines = ([(0, line) for line in _last_request_lines(path, typed)] if last_only
+                 else _lines_from(path, start) if Path(path).stat() else ())
     except OSError:
         return []
-    for line in lines:
+    for at, line in lines:
         try:
             entry = json.loads(line)
         except ValueError:
@@ -260,7 +269,7 @@ def requests(path, typed=None, last_only=False):
         if prompt and CONTINUED.match(prompt):
             continue  # a compaction summary recaps earlier asks: its named skills ran (or were judged) before it
         if prompt:
-            cur = {"prompt": prompt, "uses": [], "results": {}, "text": ""}
+            cur = {"prompt": prompt, "at": at, "uses": [], "results": {}, "text": ""}
             out.append(cur)
             continue
         if cur is None:
@@ -332,9 +341,9 @@ def ladder_gap(req):
     return connectors.auth_state_problems(state)
 
 
-def evaluate(path, typed=None, last_only=False):
+def evaluate(path, typed=None, last_only=False, start=0):
     """[(request index, match, honoured)] for every request that acted, plus ladder gaps per request."""
-    reqs = requests(path, typed, last_only)
+    reqs = requests(path, typed, last_only, start)
     rows, gaps = [], {}
     for i, req in enumerate(reqs):
         acted = any(name in ACTIONS for name, _, _ in req["uses"])
@@ -369,6 +378,17 @@ def adherence(path, typed=None):
     _, rows, gaps = evaluate(path, typed)
     matched = len(rows) + len(gaps)
     return {"matched": matched, "honored": sum(ok for _, _, ok in rows)}
+
+
+def adherence_by_request(path, typed=None, start=0):
+    """{byte offset of a request: [matched, honoured]} for each request with a match."""
+    reqs, rows, gaps = evaluate(path, typed, start=start)
+    out = {}
+    for i, _, ok in [*rows, *((i, None, False) for i in gaps)]:
+        found = out.setdefault(reqs[i]["at"], [0, 0])
+        found[0] += 1
+        found[1] += ok
+    return out
 
 
 def main(argv=None):
