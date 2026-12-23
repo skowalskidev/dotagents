@@ -66,6 +66,28 @@ def quick_inventory_fixture(delay=0, *, timeout=False, viewer='owner', repo='org
         yield calls, records, events, steps
 
 
+@contextlib.contextmanager
+def native_ledger_fixture():
+    import tempfile, intent_intake
+    with tempfile.TemporaryDirectory(prefix='status-native-ledger-') as folder:
+        base = Path(folder)
+        root, home = base/'repo', base/'home'
+        root.mkdir()
+        home.mkdir()
+        with patch.dict(os.environ, {'DECISION_LEDGER_HOME': str(base/'keys'), 'AGENT_HOME': str(base/'config')}):
+            def write_ask(text, *, at=None):
+                target = root/'.context'/'intent-ledger.md'
+                payload = dict(cwd=str(root), session_id='fixture', prompt=text, origin=dict(kind='human'))
+                with patch('pathlib.Path.home', return_value=home), \
+                        patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0', 'AGENT_SESSION_RESUMED': '0',
+                                                'AGENT_INTENT_LEDGER': 'on'}), \
+                        patch.object(intent_intake, 'location', return_value=(root, target, False)):
+                    result = intent_intake.fast_submit(payload, record=dict(at=at if at is not None else time.time()))
+                if result is None:
+                    raise AssertionError('the native intent writer did not record its fixture')
+            yield root, write_ask
+
+
 class Coverage(unittest.TestCase):
     def test_all_24_authored_prs_and_review_and_session_rows_once(self):
         data = snapshot()
@@ -1171,29 +1193,40 @@ class QuestionsGlance(unittest.TestCase):
         self.assertIn('being refreshed', row)
         self.assertNotIn('merge #3', row)
 
-    def test_local_signed_input_newer_than_action_read_invalidates_the_pr(self):
-        import tempfile, decision_ledger
+    def test_native_decision_and_intent_writers_invalidate_only_new_appended_input(self):
+        import decision_ledger
         data, facts = self.data()
-        after = time.time()-60
-        saved = dict(snapshot=data, facts=dict(facts, actions_at=after), phase='complete',
-                     refresh_end_at=time.time(), questions_at=time.time())
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root/decision_ledger.STORE).parent.mkdir()
-            (root/decision_ledger.STORE).write_text('fixture')
-            for action in ('hold', 'merge', 'feedback'):
-                row = dict(t='decision', action=action, pr='3', ts=datetime.now(timezone.utc).isoformat())
-                with patch.object(decision_ledger, 'signed_rows', return_value=[row]) as read:
-                    changed = ps.local_changes_since_save(root, saved, data)
-                self.assertEqual(changed, {'3'})
-                projected = ps.cached_projection(data, saved, live=True, changed=changed)
-                self.assertNotIn('3', projected['actions'])
-                self.assertIn('3', projected['refreshing'])
-                read.assert_called_once()
-            same_second = dict(t='decision', action='hold', pr='3',
-                               ts=datetime.fromtimestamp(int(after), timezone.utc).isoformat())
-            with patch.object(decision_ledger, 'signed_rows', return_value=[same_second]):
+        with native_ledger_fixture() as (root, write_ask):
+            for action in ('hold', 'merge'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                decision_ledger.append(root, dict(t='decision', id=action, action=action, pr='3',
+                                       ts='2026-12-01T00:00:00+00:00'))
                 self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
+            for text in ('keep #3', 'make the label clearer on #3'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(text, at=time.time()-86400)
+                changed = ps.local_changes_since_save(root, saved, data)
+                self.assertEqual(changed, {'3'})
+                self.assertNotIn('3', ps.cached_projection(data, saved, live=True, changed=changed)['actions'])
+
+    def test_native_input_appended_during_projection_uses_its_position_not_its_old_stamp(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            def projection(*unused, **options):
+                write_ask('keep #3', at=time.time()-86400)
+                decision_ledger.append(root, dict(t='decision', id='delayed', action='hold', pr='2',
+                                       ts='2026-12-01T00:00:00+00:00'))
+                return [], False, {}, {}, []
+            with patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(obligations, 'needs_projection', side_effect=projection), \
+                    patch.object(ps, 'pr_context', return_value={}), patch.object(ps, 'readiness_evidence', return_value={}):
+                fresh = ps.orchestrator_facts(root, data)
+            saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
+            self.assertEqual(ps.local_changes_since_save(root, saved, data), {'2', '3'})
 
     def test_non_pr_actions_remain_visible_but_stale_reply_words_do_not(self):
         data, facts = self.data()
@@ -1309,6 +1342,94 @@ class QuestionsGlance(unittest.TestCase):
             events.assert_not_called()
         with self.assertRaises(ValueError):
             gr.github('/fixture', 'github.write', advisory_timeout=True)
+
+    def test_long_ordinary_link_targets_are_not_unnamed_secrets(self):
+        data, facts = self.data()
+        links = ['https://github.com/org/repo/pull/101/files#diff-'+'a'*64,
+                 'https://github.com/org/repo/commit/'+'b'*40,
+                 'https://example.com/tickets/'+'c'*70]
+        for target in links:
+            question = f'Can #101 retain [this choice]({target})?'
+            self.assertEqual(ps.question_for(question, '101', verbatim=True), question)
+            answer = ps.answer_for(f'Yes. See [the checked change]({target}).', '101', True)
+            self.assertIn('the checked change', answer)
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=question, a=answer, at=1)]
+            self.assertIn(target, self.table(data, facts))
+        self.assertEqual(ps.plain_line('x'*45), '', 'the non-link forty-character check remains')
+
+    def test_every_row_says_refreshing_when_fresh_complete_facts_are_unavailable(self):
+        data, facts = self.data()
+        for saved, live in ((None, True), (dict(snapshot=data, facts=facts, phase='complete',
+                refresh_end_at=time.time()-601), True), (dict(snapshot=data, facts=facts, phase='complete',
+                refresh_end_at=time.time()), False)):
+            rows = self.table(data, ps.cached_projection(data, saved, live=live)).splitlines()[2:]
+            self.assertEqual(len(rows), len(data['prs']))
+            self.assertTrue(all(row.endswith('| being refreshed |') for row in rows))
+
+    def test_policy_and_ledger_read_failure_do_not_replace_last_complete_facts(self):
+        import tempfile, decision_ledger, obligations
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'), \
+                patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'):
+            root = Path(tmp)
+            for mode in ('policy', 'ledger'):
+                ps.save_facts(root, data, facts, questions_at=123)
+                before = (root/'view.complete.json').read_bytes()
+                failure = (patch.object(decision_ledger, 'policy_roots', side_effect=decision_ledger.PolicyStateUnavailable('fixture'))
+                           if mode == 'policy' else patch.object(ps, 'orchestrator_facts', side_effect=PermissionError('fixture ledger')))
+                with failure, contextlib.redirect_stderr(__import__('io').StringIO()):
+                    ps.full_orchestrator_facts(root, data, 120)
+                current = json.loads((root/'view.json').read_text())
+                self.assertNotEqual(current['phase'], 'complete')
+                self.assertEqual(current['questions_at'], 123)
+                self.assertEqual((root/'view.complete.json').read_bytes(), before)
+
+    def test_replaced_or_truncated_native_ledger_invalidates_saved_action_words(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            write_ask('keep #3')
+            path = obligations.ledger_path(root)
+            for replacement in (False, True):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                if replacement:
+                    new = path.with_suffix('.replacement')
+                    new.write_text('')
+                    os.replace(new, path)
+                else:
+                    path.write_text('')
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+                write_ask('keep #3')
+
+    def test_unbound_bookkeeping_and_nonanswer_asks_do_not_invalidate_all_worktrees(self):
+        import decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                         phase='complete', refresh_end_at=time.time())
+            for n in range(20):
+                decision_ledger.append(root, dict(t='surfaced', id=str(n), pr=''))
+            write_ask('what is the status?')
+            self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            write_ask('keep')
+            self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                             {str(pr['number']) for pr in data['prs']} | {''})
+
+    def test_unbound_native_merge_in_another_recorded_worktree_invalidates_all(self):
+        import decision_ledger
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            other = root.parent/'other-worktree'
+            other.mkdir()
+            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root, other])),
+                         phase='complete', refresh_end_at=time.time())
+            decision_ledger.append(other, dict(t='decision', id='global', action='merge', pr='',
+                                              target_text='all ready changes'))
+            self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                             {str(pr['number']) for pr in data['prs']} | {''})
 
 
 if __name__ == "__main__":

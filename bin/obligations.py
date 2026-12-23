@@ -3347,15 +3347,23 @@ def _root(cwd):
     return scheduled_tasks.root_of(cwd)
 
 
-def _ledger_text(root):
+def ledger_path(root):
+    path = Path(root) / ".context" / "intent-ledger.md"
+    config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
+    if Path(root).resolve() == config or config in Path(root).resolve().parents:
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
+        path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
+    return path
+
+
+def _ledger_text(root, *, strict=False):
     try:
-        path = Path(root) / ".context" / "intent-ledger.md"
-        config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
-        if Path(root).resolve() == config or config in Path(root).resolve().parents:
-            slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
-            path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
-        return path.read_text(encoding="utf-8")
+        return ledger_path(root).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
     except OSError:
+        if strict:
+            raise
         return ""
 
 

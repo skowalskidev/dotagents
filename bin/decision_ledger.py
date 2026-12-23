@@ -1507,22 +1507,31 @@ def refusals() -> dict:
     return weeks
 
 
-def signed_rows(root: Path, kinds: tuple) -> list:
+def signed_rows(root: Path, kinds: tuple, *, offset=0, strict=False) -> list:
     """This ledger's own lines of these kinds, forged ones left out."""
     try:
-        lines = (root / STORE).read_text(encoding="utf-8").splitlines()
+        with (root / STORE).open(encoding='utf-8') as stream:
+            stream.seek(offset)
+            lines = stream.read().splitlines()
     except OSError:
+        if strict:
+            raise
         return []
     key, out = None, []
     for line in lines:
-        if not any(f'"t": "{kind}"' in line for kind in kinds):
+        if not strict and not any(f'"t": "{kind}"' in line for kind in kinds):
             continue
         try:
             e = json.loads(line)
             key = key or _key()
-            if e.get("t") in kinds and hmac.compare_digest(str(e.get("sig", "")), _sig(e, key)):
+            verified = isinstance(e, dict) and hmac.compare_digest(str(e.get("sig", "")), _sig(e, key))
+            if strict and not verified:
+                raise ValueError('unverified decision row')
+            if verified and e.get("t") in kinds:
                 out.append(e)
         except (ValueError, TypeError, AttributeError):
+            if strict:
+                raise
             continue
     return out
 

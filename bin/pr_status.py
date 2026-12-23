@@ -580,7 +580,7 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
     remaining = 8 * 1024 * 1024
     deadline = time.monotonic()+3
     for root in roots:
-        ledger_text = obligations._ledger_text(root)
+        ledger_text = obligations._ledger_text(root, strict=True) if progress else obligations._ledger_text(root)
         asks = obligations.ledger_asks(ledger_text, session)
         for stamp, lines, owner_session in obligations.reconciles(ledger_text, with_session=True):
             if session and owner_session != session:
@@ -745,7 +745,7 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
 # This fold reads every Claude transcript of the repository's checkouts once through the incremental
 # transcript index (bin/transcript_index.py) and keeps only turns whose typed prompt names a PR.
 PR_TURNS_FOLD = 'pr-turns'
-PR_TURNS_VERSION = '2'  # bump when _turn_step changes what it keeps; a bump rebuilds every index
+PR_TURNS_VERSION = '3'  # raw answer checks changed; rebuild old kept/withheld answers once
 PR_MENTION = re.compile(r'(?<![\w/.-])#?\d{3,6}\b|/pull/\d+|\bPR\s+\d+', re.I)
 
 
@@ -920,7 +920,7 @@ def raw_history_safe(text):
     import decision_ledger, human_record
     text = str(text or '')
     return all(not decision_ledger.sensitive(raw) and not human_record._SENSITIVE.search(raw)
-               and not re.search(r'[A-Za-z0-9_-]{40,}', raw) for raw in (text, unquote(text)))
+               for raw in (text, unquote(text)))
 
 
 ANSWER_SKIP = re.compile(r'^\s*(?:\*\*)?(?:#{1,6}\s|\||<|>|```|Still open|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
@@ -1242,7 +1242,8 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
     try:
         sources = decision_ledger.policy_roots(root, snapshot['repo'])
     except decision_ledger.PolicyStateUnavailable:
-        return dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True)
+        return dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True, source_unavailable=True)
+    positions = ledger_positions(sources)
     ready, unknown, observations, claims, decisions = obligations.needs_projection(
         root, '', refresh=True, roots=sources, inventory=snapshot)
     owners = {}
@@ -1276,8 +1277,8 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
             verified.append(row)
     facts = dict(actions={r['pr']: r for r in verified if r['pr']},
                  other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders,
-                 unknown=unknown, history={}, ready={}, actions_at=time.time(),
-                 decision_roots=[str(source) for source in sources])
+                 unknown=unknown, history={}, ready={}, ledger_positions=positions,
+                 source_unavailable=any(position.get('error') for position in positions))
     if progress:
         progress(facts, 'actions')
     def publish(history):
@@ -1360,7 +1361,7 @@ def sentence_excerpt(text, limit=200):
 def glance_question(history, viewer, url):
     candidates = history.get('typed_questions', history.get('questions', []))
     rows = [q for q in candidates if q.get('q') and q.get('source') != 'PR comment' and
-            raw_history_safe(q.get('verbatim_q') or q['q'])]
+            plain_line(q.get('verbatim_q') or q['q'], len(q.get('verbatim_q') or q['q'])+1)]
     rows.sort(key=lambda q: q.get('at', 0), reverse=True)
     open_question = any(not q.get('a') or q.get('pending') for q in rows)
     parts = []
@@ -1457,7 +1458,10 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     facts['owners'] = current.get('owners', {})
     refreshing = set(changed) & wanted
     complete = bool(authority and authority.get('refresh_end_at') is not None
-                    and 0 <= time.time()-authority['refresh_end_at'] <= 600 and same_viewer and live)
+                    and 0 <= time.time()-authority['refresh_end_at'] <= 600 and same_viewer and live
+                    and not current.get('source_unavailable'))
+    if not complete:
+        refreshing.update(wanted)
     ready = {n: {tuple(row) for row in rows} for n, rows in old.get('ready', {}).items()}
     facts['unknown'] = old.get('unknown', True) if complete else True
     for pr in snapshot['prs']:
@@ -1480,39 +1484,80 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     return facts
 
 
+def ledger_positions(roots):
+    import decision_ledger, obligations, stat
+    positions = []
+    for root in roots:
+        for kind, path in (('decisions', Path(root)/decision_ledger.STORE), ('asks', obligations.ledger_path(root))):
+            row = dict(root=str(root), path=str(path), kind=kind, inode=None, size=0)
+            try:
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise OSError('ledger is not a regular file')
+                with path.open('rb') as stream:
+                    st = os.fstat(stream.fileno())
+                    row.update(inode=st.st_ino, size=st.st_size)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                row['error'] = True
+            positions.append(row)
+    return positions
+
+
 def local_changes_since_save(root, saved, snapshot):
-    """Only local signed rows: no policy projection, worktree discovery or service call."""
+    """Only bytes appended after the pre-projection cursors; no clock or projection replay."""
     if not saved:
         return set()
-    import decision_ledger
+    import decision_ledger, obligations
     authority = saved if saved.get('phase') == 'complete' else saved.get('last_complete', saved)
     facts = authority['facts']
-    after = facts.get('actions_at') or authority.get('refresh_started_at') or authority.get('saved_at', 0)
     wanted = {str(pr['number']) for pr in snapshot['prs']}
+    all_changed = wanted | {''}
+    positions = facts.get('ledger_positions')
+    if not positions:
+        return all_changed
     changed = set()
-    for source in facts.get('decision_roots', [str(root)]):
-        source = Path(source)
+    replies = [word.casefold() for row in list(facts.get('actions', {}).values())+facts.get('other_actions', [])
+               for word in row.get('replies', [])]
+    for position in positions:
+        if position.get('error'):
+            return all_changed
+        path = Path(position['path'])
         try:
-            if (source/decision_ledger.STORE).stat().st_mtime <= after:
+            with path.open('rb') as stream:
+                st = os.fstat(stream.fileno())
+                if position['inode'] is not None and (st.st_ino != position['inode'] or st.st_size < position['size']):
+                    return all_changed
+                offset = position['size']
+                stream.seek(offset)
+                text = stream.read().decode('utf-8')
+            if not text:
                 continue
-            rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
-                         'standing-end', 'unextracted', 'extracted', 'unproven'))
-            if not rows:
-                return wanted | {''}
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return wanted | {''}
-        for row in rows:
-            # Native journal timestamps have whole-second precision; a row in the same second may be newer.
-            if obligations_stamp(row.get('ts', '')) < int(after):
-                continue
-            number = str(row.get('pr') or row.get('target') or '')
-            if number in wanted:
-                changed.add(number)
+            source = Path(position['root'])
+            if position['kind'] == 'decisions':
+                rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
+                                                          'standing-end'), offset=offset, strict=True)
+                for row in rows:
+                    if row.get('t') == 'decision' and row.get('action') not in decision_ledger.ACTIONS:
+                        return all_changed
+                    number = str(row.get('pr') or row.get('target') or '')
+                    changed.update({number} if number in wanted else all_changed)
             else:
-                # An unbound local input may affect any saved action; it grants none of them.
-                changed.update(wanted | {''})
+                asks = obligations.ledger_asks(text)
+                if not asks and text.strip() and ('· ask ·' in text or not text.lstrip().startswith('## ')):
+                    return all_changed
+                for _, _, ask in asks:
+                    refs = obligations.user_pr_refs(ask, source) & wanted
+                    answer = any(word.startswith(ask.casefold().strip()+' ') or word == ask.casefold().strip() for word in replies)
+                    control = decision_ledger.DECISION_WORDS.search(ask)
+                    feedback = re.search(r'\b(?:change|fix|revise|remove|add|instead|wrong|broken|prefer|choose)\b', ask, re.I)
+                    if control or answer or (not obligations.question_only(ask) and (refs or feedback)):
+                        changed.update(refs or all_changed)
+        except FileNotFoundError:
+            if position['inode'] is not None:
+                return all_changed
+        except (OSError, ValueError):
+            return all_changed
     return changed
 
 
@@ -1733,8 +1778,14 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
             last_questions_at = max(stamps)
         store(current, phase, last_questions_at)
         return current
-    facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish, history_deadline=deadline)
-    return publish(facts, 'complete')
+    try:
+        facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish, history_deadline=deadline)
+    except OSError:
+        facts = dict(previous, source_unavailable=True, unknown=True)
+        print('PR source read unavailable; the last complete facts are retained.', file=sys.stderr)
+    if facts.get('source_unavailable'):
+        facts = dict(facts, actions={}, ready={}, orders=set(), refreshing={str(pr['number']) for pr in snapshot['prs']})
+    return publish(facts, 'partial' if facts.get('source_unavailable') else 'complete')
 
 
 def main():
