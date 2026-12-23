@@ -34,6 +34,7 @@ import mmap
 import os
 import re
 import shutil
+import stat
 import socket
 import subprocess
 import sys
@@ -449,12 +450,60 @@ def put_back(path) -> str:
     return f"back: {path}"
 
 
+def saved_files(folder) -> dict:
+    """Read the full saved tree, including Git metadata; omit only the same rebuildable dependencies as copytree."""
+    root, rows = Path(folder), {}
+    def unreadable(error):
+        raise error
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
+        dirs[:] = sorted(d for d in dirs if d != "node_modules")
+        for name in sorted([*dirs, *(f for f in files if f != "node_modules")]):
+            path = Path(base) / name
+            info = path.lstat()
+            rel = str(path.relative_to(root))
+            mode = stat.S_IMODE(info.st_mode)
+            if path.is_symlink():
+                rows[rel] = ("link", mode, os.readlink(path))
+            elif stat.S_ISDIR(info.st_mode):
+                rows[rel] = ("directory", mode)
+            elif stat.S_ISREG(info.st_mode):
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(65536), b""):
+                        digest.update(chunk)
+                rows[rel] = ("file", mode, digest.hexdigest())
+            else:
+                raise OSError("the saved tree contains a special file")
+    return rows
+
+
+def saved_copy_matches(source, saved) -> bool:
+    """A readable exact copy before the original leaves; an error or a concurrent edit keeps the original."""
+    try:
+        # Borrowed object stores are not independent recovery copies.
+        for root in map(Path, (source, saved)):
+            gitdir = root / ".git"
+            alternates = gitdir / "objects" / "info" / "alternates"
+            if gitdir.is_symlink() or (alternates.exists() and alternates.read_bytes().strip()):
+                return False
+        before = saved_files(source)
+        after = saved_files(saved)
+        if any(kind[0] == "link" and key.startswith(".git/") for key, kind in before.items()):
+            return False
+        return before == after == saved_files(source)
+    except (OSError, ValueError):
+        return False
+
+
 def drop(path, dry: bool, hold=None) -> tuple:
     """(what, reason) for one folder whose owner is gone: 'removed', 'moved' or 'kept'."""
     path, moved = Path(path), []
     for repo in checkouts(path):
         if owner(repo) and not in_scope(repo):
             return "kept", f"{repo}: another owner's repo"
+        linked = Path(repo) / ".git" / "worktrees"
+        if linked.is_dir() and any(linked.iterdir()):
+            return "kept", f"{repo}: registered worktrees need the owning repository sweep"
         why = unsaved(repo)
         if why and (Path(repo) / ".git").is_file():
             return "kept", f"{repo}: {why}"  # a linked worktree: its repo's own sweep decides
@@ -468,8 +517,9 @@ def drop(path, dry: bool, hold=None) -> tuple:
                 shutil.copytree(repo, dest, symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
             except (OSError, shutil.Error) as failed:
                 return "kept", f"{repo}: not copied to the main disk ({type(failed).__name__})"
-            if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
-                return "kept", f"{repo}: its copy on the main disk differs"
+            if (git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why
+                    or not saved_copy_matches(repo, dest)):
+                return "kept", f"{repo}: saved copy {dest} differs or is unreadable; original retained"
             shutil.rmtree(repo, ignore_errors=True)  # its one home is KEEP now, never HOLD, which is emptied
     if not dry:
         for repo in checkouts(path) if hold is None else ():
@@ -481,6 +531,33 @@ def drop(path, dry: bool, hold=None) -> tuple:
         except (OSError, shutil.Error) as failed:
             return "kept", f"could not be removed ({type(failed).__name__})"
     return ("moved", "; ".join(f"{Path(r).name}: {w}" for r, w in moved)) if moved else ("removed", "")
+
+
+def retained_owners(retained, owners):
+    """Derive ownership in the existing report; never invent a session for an unowned clone or holding batch."""
+    return {path: {
+        "session": next((sid for folder, sid in owners.items() if inside(path, folder)), "unknown"),
+        "responsible": "Config Orchestrator",
+        "next": "identify the owner and resolve the retained reason before cleanup"}
+        for path in retained}
+
+
+def finish_held(batch, opened, now):
+    """Finish only this reaper's aged holding batch; unique Git work must first have its verified KEEP copy."""
+    if not DELETES:
+        return "kept", "holding cleanup awaits review"
+    batch = Path(batch)
+    if batch.is_symlink() or batch.parent.resolve() != HOLD.resolve() or not re.fullmatch(r"\d{14}", batch.name):
+        return "kept", "not an owned holding batch"
+    try:
+        created = time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S"))
+    except ValueError:
+        return "kept", "holding batch date is unreadable"
+    if now - created <= HOLD_D * 86400 or now - newest_write(batch) < ENDED_H * 3600:
+        return "kept", "holding or recent-write window"
+    if in_use(str(batch), opened):
+        return "kept", "a program runs or has a file open in the holding batch"
+    return drop(batch, False)
 
 
 # ---------------------------------------------------------------- folders
@@ -746,12 +823,14 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
         first.parent.mkdir(parents=True, exist_ok=True)
         first.touch()
         for batch in HOLD.glob("[0-9]" * 14) if DELETES else ():
-            if now - time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S")) > HOLD_D * 86400:
-                unsafe = {repo: why for repo in checkouts(batch) for why in [unsaved(repo)] if why}
-                if unsafe:
-                    out["kept"].update(unsafe)
-                else:
-                    shutil.rmtree(batch, ignore_errors=True)
+            what, why = finish_held(batch, opened, now)
+            if what == "removed":
+                out["removed"].append(str(batch))
+            elif what == "moved":
+                out["moved"][str(batch)] = why
+            elif why != "holding or recent-write window":
+                out["kept"][str(batch)] = why
+    out["retained_owners"] = retained_owners(out["kept"], session)
     out["after"] = usage()
     return out
 
