@@ -2870,12 +2870,13 @@ def observation_readings(root, publish=None):
         rows = json.loads(parked_path().read_text())
         if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):
             raise ValueError('invalid queue')
-        if any(r.get('state','queued') == 'queued' and not observed_task_key(r) for r in rows):
+        # A held row is never eligible, so one with no project (its worker ended) only counts as queued.
+        if any(r.get('state','queued') == 'queued' and not observed_task_key(r) and not r.get('discovery_hold') for r in rows):
             raise ValueError('queued identity unavailable')
         assigned = {observed_task_key(r) for r in rows if r.get('state','queued') != 'queued' or
                     any(r.get(k) for k in ('worker','to','decision_id','launch_attempted'))}
-        pending = [r for r in rows if r.get('state','queued')=='queued' and observed_task_key(r)
-                   and observed_task_key(r) not in assigned]
+        pending = [r for r in rows if r.get('state','queued')=='queued'
+                   and (not observed_task_key(r) or observed_task_key(r) not in assigned)]
     except FileNotFoundError:
         rows, pending = [], []
     except errors:
