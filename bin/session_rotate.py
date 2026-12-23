@@ -535,10 +535,8 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
         if not foreground_is_shell(current):
             if not resumed(current, agent, session):
                 return stop(address, 'its shell runs another program; not typing into it', command=command, **facts)
-        else:
-            hc('send', address, command, raw=True)
-            if not wait_until(lambda: resumed(detail(address), agent, session), step_wait, address):
-                return stop(address, 'the relaunch did not start', command=command, **facts)
+        elif not type_relaunch(address, command, session, min(step_wait, RELAUNCH_WAIT_S), birth, lambda now: resumed(now, agent, session)):
+            return stop(address, 'the relaunch did not start', command=command, **facts)
         row = record(address=address, step='relaunched', **facts)
     if row['step'] == 'relaunched':
         if not wait_until(lambda: idle(address), step_wait, address):
@@ -940,15 +938,18 @@ def quiesce(address: str, info: dict, grace: int, ask: bool, busy=False) -> str:
     return got[0][1] if got[0] else ''
 
 
-def type_relaunch(address: str, command: str, session: str, wait: float, birth) -> bool:
+def type_relaunch(address: str, command: str, session: str, wait: float, birth, back=None) -> bool:
+    """Both restarts type their command here: only into that terminal's own shell, twice at most. `back` tells a running
+    successor from its hc record."""
+    back = back or (lambda now: restarted(now, session))
     for _ in range(2):
         time.sleep(SETTLE_S)
-        wait_until(lambda: foreground_is_shell(detail(address)) or restarted(detail(address), session), SHELL_WAIT_S, address)
+        wait_until(lambda: foreground_is_shell(detail(address)) or back(detail(address)), SHELL_WAIT_S, address)
         now = detail(address)
         if not foreground_is_shell(now) or now.get('created_ms') != birth:  # never type into another program
-            return restarted(now, session)
+            return back(now)
         hc('send', address, command, raw=True)
-        if wait_until(lambda: restarted(detail(address), session), wait, address):
+        if wait_until(lambda: back(detail(address)), wait, address):
             return True
         now = detail(address)
         if not foreground_is_shell(now) or now.get('created_ms') != birth:
