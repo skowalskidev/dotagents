@@ -7,6 +7,7 @@ new process). No model call: the Haiku step runs on CLAUDE_HAIKU_JUDGE_STUB."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import importlib.util
 import io
@@ -1548,6 +1549,273 @@ def test_a_relay_uses_the_name_hc_knows(dl):
         check(dl.relay_machines(PROJECT) == ["vps-a", "b"], "a relay went to a wrong or unknown machine name")
 
 
+class ReplacedFixture:
+    """A real origin with a squash-merged #201, a clone that has not fetched it, and a fake GitHub that only this sees."""
+
+    def __init__(self, tmp):
+        self.seed, self.root, origin = Path(tmp) / "seed", Path(tmp) / "clone", Path(tmp) / "origin.git"
+        self.msg = Path(tmp) / "msg"
+        self.msg.write_text("test: fixture\n")
+        self.seed.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.base = self.commit("shared", "base")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.seed), str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.root)], check=True, capture_output=True)
+        self.git("remote", "add", "origin", str(origin))
+        self.prs, self.writes, self.lists, self.down = {}, [], 0, False
+        self.pr("101"), self.pr("102"), self.pr("103"), self.pr("104", "someone-else")
+        self.pr("105"), self.pr("106"), self.pr("107", "someone-else"), self.pr("108")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.prs["108"]["base"]["sha"] = self.commit("rewritten", "a base the default branch does not hold")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/rewritten")
+        self.git("checkout", "-q", "main")
+        for n in ("101", "103", "104", "105", "107", "108"):
+            self.commit("work-" + n, n)
+        self.prs["201"] = self.row("201", self.git("rev-parse", "HEAD"), "me", state="closed", merged=True,
+                                   body="Fix\n\nSupersedes: #101, #102, #103, #104, #108")
+        self.commit("later", "an unrelated merge")
+        self.push_main()
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        return subprocess.run(["git", *args], cwd=self.seed, env=env, text=True, capture_output=True, check=True).stdout.strip()
+
+    def commit(self, name, text):
+        (self.seed / name).write_text(text + "\n")
+        self.git("add", name)
+        self.git("commit", "-q", "-F", str(self.msg))
+        return self.git("rev-parse", "HEAD")
+
+    def push_main(self):
+        self.main = self.git("rev-parse", "main")
+        self.git("push", "-q", "origin", "main")
+
+    def row(self, n, sha, login, state="open", merged=False, body=""):
+        repo = {"full_name": "org/repo"}
+        return {"number": int(n), "state": state, "merged": merged, "body": body, "user": {"login": login}, "comments": [],
+                "base": {"ref": "main", "sha": self.base, "repo": repo}, "head": {"sha": sha, "repo": repo}}
+
+    def pr(self, n, login="me"):
+        self.git("checkout", "-q", "--detach", self.base)
+        sha = self.commit("work-" + n, n)
+        self.git("push", "-q", "origin", f"HEAD:refs/pull/{n}/head")
+        self.prs[n] = self.row(n, sha, login)
+
+    def github(self, cwd, capability):
+        def call(args):
+            if self.down:
+                raise RuntimeError("GitHub operation failed")
+            if args == ["api", "user"]:
+                return {"login": "me"}
+            if args[:2] == ["pr", "close"]:
+                self.writes.append(args[2])
+                self.prs[args[2]]["state"] = "closed"
+                self.prs[args[2]]["comments"].append({"body": args[-1]})
+                return ""
+            where = args[1].split("?")[0].split("/")[3:]
+            if not where:
+                return {"default_branch": "main"}
+            if where[0] == "branches":
+                return {"commit": {"sha": self.main}}
+            if where == ["pulls"]:
+                self.lists += 1
+                return [p for p in self.prs.values() if p["state"] == "open"]
+            if where[0] == "issues" and where[2:] == ["comments"]:
+                return self.prs[where[1]]["comments"]
+            if where == ["issues", "50"]:
+                return {"number": 50, "title": "an issue, not a PR"}
+            if where[0] == "pulls" and where[1] in self.prs:
+                return self.prs[where[1]]
+            raise RuntimeError("unexpected GitHub call " + " ".join(args))
+        return call
+
+    def open(self):
+        return {n for n, p in self.prs.items() if p["state"] == "open"}
+
+
+@contextlib.contextmanager
+def replaced_fixture(dl):
+    """The ledger with a fake GitHub; `merged(n)` is one confirmed merge, `started` the background runs it launched."""
+    from unittest.mock import patch
+    import monitoring_only
+    real_popen, started = subprocess.Popen, []
+    def popen(argv, *a, **kw):
+        if "close-replaced" in argv:
+            started.append(argv)
+            return None
+        return real_popen(argv, *a, **kw)
+    with tempfile.TemporaryDirectory(prefix="replaced-") as tmp:
+        fx = ReplacedFixture(tmp)
+        env = {k: v for k, v in os.environ.items() if k not in ("DECISION_LEDGER_HOME", "AGENT_DELEGATED_WORKER")}
+        env.update(AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / "log.jsonl"), CLAUDE_PROJECT_DIR=str(fx.root))
+        def merged(n, run=True):
+            dl.append(fx.root, dict(t="decision", id="order-" + n, action="merge", target=n, session="s",
+                                    condition="now", quote="merge #" + n, head=fx.prs[n]["head"]["sha"]))
+            with patch.object(dl, "_retirement_states", return_value={n: "MERGED"}):
+                dl.retire(fx.root, set())
+            check(dl.replay(fx.root)["order-" + n]["status"] == "executed", f"merge #{n} was not recorded as done")
+            while run and started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    check(dl.main(started.pop(0)[2:]) == 0, "the background run failed loudly")
+        with patch.dict(os.environ, env, clear=True), patch.object(dl, "_home", return_value=TMP / "state"), \
+                patch.object(dl, "reap"), patch.object(dl.subprocess, "Popen", side_effect=popen), \
+                patch.object(monitoring_only, "origin_slug", return_value="org/repo"), \
+                patch("guarded_rollback.github", side_effect=fx.github):
+            yield fx, merged, started
+
+
+def test_a_merge_closes_the_prs_it_replaced(dl):
+    """"did you superseeded the prior prs? which you merged?" (2026-12-14): a confirmed merge closes what it replaced."""
+    with replaced_fixture(dl) as (fx, merged, started):
+        dl.append(fx.root, dict(t="decision", id="keep", action="hold", target="103", quote="keep #103 open"))
+        merged("201")
+        check("101" not in fx.open(), "a merged PR left the older PR it names on its Supersedes line open")
+        check("105" not in fx.open(), "our own open PR whose whole change is on the default branch stayed open")
+        if not hasattr(dl, "close_replaced"):
+            return
+        check(sorted(fx.writes) == ["101", "105"], f"closed something else: {fx.writes}")
+        check({"102", "103", "104", "106", "107", "108"} <= fx.open(), f"a refused PR was closed: open {sorted(fx.open())}")
+        check(fx.main in fx.prs["101"]["comments"][0]["body"], "the closing comment carries no evidence")
+        check(fx.lists == 1, f"one merge read the PR list {fx.lists} times")
+        rows = dict(dl.replaced_rows(fx.root))
+        notes = " ".join(rows.values())
+        check(all(w in notes for w in ("#102 is still open after #201", "unique", "hold on closing #103", "another owner"))
+              and len(rows) == 4 and "#106" not in notes and "#107" not in notes, f"notes: {rows}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            dl.main(["close-replaced", "--pr", "201", "--root", str(fx.root)])
+        check(sorted(fx.writes) == ["101", "105"] and fx.lists == 1, "the same merge event acted twice")
+        dl.replaced_told(fx.root, [next(i for i in rows if i.startswith("102"))])
+        check(len(dl.replaced_rows(fx.root)) == 3, "a note that was shown is shown again")
+        # #102's own work lands with a later merge: that event tries it again and closes it, the others stay.
+        fx.git("checkout", "-q", "main")
+        fx.prs["202"] = fx.row("202", fx.commit("work-102", "102"), "me", state="closed", merged=True, body="No line here")
+        fx.push_main()
+        merged("202")
+        check(sorted(fx.writes) == ["101", "102", "105"], f"the next merge did not retry the refused PR: {fx.writes}")
+        check({"103", "104", "106", "107", "108"} <= fx.open(), "a retry closed a refused PR")
+        log = [json.loads(x) for x in Path(os.environ["AGENT_ORCHESTRATOR_LOG"]).read_text().splitlines()]
+        check([(r["t"], r["closed"], r["open"]) for r in log] == [("replaced-prs", 2, 4), ("replaced-prs", 1, 3)],
+              f"counts: {log}")
+
+
+def test_one_bad_number_stops_no_other_close(dl):
+    """An issue, an unknown number and another repository's PR on the line: each PR is fetched and judged on its own."""
+    with replaced_fixture(dl) as (fx, merged, started):
+        fx.prs["201"]["body"] = "Supersedes: #50, #60, other/repo#106, org/repo#101, #102"
+        merged("201")
+        check(sorted(fx.writes) == ["101", "103", "105"], f"a number that is no PR stopped the other closes: {fx.writes}")
+        state = json.loads((fx.root / ".context" / "replaced-prs.json").read_text())
+        check(set(state["open"]) == {"102"}, f"a number that is no PR stays in the retry list: {state['open']}")
+        notes = [line for _, line in dl.replaced_rows(fx.root)]
+        check(sum("no PR in this repository" in line for line in notes) == 2 and any("#50" in line for line in notes)
+              and any("#60" in line for line in notes), f"a dropped number needs one note: {notes}")
+        check("106" in fx.open() and not any("#106" in line for line in notes), "another repository's PR was read as ours")
+        if hasattr(dl, "replaced_told"):
+            dl.replaced_told(fx.root, [ident for ident, _ in dl.replaced_rows(fx.root)])
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check(not any("#50" in line or "#60" in line for _, line in dl.replaced_rows(fx.root)), "a dropped number came back")
+
+
+def test_a_workers_merge_is_closed_from_home(dl):
+    """A delegated worker's own merge, run in its worktree, is recorded; the home session's prompt or merge runs it once."""
+    from unittest.mock import patch
+    with replaced_fixture(dl) as (fx, merged, started):
+        worker = fx.root.parent / "worker"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(worker)], cwd=fx.root, check=True, capture_output=True)
+        def saved(n):
+            path = fx.root / ".context" / "replaced-prs.json"
+            return json.loads(path.read_text())["merged"].get(n) if path.exists() else None
+        as_worker = {"AGENT_DELEGATED_WORKER": "1", "CLAUDE_PROJECT_DIR": str(worker)}
+        def worker_merges(n):
+            ran = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "w", "cwd": str(worker),
+                   "tool_input": {"command": f"gh pr merge {n} --squash"}, "tool_response": {}}
+            with patch.dict(os.environ, as_worker), patch.object(sys, "stdin", io.StringIO(json.dumps(ran))):
+                check(dl.main(["hook"]) == 0, "the worker's hook failed")
+        def home_prompt(*numbers):
+            said = {"hook_event_name": "SessionStart", "session_id": "home", "cwd": str(fx.root)}
+            rows = [{"number": n, "title": "", "head": "", "queue": {}} for n in numbers]
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(said))), patch.object(dl, "open_prs", return_value=rows), \
+                    patch.object(dl, "retry_unextracted"), patch.object(dl, "drain_intakes"), patch.object(dl, "pair_orders"), \
+                    patch.object(dl, "pickup_orders", return_value=([], None)), patch.object(dl, "finish_class_page"), \
+                    patch("obligations.quiet_context", return_value=""), patch.object(dl, "sync_in_background"), contextlib.redirect_stdout(io.StringIO()):
+                dl.main(["refresh"])
+        def run_started():
+            while started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    dl.main(started.pop(0)[2:])
+        worker_merges("201")
+        check(saved("201") == "waiting" and not started and not fx.writes, f"a worker's merge left no record: {saved('201')}")
+        home_prompt("101", "102", "201")
+        check(not started, "a prompt started a run for a PR that is still open")
+        home_prompt("101", "102")
+        check(len(started) == 1, "the home session's next prompt did not pick the worker's merge up")
+        run_started()
+        check("101" not in fx.open() and saved("201") == "done", "the worker's merge closed nothing")
+        home_prompt("102")
+        check(not started, "a handled merge started another run")
+        # A second worker merge is picked up by the home session's next merge, with no prompt between them.
+        fx.prs["203"] = fx.row("203", fx.main, "me", state="closed", merged=True, body="Supersedes: #106")
+        with patch.dict(os.environ, as_worker):
+            dl.close_replaced_in_background(worker, "203")
+        check(saved("203") == "waiting" and not started, "a worker's confirmed merge left no record")
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check(saved("203") == "done" and any("#106 is still open after #203" in line for _, line in dl.replaced_rows(fx.root)),
+              "the next home merge did not pick the worker's merge up")
+
+
+def test_a_merge_made_in_another_clone_is_closed_from_home(dl):
+    """A worker merged in its own clone or on another machine: the regular merge check of this checkout starts it, once."""
+    from unittest.mock import patch
+    import obligations
+    with replaced_fixture(dl) as (fx, merged, started):
+        seen = {"number": 201, "url": "https://github.com/org/repo/pull/201", "headRefOid": fx.prs["201"]["head"]["sha"],
+                "mergedAt": "2026-12-14T10:00:00Z", "mergeCommit": {"oid": fx.main}}
+        with patch.object(obligations, "register"):
+            obligations.note_product_merges(fx.root, [seen])
+            check(len(started) == 1, "a merge first seen by the regular check started no closing run")
+            while started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    dl.main(started.pop(0)[2:])
+            check("101" not in fx.open(), "a merge made in another clone closed nothing")
+            obligations.note_product_merges(fx.root, [seen])
+        check(not started, "a merge already seen started another run")
+
+
+def test_a_failed_closure_never_reaches_the_merge(dl):
+    """The merge is recorded whatever the closing does; an unreachable GitHub is one note and waits for the next merge."""
+    from unittest.mock import patch
+    with replaced_fixture(dl) as (fx, merged, started):
+        with patch.object(dl.subprocess, "Popen", side_effect=OSError):
+            dl.close_replaced_in_background(fx.root, "201")
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": "/nowhere"}):
+            dl.close_replaced_in_background(fx.root, "201")
+        with patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
+            dl.close_replaced_in_background(fx.root, "201")
+        check(not started, "a test home or a delegated worker started a real run")
+        import obligations  # a merge with no typed order is confirmed by the session's own merged event
+        with patch.object(obligations, "event", return_value={}), patch.object(obligations, "_root", return_value=str(fx.root)), \
+                patch.object(obligations.subprocess, "run"), contextlib.redirect_stdout(io.StringIO()):
+            obligations.main(["event", "merged", "--pr", "201"])
+        check(len(started) == 1 and started.pop()[-3:] == ["201", "--root", str(fx.root)], "a merged event started nothing")
+        merged("201", run=False)
+        check(len(started) == 1 and not fx.writes, "the merge path did the closing itself")
+        fx.down = True
+        merged_run = started.pop()[2:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(dl.main(merged_run) == 0, "an unreachable GitHub failed the run")
+        rows = dl.replaced_rows(fx.root)
+        check(not fx.writes and len(rows) == 1 and "#201" in rows[0][1] and "GitHub operation failed" in rows[0][1],
+              f"an unreachable GitHub was silent: {rows}")
+        fx.down = False
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check("101" not in fx.open() and not any("were not checked" in line for _, line in dl.replaced_rows(fx.root)),
+              "the next merge did not pick the waiting one up")
+
+
 def test_a_failed_sync_never_reaches_the_prompt(dl):
     """The sync starts apart from the prompt; when it cannot start, or runs under a test's home, nothing is raised or sent."""
     from unittest.mock import patch
@@ -2001,6 +2269,11 @@ def main() -> int:
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
+    test_a_merge_closes_the_prs_it_replaced(dl)
+    test_one_bad_number_stops_no_other_close(dl)
+    test_a_workers_merge_is_closed_from_home(dl)
+    test_a_merge_made_in_another_clone_is_closed_from_home(dl)
+    test_a_failed_closure_never_reaches_the_merge(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")
