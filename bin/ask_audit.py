@@ -17,6 +17,9 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   6. ROWS: with --file each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
+     So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
+     line, written only when every loop and judge of its size ran there. A config change has its own, bin/config-land-check.py.
+
   7. ORIGINALS: a finished ask that came with a mockup, picture, page or document says whether its proof names that original. A
      summary of it does not count. This is shown and counted, it opens no row yet.
 
@@ -548,7 +551,7 @@ def table(asks, meter):
         counts[a["state"]] = counts.get(a["state"], 0) + 1
     out = [f"{len(asks)} asks in {meter['messages']} messages: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda kv: -kv[1])),
            f"{meter['seconds']} s, {meter['calls']} calls, {meter['tokens']} tokens, {meter['failed']} failed, {meter['not his words']} refused as not his words, "
-           f"{meter['not compared']} done but never shown compared with the original he supplied", "",
+           f"{meter['not compared']} done but never shown compared with the original he supplied", loops_line(meter.get("loops")), "",
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
     order = sorted(asks, key=lambda a: (a["state"] not in OPEN_STATES, -a["t"]))
@@ -624,6 +627,75 @@ def hand_over(root, asks, told, filed, now=None, send=role_send):
     return sent, waiting
 
 
+FENCE, GATE = re.compile(r" *(`{3,}|~{3,})(.*)"), re.compile(r"gate: \S+ ([0-9a-f]{7,40}) (PASS|BLOCKED|N/A)(?: (.*))?$")
+RESULTS = {"marker": "STAGE_RESULT_SCHEMA=1", "path": "hooks/intent-ledger.sh", "allow_fetch": True}  # results travel to this machine since then
+
+
+def gate_results(text):
+    """[(when, commit, status, reason)] from one evidence file. A line pasted inside a prompt is no result."""
+    out, fence, inside, when = [], "", False, ""
+    for line in text.splitlines():
+        m = FENCE.match(line)
+        if m and (not fence or m[1][0] == fence[0] and len(m[1]) >= len(fence) and not m[2].strip()):
+            fence = "" if fence else m[1]
+        elif not fence and re.match(r"## \d{4}-", line):
+            inside, when = line.endswith(" · gate"), line.split()[1]
+        elif not fence and inside and (g := GATE.match(line)):
+            out.append((when, g[1], g[2], g[3] or ""))
+    return out
+
+
+def unchecked(merged, results):
+    """[(pull request, why)]: merged by us with no PASS, and no waiver in Simon's words, as the last result on the merged commit."""
+    out = []
+    for p in merged:
+        last = max((r for r in results if p["headRefOid"].startswith(r[1])), key=lambda r: r[0], default=None)
+        if not last:
+            out.append((p, "no result on the merged commit"))
+        elif not (last[2] == "PASS" or last[2] == "N/A" and "waived by Simon:" in last[3]):
+            out.append((p, f"{last[2]}: {last[3]}"[:160]))
+    return out
+
+
+def of_project(ledger, home):
+    """Is this evidence file from a checkout of the project? A worktree may lie anywhere."""
+    try:
+        return obligations.product_root(ledger.parent.parent) == home
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def loops(root, until, file=False, send=None):
+    """How many of our merged pull requests have their loops and judges finished. With `file` the rest are one row and one message."""
+    home, start = obligations.product_root(Path(root)), obligations.product_rollout_epoch(**RESULTS)
+    merged = {p["number"]: p for data in obligations.product_inventories(auditor.STATE.parent) if Path(data["root"]) == home
+              for w in data["windows"] for p in w["prs"] if max(start, until - 7 * 86400) <= epoch(p["mergedAt"]) <= until}
+    places = {home / ".context" / "intent-ledger.md"} | {p for p in map(Path, obligations.registered()) if p.name == "intent-ledger.md" and of_project(p, home)}
+    results = [r for p in places if p.is_file() for r in gate_results(p.read_text(encoding="utf-8", errors="replace"))]
+    missing = unchecked(merged.values(), results)
+    out = {"merged": len(merged), "unchecked": len(missing)}
+    if not file:
+        return out
+    mine = {i: r for i, r in obligations.store_state(home)[0].items() if r.get("kind") == "loops"}
+    live = next((i for i, r in mine.items() if r.get("state") in ("open", "blocked")), "")
+    settled = {n for i, r in mine.items() if i != live and r.get("reason") for n in r["prs"]}
+    missing = [(p, why) for p, why in missing if p["number"] not in settled]
+    numbers = sorted(p["number"] for p, _ in missing)
+    if numbers and numbers != (mine[live]["prs"] if live else []):
+        what = "; ".join(f"{p['url']} at {p['headRefOid'][:9]}: {why}" for p, why in missing)
+        item = f"{len(numbers)} merged with their loops or judges unfinished: {what}"
+        todo = "run each missing one on the merged version, fix what it finds in a new pull request, close this row with the results"
+        obligations.store_add(home, {"t": "open", "id": live or f"loops-{len(mine) + 1}", "ts": until, "source": SOURCE, "kind": "loops", "session": "",
+                                     "owner": "orchestrator", "prs": numbers, "item": item, "next": todo})
+        try:
+            out["told"] = bool((send or role_send)(root, "project", f"[from the check on loops and judges] {item}. Please {todo}."))
+        except (Exception, SystemExit):  # the row stays
+            out["told"] = False
+    elif live and not numbers:
+        obligations.store_add(home, {"t": "close", "id": live, "ts": until, "evidence": "every merged commit in it has a finished result now"})
+    return out
+
+
 RUNS = auditor.STATE / "ask-runs.jsonl"
 
 
@@ -676,7 +748,7 @@ def report(a, now=None):
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
-              + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls"))
+              + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
     return 0 if good else 1
 
 
@@ -695,7 +767,16 @@ def one_run(a, until):
         told, nobody = hand_over(a.root, asks, memory.told, memory.filed)
         memory.save()
         meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
+    if not words:
+        try:
+            meter["loops"] = loops(a.root, until, getattr(a, "file", False))
+        except (Exception, SystemExit) as error:  # the asks still count; the run says that this part did not
+            meter["loops"] = {"error": f"{type(error).__name__}: {error}"[:200]}
     return asks, meter
+
+
+def loops_line(got):
+    return "" if not got else f"loops and judges NOT COUNTED: {got['error']}" if "error" in got else f"{got['unchecked']} of {got['merged']} merged pull requests without a finished check on the merged commit"
 
 
 def main(argv=None):

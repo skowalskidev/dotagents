@@ -402,6 +402,80 @@ class ItRunsByItself(unittest.TestCase):
         self.assertEqual(self.call(aa.tick, NOW, (asks, meter))[0], 3)
 
 
+class LoopsAndJudgesReallyRan(unittest.TestCase):
+    """ "ensure that the loops ie gauntlet etc and judges work as they're supposed to and are called everytime and not skipped": read from the gate's own line on the merged commit."""
+
+    HEAD = "ab" * 20
+
+    def merged(self, n=7, head=None, t=NOW - 60):
+        return {"number": n, "url": f"https://github.com/o/shop/pull/{n}", "headRefOid": head or self.HEAD,
+                "mergedAt": aa.dt.datetime.fromtimestamp(t, aa.dt.timezone.utc).isoformat()}
+
+    def ledger(self, *lines, at="2027-01-15T10:00:00Z", kind="gate"):
+        return f"## {at} · session s · {kind}\n\n" + "\n".join(lines) + "\n"
+
+    def why(self, *texts):
+        got = aa.unchecked([self.merged()], [r for t in texts for r in aa.gate_results(t)])
+        return got[0][1] if got else ""
+
+    def test_only_a_finished_result_on_the_merged_commit_counts(self):
+        self.assertEqual(self.why(self.ledger(f"gate: feat {self.HEAD} PASS deep All stages ran")), "")
+        self.assertEqual(self.why(self.ledger(f'gate: feat {self.HEAD} N/A deep "waived by Simon: merge it now"')), "")
+        self.assertIn("no result", self.why())
+        self.assertIn("no result", self.why(self.ledger(f"gate: feat {'cd' * 20} PASS deep All stages ran")), "an older version was checked")
+        self.assertIn("Not run: sk:ship-review", self.why(self.ledger(f"gate: feat {self.HEAD} BLOCKED deep Not run: sk:ship-review")))
+        self.assertIn("N/A", self.why(self.ledger(f"gate: feat {self.HEAD} N/A light a small change")), "an agent's sentence")
+
+    def test_the_newest_result_wins_in_whichever_file_it_stands(self):
+        passed = self.ledger(f"gate: feat {self.HEAD} PASS deep All stages ran", at="2027-01-15T10:00:00Z")
+        blocked = self.ledger(f"gate: feat {self.HEAD} BLOCKED deep a judge said FIX", at="2027-01-15T11:00:00Z")
+        self.assertIn("said FIX", self.why(blocked, passed))
+        self.assertIn("said FIX", self.why(passed, blocked))
+
+    def test_a_pasted_line_or_an_agents_note_is_no_result(self):
+        line = f"gate: feat {self.HEAD} PASS deep All stages ran"
+        self.assertIn("no result", self.why(self.ledger("````", self.ledger(line), "```", line, "````")))
+        self.assertIn("no result", self.why(self.ledger(line, kind="note")))
+
+    def run_it(self, folder, prs, now=NOW, start=T, file=True, reached=True):
+        sent, home = [], Path(folder).resolve()
+        with patch.object(aa.obligations, "product_root", return_value=home), patch.object(aa.obligations, "registered", return_value=[]), \
+                patch.object(aa.obligations, "product_rollout_epoch", return_value=start), \
+                patch.object(aa.obligations, "product_inventories", return_value=[{"root": str(home), "windows": [{"prs": prs}]}, {"root": "/other", "windows": [{"prs": [self.merged(99)]}]}]):
+            got = aa.loops(home, now, file, lambda _root, scope, text: sent.append((scope, text)) or reached)
+        rows = [r for r in aa.obligations.store_state(home)[0].values() if r.get("kind") == "loops"]
+        return got, sent, rows
+
+    def test_skipped_ones_become_one_row_and_one_message_and_settle_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / ".context").mkdir()
+            got, sent, rows = self.run_it(folder, [self.merged(7), self.merged(8, "cd" * 20)])
+            self.assertEqual((got["merged"], got["unchecked"], len(sent), len(rows)), (2, 2, 1, 1))
+            self.assertEqual((sent[0][0], rows[0]["owner"], rows[0]["prs"]), ("project", "orchestrator", [7, 8]))
+            self.assertIn("https://github.com/o/shop/pull/7", sent[0][1])
+            self.assertEqual(self.run_it(folder, [self.merged(7), self.merged(8, "cd" * 20)])[1], [], "told once")
+            _, sent, rows = self.run_it(folder, [self.merged(7), self.merged(8, "cd" * 20), self.merged(9, "ef" * 20)])
+            self.assertEqual((len(sent), len(rows), rows[0]["prs"]), (1, 1, [7, 8, 9]))
+            aa.obligations.store_add(Path(folder).resolve(), {"t": "close", "id": rows[0]["id"], "ts": NOW, "evidence": "both judges on the merged version: SHIP"})
+            _, sent, rows = self.run_it(folder, [self.merged(7), self.merged(8, "cd" * 20), self.merged(9, "ef" * 20)])
+            self.assertEqual((sent, [r["state"] for r in rows]), ([], ["closed"]), "settled with results, never asked again")
+            _, sent, rows = self.run_it(folder, [self.merged(9, "ef" * 20), self.merged(10, "12" * 20)])
+            self.assertEqual((len(sent), [r["prs"] for r in rows if r["state"] == "open"]), (1, [[10]]))
+
+    def test_before_results_reach_this_machine_nothing_is_judged(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.run_it(folder, [self.merged()], start=NOW)[0], {"merged": 0, "unchecked": 0})
+            got, sent, rows = self.run_it(folder, [self.merged()], file=False)
+            self.assertEqual((got["unchecked"], sent, rows), (1, [], []), "read-only without --file")
+
+    def test_a_part_that_cannot_count_says_so_and_the_asks_still_count(self):
+        a = argparse.Namespace(root="/work/shop", file=False)
+        with patch.object(aa, "gather", return_value=([], [])), patch.object(aa, "Memory"), patch.object(aa, "audit", return_value=([], {"messages": 0})), \
+                patch.object(aa.obligations, "product_root", side_effect=ValueError("no primary checkout")):
+            _, meter = aa.one_run(a, NOW)
+        self.assertIn("NOT COUNTED: ValueError: no primary checkout", aa.loops_line(meter["loops"]))
+
+
 class TheTable(unittest.TestCase):
     def test_open_asks_come_first_and_json_keeps_his_words(self):
         asks, meter = aa.audit(said("add the calendar export button", "fix the login page"), [pr(1, "merged")], NOW,
