@@ -31,6 +31,11 @@ PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*
 RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 
 
+# The second half of an agent's message the terminal delivered in two pieces: its words, then a closing tag nothing
+# opened. Read after the complete pairs are gone, so Simon's words before a whole message stay his.
+CUT_RELAY_RE = re.compile(r"\A(?:(?!<(?:hc|pasted_content)\b)[\s\S])*</(?:hc|pasted_content)\b[^>]*>", re.I)
+
+
 UNCLOSED_RELAY_RE = re.compile(r"(?:<|&lt;)(?:hc|pasted_content)\b[^>&]*(?:>|&gt;)[\s\S]*\Z", re.I)
 
 
@@ -46,8 +51,11 @@ WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKE
 # An agent's message whose `<hc from=...>` tag is missing opens with the sender's own name ("simcheck-2661: ...",
 # "t17y: ...", "Orchestrator: ..."). 22 Dec 2026: "simcheck-2661: #2706 accepted. Order is ..." became a merge order.
 # A replay of 14,334 messages from three weeks: 65 distinct openers of this shape, none typed by Simon.
-# "pr-2706: merge" stays his own shorthand.
-AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator)\s*:\s", re.I)
+# "pr-2706: merge" stays his own shorthand. The name may carry its terminal or its state: "simcheck-2661 (t18z): ...",
+# "dropped-tests-learnings done: ..." (23 Dec 2026: ten of these stood in the list of his asks).
+AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator"
+                           r"|[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+(?=\s+(?:done|ready|blocked|status|report)\b|\s*\(t\d+[a-z0-9]*\)))"
+                           r"(?:\s+(?:done|ready|blocked|status|report))?(?:\s*\([^)\n]{1,30}\))?\s*:\s", re.I)
 
 
 STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your ok|in progress|deferred / blocked"
@@ -125,7 +133,7 @@ def own_text(text: str) -> str:
     arguments kept; "" for a relayed note."""
     order = skill_merge_order(text or "")
     text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
-    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text)))).strip()
+    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", CUT_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) or AGENT_NAME_RE.match(text) else text
