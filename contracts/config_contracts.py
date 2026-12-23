@@ -4609,6 +4609,10 @@ CONTRACTS: dict[str, dict] = {
             "A descriptive merge decision binds (kind decision-bind) only to an open PR that matches its work and never to a number the message excluded; a later hold or cancel supersedes the earlier merge decisions it covers.",
             "Every line carries an HMAC and an unsigned or altered line is ignored; the file survives a restart because each hook call is a new process; only typed prompts create human decisions; supersession retargets existing signed decisions without a new quote or approval.",
             "Close only after the immutable source delta adds zero changes to the live destination and replacement scope is verified. Comment with evidence, retain branches, preserve holds, transfer exact-scope orders only and grant none for default-branch closure.",
+            "A PR GitHub reports merged starts close-replaced once in the background: it closes the PRs its Supersedes line names and our own open PRs already on the default branch, through supersede (bin/decision_ledger.test.py test_a_merge_closes_the_prs_it_replaced).",
+            "One bad number on a Supersedes line stops no other close: each PR is fetched on its own, another repository's reference is ignored, and a number that is no PR here is dropped with one note (bin/decision_ledger.test.py test_one_bad_number_stops_no_other_close).",
+            "A delegated worker's merge starts nothing itself: it waits in the main checkout's state file until a home session's next prompt or merge runs it, and one made in another clone runs when note_product_merges first sees it (bin/decision_ledger.test.py test_a_merge_made_in_another_clone_is_closed_from_home, test_a_workers_merge_is_closed_from_home).",
+            "A PR close-replaced cannot close stays open with one note naming the reason and is tried again at the next merge; the merge result never waits for it or fails with it (bin/decision_ledger.test.py test_a_failed_closure_never_reaches_the_merge).",
             "A bound unsuperseded merge decision is surfaced on each prompt with the merge-with-pinned-head instruction; running the merge on that PR marks it queued, never executed, and it remains pending until GitHub reports MERGED; prompt intake follows each queued merge: GitHub MERGED marks it executed, CLOSED carries it to its replacement or else cancels it, and an open PR with no merge-queue entry (ejected) puts it back to pending and blocks once asking for the re-queue (bin/decision_ledger.test.py case 6).",
             "An explicit typed order naming PRs (bin/typed_messages.py explicit_order) is logged with no model step, one decision per PR, condition when_ready for 'if ready' / 'when you're done' and now otherwise, with the PR's head at that moment; questions, negations and non-orders ('make #N merge ready', 'merge main into #N') log nothing (bin/decision_ledger.test.py case 7b).",
             "A merge word naming no PR ('merge v', binds_nothing) is never logged or bound; a typed retraction ('i didn't tell you to merge ...') cancels the orders for each PR it names, or with none named every decision from the newest inferred merge prompt, never an explicit 'merge #N'; an armed auto-merge counts as queued and a run whose timeline shows no queue entry since it ran goes back to pending with no re-queue demand (bin/decision_ledger.test.py order_binding, the 8 Dec 'merge v' sequence).",
@@ -4713,6 +4717,20 @@ CONTRACTS: dict[str, dict] = {
             "Removes an ended session's folder or a clone only when no process has a file or cwd in it and every git checkout in it is committed and on its remote (a pull request head counts); one with unsaved work is copied to ~/.cache/agents-kept, compared, and listed; a failed copy keeps the original.",
             "Leaves every repo of an owner other than the config's and the work org's alone, inside a scratch folder too; a live, parked or quota-paused session's folders stay; an unreadable session, open-file, port or capacity list stops and removes nothing.",
             "Changes nothing on a machine whose registry row says runs none: the home machine reads the registry, a remote needs a pass whose first line is the home machine's yes, dated in the last 24 h and naming that machine's own id. A missing, copied, touched, future or old pass allows a dry run only, whatever RELEASED says (bin/ended_sessions.test.py).",
+        ],
+    },
+    "bin/app_leftovers.py": {
+        "mission": "An app Simon removed is gone completely without him tidying up; an app he still has is never touched, and no file of his own goes without him being told where it is.",
+        "purpose": "Moves the recorded folders of a removed Mac app to the sweep's holding folder and names its lines in "
+                   "SSH and tool configs. bin/ended_sessions.py runs it in every sweep, behind the same release switch.",
+        "criteria": [
+            "Acts only on an app listed under removedApps with a name, bundle id and removal day, and only when no bundle, process or launch item of it exists; an unreadable list counts as still installed (bin/app_leftovers.test.py).",
+            "Moves only recorded folders, plus exact paths carrying the bundle id from the recorded Homebrew cask, to ~/.cache/agents-removed for 7 days; it deletes nothing itself, and a similar folder name is untouched.",
+            "Only tells a folder with uncommitted, unpushed or bare git work, a worktree elsewhere, a file newer than the removal, an open file, a link, or a shared or protected place such as ~/.ssh.",
+            "Keeps and names a folder holding a file saved nowhere else, git-ignored ones included; packages, caches and build output do not count, nor files the app wrote in its own ~/Library storage outside a git checkout.",
+            "Names every moved folder once at session start with its place in the holding folder and its last day.",
+            "Proposes an unrecorded app once, with the paths its bundle id and cask point to, after it was missing in two sweeps at least a day apart; an empty application folder proves nothing, and nothing of it moves.",
+            "Never writes an SSH or tool config and never prints a line's text: the session-start line names file and line numbers, and is gone once he deleted them.",
         ],
     },
     "bin/session-reaper.py": {

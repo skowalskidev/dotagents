@@ -1281,6 +1281,7 @@ def note_product_merges(root, merged_prs, *, blocking=True):
     if not repo or not merged_prs:
         return
     common = product_root(root)
+    fresh = []
     with store_lock(common,blocking=blocking,attempts=1):
         items = list(store_state(common)[0].values())
         for pr in merged_prs:
@@ -1295,6 +1296,7 @@ def note_product_merges(root, merged_prs, *, blocking=True):
                         and r.get('pr')==number and r.get('head')==pr['headRefOid']),None)
             if arm:
                 if not arm.get('landed_at') or (merge_sha and not arm.get('merge_sha')):
+                    fresh += [] if arm.get('landed_at') else [number]
                     arm['landed_at']=_local(pr['mergedAt'])
                     arm['merge_sha']=merge_sha
                     append_locked(common,dict(t='product-landed',id=arm['id'],landed_at=arm['landed_at'],merge_sha=merge_sha))
@@ -1305,8 +1307,15 @@ def note_product_merges(root, merged_prs, *, blocking=True):
                              'obligations.py product-smoke '+number+' --result pass|fail --evidence "<what was read and what it showed>"')
             append_locked(common,item)
             items.append(item)
+            fresh.append(number)
     if any(r.get('source')=='product' for r in items):
         register(common/'.context/intent-ledger.md')
+    # A worker in another clone or on another machine merged it: this checkout first hears of the merge here.
+    if fresh:
+        import decision_ledger
+        for number in fresh:
+            decision_ledger.merge_waits_for_closing(common,number)
+        decision_ledger.close_replaced_in_background(common)
 
 
 def registered_product_roots(deadline=None):
@@ -5418,6 +5427,9 @@ def main(argv):
         print(json.dumps(event(a.kind, a.text)))
         if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
             m = re.search(r"#([0-9]+)", a.text)
+            if m:
+                import decision_ledger
+                decision_ledger.close_replaced_in_background(Path(_root(os.getcwd())), m.group(1))
             try:
                 subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "session-reaper.py"), "kick",
                                 "--repo", str(_root(os.getcwd())), "--pr", m.group(1) if m else "0"],
