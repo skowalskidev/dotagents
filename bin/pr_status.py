@@ -562,7 +562,7 @@ def finding_disposition(lifecycle, detail):
 
 
 def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_budget=0.0, max_backlog=4 * 1024 * 1024,
-               progress=None, viewer=None):
+               progress=None):
     """Rebuild from existing typed ledgers and verified native turn pairs, without keeping a new journal."""
     import obligations
     wanted = set(map(str, numbers))
@@ -714,15 +714,15 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
         result = {}
         for n in contexts:
             result[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
-                                      comment_history(by_number.get(n, {}), viewer=viewer))
+                                      comment_history(by_number.get(n, {})))
             result[n]['unread'] = unread
         return result
     options = dict(progress=lambda rows, unread: progress(joined(rows, unread))) if progress else {}
     sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
-                                          max_backlog=max_backlog, **options) if history_budget else ({}, 0)
+                                          max_backlog=max_backlog, **options) if history_budget or progress else ({}, 0)
     for n in contexts:
         contexts[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
-                                    comment_history(by_number.get(n, {}), viewer=viewer))
+                                    comment_history(by_number.get(n, {})))
         contexts[n]['unread'] = unread
     return contexts
 
@@ -953,6 +953,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                 return 0
         paths = sorted(paths, key=modified, reverse=True)
     unread = 0
+    last_published = time.monotonic()
     for index, path in enumerate(paths):
         if time.monotonic() >= deadline:
             unread += 1
@@ -980,8 +981,11 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                 found[n].append(dict(q=q, verbatim_q=question_for(prompt, n, verbatim=True),
                                     a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
-        if progress:
+        if progress and time.monotonic()-last_published >= 5:
             progress(found, unread+len(paths)-index-1)
+            last_published = time.monotonic()
+    if progress:
+        progress(found, unread)
     return found, unread
 
 
@@ -1012,14 +1016,14 @@ def decision_history(roots, wanted):
     return out
 
 
-def comment_history(pr, *, viewer=None):
+def comment_history(pr):
     """Question/answer pairs from the PR's own conversation: a human question, then the next other author's reply."""
     nodes = ((pr.get('comments') or {}).get('nodes') or [])
     rows = []
     for i, c in enumerate(nodes):
         who = ((c.get('author') or {}).get('login') or '')
         body = c.get('body') or ''
-        if who.endswith('[bot]') or '?' not in body or (viewer and who.casefold() != viewer.casefold()):
+        if who.endswith('[bot]') or '?' not in body:
             continue
         original = next((l.strip() for l in body.splitlines()
                          if '?' in l and not re.match(r'^\s*(?:\||<|>|```)', l) and '<code>' not in l), '')
@@ -1191,7 +1195,7 @@ def context_lines(context, ready, reason, head=None):
     return lines
 
 
-def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None):
+def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, history_deadline=None):
     """Join native handbacks and signed orders to the inventory without filtering its rows."""
     import obligations
     import decision_ledger
@@ -1240,8 +1244,10 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None):
     def publish(history):
         progress(dict(facts, history=history), 'chats')
     options = dict(progress=publish) if progress else {}
+    if history_deadline is not None:
+        history_budget = min(history_budget, max(0, history_deadline-time.monotonic()-10))
     history = pr_context(sources,[pr['number'] for pr in snapshot['prs']],prs=snapshot['prs'],
-                         history_budget=history_budget,max_backlog=None,viewer=snapshot['viewer'], **options)
+                         history_budget=history_budget,max_backlog=None, **options)
     for pr in snapshot['prs']:
         number = str(pr['number'])
         if number in history:
@@ -1299,11 +1305,13 @@ def split_glance_table(text):
     return '\n'.join(lines[start:end]), '\n'.join(lines[:start]+lines[end:])
 
 
-def sentence_excerpt(text, limit=180):
+def sentence_excerpt(text, limit=200):
     """Shorten only between complete sentences, keeping the original words."""
     sentences = re.split(r'(?<=[.!?])\s+', str(text or '').strip())
     kept = []
     for sentence in sentences:
+        if not kept and len(sentence) > limit:
+            return sentence[:limit].rsplit(' ', 1)[0]+'…'
         if kept and len(' '.join(kept+[sentence])) > limit:
             break
         kept.append(sentence)
@@ -1321,7 +1329,7 @@ def glance_question(history, viewer, url):
         parts.append(sentence_excerpt(q.get('verbatim_q') or q['q'])+' '+answer)
     if len(rows) > 3:
         parts.append(f"[+{len(rows)-3} more]({url})")
-    if history.get('unread') or 'questions' not in history:
+    if not rows and (history.get('unread') or 'questions' not in history):
         parts.append('not read yet')
     return '<br>'.join(map(cell, parts)) if parts else 'none', open_question
 
@@ -1343,13 +1351,13 @@ def facts_path(root):
     return Path.home()/'.agents'/'state'/'pr-status'/(key+'.json')
 
 
-def save_facts(root, snapshot, facts, *, phase='complete', questions_at=None, started_at=None):
+def save_facts(root, snapshot, facts, *, phase='complete', questions_at=..., started_at=None):
     import atomic_file
     path = facts_path(root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time()
     atomic_file.write_text(path, json.dumps(dict(snapshot=snapshot, facts=facts, saved_at=now,
-                            phase=phase, questions_at=questions_at if questions_at is not None else
+                            phase=phase, questions_at=questions_at if questions_at is not ... else
                             (now if phase in ('chats', 'complete') else None),
                             refresh_started_at=started_at, refresh_end_at=now if phase == 'complete' else None),
                                            default=list), mode=0o600)
@@ -1386,13 +1394,20 @@ def cached_projection(snapshot, saved, *, live):
     facts['history'] = old.get('history', {})
     facts['owners'] = old.get('owners', {})
     refreshing = set(old.get('refreshing', []))
+    complete = bool(saved and saved.get('phase') == 'complete' and saved.get('refresh_end_at') is not None
+                    and 0 <= time.time()-saved['refresh_end_at'] <= 600 and same_viewer and live)
+    if complete:
+        facts['ready'] = {n: {tuple(row) for row in rows} for n, rows in old.get('ready', {}).items()}
+        facts['orders'] = set(old.get('orders', []))
+        facts['unknown'] = old.get('unknown', True)
     for pr in snapshot['prs']:
         n = str(pr['number'])
         action = old.get('actions', {}).get(n)
         if heads.get(n) != pr['headRefOid'] or (action and action.get('head') != pr['headRefOid']):
             refreshing.add(n)
         elif action:
-            if action.get('kind') == 'merge' or any(re.search(r'\bmerge\b', word, re.I) for word in action.get('replies', [])):
+            if not complete and (action.get('kind') == 'merge' or any(
+                    re.search(r'\bmerge\b', word, re.I) for word in action.get('replies', []))):
                 refreshing.add(n)
             else:
                 facts['actions'][n] = action
@@ -1404,7 +1419,8 @@ def refresh_facts_in_background(root, history_seconds):
     from prompt_hook import deferred_context
     deferred_context('pr-status', dict(cwd=str(root), session_id='pr-status', hook_event_name='UserPromptSubmit'),
                      [sys.executable, str(Path(__file__).resolve()), '--orchestrator', '--refresh-facts',
-                      '--root', str(root), '--history-seconds', str(history_seconds)], budget=60, coalesce=False)
+                      '--root', str(root), '--history-seconds', str(history_seconds),
+                      '--refresh-deadline', str(time.monotonic()+60)], budget=60, coalesce=False)
 
 
 def render_orchestrator(snapshot, facts):
@@ -1425,7 +1441,8 @@ def render_orchestrator(snapshot, facts):
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
-        reported = (not unfinished and live_merge_clean(pr) and not pr.get('autoMergeRequest') and
+        reported = (not unfinished and n not in facts.get('refreshing', set()) and
+                    live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry') or n in facts['orders']:
             group, detail = 'Merging', 'Merge ordered or queued'
@@ -1474,12 +1491,20 @@ def render_orchestrator(snapshot, facts):
             reply = 'being refreshed'
         elif group == 'Actionable':
             reply = reply_links(action.get('replies', [f'merge #{n}']), urls)
+        elif facts.get('cached') and ((action and action.get('kind') == 'merge') or
+                                      ready_at_head(facts.get('ready', {}), n, pr['headRefOid'])):
+            reply = 'being refreshed'
         glance.append((not unanswered, pr['number'],
                        f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
     lines = [GLANCE_HEADER, '|---|---|---|'] + [row for _, _, row in sorted(glance)]
-    age = max(0, time.time()-facts.get('questions_at', time.time())) if facts.get('questions_at') is not None else None
-    questions_age = f'{int(age)} s old' if age is not None else ('not read yet' if facts.get('cached') else 'just read')
-    lines.extend(['', f"Questions: {questions_age}.", '',
+    stamp = facts.get('questions_at')
+    questions_age = ('Questions as of '+datetime.fromtimestamp(stamp).astimezone().strftime('%H:%M')
+                     if stamp is not None else ('Questions not read yet' if facts.get('cached') else 'Questions just read'))
+    unread = max([h.get('unread', 0) for h in facts.get('history', {}).values()] or [0])
+    lines.extend(['', questions_age+'.'])
+    if unread:
+        lines.append(f'{unread} chats not read yet.')
+    lines.extend(['',
                   f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"])
     if facts.get('inventory_live') is False:
         lines.append('Saved PR list as of '+now.strftime('%H:%M')+'. Being refreshed.')
@@ -1541,18 +1566,19 @@ def fast_orchestrator(args):
     """Print saved facts before any policy or chat reads; only a cold cache waits for a bounded list."""
     root = args.root.resolve()
     saved = saved_facts(root)
-    if saved:
-        snapshot = saved['snapshot']
-        facts = cached_projection(snapshot, saved, live=False)
-    else:
-        try:
-            snapshot = collect(args.gh, root, args.repo, [], datetime.now().astimezone(),
-                               authored_only=True, inventory_only=True, deadline=time.monotonic()+3)
-        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+    live = True
+    try:
+        snapshot = collect(args.gh, root, args.repo, [], datetime.now().astimezone(),
+                           authored_only=True, inventory_only=True, deadline=time.monotonic()+3)
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        live = False
+        if saved:
+            snapshot = saved['snapshot']
+        else:
             print('PR list not read yet. Questions not read yet. Being refreshed.', flush=True)
             refresh_facts_in_background(root, args.history_seconds)
             return 1
-        facts = cached_projection(snapshot, None, live=True)
+    facts = cached_projection(snapshot, saved, live=live)
     snapshot['glance_required'] = True
     if args.snapshot:
         args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
@@ -1562,11 +1588,21 @@ def fast_orchestrator(args):
     return 0
 
 
-def full_orchestrator_facts(root, snapshot, history_seconds):
+def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
     started = time.time()
     saved = saved_facts(root)
     previous = cached_projection(snapshot, saved, live=True)
-    save_facts(root, snapshot, previous, phase='list', questions_at=previous['questions_at'], started_at=started)
+    save_failed = False
+    def store(facts, phase, questions_at=...):
+        nonlocal save_failed
+        if save_failed:
+            return
+        try:
+            save_facts(root, snapshot, facts, phase=phase, questions_at=questions_at, started_at=started)
+        except OSError:
+            save_failed = True
+            print('PR facts could not be saved; the answer is still shown.', file=sys.stderr)
+    store(previous, 'list', previous['questions_at'])
     def publish(facts, phase):
         history = dict(previous.get('history', {}))
         for number, fresh in facts.get('history', {}).items():
@@ -1576,10 +1612,9 @@ def full_orchestrator_facts(root, snapshot, history_seconds):
                 fresh['unread'] = facts['history'][number]['unread']
             history[number] = fresh
         current = dict(facts, history=history)
-        save_facts(root, snapshot, current, phase=phase,
-                   questions_at=previous['questions_at'] if phase == 'actions' else None, started_at=started)
+        store(current, phase, previous['questions_at'] if phase == 'actions' or not facts.get('history') else ...)
         return current
-    facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish)
+    facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish, history_deadline=deadline)
     return publish(facts, 'complete')
 
 
@@ -1593,6 +1628,7 @@ def main():
     parser.add_argument("--history-seconds", type=float, default=120.0,
                         help="Budget for reading every repository transcript's PR question history (incremental index)")
     parser.add_argument('--refresh-facts', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--refresh-deadline', type=float, help=argparse.SUPPRESS)
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
     parser.add_argument("--verify-answer", type=Path, help="Verify a final draft against the saved --snapshot; no service calls")
     scope = parser.add_mutually_exclusive_group()
@@ -1609,21 +1645,23 @@ def main():
         import obligations
         if args.orchestrator and not args.refresh_facts:
             return fast_orchestrator(args)
+        deadline = (args.refresh_deadline or time.monotonic()+60) if args.refresh_facts else None
+        options = dict(deadline=deadline) if deadline is not None else {}
         snapshot = collect(args.gh, args.root, args.repo, args.session_pr, datetime.now().astimezone(),
                            authored_only=args.orchestrator, individual=args.pr, retain_merged=obligations.retain_product_inventory,
-                           retain_scope=obligations.retain_product_scope)
+                           retain_scope=obligations.retain_product_scope, **options)
         if args.orchestrator:
             snapshot['glance_required'] = True
         evidence = json.loads(args.evidence.read_text()) if args.evidence else {}
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2) + "\n")
         if args.orchestrator:
-            facts = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds)
+            facts = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds, deadline=deadline)
             print(render_orchestrator(snapshot, facts))
             record_qa(snapshot, facts)
         else:
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()
-            projection = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
+            projection = orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds) if same_repo else {}
             print(render(snapshot, evidence, projection))
         return 0
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

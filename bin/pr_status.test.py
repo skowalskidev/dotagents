@@ -723,7 +723,8 @@ class QuestionsGlance(unittest.TestCase):
         answer = ps.render_orchestrator(data, facts)
         table, detail = ps.split_glance_table(answer)
         for p in data['prs']:
-            self.assertEqual(table.count(']('+p['url']+')'), 1)
+            self.assertEqual(sum(line.startswith(f"| [PR #{p['number']} ") and ']('+p['url']+')' in line
+                                 for line in table.splitlines()), 1)
         for changed in (answer.replace(table.splitlines()[2]+'\n', '', 1),
                         answer.replace(table, table+'\n'+table.splitlines()[2], 1)):
             with self.assertRaisesRegex(ValueError, 'coverage failed'):
@@ -768,8 +769,7 @@ class QuestionsGlance(unittest.TestCase):
         self.assertNotIn('compact label?', row)
         self.assertNotIn('cache.py', row)
         self.assertNotIn('fix(cache)', row)
-        self.assertNotIn('…', ps.sentence_excerpt(first, limit=20))
-        self.assertEqual(ps.sentence_excerpt(first, limit=20), first)
+        self.assertEqual(ps.sentence_excerpt(first, limit=20), first[:20].rsplit(' ', 1)[0]+'…')
 
     def test_exact_action_words_keep_the_given_recommendation_first(self):
         data, facts = self.data()
@@ -813,7 +813,7 @@ class QuestionsGlance(unittest.TestCase):
             self.assertIsNotNone(saved['refresh_end_at'])
             self.assertEqual(saved['snapshot']['authored_open'], data['authored_open'])
 
-    def test_saved_view_prints_before_slow_refresh_and_never_reads_policy_or_inventory_first(self):
+    def test_saved_view_prints_before_slow_refresh_and_only_bounds_live_inventory_first(self):
         import argparse, contextlib, io
         data, facts = self.data()
         saved = dict(snapshot=data, facts=facts, questions_at=time.time()-60)
@@ -826,14 +826,15 @@ class QuestionsGlance(unittest.TestCase):
             time.sleep(.15)
             marks.append(('refresh finished', time.monotonic()))
         with patch.object(ps, 'saved_facts', return_value=saved), \
-                patch.object(ps, 'collect', side_effect=AssertionError('inventory before first print')), \
+                patch.object(ps, 'collect', side_effect=TimeoutError('slow live inventory')), \
                 patch.object(ps, 'orchestrator_facts', side_effect=AssertionError('policy before first print')), \
                 patch.object(ps, 'refresh_facts_in_background', side_effect=slow_refresh), \
                 patch.object(ps, 'record_qa'), contextlib.redirect_stdout(output):
             self.assertEqual(ps.fast_orchestrator(args), 0)
         self.assertLess(marks[0][1], marks[1][1])
         self.assertIn('as of ', output.getvalue())
-        self.assertIn('60 s old', output.getvalue())
+        self.assertIn('Questions as of '+datetime.fromtimestamp(saved['questions_at']).astimezone().strftime('%H:%M'),
+                      output.getvalue())
 
     def test_cold_view_uses_only_three_second_inventory_and_marks_history_unread(self):
         import argparse, contextlib, io
@@ -856,7 +857,7 @@ class QuestionsGlance(unittest.TestCase):
         saved = dict(snapshot=data, facts=facts, questions_at=10)
         with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
                 patch('monitoring_only.origin_slug', return_value='org/repo'):
-            def interrupted(root, snapshot, seconds, *, progress):
+            def interrupted(root, snapshot, seconds, *, progress, history_deadline=None):
                 self.assertEqual(json.loads(ps.facts_path(root).read_text())['phase'], 'list')
                 progress(dict(facts, history={}), 'actions')
                 actions = json.loads(ps.facts_path(root).read_text())
@@ -884,14 +885,16 @@ class QuestionsGlance(unittest.TestCase):
             new.touch()
             os.utime(old, (10, 10))
             os.utime(new, (20, 20))
-            seen, checkpoints = [], []
+            seen, checkpoints, clock = [], [], [0]
             def turns(path, backlog):
                 seen.append(path.name)
+                clock[0] += 5.1
                 return [(NOW.isoformat(), str(root), 'Can #101 retain the choice?',
                          {'101': ['Yes. The choice is retained.']})]
             with patch.object(ps, 'repo_transcripts', return_value=[old, new]), \
                     patch.object(ps, 'transcript_turns', side_effect=turns), \
-                    patch.object(ps, 'prompt_prs', return_value={'101'}):
+                    patch.object(ps, 'prompt_prs', return_value={'101'}), \
+                    patch.object(ps.time, 'monotonic', side_effect=lambda: clock[0]):
                 ps.transcript_history([root], {'101'}, progress=lambda rows, unread: checkpoints.append(
                     (list(seen), unread, rows['101'][0]['a'])))
             self.assertEqual(checkpoints[0], (['new.jsonl'], 1, 'Yes. The choice is retained.'))
@@ -915,6 +918,105 @@ class QuestionsGlance(unittest.TestCase):
                 patch.object(obligations, 'ran_pr_status_this_turn', return_value=False):
             self.assertIn('pr_status.py run', obligations.status_reply_reason(said, payload))
         self.assertIn('long', reply_shape.problems('Nothing needed from you. '+('many words '*200)))
+
+    def test_single_pr_and_session_status_do_not_overwrite_full_saved_inventory(self):
+        import argparse, contextlib, io, sys, tempfile
+        data, facts = self.data()
+        subset = dict(data, prs=[pr(101)], authored_open=[101])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'), \
+                patch('obligations._repo_url', return_value='https://github.com/org/repo'):
+            root = Path(tmp)
+            ps.save_facts(root, data, facts)
+            before = ps.facts_path(root).read_bytes()
+            for scope in (['--pr', '101'], []):
+                with patch.object(sys, 'argv', ['pr_status.py', '--root', str(root)]+scope), \
+                        patch.object(ps, 'collect', return_value=subset), \
+                        patch.object(ps, 'orchestrator_facts', return_value=facts), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ps.main(), 0)
+                self.assertEqual(ps.facts_path(root).read_bytes(), before)
+            output = io.StringIO()
+            args = argparse.Namespace(root=root, snapshot=None, repo=None, gh='gh', history_seconds=120)
+            with patch.object(ps, 'collect', return_value=data), patch.object(ps, 'record_qa'), \
+                    patch.object(ps, 'refresh_facts_in_background'), contextlib.redirect_stdout(output):
+                self.assertEqual(ps.fast_orchestrator(args), 0)
+            self.assertEqual(len(ps.split_glance_table(output.getvalue())[0].splitlines())-2, len(data['prs']))
+
+    def test_merge_reply_needs_live_matching_head_complete_recent_saved_facts_and_original_gate(self):
+        import copy
+        data, facts = self.data()
+        saved = dict(snapshot=copy.deepcopy(data), facts=facts, questions_at=time.time(),
+                     phase='complete', refresh_end_at=time.time())
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('merge #3', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+        variants = [(dict(saved, phase='actions'), True), (dict(saved, refresh_end_at=time.time()-601), True),
+                    (saved, False)]
+        for candidate, live in variants:
+            table = self.table(data, ps.cached_projection(data, candidate, live=live))
+            row = next(l for l in table.splitlines() if l.startswith('| [PR #3 '))
+            self.assertIn('being refreshed', row)
+            self.assertNotIn('merge #3', row)
+        data['prs'][2]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        self.assertNotIn('merge #3', table)
+        self.assertIn('being refreshed', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+
+    def test_chat_budget_reserves_ten_seconds_inside_the_existing_refresh_deadline(self):
+        import obligations, decision_ledger
+        data, facts = self.data()
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(decision_ledger, 'policy_roots', return_value=[Path('.')]), \
+                patch.object(obligations, 'needs_projection', return_value=([], False, {}, {}, [])), \
+                patch.object(ps, 'readiness_evidence', return_value={}), \
+                patch.object(ps, 'pr_context', return_value={}) as history, patch.object(ps.time, 'monotonic', return_value=100):
+            for deadline, budget in ((115, 5), (105, 0)):
+                ps.orchestrator_facts(Path('.'), data, 120, history_deadline=deadline)
+                self.assertEqual(history.call_args.kwargs['history_budget'], budget)
+                self.assertNotIn('viewer', history.call_args.kwargs, 'the detailed groups retain other authors')
+
+    def test_progress_writes_are_throttled_and_zero_budget_is_unread(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root/'chat.jsonl'
+            path.touch()
+            with patch.object(ps, 'repo_transcripts', return_value=[path]*100), \
+                    patch.object(ps, 'transcript_turns', return_value=[]), \
+                    patch.object(ps.time, 'monotonic', return_value=100):
+                progress = Mock()
+                ps.transcript_history([root], {'101'}, budget=60, progress=progress)
+                self.assertEqual(progress.call_count, 1, 'only the ending write is due within five seconds')
+                rows, unread = ps.transcript_history([root], {'101'}, budget=0, progress=Mock())
+                self.assertEqual(unread, 100)
+
+    def test_dictated_sentence_cuts_at_two_hundred_characters_without_rewording(self):
+        original = 'can this retain the saved choice '*50
+        shortened = ps.sentence_excerpt(original)
+        self.assertLessEqual(len(shortened), 201)
+        self.assertTrue(shortened.endswith('…'))
+        self.assertTrue(original.startswith(shortened[:-1]))
+        self.assertNotEqual(shortened[-2], ' ')
+
+    def test_known_questions_do_not_repeat_unread_label_and_chat_count_is_below_table(self):
+        data, facts = self.data()
+        facts['history']['1'] = dict(questions=[dict(q='Does the choice stay?', a='Yes.', at=1)], unread=23)
+        answer = ps.render_orchestrator(data, facts)
+        table, rest = ps.split_glance_table(answer)
+        row = next(l for l in table.splitlines() if l.startswith('| [PR #1 '))
+        self.assertNotIn('not read yet', row)
+        self.assertIn('23 chats not read yet.', rest)
+
+    def test_failed_save_is_logged_once_without_losing_the_answer(self):
+        import contextlib, io
+        data, facts = self.data()
+        output = io.StringIO()
+        with patch.object(ps, 'saved_facts', return_value=None), \
+                patch.object(ps, 'save_facts', side_effect=OSError('disk full')) as save, \
+                patch.object(ps, 'orchestrator_facts', return_value=facts), contextlib.redirect_stderr(output):
+            result = ps.full_orchestrator_facts(Path('.'), data, 120)
+        self.assertEqual(save.call_count, 1)
+        self.assertIn('could not be saved', output.getvalue())
+        self.assertTrue(ps.render_orchestrator(data, result).startswith(ps.GLANCE_HEADER))
 
 
 if __name__ == "__main__":

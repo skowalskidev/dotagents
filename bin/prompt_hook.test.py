@@ -231,6 +231,7 @@ class PromptBudget(unittest.TestCase):
         args = argparse.Namespace(root=self.project, snapshot=None, repo=None, gh='gh', history_seconds=120)
         try:
             with patch.object(pr_status, 'saved_facts', return_value=saved), patch.object(pr_status, 'record_qa'), \
+                    patch.object(pr_status, 'collect', side_effect=TimeoutError('fixture live list')), \
                     patch.object(prompt_hook, 'deferred_context', side_effect=delayed), contextlib.redirect_stdout(output):
                 self.assertEqual(pr_status.fast_orchestrator(args), 0)
                 self.assertFalse(done.exists(), 'the first output must precede refresh completion')

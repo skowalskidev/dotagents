@@ -130,6 +130,7 @@ answering a test or review question holds no test steps and issues the hand-off,
    DO open every status answer with the printed `PR | Your questions and the answers | Your reply now` table.
    DO route "bring up the questions and answers", "q&as", "my q and as" and "all the questions and answers to still unmerged prs" here.
    TEST: every authored open PR appears once in that table, unanswered questions first; saved views show their age.
+   DO, when a row says "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
    Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
    each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
    findings, changes and Ready to merge verdict. Never hand-write a PR status list: the `obligations.py hook` Stop
