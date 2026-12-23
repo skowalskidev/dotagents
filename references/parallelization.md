@@ -426,11 +426,20 @@ regressions replay a worker at five times its core count beside a cool capable w
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
   `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
   otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
+  Native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
+  pods, signing or a connected device) retain macOS. Native execution words anywhere also retain macOS,
+  unless a separate earlier instruction assigns portable source work. The injected filesystem preamble is excluded. A later native step does not pin the source phase: remote workers receive a handoff naming
+  the exact source head, pending native command and `place --kind ios --stage native`. Retain that step
+  as unverified until its Mac result returns. Home-machine config still follows its own landing rule.
   An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
   platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
   subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
   DO retain each provider's placement reason; any capacity-blocked provider returns BUSY, even when a
   later provider lacks the required login. REFUSED means every provider refused, never a hidden wait.
+  DO keep a capacity-blocked CLI job in the existing queue after its bounded wait; acceptance means queued,
+  not started. Retain its declared size, source project, boundary, role and native requirement across
+  process restarts. Repeated submissions preserve an existing owner or human hold; the ordinary fleet
+  event starts one worker when capacity returns. A journal failure retains BUSY rather than claiming acceptance.
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.
