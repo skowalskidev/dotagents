@@ -123,8 +123,9 @@ def hc(*args, timeout=60, raw=False, stdin=None):
     env = quota_resume.child_env()
     if raw:
         env.pop('HC_TERMINAL_ID', None)
-    return subprocess.run([os.environ.get('SESSION_ROTATE_HC') or 'hc', *args], capture_output=True, text=True,
-                          timeout=timeout, env=env, input=stdin)
+    import machine_allocator
+    return machine_allocator.run_hc([os.environ.get('SESSION_ROTATE_HC') or 'hc', *args], capture_output=True, text=True,
+                                    timeout=timeout, env=env, input=stdin)
 
 
 def detail(address: str) -> dict:

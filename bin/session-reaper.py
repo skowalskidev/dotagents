@@ -1049,6 +1049,21 @@ def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
     return out
 
 
+def ruled_out_here() -> bool:
+    """True on a machine Simon ruled out: no cleanup runs, not from its own timer or sessions either. The home machine
+    reads its registry; another machine has the file `settings_split.py stop-cleanup` put there, which the first
+    landing after he allows the machine removes. No registry (the normal state of a server) rules nothing out; one that
+    is there and cannot be read stops the cleanup."""
+    if RULED_OUT.exists():
+        return True
+    try:
+        import machine_allocator
+        return any(m.get("local") and machine_allocator.is_ruled_out(m)
+                   for m in machine_allocator.read_registry().get("machines", []))
+    except Exception:  # noqa: BLE001 - what it says is unknown, so nothing is removed
+        return True
+
+
 def hook() -> int:
     """SessionStart/SessionEnd: start one detached `run` for this session, return at once."""
     if os.environ.get("AGENT_SESSION_REAPER") == "off":
@@ -1090,7 +1105,7 @@ def remotes() -> list:
     try:
         import machine_allocator
         return [m["ssh"] for m in machine_allocator.read_registry().get("machines", [])
-                if not m.get("local") and m.get("ssh")]
+                if not m.get("local") and m.get("ssh") and not machine_allocator.is_ruled_out(m)]
     except Exception:  # noqa: BLE001 - no registry: this machine only
         return []
 
@@ -1296,7 +1311,9 @@ PR_NAMED = re.compile(r"(?:^|[^0-9A-Za-z])(?:pr-?|#)([0-9]{2,6})(?![0-9])", re.I
 def hc(*args, timeout=30):
     """(exit code, parsed JSON or text) of one hc call; (-1, None) when hc is missing or hangs."""
     try:
-        r = subprocess.run(["hc", *args], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        import machine_allocator
+        r = machine_allocator.run_hc(["hc", *args], capture_output=True, text=True, timeout=timeout,
+                                     stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return -1, None
     try:
@@ -2181,7 +2198,11 @@ def tick(event: str = "Timer") -> list:
 # The registry lives on the home machine, so a remote learns from this file that it is not ruled out: the sweep of
 # bin/ended_sessions.py runs there only while the last wake refreshed it (ended_sessions.PASS_S). It arrives on stdin
 # and lists every temp folder a session, plan, brief or report here names, so the remote keeps those too.
-SWEEP_PASS = '; mkdir -p "$HOME/.config/agents" && cd "$HOME/.config/agents" && cat > ended-sessions-sweep.new && mv ended-sessions-sweep.new ended-sessions-sweep.pass'
+# Its first line is the yes: `yes <when, by the home machine's clock> <the receiving machine's own id>`, so a file that
+# was copied, restored or only touched says nothing (ended_sessions.said_yes).
+SWEEP_PASS = ('; mkdir -p "$HOME/.config/agents" && cd "$HOME/.config/agents" && '
+              '{ echo "yes %(now)d $(cat /etc/machine-id 2>/dev/null || hostname)"; cat; } > ended-sessions-sweep.new && '
+              'mv ended-sessions-sweep.new ended-sessions-sweep.pass')
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
@@ -2242,7 +2263,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
         else:
             names = sweep_names(now) if names is None else names
             argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c",
-                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS if names else "")]
+                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")]
         try:
             with open(names if names and not m.get("local") else os.devnull, "rb") as given:
                 popen(argv, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2436,6 +2457,7 @@ def kick(repo: str, pr: str) -> None:
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 
+RULED_OUT = HOME / ".config" / "agents" / "ruled-out"
 SYSTEMD_DIR = Path(os.environ.get("AGENT_SYSTEMD_USER_DIR") or HOME / ".config" / "systemd" / "user")
 UNIT = "agents-session-reaper"
 TIMER_MINUTES = 60
@@ -2508,6 +2530,9 @@ def main(argv=None) -> int:
         faulthandler.dump_traceback_later(int(os.environ["AGENT_SESSION_REAPER_TRACE"]), exit=True)
     if a.cmd == "hook":
         return hook()
+    if a.cmd in ("run", "ended", "tick", "sweep") and not getattr(a, "dry_run", False) and ruled_out_here():
+        log({"event": getattr(a, "event", "") or a.cmd, "repo": "", "cleanup": "skipped: ruled out"})
+        return 0
     if a.cmd == "kick":
         kick(a.repo, a.pr)
         return 0

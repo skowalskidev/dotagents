@@ -1603,7 +1603,7 @@ def target_inventory(target):
     if not target.get('local'):
         cmd = ['hc', 'exec', '--on', target['herdr'], *cmd]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=True)
+        proc = alloc.run_hc(cmd, capture_output=True, text=True, timeout=10, check=True)
         terms = json.loads(proc.stdout)['terminals']
         if not isinstance(terms, list) or not all(isinstance(t, dict) and t.get('name') for t in terms):
             raise ValueError('incomplete terminal inventory')

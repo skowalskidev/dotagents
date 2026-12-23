@@ -934,7 +934,8 @@ DO keep both halves: every session start on every machine fetches (at most once 
 blocker fixed first (above). After every landing the lander also runs `bin/settings_split.py remotes`:
 each remote machine in the allocator registry (`bin/machine_allocator.py register`) fast-forwards
 `~/.agents` over ssh and repairs its links, one line per machine; a machine it cannot reach is named and
-catches up at its next session start. `bin/settings_split.py version` prints the line on demand.
+catches up at its next session start. One Simon ruled out prints `skipped: ruled out` and gets no connection at all;
+the first landing after he allows it brings it up to date. `bin/settings_split.py version` prints the line on demand.
 TEST: `bin/settings_split.test.py`: a behind clean checkout fast-forwards; a dirty one is not touched and
 is reported; a second fetch inside 10 min does not run; a remote that fails is named (the fix for a server
 29 commits behind with a clean tree, 2026-12-02).

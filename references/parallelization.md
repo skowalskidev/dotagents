@@ -578,7 +578,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   - Boundary: a personal task runs on personal or shared machines; a work task runs on work, shared
     or personal machines. A machine's `runs` list only narrows that default, never widens it.
     `runs: ["none"]` rules the machine out: nothing is placed there, `hc exec`, `hc put` and `hc file` to it are
-    refused, and no wake, relay, probe or cleanup reaches it. Removing it lifts all of that at once.
+    refused, and no wake, relay, probe, landing or cleanup reaches it: `machine_allocator.ssh_argv` and `run_hc`
+    refuse the connection for every script. Its own hourly cleanup stops only if it was told first, so DO run
+    `settings_split.py stop-cleanup <machine>` BEFORE setting `none`; afterwards nothing connects to tell it.
+    Removing `none` lifts all of it: the next landing updates the machine and restarts its cleanup.
   - Subscription: the machine must hold a login of the task's agent (claude or codex) on the task's own
     boundary. Work logins never run personal tasks and personal logins never run work tasks, because
     billing stays separate even on a machine that runs both. Each placement names the login

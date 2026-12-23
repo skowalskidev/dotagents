@@ -277,6 +277,13 @@ with mock.patch.object(worker_launch.machine_allocator, 'ssh_argv', side_effect=
     with NATIVE_UPDATE_ADMISSION('box','/fixture/codex-launch.py') as admitted:
         check(not admitted,'invalid private metadata admitted a worker')
     check(not no_run.called,'invalid private metadata retried without declared trust settings')
+with mock.patch.object(worker_launch, 'registry_machine', return_value={'name': 'box', 'ssh': 'box', 'runs': ['none']}):
+    no_run = mock.Mock()
+    try:
+        worker_launch.targets('box', no_run)
+        check(False, 'a launch on a machine Simon ruled out was not refused')
+    except ValueError as why:
+        check('ruled out' in str(why) and not no_run.called, f'ruled-out launch: {why}')
 registry.unlink()
 
 # priority at launch: a capped machine's heavy-step hold matches the worker by its checkout (2026-12-10)

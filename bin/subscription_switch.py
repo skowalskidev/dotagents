@@ -54,8 +54,12 @@ def hc_bin() -> str:
 
 
 def hc(*args, timeout=60):
-    return subprocess.run([hc_bin(), *args], capture_output=True, text=True, timeout=timeout,
-                          env=quota_resume.child_env())
+    return run_hc([hc_bin(), *args], capture_output=True, text=True, timeout=timeout, env=quota_resume.child_env())
+
+
+def run_hc(argv, **kw):
+    import machine_allocator
+    return machine_allocator.run_hc(argv, **kw)
 
 
 def ledger() -> Path:
@@ -727,7 +731,7 @@ def destination_checkpoint(row):
             "import subscription_switch as s;s.check_pickup_checkout(json.load(sys.stdin))")
     evidence = dict(pickup=pickup_record(row),note=row['target_note'],parent=row['native_parent'],
                     origin=row['source_origin'],profile=row['profile'],provider=row['to'])
-    result = subprocess.run([hc_bin(),'exec','--on',row['destination'],'-i','--','python3','-c',code],
+    result = run_hc([hc_bin(),'exec','--on',row['destination'],'-i','--','python3','-c',code],
                             input=json.dumps(evidence),capture_output=True,text=True,timeout=90,env=quota_resume.child_env())
     if result.returncode:
         raise Held('destination checkout, pushed revision, note or receipt changed; retain both workers')
@@ -1322,7 +1326,7 @@ def source_checkpoint(term, info, note, receipt=None, generation=None):
     if source:
         import inspect
         code = inspect.getsource(checkpoint_payload) + '\nimport json, sys\nprint(json.dumps(checkpoint_payload(*json.load(sys.stdin))))'
-        result = subprocess.run([hc_bin(), 'exec', '--on', source, '-i', 'python3', '-c', code],
+        result = run_hc([hc_bin(), 'exec', '--on', source, '-i', 'python3', '-c', code],
                                 input=json.dumps([receipt['cwd'], note, key]), capture_output=True,
                                 text=True, timeout=180, env=quota_resume.child_env())
         if result.returncode:
@@ -1338,7 +1342,7 @@ def prepare_remote_checkpoint(term, info, note, destination, with_revision=False
 
 
 def install_checkpoint(payload, destination, with_revision=False):
-    result = subprocess.run([hc_bin(),'exec','--on',destination,'-i','--','python3','-c',REMOTE_CHECKPOINT],
+    result = run_hc([hc_bin(),'exec','--on',destination,'-i','--','python3','-c',REMOTE_CHECKPOINT],
                             input=json.dumps(payload),capture_output=True,text=True,timeout=180,
                             env=quota_resume.child_env())
     if result.returncode:

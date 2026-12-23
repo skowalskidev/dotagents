@@ -82,6 +82,7 @@ import datetime
 import json
 import fcntl
 import hashlib
+import itertools
 import time
 import uuid
 from contextlib import contextmanager
@@ -655,9 +656,9 @@ def read_sleep_source(args, data):
     argv.extend(['--zone', args.zone])
     if getattr(args, 'reference', None):
         argv.extend(['--reference', json.dumps(args.reference)])
-    probe = subprocess.run(['hc','exec','--on',source.get('herdr') or source['name'],'--',
-                            'python3','.agents/bin/machine_allocator.py',*argv],
-                           capture_output=True, text=True, timeout=45)
+    probe = run_hc(['hc','exec','--on',source.get('herdr') or source['name'],'--',
+                    'python3','.agents/bin/machine_allocator.py',*argv],
+                   capture_output=True, text=True, timeout=45)
     if probe.returncode:
         return None
     return json.loads(probe.stdout)
@@ -818,11 +819,19 @@ def _fixture(machine, key):
     return entry.get(key), True
 
 
+SKIPPED = 'skipped: ruled out'
+
+
+class RuledOut(ValueError):
+    """No connection is made to a machine Simon ruled out. A ValueError, which every ssh caller already handles."""
+
+
 def ssh_argv(machine, timeout=6):
     """Build strict OpenSSH argv from private registry metadata, never a shell fragment.
 
     A string destination resolves its registry row so every caller shares the same trusted route.
     Options are deliberately limited to host-key identity, a private known-hosts file, identity and port.
+    Every ssh step of this config gets its command here, so a machine Simon ruled out is refused in this one place.
     """
     if isinstance(machine, str):
         target = machine
@@ -832,6 +841,8 @@ def ssh_argv(machine, timeout=6):
             raise ValueError('ambiguous registry SSH route')
         machine = matches[0] if matches else {'ssh': target}
         machine = dict(machine, ssh=machine.get('ssh') or target)
+    if is_ruled_out(machine):
+        raise RuledOut(SKIPPED)
     target = machine.get('ssh')
     if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
         raise ValueError('invalid registry SSH destination')
@@ -906,7 +917,7 @@ def route_identity(machine, native, run, deadline):
             argv = ROUTE_PROBE if machine.get('local') else ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
         else:
             argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
-        result = run(argv,capture_output=True,text=True,timeout=min(remaining,6))
+        result = run_hc(argv,run,capture_output=True,text=True,timeout=min(remaining,6))
         pair = json.loads(result.stdout) if result.returncode==0 else None
         if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
                 and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
@@ -1198,11 +1209,27 @@ def memory_floor_gib(machine, load):
     return dedicated_reserve_gib(ram)
 
 
+def is_ruled_out(machine):
+    return 'none' in (machine.get('runs') or [])
+
+
 def ruled_out(registry=None):
     """Every name (`hc`'s and the registry's) of a machine Simon ruled out: `runs` is ["none"]. The one switch: no task
     is placed there, no agent command or background job reaches it, and it gets no cleanup pass."""
     rows = (read_registry() if registry is None else registry).get('machines', [])
-    return {str(n) for m in rows if 'none' in (m.get('runs') or []) for n in (m.get('herdr'), m.get('name')) if n}
+    return {str(n) for m in rows if is_ruled_out(m) for n in (m.get('herdr'), m.get('name')) if n}
+
+
+def run_hc(argv, run=None, **kw):
+    """Run one `hc` command, unless it would start, copy or end something on a machine Simon ruled out: that one comes back
+    as a failed result (exit 125, as a container that never started) and nothing connects."""
+    words = list(itertools.takewhile(lambda w: w != '--', (str(w) for w in argv[1:])))
+    if words[:1] and words[0] in ('exec', 'run', 'put', 'file', 'kill'):
+        named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')}
+        named |= {b for a, b in zip(words, words[1:]) if a == '--on'} | {w.split('/')[0] for w in words[1:] if '/t' in w}
+        if named and named & ruled_out():
+            return subprocess.CompletedProcess(argv, 125, '', SKIPPED)
+    return (run or subprocess.run)(argv, **kw)
 
 
 def allowed_boundaries(machine):

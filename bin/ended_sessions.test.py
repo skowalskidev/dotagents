@@ -4,6 +4,7 @@ sweep would cost: a live session's server, unpushed work, another owner's folder
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -413,10 +414,20 @@ class Trigger(unittest.TestCase):
                         self.assertEqual(e.held(), want)
             with patch.object(config_home, "is_home", return_value=(False, "test")), patch.object(e, "PASS", Path(tmp) / "pass"):
                 self.assertIn("no pass", e.held(), "a machine that never got a pass sweeps nothing")
-                e.PASS.touch()
-                self.assertEqual(e.held(), "")
-                os.utime(e.PASS, (time.time() - e.PASS_S - 1,) * 2)
-                self.assertIn("expired", e.held())
+                def give(ago=0):
+                    script = "true" + reaper.SWEEP_PASS % {"now": time.time() - ago}
+                    subprocess.run(["sh", "-c", script], input="none\n", text=True, check=True, env=dict(os.environ, HOME=tmp))
+                    return Path(tmp) / ".config/agents/ended-sessions-sweep.pass"
+                e.PASS.write_text("none\n")
+                self.assertIn("no yes", e.held(), "a fresh file without the home machine's yes allows nothing")
+                with patch.object(e, "PASS", give()):
+                    self.assertEqual(e.held(), "")
+                    e.PASS.write_text(re.sub(r" \S+\n", " another-machine\n", e.PASS.read_text(), count=1))
+                    self.assertIn("no yes", e.held(), "a pass copied from another machine allows nothing")
+                    give(ago=e.PASS_S + 1)
+                    self.assertIn("expired", e.held(), "an old yes in a file written just now allows nothing")
+                    give(ago=-3600)
+                    self.assertIn("expired", e.held(), "a yes dated in the future allows nothing")
 
     def test_workers_keep_big_temp_files_off_a_memory_tmp(self):
         import agent_runtime
