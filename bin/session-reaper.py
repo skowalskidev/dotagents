@@ -2250,6 +2250,9 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
         if name in out_of_bounds:
             out["skipped"][name] = "ruled out in the registry"
             continue
+        if not m.get("local") and machine_allocator.quiet_active(m.get("_quiet_order")):
+            out["skipped"][name] = "quiet on his order"  # no tick and no yes, so its own timer moves nothing either
+            continue
         stamp = STATE / ("fleet-%s.stamp" % re.sub(r"[^A-Za-z0-9_.-]", "_", name))
         try:
             age = now - stamp.stat().st_mtime

@@ -1725,7 +1725,7 @@ a manual read of the line item caught it).
 
 ## Old app builds against the new backend
 
-Simon's words, 2026-12-07: "when the new back end gets released, will the old app builds still work?"
+Simon's words, 2026-12-07: "when [the new version] gets released, will the old app builds still work?"
 
 **DO run each in-use old app build against the PR head's backend before the PR is called ready, at
 every tier, whenever `references/git-pr-deploy.md` § Deploy safety check 4 applies, in five steps:**

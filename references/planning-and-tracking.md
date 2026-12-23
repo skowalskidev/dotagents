@@ -381,7 +381,7 @@ reply stays open and OVERDUE, a mock codex-app reader's thread reply is recorded
 
 ### Standing orders
 
-Simon's words, 2026-12-18: "the sre bot fixes should be automerged ie the ones which fix sre bot".
+Simon's words, 2026-12-18: "the [repair bot] fixes should be automerged ie the ones which fix [repair bot]".
 
 DO classify a finite instruction naming one PR or thing with an end state as a task. Close it when
 merged, closed or delivered. An open-ended `always`, `never`, `all <class>` or `remember` policy is a
