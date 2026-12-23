@@ -658,6 +658,25 @@ regressions replay a worker at five times its core count beside a cool capable w
 - The stepping-away skill owns sleep handover. Treat its verified quiet source as ineligible for
   every priority, explicit placement, setup, queue claim, fill or new heavy step. Keep setup readiness
   independent of quiet admission. Resume normal placement on verified wake or explicit morning time.
+- **Treat his present sleep or noise words as a quiet order in any wording, inside a longer ask too.**
+  Simon's words: "and move from [machine] becaise i will sleep and it's loud but will leave lid open"
+  (2026-12-24).
+  DO use the existing prompt intake, typed-message reader and sleep gate. A cheap cue scan only decides
+  whether to ask the shared `sleep-words` reader off the prompt path; the configured source alias alone
+  also admits a message. Keep quiet until his typed wake,
+  normal-work-day word, later order to work on that source, or his explicit end time. A later source-work
+  order wakes the whole machine. Move running workers by the existing checkpoint handover; name a retained
+  owner with unpushed work and let it finish its current atomic step first.
+  DON'T infer morning expiry, judge pasted or agent text, or act on a question, historical report or future
+  plan. Never reject his input. On no reader verdict, log and use the existing sentence fallback.
+  Keep unanswered paraphrases in separate per-generation references, drained oldest first. Read at once,
+  after one minute and after five minutes; after three unanswered readings, show one session notice:
+  "couldn't read whether you want the machine quiet; say 'sleep' or 'wake'", then drop only that reference.
+  EXAMPLE: "worker-a is loud" moves work away; "run this on worker-a now" wakes that configured source;
+  "will it be loud tomorrow?" changes nothing.
+  TEST: `bin/machine_allocator.test.py` SleepQuiet proves varied wording, long native intake through the
+  gate, response-only Codex admission with its foreground receipt, sleep/wake and pasted/agent/question/
+  future controls; its existing migration tests retain dirty or unpushed owners and prove destination pickup.
 
 Research behind the design (checked 2026-12-01):
 - Filter-then-score is the Kubernetes scheduler's shape; `NodeResourcesFit` with `LeastAllocated`
