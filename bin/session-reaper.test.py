@@ -4,6 +4,7 @@
 Run: python3 bin/session-reaper.test.py   (touches nothing outside its temp directory; docker is a shim)
 """
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -35,6 +36,63 @@ def git(cwd, *args):
     if r.returncode:
         raise RuntimeError(f"git {args}: {r.stderr}")
     return r.stdout.strip()
+
+
+def event_rows(path, event, start=0):
+    """Correlate one fixture run; another detached writer cannot become its verdict."""
+    try:
+        lines = path.read_text().splitlines()[start:]
+        return [row for line in lines if (row := json.loads(line)).get('event') == event]
+    except (OSError, ValueError):
+        return []  # a writer may be between truncation and its complete JSON line
+
+
+def wait_event(path, event, start, deadline):
+    while time.monotonic() < deadline:
+        rows = event_rows(path, event, start)
+        if rows:
+            return rows
+        time.sleep(0.02)
+    return []
+
+
+def delayed_hook_script(folder, source, event):
+    """Test-only fault injection: delay the detached writer, then order the old race deterministically."""
+    script = folder / 'delayed-hook.py'
+    script.write_text(f'''import importlib.util, pathlib, sys, time
+spec = importlib.util.spec_from_file_location("delayed_reaper", {str(source)!r})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+started = pathlib.Path({str(folder / 'hook-log-started')!r})
+done = pathlib.Path({str(folder / 'hook-log-done')!r})
+original_log, original_detach = m.log, m.detach
+
+def delayed_log(row):
+    if row.get("event") == {event!r}:
+        started.write_text("started")
+        time.sleep(2)
+        original_log(row)
+        done.write_text("done")
+    else:
+        original_log(row)
+        if row.get("event") == "SessionStart" and started.exists():
+            deadline = time.monotonic() + 20
+            while not done.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            if not done.exists():
+                raise RuntimeError("delayed hook never completed")
+
+def tracked_detach(argv):
+    argv = list(argv)
+    argv[1] = __file__
+    with open({str(folder / 'hook-trace.log')!r}, 'ab') as trace:
+        m.subprocess.Popen(argv, stdin=m.subprocess.DEVNULL, stdout=m.subprocess.DEVNULL,
+                           stderr=trace, start_new_session=True, close_fds=True)
+
+m.log, m.detach = delayed_log, tracked_detach
+raise SystemExit(m.main())
+''')
+    return script
 
 
 def age(path: Path, gitdir: bool = True):
@@ -732,18 +790,31 @@ exit 0
     os.environ.pop("AGENT_IDENTITY_FILE")
 
     # ---- hook: non-repo cwd is a no-op; a repo cwd starts one detached sweep and debounces
-    nr = sh(sys.executable, str(REAPER), "hook", env=ENV)
+    nr_start = len(rlog.read_text().splitlines())
+    nr = sh(sys.executable, str(REAPER), "hook", cwd=str(tmp), env=ENV)
     check("hook with no payload exits 0", nr.returncode == 0)
+    nr_rows = wait_event(rlog, '', nr_start, time.monotonic() + 20)
+    check("no-payload detached run finishes inside its own non-repo fixture", len(nr_rows) == 1, nr_rows)
     stamp_dir = home / ".agents" / "state" / "session-reaper"
+    hook_stamp = stamp_dir / (hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:16] + '.stamp')
+    if hook_stamp.exists():
+        assert hook_stamp.parent == stamp_dir and stamp_dir.is_relative_to(tmp)
+        hook_stamp.unlink()  # this fixture's earlier sweep must not debounce the hook being tested
     before = set(stamp_dir.glob("*.stamp"))
+    hook_event = f'fixture-hook-{os.getpid()}'
+    hook_script = delayed_hook_script(tmp, REAPER, hook_event) if '--delayed-hook-regression' in sys.argv else REAPER
+    hook_start = len(rlog.read_text().splitlines())
     t0 = time.time()
-    h = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo), "session_id": SID}),
+    h = subprocess.run([sys.executable, str(hook_script), "hook"], input=json.dumps({"cwd": str(repo), "session_id": SID, "hook_event_name": hook_event}),
                        capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off"})
     check("hook returns at once and prints nothing", h.returncode == 0 and not h.stdout and time.time() - t0 < 5)
-    deadline = time.time() + 20
-    while time.time() < deadline and len(set(stamp_dir.glob("*.stamp")) - before) < 1:
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and len(set(stamp_dir.glob("*.stamp")) - before) < 1:
         time.sleep(0.2)
     check("hook's detached run stamps the repo for the 1 h debounce", len(set(stamp_dir.glob("*.stamp")) - before) == 1)
+    hook_rows = wait_event(rlog, hook_event, hook_start, deadline)
+    check("hook's detached run finishes before the next phase", len(hook_rows) == 1,
+          hook_rows or ((tmp / 'hook-trace.log').read_text() if (tmp / 'hook-trace.log').exists() else 'no completion'))
     off = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps({"cwd": str(repo)}),
                          capture_output=True, text=True, env={**ENV, "AGENT_SESSION_REAPER": "off"})
     check("AGENT_SESSION_REAPER=off disables the hook", off.returncode == 0)
@@ -753,15 +824,24 @@ exit 0
     for st_ in key_stamp:
         st_.touch()  # every repo was just swept: the hourly debounce holds
     fenv = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_DISK_FREE_FRACTION": "0.16"}
+    if '--delayed-hook-regression' in sys.argv:
+        delay_deadline = time.monotonic() + 20
+        while not (tmp / 'hook-log-started').exists() and time.monotonic() < delay_deadline:
+            time.sleep(.02)
+        check("delayed sweep reaches its log boundary", (tmp / 'hook-log-started').exists())
     n1 = len(rlog.read_text().splitlines())
-    sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
-    last = json.loads(rlog.read_text().splitlines()[-1])
-    check("16% free: the debounce holds and nothing alerts", "removed" not in last and "disk_floor" not in last, last)
+    high = sh(sys.executable, str(hook_script), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
+    high_rows = event_rows(rlog, 'SessionStart', n1)
+    check("16% free: the debounce holds and nothing alerts", high.returncode == 0 and len(high_rows) == 1
+          and "removed" not in high_rows[0] and "disk_floor" not in high_rows[0], high_rows)
     for st_ in key_stamp:
         os.utime(st_, (time.time() - 700, time.time() - 700))  # past the floor debounce, inside the hourly one
     fenv["AGENT_DISK_FREE_FRACTION"] = "0.14"
+    low_start = len(rlog.read_text().splitlines())
     a1 = sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
-    last = json.loads(rlog.read_text().splitlines()[-1])
+    low_rows = event_rows(rlog, 'SessionStart', low_start)
+    check("14% free: the sweep has exactly one current-run record", a1.returncode == 0 and len(low_rows) == 1, low_rows)
+    last = low_rows[0] if low_rows else {}
     for st_ in key_stamp:
         os.utime(st_, (time.time() - 700, time.time() - 700))
     a2 = sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
@@ -800,8 +880,9 @@ exit 0
         check("docker firewall: a non-Linux host does nothing", rp.docker_firewall(1002.0) == {})
 finally:
     sleeper.kill()
-    time.sleep(1.5)  # let a detached sweep from the hook check finish before the temp tree goes
-    subprocess.run(["rm", "-rf", str(tmp)])
+    sleeper.wait(timeout=5)
+    assert tmp.name.startswith('reaper-test-') and tmp.is_dir(), 'refuse an unowned cleanup target'
+    subprocess.run(["rm", "-rf", str(tmp)], check=True)
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)
