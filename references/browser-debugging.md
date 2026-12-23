@@ -58,6 +58,7 @@ TEST: `list_pages` shows one page per persona, each in its own named isolated co
 
 **Tab labels and stale tabs: every test-browser tab Claude opens carries a persistent label, and before every step Simon gets, the browser shows only the windows that step needs.** Owned here; `/sk:test-copilot` and `references/human-pacing.md` point to it. Engine: `bin/test-browser-tabs.py`.
 **DO label every tab you open in the test browser, walk or not, as `▶ <task> · <PERSONA tail> · <page title> · @<owner>`**, e.g. `▶ PR 1272 · SENDER 0107 · Invite · @auckland`; a one-persona walk drops the persona (`▶ POI-1662 · Settings · @tokyo`). The task is the PR number or ticket id; the owner is your workspace folder name, filled in by the engine.
+**DO open a new walk with `python3 ~/.agents/bin/test-browser-tabs.py open --url <URL> --task <TASK> [--persona <PERSONA>]`: it creates a labelled signed-out window and closes only earlier windows carrying your exact owner label.**
 **DO get the label script from `python3 ~/.agents/bin/test-browser-tabs.py label --task "PR 1272" [--persona "SENDER 0107"] [--out <file>]`, then:** run it with `evaluate_script` (`format: "script"`, or `sourcePath` of the `--out` file) right after every `new_page`, and pass it as `initScript` on EVERY `navigate_page`, reload, back and forward included. Re-run `label` with the new persona to relabel a tab in place.
 **DON'T set `document.title` once.** The app rewrites its title on render and navigation, so the label vanishes (a walk window read just the app's name); the script's `MutationObserver` re-applies it on every title change, and `initScript` re-installs it on every new document.
 `hooks/test-browser-label-guard.py` denies a `navigate_page` without the label script and records the owner's heartbeat on each labelled one.
@@ -65,6 +66,7 @@ TEST: `list_pages` shows one page per persona, each in its own named isolated co
 - `stale`: a blank tab (`about:blank`, new-tab page), an unlabelled tab, a tab whose `@owner` has no live session, a tab whose owner's last heartbeat is over 30 min old (`IDLE_MIN`), or your own tab of another task.
 - kept: `own` (your task), `live` (another owner's session is live and drove its walk in the last 30 min), `unknown` (the session probe failed).
 **DON'T hand Simon a step while `sweep` reports a close failure or a `stale` page remains.** Close it, or re-label your own tab, first.
+**DO run `python3 ~/.agents/bin/test-browser-tabs.py step --task "<task>"` before the step message, name the current walk label and any leftover window it reports.** Close only windows you can prove you own; unknown and foreign windows stay. The notice never blocks a reply.
 WHY: four test-browser windows open at once, three from earlier walks and the current one titled only with the app's name, left Simon unable to tell which to use.
 TEST: at every step message, `sweep` ran in the same turn, every page in `list_pages` carries a `▶ … · @owner` label, none is `stale`, and the step names its tab by that label; after each `navigate_page` or reload the label is still on the title.
 
