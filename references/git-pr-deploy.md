@@ -906,6 +906,11 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   oldest first, each failure confirmed once; only the landing that first fails one is reverted (its own
   before..sha), and a criterion already red on the base reverts nothing (`red-before`). Every verdict goes
   to `<git-common-dir>/agent-config-postmerge.jsonl` and the lander's terminal. Re-land a fix as a new unit.
+- **DO bring back every commit an automatic revert undid, not only the one its subject names:** list them with
+  `git log --no-merges --oneline <sha before>..<landed sha>` (both are in the revert's message), then re-land each
+  one, or record why it is dropped, once the failing check is explained. TEST: every listed commit's change is on
+  main or has a drop reason (the fix for 12 changes lost after December reverts whose failing check had nothing
+  to do with them).
 - **Land the most important repair first:** `config_land_queue.py enqueue` derives P1 from the required
   Evidence block's dated current-session report of a live symptom and the actual changed files
   (chat/Stop/prompt errors and machine overload included); P2 covers standing instructions and merge
