@@ -870,7 +870,9 @@ class QuestionsGlance(unittest.TestCase):
             self.assertEqual(ps.fast_orchestrator(args), 0)
         self.assertLess(marks[0][1], marks[1][1])
         self.assertIn('as of ', output.getvalue())
-        self.assertIn('Questions as of '+datetime.fromtimestamp(saved['questions_at']).astimezone().strftime('%H:%M'),
+        read_at = datetime.fromtimestamp(saved['questions_at']).astimezone()
+        clock_format = '%H:%M' if read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
+        self.assertIn('Questions as of '+read_at.strftime(clock_format),
                       output.getvalue())
 
     def test_cold_view_uses_only_three_second_inventory_and_marks_history_unread(self):
@@ -1188,6 +1190,10 @@ class QuestionsGlance(unittest.TestCase):
                 self.assertNotIn('3', projected['actions'])
                 self.assertIn('3', projected['refreshing'])
                 read.assert_called_once()
+            same_second = dict(t='decision', action='hold', pr='3',
+                               ts=datetime.fromtimestamp(int(after), timezone.utc).isoformat())
+            with patch.object(decision_ledger, 'signed_rows', return_value=[same_second]):
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
 
     def test_non_pr_actions_remain_visible_but_stale_reply_words_do_not(self):
         data, facts = self.data()

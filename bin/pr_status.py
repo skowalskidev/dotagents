@@ -1504,7 +1504,8 @@ def local_changes_since_save(root, saved, snapshot):
         except OSError:
             return wanted | {''}
         for row in rows:
-            if obligations_stamp(row.get('ts', '')) <= after:
+            # Native journal timestamps have whole-second precision; a row in the same second may be newer.
+            if obligations_stamp(row.get('ts', '')) < int(after):
                 continue
             number = str(row.get('pr') or row.get('target') or '')
             if number in wanted:
