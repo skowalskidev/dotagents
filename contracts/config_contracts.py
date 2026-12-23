@@ -382,6 +382,16 @@ CONTRACTS: dict[str, dict] = {
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
     },
+    "skills/sk/skills/work-sub-orchestrator/SKILL.md": {
+        "mission": "One area of related work reaches Simon's Orchestrator as proven results, and no ask of his is lost or bent on the way up.",
+        "purpose": "The role page of the area lead between the Orchestrator and its workers, in project and config scope; contracts/agent_roles.json and references/parallelization.md § Sub-orchestrator own the rules it points at.",
+        "criteria": [
+            "A Sub-orchestrator starts no other Sub-orchestrator, never addresses Simon and holds one named area; a project area opens for at least three workers over more than 24 hours and keeps three to five.",
+            "Every incoming ask is filed with its native source message and its reply_to profile before config work is checked for being finished; a missing route or proof stays unknown or open (bin/agent_roles.test.py, bin/ask_audit.test.py).",
+            "Reports go to the Orchestrator of the originating profile, resolved by role at send time, and never close a row; the service ends only when config-idle reports can_close true.",
+            "Orders and merge words come only from the parent; the page grants no approval, merge, spend or production right.",
+        ],
+    },
     "skills/sk/skills/work-worker/SKILL.md": {
         "mission": "Every managed terminal worker gets one canonical role page before its task and returns proof to its parent.",
         "purpose": "Task ownership, reporting, native permission safeguards, learning and cleanup for project and config workers.",
