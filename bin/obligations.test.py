@@ -2414,6 +2414,12 @@ def recorder_line_contract():
                 intake.recover(event)
                 check(lost.exists() and herdr.exists(), "a second pass on the same line leaves it to the first")
             with patch.object(intake, "PASS_S", 120):  # a loaded machine needs more than one live pass for these
+                held = ledger.with_name(ledger.name + ".lock")
+                held.mkdir()
+                intake.recover(event)
+                check(herdr.exists() and herdr.name in {p.name for p in intake.pending_dir("fast").glob("*.json")},
+                      "words that are known wait for a locked ledger, however old they are")
+                held.rmdir()
                 intake.recover(event)
             kept = ledger.read_text()
             check(kept.count("/typed through Herdr")==1 and kept.count("/typed while it worked")==1,

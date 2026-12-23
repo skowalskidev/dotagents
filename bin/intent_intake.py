@@ -105,6 +105,7 @@ def native_lines(record):
 
 
 GIVE_UP_S = 600   # the transcript holds a prompt seconds after it is typed; one still absent by then never comes
+TRIES = 20       # passes that find the words but cannot write them: the ledger is locked, or the folder has none
 PASS_S = 5        # one recovery pass: its caller stops it after 8 s
 OLD_PEER_S = 86400
 
@@ -388,7 +389,13 @@ def copy_waiting(sid):
                 else:
                     fast_submit(retry, pending=path, record=record)
             if path.exists():
-                if age < GIVE_UP_S:
+                if text is not None:  # known words: a locked ledger is tried again, a folder with no ledger is not for good
+                    record = json.loads(path.read_text())
+                    record["tries"] = record.get("tries", 0) + 1
+                    save_pointer(path, record)
+                    if record["tries"] < TRIES:
+                        break
+                elif age < GIVE_UP_S:
                     break
                 set_aside(path, sid)
         except (ValueError, OSError, KeyError):

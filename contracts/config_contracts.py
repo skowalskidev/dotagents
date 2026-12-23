@@ -68,7 +68,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",
         "purpose": "Capture the current input with bounded synchronous work and resume pending intake.",
         "criteria": ["Durable intake identifies the native event before deferred reconciliation; persisted recovery pointers exclude raw prompt content and credentials.",
-                     "A prompt typed through Herdr (promptSource sdk) or typed mid-turn (queue-operation) reaches the ledger with the time it was typed. An entry with no transcript match leaves the line after 10 minutes, is kept in .intent-ledger/unread and marks the session unrecorded; a timer's or an agent's message is never an ask; one recovery pass runs per session (bin/obligations.test.py recorder_line_contract)."],
+                     "A prompt typed through Herdr (promptSource sdk) or typed mid-turn (queue-operation) reaches the ledger with the time it was typed. An entry with no transcript match leaves the line after 10 minutes, is kept in .intent-ledger/unread and marks the session unrecorded; one whose words are known but cannot be written is tried 20 times first; a timer's or an agent's message is never an ask; one recovery pass runs per session (bin/obligations.test.py recorder_line_contract)."],
     },
     "contracts/prompt_hooks.json": {
         "mission": "Every registered producer keeps an explicit prompt-intake mode.",
