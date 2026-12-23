@@ -7,6 +7,7 @@
       "home": "profile",
       "skill": "orchestrator-status",
       "owns": ["config changes", "load balancing and placement", "machines", "PR work and merges", "Herdr spaces", "every task not owned by another role"],
+      "keeps": ["config", "dotagents", "~/.agents"],
       "routes_down": {"review belt": "reviewer", "what to test": "reviewer", "what should i test": "reviewer",
                       "should i test": "reviewer", "test something": "reviewer", "ready to test": "reviewer",
                       "ready for testing": "reviewer", "to review": "reviewer", "ready for review": "reviewer",

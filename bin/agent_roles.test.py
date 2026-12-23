@@ -75,6 +75,11 @@ for ask in ("i wqant to test it quickly to verify the happy path", "I want to te
             "can i tset it on my phone", "I'd like to verify the happy path", "lemme poke at it quickly"):
     check(ar.route(roles, "orchestrator", ask) == "down reviewer",
           f"a first-person test ask typed in the Orchestrator must go to the Reviewer: {ask!r}")
+# 2026-12-22: a config message naming a walk was sent to the Reviewer.
+for ask in ("fix the config so the walk window closes itself", "make the dotagents preview rule stick"):
+    check(ar.route(roles, "orchestrator", ask) == "handle", f"a config ask stays with the Orchestrator: {ask!r}")
+check(ar.route(roles, "orchestrator", "let me test the config screen on #2038") == "down reviewer",
+      "a walk ask on a named PR goes to the Reviewer whatever it is about")
 for ask in ("do you need me to test?", "run the tests on main", "i want the tests to pass on main",
             "I'll check the CI logs", "do you want me to verify it"):
     check(ar.route(roles, "orchestrator", ask) == "handle",
