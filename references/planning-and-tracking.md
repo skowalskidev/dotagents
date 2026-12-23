@@ -55,6 +55,10 @@ explicitly dropped is simply no longer in the document, and the plan still reads
   TEST: zero source-free criteria presented as requirements; a generic “nothing clipped at rest”
   criterion cannot override a requested overlay. Re-check the mapping after every correction.
 
+DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.
+TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+DO compare the finished result too, not only the plan.
+
 ## Check every decided rule against the goal it serves
 
 A criterion can be met and still work against the reason the ticket exists. Judged one by one, a rule

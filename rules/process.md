@@ -145,6 +145,9 @@ to, before hand-back.** Ship-report proves the journeys; the harness reviews and
 its gate. Record the result with `intent-ledger.sh gate`.
 TEST: a hand-back naming an open PR from this run cites that PR's landing-gate result.
 
+DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.
+(an exact copy: `references/workflow-loops.md` § Build from a supplied design source)
+
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing
 authorization overriding the default ask-first behavior (`references/git-pr-deploy.md` § Git, PRs, integration).
