@@ -36,6 +36,7 @@ def _load(name, path):
 
 
 roles_mod = _load("agent_roles", ROOT / "bin" / "agent_roles.py")
+typed_messages = _load("typed_messages", ROOT / "bin" / "typed_messages.py")
 fwg = _load("foreground_wait_guard", ROOT / "hooks" / "foreground-wait-guard.py")
 SPAWN = re.compile(r"\b(?:hc\s+run|worker_launch\.py|claude-launch\.py)\b")
 SEND = "python3 ~/.agents/bin/agent_roles.py send reviewer --cwd <repo root> \"<his words verbatim>\""
@@ -54,7 +55,11 @@ def main():
     if not fwg.is_orchestrator(payload):
         return 0
     if event == "UserPromptSubmit":
-        prompt = str(payload.get("prompt") or "")
+        # Only words Simon typed: a worker's report, a job notice, a wake, a skill's text or a paste asks for no walk
+        # (2026-12-22: most of the notes in one Orchestrator session answered such messages).
+        prompt = typed_messages.own_text(str(payload.get("prompt") or ""))
+        if prompt.startswith(("SESSION WAKE [", "Base directory for this skill:")):
+            return 0
         if roles_mod.route(roles_mod.load(), "orchestrator", prompt) == "down reviewer":
             emit(event, additionalContext=(
                 "Orchestrator routing (contracts/agent_roles.json): this message is a test, walk, preview or review "
