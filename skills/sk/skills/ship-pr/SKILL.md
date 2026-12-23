@@ -108,6 +108,9 @@ affected on deploy:
   `Verification runs (head <sha>)`, Screenshots; skip only a section its tier or change does not need.
   `## Review` holds one line naming the full-diff pass's sha, files covered and its CRITICAL/HIGH
   result, a `| Finding | Verdict |` table (`FIXED <sha>`, or `KEPT: <why>`), then one `Security:` line.
+  DO add one completed line per reader on a new-generation PR, in addition to those existing review details:
+  `Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or OpenAI/Codex), using FIX for an open finding.
+  The same reader clears its own FIX only with a completed SHIP on the current or proven carried head.
   TEST: the fetched body's `SECTIONS` headings appear in that order (Simon, 2026-12-09, pointing at a
   PR laid out this way: "this one has nice pr layout").
 - DO give every body section a visible `##` or `###` heading, named as in `SECTIONS` in

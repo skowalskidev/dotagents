@@ -318,6 +318,24 @@ one, two = cli(), cli()
 check(rw.asks(draft.read_text()) and "asks nothing" not in one + two, f"an asking message is never 'asks nothing': {one!r} {two!r}")
 check(one.startswith("{") and two.startswith("watch already open: rw"), f"a repeat names the open watch: {two!r}")
 
+
+def test_unknown_original_text_is_hydrated_only_from_an_observed_read():
+    for label,text,observed,closed in [('statement','The completed note is shared.',True,True),
+                                       ('question','Could you check the note?',True,False),
+                                       ('agent-fed','The completed note is shared.',False,False),
+                                       ('missing',None,True,False)]:
+        root=Path(tempfile.mkdtemp(prefix='reply-hydrate-'));root.mkdir(exist_ok=True)
+        os.environ['REPLY_WATCH_NOW']=str(float(SENT)+60)
+        row=rw.capture(dict(channel=CH,ts=SENT,text=None,at=float(SENT)),root=root,sid=SID)
+        messages=[dict(ts=SENT,name='Sender',uid=SELF_UID,email='sender@example.invalid',text=text)]
+        rw.ingest(root,SID,CH,messages,observed=observed)
+        current=ob.store_state(root)[0][row['id']]
+        check((current.get('state')!='open')==closed,'unknown original-text closure '+label)
+        if observed and text and not closed:
+            check(current.get('ask')==text,'known asking text was not hydrated')
+
+test_unknown_original_text_is_hydrated_only_from_an_observed_read()
+
 print(f"{CHECKS[0] - len(FAILS)}/{CHECKS[0]} checks pass")
 for f in FAILS:
     print("FAIL:", f)

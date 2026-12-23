@@ -269,6 +269,49 @@ with patch('urllib.request.urlopen', return_value=Response(b'head-new plane=E'))
 with patch('urllib.request.urlopen', side_effect=TimeoutError):
     check(wl.probe_artifact(url='https://preview.invalid/story.js', expected=['head-new']) is None,
           'probe failure was treated as a verified wait')
+
+def test_a_report_returned_in_the_parent_agent_call_is_done():
+    import transcript_index
+    import io
+    import obligations
+    for label,status,error,tool,returned_id,want in [
+            ('returned','completed',False,'Agent','worker','DONE'),
+            ('active-task-alias','completed',False,'Task','worker','DONE'),
+            ('async','async_launched',False,'Agent','worker','STALLED'),
+            ('error','completed',True,'Agent','worker','STALLED'),
+            ('other-tool','completed',False,'Bash','worker','STALLED'),
+            ('other-agent','completed',False,'Agent','other','STALLED'),
+            ('stale','completed',False,'Agent','worker','STALLED'),
+            ('empty','completed',False,'Agent','worker','STALLED'),
+            ('resumed','completed',False,'Agent','worker','RUNNING'),
+            ('index-busy','completed',False,'Agent','worker','STALLED')]:
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder);subs=base/'project'/SESSION/'subagents';subs.mkdir(parents=True)
+            write_agent(subs,'worker',[entry('assistant','2026-12-09T11:58:00Z',[dict(type='text',text='Checked the requested page and returned the result.')])],finished=label!='resumed')
+            parent=subs.parent.with_suffix('.jsonl')
+            launched=entry('assistant','2026-12-09T11:57:00Z',[dict(type='tool_use',id='agent-call',name=tool,input={})])
+            response=entry('user','2026-12-09T11:58:01Z',[dict(type='tool_result',tool_use_id='agent-call',is_error=error,content='Returned the requested report.')])
+            response['toolUseResult']=dict(status=status,agentId=returned_id,content=[dict(type='text',text='Returned the requested report.')])
+            if label=='stale':response['timestamp']='2026-12-09T11:57:30Z'
+            if label=='empty':response['toolUseResult']['content']=[]
+            trace=json.dumps(launched)+'\n'+json.dumps(response)+'\n'
+            if label=='resumed':
+                trace+=json.dumps(entry('assistant','2026-12-09T11:58:02Z',[dict(type='tool_use',id='resume-call',name='Agent',input={'resume':'worker'})]))+'\n'
+            parent.write_text(trace)
+            from contextlib import nullcontext
+            blocked=patch.object(transcript_index,'fold',side_effect=transcript_index.Deferred('fixture')) if label=='index-busy' else nullcontext()
+            with patch.object(transcript_index,'HOME',str(base/'index')),blocked:
+                result=wl.inspect(subs/'agent-worker.jsonl',20,wl.parse_ts(NOW),checkout=False)
+            check(result['verdict']==want,'returned Agent recognition '+label+': '+result['verdict'])
+            if label=='index-busy':check('not yet readable' in result['last_said'],'an unread return receipt was not named')
+            if want=='DONE':
+                payload=dict(hook_event_name='UserPromptSubmit',session_id=SESSION,transcript_path=str(parent),cwd=str(base))
+                with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))),patch.object(obligations,'quiet_context',return_value='') as note,patch.object(transcript_index,'HOME',str(base/'index')):
+                    wl.cmd_hook()
+                check(not note.call_args.args[3],'the prompt hook called a returned helper stalled')
+
+test_a_report_returned_in_the_parent_agent_call_is_done()
+
 for f in FAILS:
     print("FAIL", f)
 print("worker_liveness.test: " + ("PASS" if not FAILS else f"{len(FAILS)} failure(s)"))

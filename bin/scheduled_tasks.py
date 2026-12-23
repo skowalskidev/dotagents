@@ -755,14 +755,31 @@ def last_fire(expr: str, after: dt.datetime, upto: dt.datetime) -> dt.datetime |
 
 
 # ------------------------------------------------------------------ store
-def root_of(cwd: str | None) -> Path:
-    base = os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd()
+def _root_metadata(base):
+    result=subprocess.run(['git','-C',str(base),'rev-parse','--path-format=absolute',
+                           '--show-toplevel','--git-common-dir'],capture_output=True,text=True,timeout=5)
+    if result.returncode:
+        return None
+    parts=result.stdout.strip().splitlines()
+    if len(parts)!=2 or not all(parts):
+        raise ValueError('Git project metadata is incomplete')
+    return Path(parts[0]),Path(parts[1]).resolve()
+
+
+def root_of(cwd: str | None, *, explicit=False) -> Path:
+    project=os.environ.get('CLAUDE_PROJECT_DIR')
+    base=cwd if explicit and cwd else project or cwd or os.getcwd()
     try:
-        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True,
-                             text=True, timeout=5).stdout.strip()
-    except Exception:
-        top = ""
-    return Path(top or base)
+        selected=_root_metadata(base)
+        if selected and explicit and cwd and project:
+            context=selected if os.path.abspath(str(cwd))==os.path.abspath(project) else _root_metadata(project)
+            if context and selected[1]==context[1]:
+                return context[0]
+    except (OSError,subprocess.SubprocessError,ValueError) as exc:
+        if explicit and cwd:
+            raise ValueError('Cannot verify the explicit project journal') from exc
+        return Path(base)
+    return selected[0] if selected else Path(base)
 
 
 def load(root: Path) -> list[dict]:
@@ -1023,7 +1040,7 @@ def main(argv: list[str]) -> int:
         except Exception:
             pass
         return 0
-    root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None)
+    root = root_of(argv[argv.index("--root") + 1] if "--root" in argv else None, explicit="--root" in argv)
     tasks = load(root)
     if cmd in ("done", "cancel") and len(argv) > 1:
         hit = [t for t in tasks if argv[1] in (t.get("id"), t.get("job_id"))]

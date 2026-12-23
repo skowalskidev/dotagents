@@ -1,6 +1,6 @@
 ---
 name: orchestrator-status
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and reports every authored open PR on status, actionable first, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status.
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; reads every space, places each task on the right machine through the machine allocator, dispatches it to a named space or a subagent, tracks every workstream in the one plan, and reports every authored open PR on status, actionable first, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status. Also use for "bring up the questions and answers", the q&as I asked, or PRs still unmerged.
 ---
 
 # Be the orchestrator
@@ -127,6 +127,10 @@ answering a test or review question holds no test steps and issues the hand-off,
 7. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
    is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
    Apply § Links to every mention in the final prose, including decision bullets and grouped IDs.
+   DO open every status answer with the printed `PR | Your questions and the answers | Your reply now` table.
+   DO route "bring up the questions and answers", "q&as", "my q and as" and "all the questions and answers to still unmerged prs" here.
+   TEST: every authored open PR appears once in that table, unanswered questions first; saved views show their age.
+   DO, when a row says "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
    Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
    each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
    findings, changes and Ready to merge verdict. Never hand-write a PR status list: the `obligations.py hook` Stop

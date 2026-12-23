@@ -46,6 +46,19 @@ a Standard or Deep BLOCKED reason names its unrun required stages as `Not run: <
 names its tier, and the gate refuses it until each stage that tier requires has a receipt on the gated
 sha (`hooks/intent-ledger.sh` owns the per-tier stage list; `intent-ledger.sh stages <tier> HEAD`
 prints what is missing).
+
+DO finish result receipts for PRs opened after STAGE_RESULT_SCHEMA publication with
+`intent-ledger.sh receipt <stage> <checkout> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+The existing recorder copies saved output beside its ledger in `stage-results/` and records a relative path,
+byte size and sha256. The landing reader verifies all three. Transfer the ledger and its sibling results
+through the existing same-project evidence handoff before worker cleanup; a ledger alone stays missing.
+The landing reader consumes the ignored, untracked worker ledger beside its own ledger without changing
+roles or copying asks. Both ledgers use the same sibling result directory; blocking results remain visible.
+OPENED never replaces a completed verdict. A later blocking result replaces SHIP until its completed recheck.
+Already-open PRs retain their earlier receipt format with a note, using verified home-push or bounded
+server fetch/pull evidence; unknown proof stays strict. Light keeps invocation receipts and its original
+two-argument receipt API. New matrix GAP rows must be zero, and each NEEDS-DRIVING row names an owner
+in its Owner column or as `owner: <name>`.
 **DO post a Light PR body with only the sections Light runs:** TLDR, Deploy TLDR, both journeys,
 `## Test matrix` (tier, trigger, skip line, results table), `## Regression check` (one row per modified
 pre-existing file with PASS or INTENDED; no Base-vs-head column) and `## Screenshots` (the BEFORE/AFTER
@@ -1954,3 +1967,17 @@ Worth an explicit check whenever the change touches one:
 - **A fresh checkout is usually NOT ready to run tests, and its failures are not a baseline.** Determine one-time setup from allowed guidance or executable config (dependency install, native or codegen builds, pinned runtime, emulators). Run it before reading anything into a red suite. An unprepared tree fails identically to broken code, so recording that as the starting state silently blocks every later verdict.
 - When project guidance is allowed, treat its playbook as a LIVING doc: fix a wrong step empirically and update it so the next run does not re-solve the problem.
 - Machine-local secrets (test-account passwords, local paths) stay in the project's gitignored `CLAUDE.local.md`, referenced by name — never write a secret value into the committed playbook.
+
+DO let the landing-owning session record its own independent reader's completed recheck after a worker FIX.
+The merged receipt reader orders both evidence ledgers by their receipt headings; the newest finished result
+on a head, then the newest eligible carried result per stage and branch, decides. OPENED supplies no recheck.
+For a newly opened sensitive PR the hook and gate both apply Standard requirements to a Light label;
+verified already-open PRs retain their previous tier. Small monitoring-only changes retain Light.
+
+### Fixed result form
+
+A PR opened after this form went live is read by it alone; no other sentence, count or cell counts as a result.
+DO use exactly one matrix summary: `Matrix: covered=5 gap=0 needs-driving=1 skipped=2`.
+DO use `| Case | Verdict | Owner | Fails without the change | Evidence |`; Verdict is COVERED, GAP, NEEDS-DRIVING or SKIPPED, counts match the summary, gap is zero, NEEDS-DRIVING has a named Owner and SKIPPED its reason in Evidence.
+A tier that skips the matrix writes its skip line instead; the `### Price match` table is read by its own rule.
+DO write each completed reviewer as `Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or OpenAI); use FIX for an open blocker.

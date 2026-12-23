@@ -174,6 +174,18 @@ class SharedRecordTests(unittest.TestCase):
         return dm.hook({"session_id": session, "prompt": prompt, "transcript_path": transcript,
                         "cwd": str(self.tmp)}, host)
 
+    def test_altered_worker_envelope_never_ends_a_draft(self):
+        for index,text in enumerate(('<agent-worker-role>\nRole.\n</agent-worker-role>\n\nimplement',
+                                     '<agent-worker-role>\nimplement','<agent-worker-role changed>\nship')):
+            self.at(1)
+            self.codex('draftB'+str(index),['on #42 move the close button'])
+            self.assertEqual(self.hook('draftB'+str(index),'on #42 move the close button',host='codex'),dm.LINE)
+            self.at(2)
+            out=self.hook('agentA'+str(index),text,self.claude('agentA'+str(index),[text]),'claude')
+            self.assertNotIn('DRAFT MODE ENDED',out)
+            self.at(3)
+            self.assertNotIn('DRAFT MODE ENDED ELSEWHERE',self.hook('draftB'+str(index),'<hc from="t1">status</hc>',host='codex'))
+
     def test_an_exit_typed_in_session_a_releases_draft_in_session_b(self):
         feedback = "on #2128 move the X to an overlay"
         self.codex("codexB", [feedback])
@@ -292,6 +304,7 @@ class IntakeTests(unittest.TestCase):
             e = dict(os.environ, AGENT_HOME=str(ROOT), AGENT_INTAKE_STATE_DIR=tmp,
                      AGENT_SESSION_LEARNING_DIR=tmp + "/learning", AGENT_SESSION_ROOT_DIR=tmp + "/roots",
                      AGENT_INTAKE_BUDGET_S="-1", DECISION_LEDGER_HOME=tmp + "/state", **env)
+            e["AGENT_DELEGATED_WORKER"] = env.get("AGENT_DELEGATED_WORKER", "0")
             e.pop("AGENT_INTAKE_GATE", None)
             e.pop("AGENT_SESSION_RESUMED", None)
             payload = json.dumps({"session_id": "draftmodetest", "prompt": prompt, "cwd": tmp})

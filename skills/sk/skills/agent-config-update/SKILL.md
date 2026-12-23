@@ -85,7 +85,15 @@ behavioral → `rules/`; deep how-to → `references/`; executable enforcement �
 `references/project-instructions.md`); deterministic wiring → `settings.json`. **Top-level `~/.agents/CLAUDE.md` stays a
 thin index** (one line per rule/reference), never the detail.
 
-**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+**Place drafting and tests on any eligible machine; land only at home.** Check
+`python3 ~/.agents/bin/config_home.py is-home`. On a server, use the same owned
+`config-update/<slug>` worktree, native approvals, diff review, tests and secret scan, then commit the
+draft locally. Keep its existing `no_push` URL; never push, merge into live main or activate from there.
+Send the committed branch, exact head and source checkout to the Config Orchestrator. At home it runs
+`config_land_queue.py --root <home checkout> adopt --on <machine> --source <remote worktree> --branch config-update/<slug> --target <new home worktree>`.
+Adoption verifies origin and head, pulls only committed Git objects and preserves existing branches.
+Claim that adopted branch with `config_branches.py`, then use `/sk:agent-config-sync` for the normal
+review, affected checks and reviewed-hash queue. Drafting never grants a remote landing or service login.
 
 ## Step 1 · Resolve the target (INFER + PROPOSE — don't ask upfront)
 
@@ -372,7 +380,9 @@ change reaches sync in the same run instead of waiting for a generic approval qu
 - Edit the target file in place (the SKILL.md or the resolved CLAUDE.md): extend the right section or add a
   tightly-scoped new one. Prefer extending an existing section (DRY) over adding a near-duplicate heading.
 - Keep the file coherent — additions read as if they were always there, same formatting and altitude.
-- **Do not bloat.** If an addition overlaps an existing line, merge them into one sharper line rather than
+- **DO keep existing lines word for word and add to them** (`references/config-writing-standard.md` § Keep the existing words
+  and add to them); a changed or removed line needs its `Reworded:` line in the commit body.
+- **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
   leaving a one-line pointer.** DON'T delete or trim an existing instruction, example or TEST to fit:

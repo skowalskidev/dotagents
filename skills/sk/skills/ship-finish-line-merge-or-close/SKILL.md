@@ -107,3 +107,6 @@ with its head sha; no MERGE ran with a check `unknown`; every WRONG outcome has 
 `no change: <why>` line. (Shaped by its first run: two PRs finished together on a remote agent machine, one
 dropping columns the deployed reader still read in the same deploy that removed that reader, while the
 database deploys before the functions. The deploy-order condition exists for that case.)
+
+
+DO record each FLAG with its exact current head and project root using `finish_line_ledger.py record --root <project checkout>` before ending that PR's finish-line pass. The verdict owner disarms its matching armed merge and reports the open point. A failed or unconfirmed disarm is still a hold; report it. The shared reader frees that hold only for a later current-head MERGE verdict or a later merge order verified by the existing native decision ledger. A changed head gets a fresh judgement before merging; an unreadable verdict ledger holds with its named reason. A clear verdict never grants a human merge word. TEST: `bin/finish_line_ledger.test.py test_flag_guard_and_disarm`, `test_record_flag_uses_the_disarm_owner_and_requires_exact_head`; the read-only landing gate and queue consume this same owner.

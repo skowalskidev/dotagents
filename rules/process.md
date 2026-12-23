@@ -67,7 +67,7 @@ DO recover recorded answers before asking, then front-load all missing inputs in
 
 ### Plan within the authorized scope
 DO run authorized work to its end: the PR's or ticket's written plan beats a brief's number; a worker
-asks t1, never Simon; take, record and report a recommended option inside standing authority. Ask Simon
+asks its parent, never Simon; take, record and report a recommended option inside standing authority. Ask Simon
 only for a product merge with no word, a prod write outside a merged Deploy TLDR, spend, a message,
 access or irreversible data; never repeat an unchanged ask on a wake.
 `references/planning-and-tracking.md` § Decide within standing authority.
