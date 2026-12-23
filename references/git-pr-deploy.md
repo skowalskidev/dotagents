@@ -700,7 +700,7 @@ TEST: no hand-back asks Simon to rerun or retype an order while an untried route
 
 ## Monitoring-only changes — merge at the bar, no merge word
 
-Simon's words, 2026-12-23: "the sre bot needs a fix to auomerge more prs and only hold off on merging critical ones which
+Simon's words, 2026-12-23: "the [repair bot] needs a fix to auomerge more prs and only hold off on merging critical ones which
 could affect payment or happy path negatively".
 
 Simon's standing authorization (2026-11-18): a monitoring-bot fix is like a config fix, automatic
