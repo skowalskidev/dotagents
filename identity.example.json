@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to identity.local.json (untracked) and fill in YOUR accounts. This is the single source for the work/personal values the guard hooks compare against and the SessionStart hook injects into context. No secrets go here \u2014 just identifiers. Empty/missing values make the rule that needs them no-op (fail open), never match-everything. connectorRoots names the two local connector registry roots (one per boundary, outside every repo); bin/connector_registry.py reads them, plus an optional account-free common root. automatedSessionPaths lists folders whose Claude sessions only a program prompts (a batch runner); bin/session_learning.py records them as holding no typed message. machineRegistry is the local machine registry bin/machine_allocator.py reads (default ~/.config/agents/machines.json). configHomeHost names the one machine (short hostname) that lands config changes and runs the end-of-session learning; with no value the macOS machine is home (bin/config_home.py). profiles (optional) splits the work/personal boundary per company or client: each profile names its class (work|personal), the git-origin substrings or path prefixes it matches, its accounts, its agents' login homes and its own cloudProjects (denied in every other profile's repos); with none, personal and work derive from workOrgMatch (bin/boundaries.py). A profile may own a connector registry root, connectorRoots.<profile> (its index.json boundary is the profile name): its repos then resolve only that root plus common, and every other profile is denied its routes; a profile without one keeps its class root.",
+  "_comment": "Copy to identity.local.json (untracked) and fill in YOUR accounts. This is the single source for the work/personal values the guard hooks compare against and the SessionStart hook injects into context. No secrets go here \u2014 just identifiers. Empty/missing values make the rule that needs them no-op (fail open), never match-everything. connectorRoots names the two local connector registry roots (one per boundary, outside every repo); bin/connector_registry.py reads them, plus an optional account-free common root. automatedSessionPaths lists folders whose Claude sessions only a program prompts (a batch runner); bin/session_learning.py records them as holding no typed message. machineRegistry is the local machine registry bin/machine_allocator.py reads (default ~/.config/agents/machines.json). configHomeHost names the one machine (short hostname) that lands config changes and runs the end-of-session learning; with no value the macOS machine is home (bin/config_home.py). profiles (optional) splits the work/personal boundary per company or client: each profile names its class (work|personal), the git-origin substrings or path prefixes it matches, its accounts, its agents' login homes and its own cloudProjects (denied in every other profile's repos); with none, personal and work derive from workOrgMatch (bin/boundaries.py). A profile may own a connector registry root, connectorRoots.<profile> (its index.json boundary is the profile name): its repos then resolve only that root plus common, and every other profile is denied its routes; a profile without one keeps its class root. removedApps lists the Mac apps you removed, so bin/app_leftovers.py may clean up after them: name, bundleId, removed (the day, YYYY-MM-DD), folders (its known folders and files), marks (words that name it in SSH and tool configs) and an optional Homebrew cask.",
   "workOrgMatch": "YourOrg-Inc",
   "workEmail": "you@work.example",
   "workClaudeLogins": [
@@ -26,6 +26,20 @@
     "destination": "always-on-worker",
     "timeZone": "Etc/UTC"
   },
+  "removedApps": [
+    {
+      "name": "Example Workspaces",
+      "bundleId": "com.example.workspaces",
+      "removed": "2026-01-31",
+      "folders": [
+        "~/example-workspaces",
+        "~/Library/Application Support/com.example.workspaces"
+      ],
+      "marks": [
+        "example_workspaces_config"
+      ]
+    }
+  ],
   "configHomeHost": "your-mac",
   "ticketUrls": {
     "ABC": "https://tracker.example/issue"

@@ -28,7 +28,8 @@ WHAT IT DOES (one engine, hook events, no daemon):
                     or carried orders (reaffirm); it creates no order and binds to no PR.
   PostToolUse Bash  `gh pr merge N` marks the decisions for N queued, never executed: only a PR GitHub
                     reports MERGED is executed (2026-12-07: orders for #1877 and #1778, given three times each,
-                    were spent by queue runs the queue then ejected).
+                    were spent by queue runs the queue then ejected). That starts `close-replaced` apart from the
+                    hook: the older PRs it replaced close through `supersede`, or stay open with one note.
 
 TRUST: only this engine, from a typed prompt, writes decisions; bin/reply_watch.py adds one kind, a
 delegated-choice decision, only when a harness-observed teammate reply equals an option Simon typed for that
@@ -1771,6 +1772,7 @@ def retire(root: Path, open_numbers: set) -> None:
         state=states.get(d['pr'])
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
+            close_replaced_in_background(root, d["pr"])
         elif state == "CLOSED" and not carry(root, d):
             retire_closed_order(root,d)
         if state in ("MERGED", "CLOSED"):
@@ -1942,8 +1944,11 @@ def supersession_proof(root, tmp, old, target, replacement, *, require_checkout=
     combined = base
     evidence = {}
     for n, (state, source_branch, source_base, source, owner, _) in old.items():
-        if state not in ("open", "closed") or (source_branch, source_base) != (branch, base) or author and owner != author:
+        if (state not in ("open", "closed") or source_branch != branch or author and owner != author
+                or replacement and source_base != base):
             raise ValueError(f"#{n} has incompatible state, author or target base")
+        if source_base != base:  # GitHub keeps the base sha of the PR's last push, so any merge since leaves it behind
+            git("merge-base", "--is-ancestor", source_base, base)
         fork = git("merge-base", "--all", source_base, source)
         if (not re.fullmatch(r"[0-9a-f]{40}", fork) or fork == source
                 or git("rev-parse", fork + "^{tree}") == git("rev-parse", source + "^{tree}")):
@@ -1965,6 +1970,16 @@ def supersession_proof(root, tmp, old, target, replacement, *, require_checkout=
             combined = merged_tree(combined)
         evidence[n] = f"{fork}..{source} adds zero changes to destination tree {actual}"
     return evidence, not replacement or combined == actual
+
+
+def replaced_numbers(body: str, repo: str) -> set:
+    """The PR numbers of `repo` a body names on its `Supersedes: #A, #B` (or `Replaces:`) lines; `other/repo#C` is none."""
+    refs = set()
+    for line in body.splitlines():
+        if re.match(r"\s*(?:replaces|supersedes)\s*:", line, re.I):
+            refs.update(n for where, n in re.findall(r"([\w.-]+/[\w.-]+)?#([1-9]\d*)\b", line)
+                        if not where or where.lower() == repo)
+    return refs
 
 
 def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
@@ -1989,11 +2004,7 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
     def destination():
         if replacement:
             record = pull(replacement)
-            refs = set()
-            for line in record[5].splitlines():
-                if re.match(r"\s*(?:replaces|supersedes)\s*:", line, re.I):
-                    refs.update(re.findall(r"#([1-9]\d*)\b", line))
-            if record[0] != "open" or refs != set(originals):
+            if record[0] != "open" or replaced_numbers(record[5], repo) != set(originals):
                 raise ValueError("open replacement must identify exactly the originals")
             return record[1:5]
         branch = read(["api", f"repos/{repo}"])["default_branch"]
@@ -2185,6 +2196,238 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
             "holds_moved": [h["id"] for h in holds], "branches": "retained"}
 
 
+# ------------------------------------------------------------------ close what a merged PR replaced
+# "did you superseeded the prior prs? which you merged? if not then fix the config" (2026-12-14): the command above
+# existed and nothing ran it. A confirmed merge now starts it apart from the merge path. Every refusal stays a refusal.
+REPLACED = Path(".context") / "replaced-prs.json"
+# {"merged": {pr: "done" | WAITING | why it failed}, "open": {pr: {why, by, ts}}, "dropped": {no PR here: {by, ts}},
+#  "told": {note id: ts}}
+MERGE_RUN = re.compile(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b")
+WAITING, CUT_OFF = "waiting", "the run did not finish"
+
+
+def _replaced_path(root: Path) -> Path:
+    """One file per clone, in the main checkout: a worker merges in its own worktree and the home session sits in another."""
+    with contextlib.suppress(OSError, IndexError):
+        dot = root / ".git"
+        if dot.is_file():
+            own = (root / dot.read_text(encoding="utf-8").split(":", 1)[1].strip()).resolve()
+            if own.parent.name == "worktrees" and own.parent.parent.name == ".git":
+                return own.parent.parent.parent / REPLACED
+    return root / REPLACED
+
+
+def _replaced_state(root: Path) -> dict:
+    try:
+        saved = json.loads(_replaced_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {k: saved.get(k) if isinstance(saved, dict) and isinstance(saved.get(k), dict) else {}
+            for k in ("merged", "open", "dropped", "told")}
+
+
+def _replaced_change(root: Path, change) -> None:
+    """Apply `change(state)` to the newest state. This lock is held for one write only, never for a closing run."""
+    path = _replaced_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".write-lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = _replaced_state(root)
+        change(state)
+        atomic_file.write_text(path, json.dumps(state), mode=0o600)
+
+
+def merge_waits_for_closing(root: Path, merged: str) -> None:
+    """Record that #N was merged, or a merge of it was run, for the next closing run. Never raises."""
+    if os.environ.get("DECISION_LEDGER_HOME"):
+        return
+    with contextlib.suppress(Exception):
+        _replaced_change(root, lambda state: state["merged"].setdefault(str(merged), WAITING))
+
+
+def close_replaced_in_background(root: Path, merged: str | None = None) -> None:
+    """Start `close-replaced` for a PR GitHub reports MERGED, or for the recorded ones. A delegated worker only records
+    its merge: a home session's next prompt or merge runs it. Never waits, never raises; off in a test's own home."""
+    if os.environ.get("DECISION_LEDGER_HOME"):
+        return
+    if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+        if merged:
+            merge_waits_for_closing(root, merged)
+        return
+    try:
+        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "close-replaced",
+                          *(["--pr", str(merged)] if merged else []), "--root", str(root)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:  # noqa: BLE001 - side work never reaches the merge
+        pass
+
+
+def close_waiting_in_background(root: Path, open_numbers: set) -> None:
+    """At a home prompt: start one run when a recorded merge has left the open list. No GitHub call of its own; an
+    empty list is unreadable or leaves nothing to close."""
+    if open_numbers and any(said == WAITING and n not in open_numbers
+                            for n, said in _replaced_state(root)["merged"].items()):
+        close_replaced_in_background(root)
+
+
+def close_replaced(root: Path, merged: str | None = None) -> dict:
+    """Close, one by one through supersede_prs, the PRs merged #N (and each recorded merge) names on its Supersedes line,
+    our own open PRs whose whole change the default branch already holds (one list call), and those an earlier merge left
+    open. One run per merged PR; what fails is kept with its reason (replaced_rows) and tried again at the next merge,
+    never in a loop. A number that is no PR here is dropped with one note."""
+    import guarded_rollback
+    import monitoring_only
+    import tempfile
+    from urllib.parse import quote
+    failed = (ValueError, KeyError, TypeError, AttributeError, RuntimeError, OSError, subprocess.SubprocessError)
+    def why(exc):
+        said = str(exc) if type(exc) in (ValueError, RuntimeError) else ""
+        return " ".join((said or type(exc).__name__).split())[:200]
+    path = _replaced_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = _replaced_state(root)
+        if merged and state["merged"].get(merged) == "done":
+            return {"closed": [], "open": {}}
+        waiting = list(dict.fromkeys([n for n, said in state["merged"].items() if said != "done"] + ([merged] if merged else [])))
+        if not waiting:
+            return {"closed": [], "open": {}}
+        _replaced_change(root, lambda now_state: now_state["merged"].update({n: CUT_OFF for n in waiting}))
+        try:
+            repo = monitoring_only.origin_slug(root).lower()
+            if not repo:
+                raise ValueError("no verified GitHub origin")
+            read = guarded_rollback.github(root, "github.read")
+            actor = str(guarded_rollback.github(root, "github.write")(["api", "user"])["login"]).casefold()
+            default = read(["api", f"repos/{repo}"])["default_branch"]
+        except failed as exc:
+            said = why(exc)
+            _replaced_change(root, lambda now_state: now_state["merged"].update({n: said for n in waiting}))
+            return {"closed": [], "open": {n: said for n in waiting}}
+
+        def fetch(*refs):
+            """Objects only: no local ref or FETCH_HEAD moves. One missing ref aborts its whole fetch and nothing else."""
+            with contextlib.suppress(*failed):
+                _run(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch", "--quiet", "--no-tags",
+                      "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", *refs], cwd=root,
+                     stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        def have(sha):
+            with contextlib.suppress(*failed):
+                return _run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=root, stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=30).returncode == 0
+            return False
+        def no_pr(n):
+            """True for an issue, or for a number GitHub does not know while it answers for the repository."""
+            with contextlib.suppress(*failed):
+                return "pull_request" not in read(["api", f"repos/{repo}/issues/{n}"])
+            with contextlib.suppress(*failed):
+                return read(["api", f"repos/{repo}"])["default_branch"] == default
+            return False
+
+        wanted = {n: row.get("by") or waiting[-1] for n, row in state["open"].items()}
+        results, closed, left, settled, dropped = {}, [], {}, [], {}
+        for by in waiting:
+            try:
+                pr = read(["api", f"repos/{repo}/pulls/{by}"])
+                if pr.get("merged") is True:
+                    wanted.update({n: by for n in replaced_numbers(pr.get("body") or "", repo) if n != by})
+                    results[by] = "done"
+                else:  # still in the merge queue, or closed unmerged and so replacing nothing
+                    results[by] = WAITING if pr["state"] == "open" else "done"
+            except failed as exc:
+                results[by] = why(exc)
+        try:
+            mine = {str(p["number"]): ("open", default, p["base"]["sha"], p["head"]["sha"], p["user"]["login"], "")
+                    for p in read(["api", f"repos/{repo}/pulls?state=open&per_page=100"])
+                    if p["user"]["login"].casefold() == actor and p["base"]["ref"] == default
+                    and ((p["head"].get("repo") or {}).get("full_name") or "").lower() == repo}
+        except failed:
+            mine = {}  # The named ones do not depend on this scan
+        fetch("refs/heads/" + default)
+        try:
+            head = read(["api", f"repos/{repo}/branches/{quote(default, safe='')}"])["commit"]["sha"]
+        except failed:
+            head = ""
+        missing = {n for n, record in mine.items() if not have(record[3])}
+        if missing:
+            fetch(*(f"refs/pull/{n}/head" for n in sorted(missing, key=int)))
+        for n, record in mine.items() if head else ():
+            if n not in wanted:
+                if n in missing and not have(record[3]):
+                    fetch(f"refs/pull/{n}/head")
+                with contextlib.suppress(*failed), tempfile.TemporaryDirectory(prefix="replaced-proof-") as tmp:
+                    supersession_proof(root, tmp, {n: record}, (default, head, head, None), None)
+                    wanted[n] = merged or waiting[-1]
+        for n, by in sorted(wanted.items(), key=lambda row: int(row[0])):
+            try:
+                pr = read(["api", f"repos/{repo}/pulls/{n}"])
+            except failed as exc:
+                if no_pr(n):
+                    dropped[n] = {"by": by, "ts": now()}
+                else:
+                    left[n] = {"why": why(exc), "by": by}
+                continue
+            try:
+                if pr["state"] == "open":
+                    if not have(pr["head"]["sha"]):
+                        fetch(f"refs/pull/{n}/head")
+                    supersede_prs(root, [n], None)
+                    closed.append(n)
+                settled.append(n)
+            except failed as exc:
+                left[n] = {"why": why(exc), "by": by}
+
+        def finish(now_state):
+            now_state["merged"].update(results)
+            for n in settled + list(dropped):
+                now_state["open"].pop(n, None)
+            now_state["dropped"].update(dropped)
+            for n, row in left.items():
+                was = now_state["open"].get(n) or {}
+                now_state["open"][n] = {**row, "ts": was.get("ts") if was.get("why") == row["why"] else now()}
+        _replaced_change(root, finish)
+        still = {n: row["why"] for n, row in _replaced_state(root)["open"].items()}
+    with contextlib.suppress(Exception):  # the count for the scheduled check; never fails the run
+        import orchestrator_log
+        orchestrator_log._append([{"t": "replaced-prs", "at": now(), "closed": len(closed), "open": len(still)}],
+                                 orchestrator_log.log_path())
+    return {"closed": closed, "open": still}
+
+
+def replaced_rows(root: Path) -> list:
+    """[(id, line)] for each replaced PR that could not be closed and was not told yet: one note per reason."""
+    state = _replaced_state(root)
+    def recent(row):
+        at = _instant(str(row.get("ts") or ""))
+        return at and (_instant(now()) - at).days < UNPROVEN_DAYS
+    lines = [(f"{n}: {row.get('why')}", f"#{n} is still open after #{row.get('by')} merged and replaced it: {row.get('why')}. "
+              "It is tried again at the next merge.") for n, row in state["open"].items() if recent(row)]
+    lines += [(f"{n}: no PR", f"#{n}, on the Supersedes line of merged #{row.get('by')}, is no PR in this repository. Nothing "
+               "was closed for it and it is not tried again.") for n, row in state["dropped"].items() if recent(row)]
+    lines += [(f"after {n}: {said}", f"The PRs that merged #{n} replaces were not checked: {said}. It is tried again at the "
+               "next merge.") for n, said in state["merged"].items()
+              if said not in ("done", WAITING) and not (said == CUT_OFF and _closing_now(root))]
+    return [(ident, line) for ident, line in lines if ident not in state["told"]]
+
+
+def _closing_now(root: Path) -> bool:
+    try:
+        with open(_replaced_path(root).with_suffix(".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def replaced_told(root: Path, idents: list) -> None:
+    if idents:
+        with contextlib.suppress(OSError):
+            _replaced_change(root, lambda state: state["told"].update({ident: now() for ident in idents}))
+
+
 # ------------------------------------------------------------------ re-affirm earlier orders with no numbers
 # "merge the ones that I've asked you to merge", "merge what I already told you" (2026-12-10): re-arms every merge
 # order he typed this session that is still open or carried. It never creates an order: no PR it did not already name.
@@ -2336,6 +2579,7 @@ def follow_queue(root: Path, session: str = "", candidates=(), deadline=None) ->
         state = queue_state(root, d["pr"], d.get("queued_at", ""), d.get("head",""),deadline)
         if state == "MERGED":
             append(root, {"t": "executed", "pr": d["pr"]})
+            close_replaced_in_background(root, d["pr"])
         elif state == "CLOSED" and not carry(root, d):
             retire_closed_order(root,d)
         if state in ("MERGED", "CLOSED"):
@@ -3130,6 +3374,11 @@ def main(argv: list) -> int:
                 guarded_rollback.capture_merges(payload)
             except Exception:
                 pass  # A missing receipt declines rollback authority, never the native tool event.
+            # Any session's own merge run, a worker's included, waits here until a home prompt sees it merged.
+            m = MERGE_RUN.search(str((payload.get("tool_input") or {}).get("command", ""))) if payload.get(
+                "tool_name") == "Bash" and isinstance(payload.get("tool_input"), dict) else None
+            if m:
+                merge_waits_for_closing(root_of(payload.get("cwd")), m.group(1))
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
             return 0
         try:
@@ -3151,6 +3400,7 @@ def main(argv: list) -> int:
                 drain_intakes(root,prs)
                 pair_orders(root,payload)
                 retire(root, {p["number"] for p in prs})
+                close_waiting_in_background(root, {str(p["number"]) for p in prs})
                 carry_sweep(root)
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
@@ -3183,6 +3433,8 @@ def main(argv: list) -> int:
                 rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
                 refused = unproven_rows(signed_rows(root, ("unproven", "unproven-shown")))
                 rows.extend((f"unproven:{e['id']}", line) for e, line in refused)
+                unclosed = replaced_rows(root)
+                rows.extend((f"replaced:{ident}", line) for ident, line in unclosed)
                 out = quiet_context(root,sid,"decisions",rows)
                 if out:
                     print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
@@ -3192,6 +3444,7 @@ def main(argv: list) -> int:
                 for e, line in refused:
                     if line in out:
                         append(root, {"t": "unproven-shown", "id": e["id"]})
+                replaced_told(root, [ident for ident, line in unclosed if line in out])
                 for d in classes:
                     if surface_text([d],root=root,heads=heads) in out:
                         append(root,dict(t="standing-surfaced",id=d["id"],pr=d["pr"],head=d["head"]))
@@ -3204,7 +3457,7 @@ def main(argv: list) -> int:
                         sync_in_background(root)
                     if time.time()-waits.stat().st_mtime > PAIR_S:
                         waits.unlink(missing_ok=True)
-                m = re.search(r"\bgh\s+pr\s+merge\s+(?:\S+\s+)*?(\d+)\b", str((payload.get("tool_input") or {}).get("command", "")))
+                m = MERGE_RUN.search(str((payload.get("tool_input") or {}).get("command", "")))
                 if m and not (payload.get("tool_response") or {}).get("interrupted"):
                     append(root, {"t": "queued", "pr": m.group(1)})
         except Exception:
@@ -3231,6 +3484,13 @@ def main(argv: list) -> int:
         except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
             print(f"supersede incomplete: {exc}", file=sys.stderr)
             return 2
+    if argv[0] == "close-replaced":
+        number = argv[argv.index("--pr") + 1] if "--pr" in argv[:-1] else None
+        if number is not None and not re.fullmatch(r"[1-9]\d*", number):
+            print("close-replaced needs --pr <number>, or no --pr for the recorded merges", file=sys.stderr)
+            return 2
+        print(json.dumps(close_replaced(root, number)))
+        return 0
     if argv[0] == "correct-hold-binding" and len(argv) >= 5:
         ident, path, offset, event_id = argv[1:5]
         row = replay(root).get(ident,{})
