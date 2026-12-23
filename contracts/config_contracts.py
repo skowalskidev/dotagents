@@ -216,7 +216,7 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/config_home.py": {
-        "mission": "Simon's config has one writer, his home machine, while every remote session's learning still "
+        "mission": "Simon's config has one publisher, his home machine, while every remote session's learning still "
                    "reaches it.",
         "purpose": "Decides the home machine, disables pushing ~/.agents elsewhere, and pulls remote sessions' "
                    "learning evidence read-only over SSH into state/remote-evidence/<host>/.",
@@ -3871,6 +3871,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A finished config branch lands within 30 min without its agent waiting: one marshal owns the landing queue.",
         "purpose": "Merge-queue owner for config landings: enqueue a reviewed config-update/* worktree and hand off; one detached marshal per machine lands the queue serially through bin/config-land-check.py and records each outcome; status, kick, lag and waiting report it.",
         "criteria": [
+            "adopt runs only at home and pulls a clean committed config-update branch over the existing ruled-out-host gateway. The source origin is checked before reading its bundle; advertised head and bundle prerequisites must match; an existing branch or worktree is preserved. No remote push, landing, overlay or credential transfer occurs (bin/config_land_queue.test.py test_remote_draft_adoption, test_bad_remote_draft_is_not_adopted).",
             'Withdrawal holds only the exact branch operation lock: an in-flight attempt refuses without mutation, an unrelated marshal continues, and stale snapshots cannot start removed or replaced entries; branch/worktree remain (config_land_queue.test.py).',
             "enqueue retains queued_by separately from the drafting owner; blocked and landed history retain by, so next-input context assigns a refused submission to the session that queued it.",
             "One full run covers up to 5 landings: it waits at most 30 min, only while something is queued or a branch was committed in the last 30 min, and starts at once otherwise. A change to a guard, the landing step or the ask recorder shares no run.",
