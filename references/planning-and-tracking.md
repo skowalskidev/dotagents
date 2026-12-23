@@ -505,9 +505,7 @@ DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
-TEST: every item Simon asked to have done is, at hand-back, done or blocked by a named Simon-only step;
-a verdict alone is never a completed item (the fix for a batch of asked-for follow-ups handed back as
-verdicts and plans).
+DO follow `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
 
 ## Do it better before deferring
 
