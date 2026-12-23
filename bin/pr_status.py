@@ -1245,7 +1245,8 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
             verified.append(row)
     facts = dict(actions={r['pr']: r for r in verified if r['pr']},
                  other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders,
-                 unknown=unknown, history={}, ready={})
+                 unknown=unknown, history={}, ready={}, actions_at=time.time(),
+                 decision_roots=[str(source) for source in sources])
     if progress:
         progress(facts, 'actions')
     def publish(history):
@@ -1401,39 +1402,79 @@ def saved_facts(root):
         return None
 
 
-def cached_projection(snapshot, saved, *, live):
+def cached_projection(snapshot, saved, *, live, changed=()):
     """Cached history is readable evidence, never authority for a merge reply."""
     facts = dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True, history={}, ready={})
     facts.update(cached=True, inventory_live=live, questions_at=saved.get('questions_at') if saved else None)
-    before = saved['snapshot'] if saved else {}
+    authority = (saved if saved.get('phase') == 'complete' else saved.get('last_complete')) if saved else None
+    before = authority['snapshot'] if authority else (saved['snapshot'] if saved else {})
     same_viewer = before.get('viewer', '').casefold() == snapshot['viewer'].casefold()
-    old = saved['facts'] if saved and same_viewer else {}
+    old = (authority or saved)['facts'] if saved and same_viewer else {}
+    current = saved['facts'] if saved and saved['snapshot']['viewer'].casefold() == snapshot['viewer'].casefold() else {}
     if not same_viewer:
         facts['questions_at'] = None
     heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
     wanted = {str(pr['number']) for pr in snapshot['prs']}
-    facts['history'] = {n: h for n, h in old.get('history', {}).items() if n in wanted}
-    facts['owners'] = old.get('owners', {})
-    refreshing = set(old.get('refreshing', []))
-    complete = bool(saved and saved.get('phase') == 'complete' and saved.get('refresh_end_at') is not None
-                    and 0 <= time.time()-saved['refresh_end_at'] <= 600 and same_viewer and live)
-    if complete:
-        facts['ready'] = {n: {tuple(row) for row in rows} for n, rows in old.get('ready', {}).items()}
-        facts['orders'] = set(old.get('orders', []))
-        facts['unknown'] = old.get('unknown', True)
+    facts['history'] = {n: h for n, h in current.get('history', {}).items() if n in wanted}
+    facts['owners'] = current.get('owners', {})
+    refreshing = set(changed) & wanted
+    complete = bool(authority and authority.get('refresh_end_at') is not None
+                    and 0 <= time.time()-authority['refresh_end_at'] <= 600 and same_viewer and live)
+    ready = {n: {tuple(row) for row in rows} for n, rows in old.get('ready', {}).items()}
+    facts['unknown'] = old.get('unknown', True) if complete else True
     for pr in snapshot['prs']:
         n = str(pr['number'])
         action = old.get('actions', {}).get(n)
-        if heads.get(n) != pr['headRefOid'] or (action and action.get('head') != pr['headRefOid']):
-            refreshing.add(n)
-        elif action:
-            if not complete and (action.get('kind') == 'merge' or any(
-                    re.search(r'\bmerge\b', word, re.I) for word in action.get('replies', []))):
+        matches = heads.get(n) == pr['headRefOid'] and (not action or action.get('head') == pr['headRefOid'])
+        eligible = complete and matches and n not in refreshing
+        if not eligible:
+            if action or ready_at_head(ready, n, pr['headRefOid']) or not matches:
                 refreshing.add(n)
-            else:
+        else:
+            if action:
                 facts['actions'][n] = action
+            facts['ready'][n] = set(ready.get(n, ())) | set(ready.get('*', ()))
+            if n in old.get('orders', []):
+                facts['orders'].add(n)
+    facts['other_actions'] = [dict(row, refreshing=not complete or '' in changed)
+                              for row in old.get('other_actions', current.get('other_actions', []))]
     facts['refreshing'] = refreshing
     return facts
+
+
+def local_changes_since_save(root, saved, snapshot):
+    """Only local signed rows: no policy projection, worktree discovery or service call."""
+    if not saved:
+        return set()
+    import decision_ledger
+    authority = saved if saved.get('phase') == 'complete' else saved.get('last_complete', saved)
+    facts = authority['facts']
+    after = facts.get('actions_at') or authority.get('refresh_started_at') or authority.get('saved_at', 0)
+    wanted = {str(pr['number']) for pr in snapshot['prs']}
+    changed = set()
+    for source in facts.get('decision_roots', [str(root)]):
+        source = Path(source)
+        try:
+            if (source/decision_ledger.STORE).stat().st_mtime <= after:
+                continue
+            rows = decision_ledger.signed_rows(source, ('decision', 'bind', 'cancel', 'rearm', 'standing',
+                         'standing-end', 'unextracted', 'extracted', 'unproven'))
+            if not rows:
+                return wanted | {''}
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return wanted | {''}
+        for row in rows:
+            if obligations_stamp(row.get('ts', '')) <= after:
+                continue
+            number = str(row.get('pr') or row.get('target') or '')
+            if number in wanted:
+                changed.add(number)
+            else:
+                # An unbound local input may affect any saved action; it grants none of them.
+                changed.update(wanted | {''})
+    return changed
 
 
 def refresh_facts_in_background(root, history_seconds):
@@ -1512,9 +1553,6 @@ def render_orchestrator(snapshot, facts):
             reply = 'being refreshed'
         elif group == 'Actionable':
             reply = reply_links(action.get('replies', [f'merge #{n}']), urls)
-        elif facts.get('cached') and ((action and action.get('kind') == 'merge') or
-                                      ready_at_head(facts.get('ready', {}), n, pr['headRefOid'])):
-            reply = 'being refreshed'
         glance.append((not unanswered, pr['number'],
                        f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
     lines = [GLANCE_HEADER, '|---|---|---|'] + [row for _, _, row in sorted(glance)]
@@ -1536,8 +1574,8 @@ def render_orchestrator(snapshot, facts):
             lines.extend(row for _, _, row in sorted(rows))
         if group == 'Actionable':
             for action in facts.get('other_actions', []):
-                replies = reply_links(action['replies'],urls)
-                lines.append(f"- [{action['target']}]({action['link']}) {link_pr_mentions(action['detail'],urls)} · Reply {replies}")
+                ending = ('being refreshed' if action.get('refreshing') else 'Reply '+reply_links(action['replies'],urls))
+                lines.append(f"- [{action['target']}]({action['link']}) {link_pr_mentions(action['detail'],urls)} · {ending}")
         if group == 'Actionable' and facts['unknown']:
             lines.append('Current readiness is unverified for some items.')
     answer = '\n'.join(lines)
@@ -1599,7 +1637,8 @@ def fast_orchestrator(args):
             print('PR list not read yet. Questions not read yet. Being refreshed.', flush=True)
             refresh_facts_in_background(root, args.history_seconds)
             return 1
-    facts = cached_projection(snapshot, saved, live=live)
+    changed = local_changes_since_save(root, saved, snapshot)
+    facts = cached_projection(snapshot, saved, live=live, changed=changed)
     snapshot['glance_required'] = True
     if args.snapshot:
         args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')

@@ -797,7 +797,8 @@ class QuestionsGlance(unittest.TestCase):
         saved = dict(snapshot=data, facts=facts, questions_at=10)
         projected = ps.cached_projection(data, saved, live=True)
         self.assertNotIn('merge #3', ps.render_orchestrator(data, projected))
-        self.assertEqual(projected['actions']['2']['replies'], facts['actions']['2']['replies'])
+        self.assertNotIn('2', projected['actions'])
+        self.assertIn('2', projected['refreshing'])
 
     def test_cache_is_private_not_in_the_project_and_serializes_ready_sets(self):
         import tempfile
@@ -994,7 +995,7 @@ class QuestionsGlance(unittest.TestCase):
         data['prs'][2]['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
         table = self.table(data, ps.cached_projection(data, saved, live=True))
         self.assertNotIn('merge #3', table)
-        self.assertIn('being refreshed', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
+        self.assertIn('| nothing |', next(l for l in table.splitlines() if l.startswith('| [PR #3 ')))
 
     def test_chat_budget_reserves_ten_seconds_inside_the_existing_refresh_deadline(self):
         import obligations, decision_ledger
@@ -1101,6 +1102,69 @@ class QuestionsGlance(unittest.TestCase):
             saved = ps.saved_facts(root)
             self.assertEqual(saved['phase'], 'list')
             self.assertEqual(saved['last_complete']['phase'], 'complete')
+
+    def test_every_action_kind_requires_the_same_fresh_complete_live_head(self):
+        import copy
+        data, facts = self.data()
+        for kind, replies in (('decision', ['keep #2', 'remove #2']), ('feedback', ['inspect #2']),
+                              ('close', ['close #2']), ('merge', ['merge #2'])):
+            facts['actions']['2'].update(kind=kind, replies=replies)
+            saved = dict(snapshot=copy.deepcopy(data), facts=facts, phase='complete',
+                         refresh_end_at=time.time(), questions_at=time.time())
+            projected = ps.cached_projection(data, saved, live=True)
+            self.assertEqual(projected['actions']['2']['replies'], replies)
+            for candidate, live in ((dict(saved, refresh_end_at=time.time()-601), True), (saved, False),
+                                    (dict(saved, phase='actions'), True)):
+                projected = ps.cached_projection(data, candidate, live=live)
+                self.assertNotIn('2', projected['actions'])
+                row = next(l for l in self.table(data, projected).splitlines() if l.startswith('| [PR #2 '))
+                self.assertIn('being refreshed', row)
+
+    def test_expired_ready_report_says_refreshing_without_an_explicit_action(self):
+        import copy
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        facts['actions'] = {}
+        facts['ready'] = {'3': {('report', 'abc1234')}}
+        saved = dict(snapshot=copy.deepcopy(data), facts=facts, phase='complete',
+                     refresh_end_at=time.time()-601, questions_at=time.time())
+        row = next(l for l in self.table(data, ps.cached_projection(data, saved, live=True)).splitlines()
+                   if l.startswith('| [PR #3 '))
+        self.assertIn('being refreshed', row)
+        self.assertNotIn('merge #3', row)
+
+    def test_local_signed_input_newer_than_action_read_invalidates_the_pr(self):
+        import tempfile, decision_ledger
+        data, facts = self.data()
+        after = time.time()-60
+        saved = dict(snapshot=data, facts=dict(facts, actions_at=after), phase='complete',
+                     refresh_end_at=time.time(), questions_at=time.time())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/decision_ledger.STORE).parent.mkdir()
+            (root/decision_ledger.STORE).write_text('fixture')
+            for action in ('hold', 'merge', 'feedback'):
+                row = dict(t='decision', action=action, pr='3', ts=datetime.now(timezone.utc).isoformat())
+                with patch.object(decision_ledger, 'signed_rows', return_value=[row]) as read:
+                    changed = ps.local_changes_since_save(root, saved, data)
+                self.assertEqual(changed, {'3'})
+                projected = ps.cached_projection(data, saved, live=True, changed=changed)
+                self.assertNotIn('3', projected['actions'])
+                self.assertIn('3', projected['refreshing'])
+                read.assert_called_once()
+
+    def test_non_pr_actions_remain_visible_but_stale_reply_words_do_not(self):
+        data, facts = self.data()
+        facts['other_actions'] = [dict(target='Account choice', link='https://example.com/choice',
+            detail='Choose the account label', replies=['keep label', 'remove label'])]
+        saved = dict(snapshot=data, facts=facts, phase='complete', questions_at=time.time(), refresh_end_at=time.time())
+        answer = ps.render_orchestrator(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('keep label', answer)
+        saved['refresh_end_at'] -= 601
+        answer = ps.render_orchestrator(data, ps.cached_projection(data, saved, live=True))
+        self.assertIn('Account choice', answer)
+        self.assertIn('being refreshed', answer)
+        self.assertNotIn('keep label', answer)
 
 
 if __name__ == "__main__":
