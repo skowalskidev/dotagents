@@ -573,6 +573,7 @@ class Fleet(unittest.TestCase):
             self.assertEqual(len(r.relay_ended(9100)["sent"]), 2, "a failed send is tried again")
             self.assertEqual(r.relay_ended(9200)["sent"], [])
         self.assertEqual([to for to, _ in sent], ["t1", "t1"], "one message for both; a gone parent passes it up")
+        self.assertTrue(sent and all(text.startswith("[from cleanup] ") for _, text in sent), "a notice with no sender reads as Simon")
         text = sent[1][1]
         for want in ("box/t7 (fix-pay) was parked by cleanup: PR #9 is open", "/n/t7.md", "not a crash",
                      "Resume it on its machine with: cd /w && claude --resume s7",
