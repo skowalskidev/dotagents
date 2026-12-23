@@ -1492,6 +1492,11 @@ class QuestionsGlance(unittest.TestCase):
         self.assertTrue(rows['4'].endswith('| not verified |'))
         self.assertTrue(rows['1'].endswith('| nothing |'))
         self.assertTrue(rows['6'].endswith('| nothing |'))
+        no_checks = json.loads(json.dumps(data))
+        no_checks['prs'][3]['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
+        four = next(line for line in self.table(no_checks, ps.cached_projection(no_checks, saved, live=True)).splitlines()
+                    if line.startswith('| [PR #4 '))
+        self.assertTrue(four.endswith('| not verified |'), 'a handback on a PR without checks is unknown, not nothing')
         for mutate in (lambda pr: pr.update(isDraft=True),
                        lambda pr: pr['commits']['nodes'][0]['commit']['statusCheckRollup'].update(state='FAILURE'),
                        lambda pr: pr.update(autoMergeRequest={'enabledAt': 'fixture'})):

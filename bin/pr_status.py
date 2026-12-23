@@ -1643,7 +1643,7 @@ def render_orchestrator(snapshot, facts):
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
         questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
-        unverified = (facts['unknown'] and not action and not pr['isDraft'] and ci == 'pass'
+        unverified = (facts['unknown'] and not action and not pr['isDraft'] and ci not in ('fail', 'pending')
                       and group != 'Merging' and (facts.get('workers_missing') or n in facts.get('unverified_prs', [])))
         reply = 'not verified' if unverified else 'nothing'
         if n in facts.get('refreshing', set()):
