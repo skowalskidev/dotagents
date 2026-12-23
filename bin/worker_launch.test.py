@@ -331,9 +331,9 @@ def test_platform_placement_and_receipt():
     catalog_text = 'route: example/xcode-account-upload'
     for on, needs, brief, want, expected_need in (
             (None, 'any', 'Review the patch.', 'server', 'any'),
-            (None, 'macos', 'Run native checks.', 'here', 'macos'),
+            (None, 'macos', 'Run Xcode checks.', 'here', 'macos'),
             (None, None, 'Run the iOS build with Xcode.', 'here', 'macos'),
-            (None, None, 'Fix home-machine config.', 'here', 'macos'),
+            (None, None, 'Fix home-machine config.', 'server', 'any'),
             (None, None, 'Review the patch.', 'server', 'any'),
             (None, None, 'Review the patch.' + catalog_separator + catalog_text, 'server', 'any'),
             (None, 'any', 'Review Xcode logs.', 'server', 'any'),
@@ -480,7 +480,7 @@ test_legacy_platform_conflict_retains_linux_owner()
 # The same platform requirements queue while the only capable host exceeds its backlog ceiling.
 state, run = fake_hc(True)
 request = args(None)
-request.needs, request.brief = 'macos', 'Run native checks.'
+request.needs, request.brief = 'macos', 'Run Xcode checks.'
 with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
         mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
         mock.patch.object(alloc, 'reserve') as reserved:
@@ -547,14 +547,27 @@ def once(_args, _boundary, remote_wait=False):
     return (alloc.BUSY, None, 'busy') if remote_wait else (0, {'name': 'mac'}, 'room')
 with mock.patch.object(worker_launch, 'place_worker_once', side_effect=once), \
         mock.patch.object(worker_launch.time, 'monotonic', side_effect=lambda: clock[0]), \
-        mock.patch.object(worker_launch.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+        mock.patch.object(worker_launch.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+        mock.patch.object(sys, 'stderr', io.StringIO()) as waiting_output:
     rc, pick, _ = worker_launch.place_worker(request, 'work')
 check(rc == 0 and pick['name'] == 'mac' and clock[0] <= 60, f'a long wait still holds the free Mac: {seen}')
+check('0s elapsed' in waiting_output.getvalue(), 'a direct worker wait omitted its elapsed time')
 
 for brief, reason, setup, ignored in (('Finish PR 12.', None, False, True), ('Read journalctl on the box.', None, False, False),
                                       ('Finish PR 12.', 'needs linux containers', False, False), ('Finish PR 12.', None, True, False)):
     wish = argparse.Namespace(needs='linux', brief=brief, reason=reason, setup=setup, on=None)
     check(worker_launch.bare_linux_preference(wish) is ignored, f'--needs linux judged wrong: {brief} {reason} {setup}')
+# Each of these can only run on a Mac; a wrong move to a server costs more than one job too many on the Mac.
+for brief in ('Write the XCUITest for the paywall and run it.', 'Run the XCTest target of the widget.', 'Run the Swift tests of the shared package.',
+              'Fix the spinner in PlanCard.swift.', 'Polish the SwiftUI settings screen.', 'Check the StoreKit renewal on the offer.',
+              'Open App.xcodeproj and set the version.', 'Merge App.xcworkspace.', 'Change ios/Sources/Plan.txt and look at it.',
+              'Read `ios/project.yml` and fix the bundle name.', 'Run pod install again.', 'Sign the app: codesign, then notarize it.',
+              'Walk the new page on his iPhone.', 'Walk it on a real iPad.', 'Boot the simulator and walk the page.', 'Run fastlane beta.'):
+    ask = argparse.Namespace(needs='macos', brief=brief, reason=None, setup=False)
+    check(not worker_launch.bare_macos_preference(ask), 'an iPhone or Mac-only job may go to a server: ' + brief)
+for brief in ('Walk the new page in a browser and record it.', 'Review the patch; the iPhone checks are another worker\'s.', 'Run the audios/export script swiftly.'):
+    ask = argparse.Namespace(needs='macos', brief=brief, reason=None, setup=False)
+    check(worker_launch.bare_macos_preference(ask), 'an ordinary job is pinned to the Mac: ' + brief)
 
 # Cross-machine homes differ; retain the home-relative worktree path and re-check its origin there.
 state, run = fake_hc(True)
@@ -593,7 +606,7 @@ for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
 # All provider outcomes survive, so a retryable capacity shortage is never reported as an auth refusal.
 request = args(None)
 request.needs = 'macos'
-request.brief = 'Fix home-machine config.'
+request.brief = 'Land home-machine config with /sk:agent-config-sync.'
 no_login = {'placements': [], 'refused': {'mac': 'no personal claude login here'}, 'busy': {}}
 no_capacity = {'placements': [], 'refused': {}, 'busy': {'mac': 'memory pressure; wait for headroom'}}
 for providers, results in ((['anthropic', 'openai', 'anthropic'], [no_login, no_capacity, no_login]),
@@ -728,21 +741,17 @@ with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
     rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
 check(rc == 0 and result.get('on') == 'laptop', f'setup verification cannot start before ready: {result}')
 
-# Both providers receive the safe form before any task text, including repeated/recovery briefs.
+# Shared role context belongs to native startup, never platform/model task text.
 for provider in ('openai', 'anthropic'):
     state, run = fake_hc(True)
     request = args('here')
+    brief = request.brief
     with mock.patch.object(worker_launch, 'order', return_value=[provider]), \
             mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
         rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
     delivered = state['runs'][0][-1] if state['runs'] else ''
-    check(rc == 0 and delivered.startswith(worker_launch.FILESYSTEM_BRIEF),
-          f'{provider} worker missed delete-path preflight: {result}')
-    check('"${VAR:?}"' in delivered and 'inspect exact task-owned targets' in delivered,
-          f'{provider} worker received no concrete ownership/empty-value protection')
-    recovered = worker_launch.filesystem_brief(delivered + '\nRecovery: continue the task')
-    check(recovered.count(worker_launch.FILESYSTEM_BRIEF) == 1 and recovered.endswith('continue the task'),
-          'recovery duplicated the rule or dropped the new instruction')
+    check(rc == 0 and delivered == brief, f'{provider} changed task text while adding role context: {result}')
+    check('Worker file operations:' not in delivered, 'shared safeguards leaked into task classification')
 
 with tempfile.TemporaryDirectory(prefix='worker-cleanup-fixture-') as folder:
     root = Path(folder)
@@ -892,6 +901,31 @@ with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='h
     rc,result=worker_launch.launch(args(None),run=missing_first)
 check(rc==0 and len(state['runs'])==1 and result['provider']=='anthropic' and not state['closed'],
       'missing first launcher did not fall back before native start')
+# Both terminal providers carry managed-role provenance independently of their task text.
+for provider in ('anthropic','openai'):
+    state,base=fake_hc(True)
+    request=args(None)
+    request.required_provider=provider
+    with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+        rc,result=worker_launch.launch(request,run=base)
+    command=state['runs'][0] if state['runs'] else []
+    check(rc==0 and len(state['runs'])==1 and any(value.startswith('AGENT_WORKER_LAUNCH_ID=') for value in command)
+          and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
+          and 'AGENT_DELEGATED_WORKER=1' in command,
+          provider+' terminal lost its role marker or launch-brief provenance')
+
+# A destination with a broken role page is refused before any native worker starts, with its reason.
+state,base=fake_hc(True)
+def missing_worker_page(cmd,**kw):
+    if cmd[:2]==['hc','exec'] and '-c' in cmd and 'wrapper.stat()' in cmd[cmd.index('-c')+1]:
+        return subprocess.CompletedProcess(cmd,0,'worker-page-unavailable: fixture page missing','')
+    return base(cmd,**kw)
+with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+    rc,result=worker_launch.launch(args(None),run=missing_worker_page)
+check(rc!=0 and not state['runs'] and result.get('fallback_from') and
+      all('fixture page missing' in row['reason'] for row in result['fallback_from']),
+      'broken destination page started an instructionless worker or lost its refusal reason')
+
 # An explicitly registered checkout may live outside the conventional development folders.
 with tempfile.TemporaryDirectory() as directory:
     folder=Path(directory)/'unusual-folder'
@@ -920,6 +954,192 @@ with mock.patch.object(worker_launch,'place_worker',real_place_worker),mock.patc
         alloc,'live_loads',side_effect=lambda data:({'mac':None,'compute':dict(cool_loads['server'])},[])):
     rc,_=worker_launch.launch(request,run=refused,sleep=lambda s:None)
 check(rc!=0 and not state['runs'] and alloc._rows(epoch)==[prior],'failed preflight leaked or removed another reservation')
+
+def test_native_step_placement():
+    # Only the required native stage is pinned; one future simulator step does not pin source work.
+    source = 'Fix the reverse scroll on the web page.\nWrite the unit test.\nLast, check it once in the iPhone simulator.'
+    check(worker_launch.platform_need(argparse.Namespace(brief=source, needs=None)) == 'any',
+          'a future native step pinned all source work')
+    check(worker_launch.platform_need(argparse.Namespace(brief=source, needs='macos', reason=None)) == 'any',
+          'an explicit Mac flag pinned the source phase because of a later native check')
+    for brief in ('Run XCUITest on the iPhone simulator.', 'Build the iPhone app with Xcode.',
+                  'Run Swift tests for ios/App.xcodeproj.', 'Run the StoreKit simulator tests.'):
+        check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs=None)) == 'macos',
+              'a wholly native job escaped its native requirement: ' + brief)
+    for brief in (
+            'Mac evidence runner. Run local-stack captures and timing here, one stack at a time.\nUse the ios-simulator capture recipe (Xcode setup pending); no product edits.',
+            '# simulator-check\nUser: "fix the layout".\nYou run only iPhone and iPad simulators and the local stack. Do not change product code.\nCreate your own simulator and record every screen.',
+            'Standing: never merge; take a heavy lease for each simulator/stack run.\nTask: Mac-only evidence server workers could not produce.\n1. iPhone simulator screens and before/after capture.\n2. Old iPhone build walk against the new backend.'):
+        check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs='macos', reason=None)) == 'macos',
+              'an evidence-only recorded job escaped native placement: ' + brief)
+    for marker in ('Swift', 'ios/App/Chat.swift', 'App.xcodeproj', 'StoreKit', 'pods', 'signing', 'a plugged-in iPhone'):
+        brief = 'Fix the crash in the app.\nInspect the report.\nEdit ' + marker
+        for needs in (None, 'macos'):
+            check(worker_launch.platform_need(argparse.Namespace(brief=brief, needs=needs, reason=None)) == 'macos',
+                  'a source marker escaped Mac placement: ' + marker)
+    for on, told in (('server', True), ('here', False)):
+        state, run = fake_hc(True)
+        request = args(on)
+        request.brief = source
+        with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
+            rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+        sent = state['runs'][0][-1] if state['runs'] else ''
+        check(rc == 0 and ('--stage native' in sent) == told,
+              'a remote mixed-stage worker did not get an actionable native handoff: ' + str(result))
+
+
+test_native_step_placement()
+
+
+# A Mac label is an eligibility requirement only when the task names its native work or home-only login.
+for brief, reason, wanted in (
+        ('Build the iPhone app and upload to TestFlight.', None, 'macos'),
+        ('Create your own iPhone Duo simulator.', None, 'macos'),
+        ('Local gates: project generation and one Release build.', None, 'macos'),
+        ('Run the web walk. The iPhone checks run beside you; do not touch their simulator.', 'server throttled', 'any'),
+        ('Record browser films and screenshots.', 'browser needs this Mac: server throttled', 'any'),
+        ('Review code and run touched unit tests.', None, 'any'),
+        ('Read signed-in service data.', 'login only on this Mac', 'macos'),
+        ('Run /sk:agent-config-update.', None, 'any')):
+    request = args(None)
+    request.needs, request.brief, request.reason = 'macos', brief, reason
+    check(worker_launch.platform_need(request) == wanted, f'Mac eligibility misread: {brief} {reason}')
+
+# Explicit execution size overrides the text fallback and survives the recovery receipt constraints.
+request = args(None)
+request.brief = 'Later the reviewer runs a browser walk on another machine.'
+request.job = 'small'
+request.queue_constraints = {'size': 'big'}
+with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+        mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+        mock.patch.object(alloc, 'reserve'), mock.patch.object(alloc, 'place', return_value={
+            'placements': [{'name': 'mac', 'local': True, 'tier': 0, 'score': 1}], 'refused': {}, 'busy': {}}) as placed:
+    worker_launch.place_worker_once(request, 'personal')
+    check(placed.call_args.args[2]['size'] == 'small', 'declared --job lost to inferred or queue size')
+    check(request.placement_evidence['task']['size'] == 'small' and 'load_before' in request.placement_evidence,
+          'per-start evidence omitted declared size or the historical load snapshot')
+
+# The resource gate is independent of the launch size; a small label cannot bypass an occupied stack lease.
+import importlib.util
+_spec = importlib.util.spec_from_file_location('capacity_contract', Path(__file__).with_name('local-capacity.test.py'))
+_capacity = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_capacity)
+import unittest
+class SmallJobStackLease(_capacity.StackTests):
+    def runTest(self):
+        now = worker_launch.time.time()
+        self.host['activity'] = {'/w/a': now, '/w/b': now}
+        self.running('/w/a', '/w/b')
+        with self.assertRaisesRegex(_capacity.gate.Busy, 'local dev stacks in use'):
+            _capacity.gate.stack_acquire(self.root, 'declared-small-job', '/w/new')
+        self.assertNotIn('/w/new', _capacity.gate.read_stack_leases(self.root))
+
+_result = unittest.TestResult()
+# The borrowed class runs without its module's setup: the host's own free memory and paging never decide it.
+with mock.patch.object(_capacity.gate.host_platform, 'memory_capacity', return_value={}), \
+        mock.patch.object(_capacity.gate.host_platform, 'swap_pages', return_value=None), \
+        mock.patch.object(_capacity.gate, 'machine_stack_leases', return_value={}), \
+        mock.patch.object(_capacity.gate, 'PARK', Path('/nonexistent/offline/session_park.py')):
+    SmallJobStackLease().run(_result)
+check(_result.wasSuccessful(), 'a stated small job bypassed the existing saturated stack cap: ' + str(_result.errors + _result.failures))
+
+# A registered-project launch that finds no slot still supplies its verified source checkout.
+state, run = fake_hc(True)
+request = args(None)
+request.repo = 'me/side'
+with mock.patch.object(worker_launch, 'registered_origin', return_value=origin), \
+        mock.patch.object(worker_launch, 'registered_checkout', return_value='/tmp/source-checkout') as source_lookup, \
+        mock.patch.object(worker_launch, 'place_worker', return_value=(alloc.BUSY, None, 'all full')):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+check(rc == alloc.BUSY and result.get('queue_context', {}).get('cwd') == '/tmp/source-checkout',
+      'a registered-project BUSY result lost its verified source root')
+check(source_lookup.call_count == 1, 'registered BUSY source resolution was skipped or repeated')
+
+# BUSY is accepted durably, not started, and repeating the same CLI request does not duplicate the job.
+import work_queue
+with tempfile.TemporaryDirectory() as backlog:
+    context = dict(cwd=backlog, boundary='personal', project_origin=origin)
+    with mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
+            mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \
+            mock.patch.object(work_queue, 'agent_terminals', return_value=[]), \
+            mock.patch.object(worker_launch, 'launch', side_effect=lambda args: (alloc.BUSY, {'error': 'all full', 'queue_context': dict(context)})):
+        for _ in range(2):
+            rc = worker_launch.main(['--name', 'busy-cli', '--cwd', backlog, '--job', 'small',
+                                     '--role', 'implementer', 'Fix a script; later a browser walk runs elsewhere.'])
+            check(rc == 0, 'a full-fleet job failed instead of being durably accepted')
+        queued = alloc.read_parked()
+        check(len(queued) == 1 and queued[0]['size'] == 'small', 'the busy CLI duplicated or lost --job')
+
+def test_destination_worker_page_fallback_is_classified_only_from_task():
+    import agent_runtime
+    import agent_setup
+    task = 'Fix one script and run its unit tests.'
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory);(root/'contracts').mkdir()
+        (root/'contracts/agent_roles.json').write_text(json.dumps({'roles':[{'role':'worker','skill':'work-worker'}]}))
+        page=root/'skills/sk/skills/work-worker/SKILL.md';page.parent.mkdir(parents=True)
+        page.write_text('# Worker\nPayment access simulator build tests.\n\n## File operations\n\nKeep the fixture files safe.')
+        wrapped=agent_setup.worker_page_brief(task,root)
+        with mock.patch.object(worker_launch,'brief_files',return_value=[]) as files:
+            check(worker_launch.native_parts(wrapped)==[task],'role text entered platform inference')
+            check(files.call_args.args[0]==task,'role file links entered inference file reads')
+        state,run=fake_hc(True);request=args('here');request.brief=wrapped
+        with mock.patch.object(worker_launch,'place_worker',side_effect=transport_placement), \
+             mock.patch.object(worker_launch,'order',return_value=['openai']):
+            rc,result=worker_launch.launch(request,run=run,sleep=lambda _:None)
+        check(rc==0 and state['runs'][0][-1]==task,'sender retained a recovered role envelope in task inference or dispatch')
+        env={'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'launch','AGENT_WORKER_BRIEF_SHA256':'task-digest'}
+        with mock.patch.object(agent_runtime,'ROOT',root),mock.patch.object(agent_runtime,'project_hooks',return_value=True), \
+             contextlib.redirect_stderr(io.StringIO()) as notice:
+            delivered=agent_runtime.worker_page_delivery([task],root,env)
+        check(delivered[-1].count('Payment access simulator build tests.')==1,'destination project-hook start did not add exactly one canonical page')
+        check(notice.getvalue().count('worker page delivered in task brief')==1,'destination did not announce brief delivery once')
+        with mock.patch.object(agent_runtime,'project_hooks',return_value=False):
+            check(agent_runtime.worker_page_delivery([task],root,dict(env))==[task],'no-project-hook start changed its task brief')
+        for provider,words in (('anthropic',[task]),('openai',['exec','helper'])):
+            child=agent_runtime.worker_environment(words,env,provider)
+            check(child.get('AGENT_WORKER_PAGE_DELIVERY')!='brief','helper or Claude inherited brief delivery')
+
+
+test_destination_worker_page_fallback_is_classified_only_from_task()
+
+# Remote config drafting keeps the normal fleet policy; landing remains native.
+check(worker_launch.platform_need(argparse.Namespace(brief='Draft and test /sk:agent-config-update.', needs=None)) == 'any',
+      'config drafting was pinned to the home machine')
+check(worker_launch.platform_need(argparse.Namespace(brief='Land the reviewed branch with /sk:agent-config-sync.', needs=None)) == 'macos',
+      'config landing escaped the home machine')
+state, run = fake_hc(True)
+request = args('server')
+request.brief = 'Draft and test /sk:agent-config-update.'
+with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+sent = state['runs'][0][-1] if state['runs'] else ''
+check(rc == 0 and 'config_land_queue.py adopt' in sent and 'no_push' in sent,
+      'remote config draft lacks its home adoption handoff')
+
+for config_brief in ('Fix home-machine config.', 'Repair ~/.agents and run its affected tests.'):
+    state, run = fake_hc(True)
+    request = args('server')
+    request.brief = config_brief
+    with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), mock.patch.object(worker_launch,'config_draft',return_value=True):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    sent = state['runs'][0][-1] if state['runs'] else ''
+    check(rc == 0 and 'config_land_queue.py adopt' in sent and 'no_push' in sent,
+          'a plain config brief lacks the home adoption handoff: ' + config_brief)
+
+# A product task may name a shared config tool without becoming a config draft.
+state, run = fake_hc(True)
+request=args('server');request.brief='Fix the product form. Run python3 ~/.agents/bin/port-slot.sh before its tests.'
+with mock.patch.object(worker_launch,'place_worker',side_effect=transport_placement):
+    rc,result=worker_launch.launch(request,run=run,sleep=lambda _:None)
+sent=state['runs'][0][-1] if state['runs'] else ''
+check(rc==0 and worker_launch.CONFIG_STEP not in sent,'a product tool path became a config draft')
+check(worker_launch.platform_need(request)=='any','a product config-tool path became Mac-only')
+
+with mock.patch.object(worker_launch.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'https://github.com/example/config.git\n','')):
+    check(worker_launch.config_draft(args('server')),'verified config checkout did not receive handoff')
+with mock.patch.object(worker_launch.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'https://github.com/example/product.git\n',''),subprocess.CompletedProcess([],0,'https://github.com/example/config.git\n','')]):
+    check(not worker_launch.config_draft(args('server')),'product checkout became config')
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))

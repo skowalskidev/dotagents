@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The config has ONE writer: the home machine. Every other machine runs a read-only pull of the public repo,
+"""The config has ONE publisher: the home machine. Other eligible machines may draft and test isolated
+config-update branches without pushing. They keep pulling the public live repo,
 and the home machine pulls each remote session's learning evidence back over SSH at its end-of-session learning.
 
   config_home.py is-home         exit 0 on the home machine, 1 elsewhere (prints why)
@@ -13,7 +14,7 @@ and the home machine pulls each remote session's learning evidence back over SSH
                                  session (worktree, branch, Herdr space) is removed on the remote before it
 
 Home: identity.local.json `configHomeHost` equals this machine's short hostname; with no such key, the one
-macOS machine is home (remote agent machines are Linux). Why one writer and pull: OpenGitOps (state is pulled by
+macOS machine is home (remote agent machines are Linux). Why one publisher and pull: OpenGitOps (state is pulled by
 an agent, never pushed in) and the Prometheus FAQ (pulling keeps a misbehaving client from writing).
 """
 import argparse

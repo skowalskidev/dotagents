@@ -284,12 +284,16 @@ def failure_code(response, failed=False):
     return 'tool-failure'
 
 
-def tool_attempt(tool, data, cwd):
-    """Map an actual tool/explicit registry invocation to a capability and a unique route if known."""
+def declared_routes(cwd):
     identity = registry.read_identity()
     roots = registry.load_all(identity)
     boundary = registry.session_boundary(registry.origin(cwd), identity, cwd, roots)
-    declared = [route for root in roots if registry.in_session(root, boundary) for route in registry.flat_routes(root)]
+    return [route for root in roots if registry.in_session(root, boundary) for route in registry.flat_routes(root)]
+
+
+def tool_attempt(tool, data, cwd, declared=None):
+    """Map an actual tool/explicit registry invocation to a capability and a unique route if known."""
+    declared = declared_routes(cwd) if declared is None else declared
     explicit = None
     if tool in {'Bash', 'exec_command', 'functions.exec_command'}:
         command = str(data.get('command', data.get('cmd', '')))
@@ -360,14 +364,19 @@ def ladder_state(payload):
         events = json.loads(path.read_text()).get('events', {}) if path else {}
     except (OSError, ValueError):
         events = {}
-    attempts = {}
+    attempts, waits = {}, {}
     for event in events.values():
+        cap = event['capability']
+        if event['outcome'] == 'wait':
+            waits[cap] = event
+            continue
+        waits.pop(cap, None)
         if event['route']:
             current = attempts.setdefault(event['capability'], {})
             if event['outcome'] == 'fail' and 'ok' in current.values():
                 current.clear()  # a later action failure starts a fresh ladder, even after an earlier success
             current[event['provider'] + '/' + event['route']] = event['outcome']
-    return {'events': events, 'attempts': attempts}
+    return {'events': events, 'attempts': attempts, 'waits': waits}
 
 
 def next_route(capability, cwd, attempts, local_only=False):
@@ -392,12 +401,19 @@ def next_step(cap, route):
             'No hook grants access, approval or permission to bypass a denial.')
 
 
-def observe_outcome(payload):
+def quiet_step(attempt):
+    target = (attempt['provider'] + ' ' + attempt['route']) if attempt['route'] else '<provider> <route>'
+    return ('Connector wait: ' + attempt['capability'] + ' is in its quiet window; nothing was sent or recorded '
+            'as a route failure. Use connector_registry.py run --wait ' + target + ' -- <same command>, or wait '
+            'for the window to end; keep the same route, identity and approval scope.')
+
+
+def observe_outcome(payload, declared=None):
     if payload.get('is_interrupt'):
         return ''
     cwd = payload.get('cwd') or str(Path.cwd())
     tool = str(payload.get('tool_name') or '')
-    attempt = tool_attempt(tool, payload.get('tool_input') or {}, cwd)
+    attempt = tool_attempt(tool, payload.get('tool_input') or {}, cwd, declared)
     if not attempt:
         return ''
     if attempt['capability'] == attempt['provider']:
@@ -410,7 +426,7 @@ def observe_outcome(payload):
     event = payload.get('hook_event_name')
     failure = failure_code(payload.get('error') or payload.get('reason') or payload.get('tool_response'),
                            event in {'PostToolUseFailure', 'PermissionDenied'} or bool(payload.get('is_error')))
-    outcome = 'fail' if failure else 'ok'
+    outcome = 'wait' if failure == 'quiet-window' else 'fail' if failure else 'ok'
     path = ladder_path(payload)
     if not path:
         return ''
@@ -430,14 +446,17 @@ def observe_outcome(payload):
                     outcome = manual[3]
                     if outcome == 'fail':
                         failure = 'recorded-failure'
-                elif not manual:
+                elif not manual and outcome != 'wait':
                     registry.record(attempt['provider'], attempt['route'], outcome, cwd,
                                     reason='automatic connector outcome: ' + (failure or 'successful tool result'),
                                     by='connector-hook')
-                state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
+                if outcome != 'wait':
+                    state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
             state['events'][event_id] = {**attempt, 'outcome': outcome, 'errorClass': failure}
             registry.write_json(path, {'events': state['events']})
     state = ladder_state(payload)
+    if outcome == 'wait':
+        return quiet_step(attempt)
     registry.connector_catalog(cwd)
     if not failure:
         return ''
@@ -458,13 +477,15 @@ def blocked_problems(payload):
         return []
     # Pre-tool hook rejections fire no PostToolUseFailure. Fold their actual transcript results too.
     known = ladder_state(payload)['events']
+    declared = None  # read once per Stop: a result that is no connector call is never saved, so each Stop replays it
     for uid, recorded in receipts.get('toolEvents', {}).items():
         if uid in known or not _recent(recorded):
             continue
         if time.monotonic() - started > REPLAY_BUDGET_S:
             break  # each replayed outcome is saved, so the next Stop continues from here
+        declared = declared_routes(cwd) if declared is None else declared
         observe_outcome(dict(recorded, cwd=cwd, session_id=payload.get('session_id'),
-                             transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'))
+                             transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'), declared)
     if not text:
         text = receipts.get('reply', '')
     lines = [line for line in text.splitlines() if re.search(
@@ -478,14 +499,17 @@ def blocked_problems(payload):
     problems = []
     for line in lines:
         named = {name for name in providers_known if re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', line, re.I)}
-        caps = {cap for cap in state['attempts'] if cap.split('.')[0] in named}
+        caps = {cap for cap in set(state['attempts']) | set(state['waits']) if cap.split('.')[0] in named}
         if named:
             action = 'send' if re.search(r'\b(?:send|post|reply)\b', line, re.I) else 'read' if re.search(r'\bread\b', line, re.I) else ''
             exact = {name + '.' + action for name in named if action and name + '.' + action in catalog.get('capabilities', {})}
             caps = exact or caps or named
         elif re.search(r'\b(?:send|read|connector|route)\b', line, re.I):
-            caps = set(state['attempts'])
+            caps = set(state['attempts']) | set(state['waits'])
         for cap in sorted(caps):
+            if cap in state['waits']:
+                problems.append(quiet_step(state['waits'][cap]))
+                continue
             attempts = state['attempts'].get(cap, {})
             if 'ok' in attempts.values():
                 continue

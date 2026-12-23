@@ -48,7 +48,7 @@ class Sweep(unittest.TestCase):
                "AGENT_RESUME_NOTES": str(self.home / "parked"), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
         for p in (patch.dict(os.environ, env), patch.object(e, "PROJECTS", self.projects),
                   patch.object(e, "SESSIONS", self.sessions), patch.object(e, "CODEX", self.home / "codex"),
-                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "HOLD", self.home / "hold"),
+                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "HOLD", self.home / "hold"), patch.object(e, "DELETES", True),
                   patch.object(e, "in_memory", return_value=False), patch.object(e, "NOTES", self.home / "notes"),
                   patch.object(e, "MENTIONS", self.home / "mentions.json"), patch.object(e, "home_names", return_value=set()),
                   patch.object(e, "held", return_value=""),
@@ -168,6 +168,81 @@ class Sweep(unittest.TestCase):
         self.assertEqual((copies["noted"] / ".context" / "plan.md").read_text(), "the only copy")
         self.assertEqual(e.unsaved(copies["ahead"]), "unpushed commits")
 
+    def test_a_readable_copy_with_different_unsaved_bytes_never_releases_the_original(self):
+        folder = self.clone("copy-proof")
+        (folder / "new.txt").write_text("original unsaved bytes")
+        copy = e.shutil.copytree
+        def corrupt(*args, **kw):
+            result = copy(*args, **kw)
+            (Path(args[1]) / "new.txt").write_text("different unsaved data")
+            return result
+        with patch.object(e.shutil, "copytree", side_effect=corrupt):
+            what, why = e.drop(folder, False)
+        self.assertEqual(what, "kept", why)
+        self.assertEqual((folder / "new.txt").read_text(), "original unsaved bytes")
+
+
+    def test_saved_copy_proof_covers_symlinks_and_unreadable_data(self):
+        folder = self.clone("copy-proof-links")
+        (folder / "new.txt").write_text("unsaved")
+        (folder / "link").symlink_to("new.txt")
+        dest = self.home / "copy"
+        e.shutil.copytree(folder, dest, symlinks=True)
+        self.assertTrue(e.saved_copy_matches(folder, dest))
+        (dest / "link").unlink()
+        (dest / "link").symlink_to("a.txt")
+        self.assertFalse(e.saved_copy_matches(folder, dest))
+        with patch.object(e, "saved_files", side_effect=OSError("unreadable")):
+            self.assertFalse(e.saved_copy_matches(folder, dest))
+
+
+    def test_a_held_batch_finishes_only_after_its_saved_copy_is_readable(self):
+        batch = e.HOLD / "20260101000000"
+        batch.mkdir(parents=True)
+        dirty = self.clone("held-dirty", where=batch)
+        (dirty / "new.txt").write_text("held unsaved work")
+        now = time.time() + 49 * HOUR
+        with patch.object(e, "saved_copy_matches", return_value=False):
+            what, why = e.finish_held(batch, [], now)
+        self.assertEqual(what, "kept", why)
+        self.assertTrue((dirty / "new.txt").exists())
+        # Remove only the known failed copy created by this test, so the second proof has a fresh destination.
+        copies = list(e.KEEP.iterdir())
+        self.assertEqual(len(copies), 1)
+        e.shutil.rmtree(copies[0])
+        what, why = e.finish_held(batch, [], now)
+        self.assertEqual(what, "moved", why)
+        self.assertFalse(batch.exists())
+        saved = next(e.KEEP.iterdir())
+        self.assertEqual((saved / "new.txt").read_text(), "held unsaved work")
+        self.assertEqual(e.git(saved, "rev-parse", "HEAD")[0], 0)
+
+
+    def test_holding_cleanup_keeps_open_recent_or_foreign_folders(self):
+        batch = e.HOLD / "20260101000000"
+        batch.mkdir(parents=True)
+        (batch / "note.txt").write_text("retained")
+        now = time.time() + 49 * HOUR
+        with patch.object(e, "in_use", return_value=True):
+            self.assertEqual(e.finish_held(batch, [], now)[0], "kept")
+        self.assertEqual(e.finish_held(batch, [], time.time())[0], "kept")
+        self.assertEqual(e.finish_held(self.tmp, [], now)[0], "kept")
+        self.assertTrue((batch / "note.txt").exists())
+        with patch.object(e, "DELETES", False):
+            self.assertEqual(e.finish_held(batch, [], now)[0], "kept")
+        self.assertTrue((batch / "note.txt").exists(), "the helper bypassed quarantine review")
+
+
+    def test_retained_owner_report_names_only_proven_sessions(self):
+        known = str(self.scratch / "s" / e.scratch_number(ENDED))
+        other = str(self.tmp / "unowned")
+        rows = e.retained_owners({known: "named", other: "unsafe"}, {known: ENDED})
+        self.assertEqual(rows[known]["session"], ENDED)
+        self.assertEqual(rows[other]["session"], "unknown")
+        self.assertEqual(rows[other]["responsible"], "Config Orchestrator")
+        self.assertIn("identify the owner", rows[other]["next"])
+
+
     def test_a_clone_whose_copy_fails_stays_where_it_is(self):
         ahead = self.clone("ahead", pushed=False)
         with patch.object(e.shutil, "copytree", side_effect=OSError("disk full")):
@@ -187,9 +262,10 @@ class Sweep(unittest.TestCase):
     def test_another_owners_repo_is_left_alone_alone_or_inside_our_scratch(self):
         theirs = self.clone("theirs", owner="someone")
         scratch = self.scratch / "s" / e.scratch_number(ENDED)
-        inner = self.clone("lib", owner="someone", where=scratch)
+        inner, beside = self.clone("lib", owner="someone", where=scratch), self.scratch / "p" / ENDED
+        beside.mkdir(parents=True)
         out = self.sweep(400)
-        self.assertTrue(theirs.exists() and inner.exists(), out)
+        self.assertTrue(theirs.exists() and inner.exists() and beside.exists(), out)
         self.assertIn("another owner's repo", str(out["kept"]))
 
     def test_a_folder_something_still_names_stays(self):
@@ -209,18 +285,20 @@ class Sweep(unittest.TestCase):
             with patch.object(e, "paused_sessions", return_value={paused.stem}):
                 out = self.sweep(400)
             self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True,) * 3, f"{note}: {out}")
-            self.assertEqual(set(out["kept"].values()), {e.NAMED})
+            self.assertLessEqual(set(out["kept"].values()), {e.NAMED, "another folder of this session stays"})
             note.write_text(before)
         with patch.object(e, "home_names", return_value=e.mentions([]) | {by_number.name}):
             self.sweep(400)
-        self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True, False, False),
+        self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True, True, False),
                          "the home machine's notes count on a server too, and an unnamed folder goes")
         with patch.object(e, "home_names", side_effect=OSError):
             self.assertIn("skipped", self.sweep(400))
         self.assertTrue(by_number.exists(), "with an unreadable list nothing goes")
 
     def test_pictures_and_notes_wait_twelve_hours_on_a_full_machine_too(self):
-        plain, shots, pushed = self.scratch / "p" / ENDED, self.scratch / "s" / e.scratch_number(ENDED), self.clone("pushed")
+        other = "44444444-4444-4444-8444-444444444444"
+        (self.projects / "p" / f"{other}.jsonl").write_text("{}\n")
+        plain, shots, pushed = self.scratch / "p" / other, self.scratch / "s" / e.scratch_number(ENDED), self.clone("pushed")
         ignored = self.clone("ignored")
         (ignored / ".git" / "info" / "exclude").write_text("*.mp4\n")
         (ignored / "walk.mp4").write_text("v")
@@ -274,11 +352,10 @@ class Sweep(unittest.TestCase):
         clean = self.clone("later", where=batch)
         (clean / "edit.txt").write_text("made while it was held")
         out = self.sweep(49 + 24 * 8)
-        self.assertEqual((clean / "edit.txt").read_text(), "made while it was held")
-        self.assertEqual(out["kept"][str(clean)], "uncommitted changes")
-        (clean / "edit.txt").unlink()
-        self.sweep(49 + 24 * 9)
+        recovered = next(d for d in e.KEEP.iterdir() if d.name.endswith("-later"))
+        self.assertEqual((recovered / "edit.txt").read_text(), "made while it was held")
         self.assertFalse(batch.exists())
+        self.assertIn(str(batch), out["moved"])
 
     def test_a_folder_that_cannot_be_moved_stays(self):
         folder = self.clone("one")
@@ -312,13 +389,63 @@ class Sweep(unittest.TestCase):
         tail = subprocess.Popen(["tail", "-f", str(gone / "scratchpad" / "big")], stdout=subprocess.PIPE)
         tail.stdout.read(1)  # it holds the file now
         self.sweep(13)
-        self.assertEqual((gone.exists(), tasks.exists()), (True, False), "an open file keeps its folder")
+        self.assertEqual((gone.exists(), tasks.exists()), (True, True), "an open file keeps every folder of its session")
         tail.kill()
         tail.wait()
         tail.stdout.close()
         out = self.sweep(13)
         self.assertEqual((gone.exists(), tasks.exists(), live.exists(), unknown.exists()), (False, False, True, True), out)
-        self.assertEqual(out["bytes"], 1000)
+        self.assertEqual(out["bytes"], 2000)
+
+    def test_a_session_counts_as_one_and_a_held_folder_can_be_put_back(self):
+        """23 Dec 2026: the list for one server removed a folder of five sessions whose other folder had to stay."""
+        old, other = self.scratch / "p" / ENDED, self.scratch / "s" / e.scratch_number(ENDED)
+        for d in (old, other):
+            (d / "scratchpad").mkdir(parents=True)
+            (d / "scratchpad" / "note.md").write_text(d.name)
+        (old / "scratchpad" / "link").symlink_to("note.md")
+        with patch.object(e, "named_here", return_value={e.mention_of(other)}):
+            out = self.sweep(400, dry=True)
+            self.assertEqual((out["removed"], sorted(out["kept"])), ([], sorted([str(old), str(other)])), "one named folder keeps the other")
+        os.utime(other / "scratchpad" / "note.md", (time.time() + 395 * HOUR,) * 2)
+        self.assertEqual(self.sweep(400)["removed"], [], "one young folder keeps the other")
+        self.assertTrue(old.exists())
+        os.utime(other / "scratchpad" / "note.md", (time.time(),) * 2)
+        e.MENTIONS.with_name("ended-sessions-first-pass").unlink()  # the pass above moved nothing
+        self.assertEqual(sorted(self.sweep(400)["removed"]), sorted([str(old), str(other)]))
+        self.assertFalse(old.exists() or other.exists())
+        with patch("builtins.print"):
+            self.assertEqual(e.main(["put-back", str(old)]), 0)
+        self.assertEqual(((old / "scratchpad" / "note.md").read_text(), os.readlink(old / "scratchpad" / "link")), (ENDED, "note.md"))
+        self.assertFalse(other.exists(), "only the named folder comes back")
+        with self.assertRaises(SystemExit):
+            e.put_back(old)  # something stands there now
+        self.assertEqual((old / "scratchpad" / "note.md").read_text(), ENDED)
+
+    def test_nothing_is_deleted_for_good_before_the_held_folders_are_reviewed(self):
+        old = e.HOLD / "20200101000000" / "x"
+        old.mkdir(parents=True)
+        d = self.scratch / "s" / e.scratch_number(ENDED)
+        e.HOLD.chmod(0o755)
+        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", time.time() + 500 * HOUR):
+            self.sweep(400)  # the first pass
+            d.mkdir()
+            (d / "note.md").write_text("mine")
+            self.assertIn(str(d), self.sweep(400)["removed"])
+        self.assertFalse(d.exists())
+        self.assertEqual(e.HOLD.stat().st_mode & 0o777, 0o700, "only this account can open the holding folder")
+        self.assertTrue(old.exists(), "the holding folder is not emptied")
+        self.assertEqual([p.read_text() for p in e.HOLD.rglob("note.md")], ["mine"], "a later pass moves too")
+        plain = self.scratch / "s" / e.scratch_number(ENDED)
+        plain.mkdir()
+        (plain / "note.md").write_text("newer than the list")
+        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", 0):
+            self.assertIn("reviewed list", self.sweep(400)["kept"][str(plain)], "a new folder with files of its own waits")
+            (plain / "note.md").unlink()
+            (plain / "build.o").write_text("x")
+            self.assertIn(str(plain), self.sweep(400)["removed"], "one with nothing of its own does not")
+        self.sweep(400)
+        self.assertFalse(old.exists(), "with deletion on, the old batch goes")
 
     def test_a_full_machine_shortens_the_wait(self):
         d = self.scratch / "s" / e.scratch_number(ENDED)
@@ -405,9 +532,14 @@ class Trigger(unittest.TestCase):
             for home in (True, False):
                 with patch.object(e, "RELEASED", False), patch.object(config_home, "is_home", return_value=(home, "test")):
                     self.assertIn("dry run", e.held(), "no machine sweeps before its list is reviewed")
-            hold = patch.object(e, "RELEASED", True)
-            hold.start()
-            self.addCleanup(hold.stop)
+            with patch.object(e, "RELEASED", True), patch.object(e, "HOME_RELEASED", False), \
+                    patch.object(config_home, "is_home", return_value=(True, "test")), \
+                    patch.object(ma, "read_registry", return_value=registry(None)):
+                self.assertIn("dry run", e.held(), "the home machine has a yes of its own")
+            for switch in ("RELEASED", "HOME_RELEASED"):
+                on = patch.object(e, switch, True)
+                on.start()
+                self.addCleanup(on.stop)
             with patch.object(config_home, "is_home", return_value=(True, "test")):
                 for reg, want in ((registry(None), ""), (own, "ruled out in the registry")):
                     with patch.object(ma, "read_registry", return_value=reg):

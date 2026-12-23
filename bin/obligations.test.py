@@ -2108,7 +2108,7 @@ def conditional_promise_contract():
         check(not tell(rows({"2425": "MERGED", "2408": "MERGED"}, "2026-12-17T22:00:00Z")), "closing with evidence clears it")
 
         # A plain `add` of the same promise no longer vanishes on merge (its #PR used to drop it).
-        with patch.object(ob, "_root", lambda _=None: root), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(ob, "_root", lambda _=None, **_kwargs: root), contextlib.redirect_stdout(io.StringIO()):
             ob.main(["add", "tell Ana once #2511 is live", "--next", "DM Ana", "--session", sid])
             check(ob.main(["event", "merged", "--root", ".", "--pr", "2511", "--sha", "abc1234"]) == 0,
                   "event accepts --pr/--sha/--root (the shape that exited 2)")
@@ -2230,6 +2230,9 @@ def product_gate_without_ci_contract():
         check(na(root, 'o/r', git('rev-parse', 'HEAD'), 'TLDR body') is None, 'a PR adding CI skipped the row')
         git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
         check(na(root, 'o/r', head, 'TLDR body') is None, 'a head that drops CI on a CI repo skipped the row')
+        (root / 'docs/evidence').mkdir(parents=True)
+        check(na(root / 'docs/evidence', 'o/r', git('rev-parse', 'HEAD'), 'TLDR body') is None,
+              'a run from a subfolder saw no CI and skipped the row')
 
 
 product_gate_without_ci_contract()
@@ -2370,7 +2373,283 @@ def delivery_contract():
 
 delivery_contract()
 
+def deploy_watch_contract():
+    """15 Dec 2026: "the post deploy smoke and watch should be able to revert automatically ... so when im sleeping".
+    A merged PR starts its own watch: five checks from the deploy, each due once, reported when nobody read it."""
+    import guarded_rollback
+    import work_queue
+    from unittest.mock import patch
+    merged=ob.DELIVERY_FROM+3*86400+9*3600
+    live=merged+300
+    sha=lambda n: f'{n:040x}'  # noqa: E731
+    iso=lambda v: dt.datetime.fromtimestamp(v,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')  # noqa: E731
+    changed={1:['app/pay.ts','docs/pay.md'],2:['docs/pay.md','README.md','tests/pay.test.ts'],3:['app/pay.ts'],4:['app/list.ts'],
+             5:['.github/workflows/ci.yml','.claude/settings.json'],6:[dict(filename='docs/old.md',previous_filename='app/old.ts')]}
+    authors={3:'teammate'}
+    red=set()
+    signed=[]
+    def route(args):
+        path=args[1]
+        if '/files?' in path:
+            return [f if isinstance(f,dict) else dict(filename=f) for f in changed.get(int(path.split('/pulls/')[1].split('/')[0]),['app/x.ts'])]
+        if '/pulls/' in path:
+            number=int(path.rsplit('/',1)[1])
+            return dict(body='## Deploy TLDR\n\n1. Smoke: open the list.\n',base=dict(ref='main'),user=dict(login=authors.get(number,'Owner')))
+        if 'head_sha=' in path:
+            number=int(path.split('head_sha=')[1][:40],16)
+            return dict(workflow_runs=[dict(id=number*10,name='deploy',path='.github/workflows/deploy.yml',head_sha=sha(number),
+                        status='completed',conclusion='failure' if number in red else 'success',created_at=iso(merged),updated_at=iso(live))])
+        return dict(workflow_runs=[],workflows=[dict(name='deploy',path='.github/workflows/deploy.yml')])
+    route.login='owner'
+    with tempfile.TemporaryDirectory() as raw,patch.object(ob,'register'),patch.object(guarded_rollback,'signed_rows',side_effect=lambda path:
+            signed if path==guarded_rollback.EVIDENCE else [
+            dict(repo='o/r',pr='1',head=sha(101),session_id='session-a'),dict(repo='o/r',pr='15',head=sha(1),session_id='session-b'),
+            dict(repo='o/r',pr='16',head=sha(116),session_id='session-c')]):
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        pr=lambda n: dict(number=n,headRefOid=sha(n+100),mergeCommit={'oid':sha(n)},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(merged))  # noqa: E731
+        red.add(4)
+        ob.note_product_merges(root,[pr(n) for n in range(1,7)])
+        ob.note_product_merges(root,[pr(1)])
+        def tick(at):
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=at):
+                return ob.observe_due_products(root,time.monotonic()+30)
+        items=lambda: {r['pr']:r for r in ob.store_state(root)[0].values()}  # noqa: E731
+        whys=lambda at: sorted(i['why'] for i in tick(at)['incidents'])  # noqa: E731
+        def view(number,at):
+            return next((r for r in ob.collect(root,'',now=at,facts={})[0] if r['pr']==str(number)),{})
+        check(whys(live+60)==['#4 deploy failed'],'a fresh merge was reported before anything was due')
+        for number in (1,2,3,5,6):
+            ob.product_smoke(root,number,'pass','the list opened and showed five rows',live+120)
+        check({n for n,r in items().items() if r['state']=='open'}=={'1','4','6'},
+              f"after the smoke only our own product PRs stay open for the watch: {[(n,r['state']) for n,r in items().items()]}")
+        plan=(items()['1'].get('delivery') or {}).get('watch') or {}
+        check(plan.get('checks')==[live+60*m for m in (15,60,120,240,480)] and plan.get('deadline',0)>=live+480*60
+              and items()['1'].get('owner')=='orchestrator' and plan.get('session')=='session-a',f'the row lacks its owner, checks or deadline: {plan}')
+        check(sum(r['t']=='open' and r['pr']=='1' for r in ob.store_rows(root))==1,'a repeated merge event opened a second row')
+        check([view(n,live+20*60).get('status') for n in (2,3,5)]==[None]*3,"docs-only, CI-only or another person's PR got a watch")
+        check(view(1,live+600).get('status')=='waiting','the watch is missing, or due before its first check')
+        due=view(1,live+20*60)
+        check(due.get('status')=='overdue' and 'Watch check +15 min (1 of 5)' in due.get('next','') and 'product-watch 1 ' in due.get('next','')
+              and sha(1) in due['next'] and 'guarded_rollback.py' in due['next'] and not ob.waits_on_simon(due),f"no due check to pick up: {due.get('next')}")
+        # The queue picks the due check up by itself, beside the idle terminal of the worker that merged the PR.
+        def offered(at,terms=(),completed=()):
+            rows=[]
+            with patch.object(work_queue,'project_checkout',return_value=str(root)):
+                work_queue.discover_event_work(rows,root,'key','work',[],ob.collect(root,'',now=at,facts={})[0],list(terms),at,completed)
+            return {r['label'].rsplit('-',2)[1]:r for r in rows if r['label'].startswith('ob product-missing-')}
+        idle=dict(address='m/t2',name='merge-1',status='idle',labels={'queue.pr':'1'})
+        first=offered(live+20*60,[idle]).get('1',{})
+        check('Watch check +15 min' in first.get('brief',''),'an idle merge worker kept the due check from the queue')
+        check('1' not in offered(live+20*60,[dict(idle,status='working')]),'a check was given out beside a worker still on that PR')
+        check(whys(live+20*60)==['#4 deploy failed'],'a check due five minutes ago was already called late')
+        check(whys(live+50*60)==['#1 watch check +15 min overdue','#4 deploy failed','#6 watch check +15 min overdue'],
+              f'an unread check was not reported: {whys(live+50*60)}')
+        record=getattr(ob,'product_watch',None)
+        if not record:
+            return check(False,'no command records a watch check')
+        held={}
+        def hold(payload,where,slug,number,pull,data):
+            check(data['scope']['original_merge_sha']==sha(int(number)) and pull['files']==[dict(path=f) for f in changed.get(int(number),['app/x.ts'])],
+                  f'the hold check read another PR: {data}')
+            if isinstance(held.get(number),Exception):
+                raise held[number]
+            return held.get(number,'')
+        owns=lambda data,where,gh: data['scope']['session_id'] in ('session-a','session-b')  # noqa: E731
+        invented,elsewhere=set(),{}
+        def read(number,result,evidence,at,who='m/t5 s5',source='edge log, status by route',kind='',window=None):
+            address,sid=who.split() if who else ('','')
+            with patch.dict(os.environ,HC_TERMINAL_ID=address,CLAUDE_CODE_SESSION_ID=sid,CODEX_THREAD_ID=''), \
+                 patch.object(guarded_rollback,'github',return_value=route),patch.object(guarded_rollback,'rollback_hold',side_effect=hold), \
+                 patch.object(ob,'read_in_transcript',side_effect=lambda r,n: r['reader'] not in invented),patch.object(ob.time,'sleep'), \
+                 patch.object(guarded_rollback,'owner_elsewhere',side_effect=lambda where,q: elsewhere.get(q['pr'],{})), \
+                 patch.object(guarded_rollback,'owned_merge',side_effect=owns):
+                return record(root,number,result,evidence,source,f'{at-900}/{at}' if window is None else window,kind,now=at)
+        def refused(*args,**kw):
+            try: read(*args,**kw)
+            except ValueError: return True
+            return False
+        said='no new 5xx against the baseline'
+        check(refused(1,'pass',said,live+60) and refused(1,'pass','ok',live+3600) and refused(2,'pass',said,live+3600) and refused(4,'pass',said,live+3600),
+              'a check was recorded before it was due, without evidence, without a watch or without a deploy')
+        check(refused(1,'pass',said,live+3600,source=' ') and refused(1,'pass',said,live+3600,window=' ') and refused(1,'fail',said,live+3600) and refused(1,'pass',said,live+3600,kind='hard'),
+              'a read without a source, a fail without a class or a pass with one was recorded')
+        check(refused(1,'pass',said,live+3600,who=''),'a read without a known reader was recorded')
+        read(1,'pass','0 of 340 requests failed, same hour yesterday 0 of 310',live+55*60)
+        check([(r['reader'],r['source']) for r in items()['1']['delivery']['watched']]==[('m/t5 s5','edge log, status by route')],'the row does not say who read what')
+        check(view(1,live+58*60).get('status')=='waiting','a read check stayed due')
+        second=offered(live+61*60,completed={(first.get('source_id'),first.get('source_generation'))}).get('1',{})
+        check('Watch check +60 min (2 of 5)' in second.get('brief',''),'the next check was not offered after the first one was done')
+        # One late read covers every check before it; the row outlives the session because it is read from disk.
+        read(1,'not-enough-data','3 requests since the deploy, floor is 100',live+130*60)
+        check('+240 min (4 of 5)' in view(1,live+241*60).get('next',''),'a late read did not cover the checks before it')
+        # A fail wakes a second reader. Two hard reads, two readers, two sources and no hold: only then a revert.
+        hard='40 of 200 requests answered 500, control 0 of 200'
+        read(1,'fail',hard,live+245*60,kind='hard')
+        check('#1 watch failed, second reading due' in whys(live+246*60) and view(1,live+246*60).get('status')=='overdue','a failed check was not reported at once')
+        woken=offered(live+246*60,[idle]).get('1',{}).get('brief','')
+        check('second reading is still due' in woken and 'Change nothing on production' in woken and 'm/t5 s5' in woken and 'revert PR' not in woken,
+              f'one read asked for more than a second reader: {woken[:300]}')
+        told=read(1,'fail','gateway log 41 of 205 answered 500, control 0 of 198',live+250*60,who='m/t6 s6',source='gateway log, 5xx by arm',kind='hard')
+        check('nothing holds it' in told and '#1 watch failed twice, revert it' in whys(live+251*60),f'two readers and two sources did not confirm: {told}')
+        act=offered(live+251*60,[idle]).get('1',{}).get('brief','')
+        check(all(t in act for t in ('CONFIRMED by two readers','Queue worker: prepare the revert PR','no switch and no merge','Session session-a, which merged the PR',
+              'or the Orchestrator sets the named switch to 0','product-hold 1','standing rollback order')),f'the revert brief lacks who does what: {act[:900]}')
+        read(1,'not-enough-data','6 requests since the read before',live+481*60)
+        check(items()['1']['state']=='open' and '#1 watch failed twice, revert it' in whys(live+482*60),'a thin sample cleared a failed watch')
+        check('product-watch 1 ' in view(1,live+482*60).get('next',''),'a failed watch names no way to finish')
+        read(1,'pass','0 of 500 requests failed after the fix deployed',live+500*60)
+        check(items()['1']['state']=='closed','the watch did not finish after its last check')
+        # Everything that must never become a revert.
+        ob.note_product_merges(root,[pr(n) for n in range(11,17)])
+        tick(live+56*60)
+        for number in range(11,17):
+            ob.product_smoke(root,number,'pass','the list opened and showed five rows',live+57*60)
+        def twice(number,one,two,kinds=('hard','hard')):
+            read(number,'fail',hard,live+61*60,*one,kind=kinds[0])
+            read(number,'fail','a second look: '+hard,live+70*60,*two,kind=kinds[1])
+            mine=[w for w in whys(live+71*60) if w.startswith(f'#{number} ')]
+            return mine,view(number,live+71*60).get('next','')
+        a,b=('m/t5 s5','edge log'),('m/t6 s6','gateway log')
+        quiet=lambda told: not any('revert it' in w for w in told[0]) and 'revert PR' not in told[1]  # noqa: E731
+        outage=twice(11,a,b,('shared','shared'))
+        check(quiet(outage) and outage[0]==['#11 watch read a shared problem, no action'] and view(11,live+71*60).get('status')=='waiting',
+              f'a provider outage read twice led to more than one report: {outage}')
+        check(not [w for w in whys(live+71*60+86400) if w.startswith('#11 watch read')],'a shared problem is reported forever')
+        soft=twice(12,a,b,('hard','soft'))
+        check(quiet(soft) and soft[0]==['#12 watch read a soft problem, no action'],f'a soft second reading confirmed a hard one: {soft}')
+        same=twice(13,a,('m/t5 s5','gateway log'))
+        check(quiet(same) and same[0]==['#13 watch failed, second reading due'] and len(items()['13']['delivery']['watched'])==2,f'one reader confirmed itself: {same}')
+        rotated=read(13,'fail',hard,live+75*60,'m/t5 s9','third log','srm')
+        check('another reader AND from another source' in rotated,'the same terminal with a new session counted as another reader')
+        # A retry of a read is no reading: one stays, it is not refused, and it covers no later check.
+        kept=len(items()['13']['delivery']['watched'])
+        again=read(13,'fail','the same read, sent again',live+121*60,*a,kind='hard',window=f'{live+61*60-900}/{live+61*60}')
+        check('kept once' in again and 'still due' in again and len(items()['13']['delivery']['watched'])==kept,f'a retry was stored as a second reading: {again}')
+        ob.append_locked(root,[r for r in ob.store_rows(root) if r['t']=='product-watch' and r['id']==items()['13']['id']][0])
+        check(len(items()['13']['delivery']['watched'])==kept,'a row written twice was read as two readings')
+        copy=twice(14,a,('m/t6 s6','Edge  LOG'))
+        check(quiet(copy) and copy[0]==['#14 watch failed, second reading due'],f'two reads of one source confirmed each other: {copy}')
+        held['15']='the PR carries a hold label'
+        stopped=twice(15,a,b)
+        check(quiet(stopped) and stopped[0]==['#15 watch failed twice, on hold: the PR carries a hold label'] and 'on hold: the PR carries a hold label' in stopped[1]
+              and 'revert' not in stopped[1].split('Record each new reading')[0].lower().replace('standing rollback',''),f'a hold did not stop the revert: {stopped}')
+        held['16']=ValueError('no journal')
+        blind=twice(16,a,b)
+        check(quiet(blind) and 'the hold state could not be read (ValueError)' in blind[1],f'an unreadable hold state let a revert through: {blind}')
+        # The hold is asked again right before acting, and an older answer does not cover a newer fail.
+        held.clear()
+        def ask(number,at):
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(guarded_rollback,'rollback_hold',side_effect=hold), \
+                 patch.object(ob,'read_in_transcript',side_effect=lambda r,n: r['reader'] not in invented), \
+                 patch.object(guarded_rollback,'owner_elsewhere',side_effect=lambda where,q: elsewhere.get(q['pr'],{})), \
+                 patch.object(guarded_rollback,'owned_merge',side_effect=owns):
+                return ob.product_hold(root,number,at)
+        check(ask(15,live+80*60)=='' and 'CONFIRMED' in view(15,live+81*60)['next'],'a lifted hold still held')
+        check('No merge record names a session' in view(15,live+81*60)['next'] and '.merged_by.login' in view(15,live+81*60)['next'],
+              'a merge record of another head named an actor')
+        check(ask(16,live+80*60)=='' and 'its native proof is missing, so only the Orchestrator' in view(16,live+81*60)['next'],
+              'a merge without native proof was given to its session')
+        # A worker on another machine merged it: that machine answers, with the holds typed there.
+        elsewhere['16']=dict(session='session-far',machine='box-b',hold='')
+        check(ask(16,live+81.1*60)=='' and 'Session session-far on box-b, which merged the PR by its native record, or the Orchestrator' in view(16,live+81.2*60)['next'],
+              'a merge made on another machine was not credited to its session')
+        elsewhere['16']['hold']='a native hold supersedes guarded rollback'
+        check('native hold' in ask(16,live+81.3*60) and 'revert PR' not in view(16,live+81.4*60)['next'],'a hold typed on the other machine did not stop the revert')
+        elsewhere.clear()
+        # One worker can set another terminal and session in its shell. A read its own transcript does not show confirms nothing.
+        invented.add('m/t6 s6')
+        faked=ask(16,live+81.5*60)
+        check(faked.endswith(' by m/t6 s6') and 'no native transcript' in faked and 'revert PR' not in view(16,live+81.6*60)['next'],f'an invented reader led to a revert: {faked}')
+        invented.clear()
+        with tempfile.TemporaryDirectory() as home, patch.object(ob.Path,'home',return_value=Path(home)), patch.dict(os.environ,CODEX_HOME=home+'/.codex'):
+            sid,other='11111111-aaaa','22222222-bbbb'
+            cmd='obligations.py product-watch 16 --result fail --class hard --source "gateway  log" --window "10:00/11:00" --evidence "x"'
+            said=lambda text: json.dumps(dict(message=dict(content=[dict(type='tool_use',id='x',name='Bash',input=dict(command=text))])))+'\n'  # noqa: E731
+            folder=Path(home)/'.claude/projects/p'; folder.mkdir(parents=True)
+            (folder/f'{sid}.jsonl').write_text(said('python3 ~/.agents/bin/'+cmd))
+            # An older pass, a soft fail, an older window, another PR, and talk about the command: none is this read.
+            (folder/f'{other}.jsonl').write_text(json.dumps(dict(message=dict(content=cmd)))+'\n'+''.join(said(cmd.replace(a,b)) for a,b in (
+                ('fail --class hard','pass'),('hard','soft'),('10:00/11:00','08:00/09:00'),('watch 16','watch 161'),('gateway','edge')))
+                +''.join(map(said,("printf '%s' '"+cmd+"'",'echo '+cmd,"printf '%s ' ';' "+cmd,'cat <<E\npython3 '+cmd+'\nE',cmd.replace('watch 16','watch 161').replace('"x"','16'),"echo '"+cmd))))
+            check(all(ob.ran_read(text,dict(source='gateway log',window='10:00/11:00',result='fail',kind='hard'),16) for text in (
+                cmd,'cd ~/x && python3 ~/.agents/bin/'+cmd+' 2>&1 | tail -3','A=1 python3 /a/'+cmd.replace('--source "','--source="'),'ls\npython3 bin/'+cmd+'\necho "a (b); c"')),
+                'an ordinary way to run the command was not seen')
+            rollout=Path(home)/'.codex/sessions/2026/12/24'; rollout.mkdir(parents=True)
+            (rollout/'rollout-1-33333333-cccc.jsonl').write_text(json.dumps(dict(payload=dict(type='function_call',arguments=json.dumps(dict(cmd=cmd)))))+'\n')
+            shown=lambda who: ob.read_in_transcript(dict(reader=who,source='gateway log',window='10:00/11:00',result='fail',kind='hard'),16)  # noqa: E731
+            check(shown('m/t1 '+sid) and shown('m/t3 33333333-cccc'),'a read its own session made was not found')
+            check(not any(map(shown,('m/t2 '+other,'m/t9 99999999-dddd','m/t1'))),
+                  'an older or other read, talk about one, an unknown session or a bare terminal counted as the read')
+        # A signed manual observation holds the agent as well, whoever set it: the scope does not say why. Another merge's does not.
+        signed.append(dict(scope=dict(repo='o/r',original_pr=99,original_merge_sha=sha(99),mitigation_mode='manual')))
+        check(ask(16,live+82*60)=='','the manual mode of another PR held this one')
+        signed.append(dict(scope=dict(repo='o/r',original_pr=16,original_merge_sha=sha(16),exposed_at='2026-12-20T00:00:00Z',mitigation_mode='manual')))
+        signed.append(dict(scope=dict(repo='o/r',original_pr=16,original_merge_sha=sha(16),exposed_at='2026-12-21T00:00:00Z',mitigation_mode='auto')))
+        latched=ask(16,live+83*60)
+        check('manual mode' in latched and quiet(([w for w in whys(live+84*60) if w.startswith('#16 ')],view(16,live+84*60)['next'])) and 'Orchestrator' in view(16,live+84*60)['next'],
+              f'a latched manual mode, or a later auto marker, let a revert through: {latched}')
+        signed.clear()
+        ob.append_locked(root,dict(t='product-watch',id=items()['15']['id'],result='fail',kind='hard',reader='m/t7 s7',source='db',window='w7',evidence=hard,at=live+90*60))
+        check('before the hold check has answered' in view(15,live+91*60)['next'] and quiet((whys(live+91*60),'')) ,'an old hold answer covered a newer fail')
+        # A failed deploy starts no clock; the re-run that repairs it does.
+        check(not (items()['4']['delivery'].get('watch') or {}).get('checks'),'a failed deploy started the checks')
+        red.clear()
+        tick(live+510*60)
+        check(len(items()['4']['delivery']['watch'].get('checks') or [])==5,'the repaired deploy did not start the watch')
+        before=len(ob.store_rows(root))
+        tick(live+511*60)
+        check(len(ob.store_rows(root))==before,'an unchanged reading was written again')
+    # A PR with a frozen acceptance plan keeps that row untouched and gets the watch on a row beside it.
+    with tempfile.TemporaryDirectory() as raw,patch.object(ob,'register'),patch.object(guarded_rollback,'signed_rows',return_value=[]):
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        ob.append_locked(root,dict(t='open',id='product-plan',source='product',session='sid',owner='t1',item='Verify shipped product criteria',next='smoke',
+            repo='o/r',pr='8',head=sha(108),criteria=[dict(id='c',signal='s',cadence_seconds=300,deadline_seconds=900,offset=0)]))
+        for _ in range(2):
+            ob.note_product_merges(root,[pr(8)])
+        tick(live+60)
+        rows=ob.store_state(root)[0]
+        beside=rows.get('product-watch-8-'+sha(108),{})
+        check(len(rows)==2 and len((beside.get('delivery') or {}).get('watch',{}).get('checks') or [])==5 and not rows['product-plan'].get('watch')
+              and rows['product-plan']['landed_at']==merged,f'a PR with a frozen plan got no watch, or its plan row changed: {rows}')
+        check([r['number'] for r in ob.product_known_merges(root)]==[8],'the watch row counted as a second merge')
+        due=next(r for r in ob.collect(root,'',now=live+16*60,facts={})[0] if r['id']==beside['id'])
+        check('Watch check +15 min' in due['next'] and 'smoke is open' not in due['next'],'the watch beside a plan is not handed out, or asks for the smoke of the plan')
+        ob.append_locked(root,dict(t='product-watch',id=beside['id'],result='pass',kind='',reader='m/t5 s5',source='edge log',evidence='0 of 90 requests failed',at=live+481*60))
+        after=ob.store_state(root)[0]
+        check(after[beside['id']]['state']=='closed' and after['product-plan']['state']=='open','ending the watch closed the plan, or did not end')
+
+
+deploy_watch_contract()
+
 conditional_promise_isolation()
+
+
+
+def cut_message_contract():
+    """An agent's message delivered in two pieces: the second piece has words, a closing tag and no opening one."""
+    import typed_messages as tm
+    tail = "to reload and restart voice. Not checked by me: a real spoken check needs paid calls. Starting now.</hc>"
+    for name, text, want in (
+            ("the tail of a cut message", tail, ""),
+            ("a lone closing tag", "</hc>", ""),
+            ("the tail of a cut paste", "and restart the server.\n</pasted_content id=\"bf3d\">", ""),
+            ("his words after a tail", tail + "\nmake the arrow bigger please", "make the arrow bigger please"),
+            ("his words before a whole message", "make the arrow bigger please <hc from=\"t9\">done, sha abc</hc>",
+             "make the arrow bigger please"),
+            ("a worker's name and terminal", "simcheck-2661 (t18z): prep done on dc3747b28, nothing booted.", ""),
+            ("a worker's name", "simcheck-2661: stopped. Repeat and older build cancelled.", ""),
+            ("a worker's name and state", "dropped-tests-learnings done: no dropped test has a winner missing.", ""),
+            ("his shorthand for a PR", "pr-2706: merge", "pr-2706: merge"),
+            ("his remark on a part", "sign-in: make the button bigger", "sign-in: make the button bigger"),
+            ("his words with no tag at all", "make the arrow bigger please", "make the arrow bigger please")):
+        check(ob.own_words(text) == want, f"cut message, asks: {name}: {ob.own_words(text)!r}")
+        check(tm.own_text(text) == want, f"cut message, typed words: {name}: {tm.own_text(text)!r}")
 
 
 def recorder_line_contract():
@@ -2414,6 +2693,12 @@ def recorder_line_contract():
                 intake.recover(event)
                 check(lost.exists() and herdr.exists(), "a second pass on the same line leaves it to the first")
             with patch.object(intake, "PASS_S", 120):  # a loaded machine needs more than one live pass for these
+                held = ledger.with_name(ledger.name + ".lock")
+                held.mkdir()
+                intake.recover(event)
+                check(herdr.exists() and herdr.name in {p.name for p in intake.pending_dir("fast").glob("*.json")},
+                      "words that are known wait for a locked ledger, however old they are")
+                held.rmdir()
                 intake.recover(event)
             kept = ledger.read_text()
             check(kept.count("/typed through Herdr")==1 and kept.count("/typed while it worked")==1,
@@ -2455,9 +2740,167 @@ def late_ask_contract():
 
 
 recorder_line_contract()
+cut_message_contract()
 needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
+
+def result_publication_fetch_contract():
+    import contextlib, datetime, io, subprocess
+    from unittest.mock import patch
+    import config_home
+    with tempfile.TemporaryDirectory(prefix='result-publication-') as tmp:
+        root=Path(tmp)
+        def git(*args, env=None):
+            return subprocess.check_output(['git','-C',str(root),'-c','user.name=Fixture',
+                '-c','user.email=fixture@example.invalid',*args],text=True,env=env).strip()
+        subprocess.run(['git','init','-q',str(root)],check=True,capture_output=True)
+        stamp=1700000000
+        def commit(value,at):
+            (root/'engine.py').write_text('RESULT_SCHEMA='+str(value)+'\n')
+            git('add','engine.py')
+            when=datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat()
+            git('commit','-qm','fixture',env={**os.environ,'GIT_AUTHOR_DATE':when,'GIT_COMMITTER_DATE':when})
+            return git('rev-parse','HEAD')
+        old=commit(0,stamp)
+        new=commit(1,stamp+100)
+        git('update-ref','refs/remotes/origin/main',new)
+        log=root/'.git/logs/refs/remotes/origin/main';log.parent.mkdir(parents=True,exist_ok=True)
+        def entry(before,at,action='fetch origin: fast-forward'):
+            log.write_text(f'{before} {new} Fixture <fixture@example.invalid> {at} +0000\t{action}\n')
+        original=ob.product_rollout_epoch
+        def epoch():
+            return original(root,marker='RESULT_SCHEMA=1',path='engine.py',allow_fetch=True)
+        with patch.object(config_home,'is_home',return_value=(False,'fixture server')):
+            observed=stamp+160
+            entry(old,observed)
+            check(epoch()==observed,'bounded server fetch did not establish the local result cutoff')
+            gate_spec=importlib.util.spec_from_file_location('publication_gate',Path(__file__).with_name('pr-landing-gate.py'))
+            gate=importlib.util.module_from_spec(gate_spec);gate_spec.loader.exec_module(gate)
+            def scoped_epoch(*args,**kwargs):
+                check(kwargs.get('allow_fetch') is True,'format gate failed to request the bounded server proof')
+                return epoch()
+            def policy(created):
+                record={'head':{'sha':'a'*40},'created_at':created}
+                with patch.dict(sys.modules,obligations=ob), patch.object(ob,'product_rollout_epoch',side_effect=scoped_epoch), \
+                     patch.object(gate,'gh',return_value=record),patch.object(sys,'argv',['gate','--repo','acme/app','--pr','7','--security-policy','--head','a'*40]),contextlib.redirect_stdout(io.StringIO()) as out:
+                    result=gate.main()
+                return result,out.getvalue()
+            date=lambda at:datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat()
+            result,text=policy(date(observed-1))
+            check(result==0 and 'LEGACY_SECURITY:' in text,'PR opened before the server fetch was not eligible for the migration note')
+            result,text=policy(date(observed+1))
+            check(result==1 and 'LEGACY_SECURITY:' not in text,'PR opened after the server fetch skipped the new stage')
+            try:
+                original(root,marker='RESULT_SCHEMA=1',path='engine.py')
+                check(False,'default product-plan publication policy started accepting fetches')
+            except ValueError:
+                check(True,'product-plan default stays unchanged')
+            for before,at,why in (('0'*40,observed,'fresh clone'),(old,stamp+100+2*86400,'late fetch')):
+                entry(before,at)
+                try: epoch(); check(False,why+' supplied a result cutoff')
+                except ValueError: check(True,why+' stays strict')
+                check(policy(date(stamp))[0]==1,why+' grandfathered an existing PR')
+            orphan=git('commit-tree',git('rev-parse',old+'^{tree}'),'-m','unrelated fixture')
+            entry(orphan,observed)
+            try: epoch(); check(False,'rewritten history supplied a result cutoff')
+            except ValueError: check(True,'rewritten history stays strict')
+            check(policy(date(stamp))[0]==1,'rewritten history grandfathered an existing PR')
+        entry(old,observed)
+        with patch.object(config_home,'is_home',return_value=(True,'fixture home')):
+            try: epoch(); check(False,'home used fetch evidence instead of its push')
+            except ValueError: check(True,'home fetch stays strict')
+            entry(old,stamp+100+2*86400,'update by push')
+            check(epoch()==stamp+100+2*86400,'home lost its verified push transition')
+            # A stale branch landing can repeat an old->marker transition; order is not a new epoch.
+            first=log.read_text().replace(str(stamp+100+2*86400),str(observed))
+            later=log.read_text()
+            log.write_text(later+first)
+            check(epoch()==observed,'later stale-branch push moved the first publication cutoff')
+            check(original(root,marker='RESULT_SCHEMA=1',path='engine.py')==observed,
+                  'product plans did not use the earliest qualifying publication')
+
+
+
+result_publication_fetch_contract()
+
+
+
+def publication_two_push_contract():
+    import subprocess, config_home
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix='two-real-pushes-') as tmp:
+        root=Path(tmp)/'config';remote=Path(tmp)/'origin.git'
+        subprocess.run(['git','init','--bare','-q',str(remote)],check=True)
+        subprocess.run(['git','init','-q','-b','main',str(root)],check=True)
+        def git(*args):return subprocess.check_output(['git','-C',str(root),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',*args],text=True,stderr=subprocess.DEVNULL).strip()
+        (root/'engine.py').write_text('RESULT_SCHEMA=0\n');git('add','.');git('commit','-qm','before');git('branch','late')
+        git('remote','add','origin',str(remote));git('push','origin','main')
+        (root/'engine.py').write_text('RESULT_SCHEMA=1\n');git('commit','-qam','publish');published=git('rev-parse','HEAD');git('push','origin','main')
+        log=root/'.git/logs/refs/remotes/origin/main';lines=log.read_text().splitlines();before=lines[-1].split()[0]
+        git('checkout','late');(root/'other.txt').write_text('late branch\n');git('add','.');git('commit','-qm','late work');git('merge','--no-ff','main','-m','merge published main')
+        merged=git('rev-parse','HEAD');git('checkout','main');git('merge','--ff-only','late');git('push','origin','main')
+        stamp=1700000000
+        log.write_text(f'{before} {published} Fixture <fixture@example.invalid> {stamp} +0000\tupdate by push\n{published} {merged} Fixture <fixture@example.invalid> {stamp+60} +0000\tupdate by push\n')
+        with patch.object(config_home,'is_home',return_value=(True,'fixture home')):
+            got=ob.product_rollout_epoch(root,marker='RESULT_SCHEMA=1',path='engine.py')
+        check(got==stamp,'fixed: actual publish then pre-cut branch merging main moved the publication date')
+        ghost='f'*40
+        got=ob.marked_commits(root,[before,published,merged,ghost],'engine.py','RESULT_SCHEMA=1')
+        check(got=={before:False,published:True,merged:True,ghost:None},'fixed: the batch read mixed up its commits: '+repr(got))
+        check(ob.marked_commits(root,[published],'absent.py','RESULT_SCHEMA=1')=={published:False},'fixed: a missing file read as unreadable')
+        log.write_text(f'{ghost} {published} Fixture <fixture@example.invalid> {stamp} +0000\tupdate by push\n')
+        try: ob.product_rollout_epoch(root,marker='RESULT_SCHEMA=1',path='engine.py');check(False,'fixed: an unreadable commit granted a date')
+        except ValueError: pass
+
+
+publication_two_push_contract()
+
+
+def test_explicit_root_add_stays_in_its_own_journal():
+    import io
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as folder:
+        a,b=Path(folder)/'explicit',Path(folder)/'chat'
+        a.mkdir();b.mkdir()
+        with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(b)),redirect_stdout(io.StringIO()):
+            result=ob.main(['add','portable root test','--next','finish the local test','--owner','self','--session','root-test','--root',str(a)])
+        check(result==0,'explicit-root obligation add failed')
+        check((a/'.context/obligations.jsonl').exists(),'explicit obligation journal is missing')
+        check(not (b/'.context/obligations.jsonl').exists(),'obligation write escaped into the chat project')
+
+test_explicit_root_add_stays_in_its_own_journal()
+
+
+def test_same_project_worktree_keeps_the_existing_needs_and_status_journal():
+    import io
+    from contextlib import redirect_stdout
+    with tempfile.TemporaryDirectory() as folder:
+        project=Path(folder)/'project';worktree=Path(folder)/'worktree';project.mkdir()
+        subprocess.run(['git','init','-q',str(project)],check=True,capture_output=True)
+        (project/'seed').write_text('seed')
+        message=Path(folder)/'message';message.write_text('test: seed project')
+        subprocess.run(['git','-C',str(project),'add','seed'],check=True,capture_output=True)
+        subprocess.run(['git','-C',str(project),'-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-q','-F',str(message)],check=True,capture_output=True)
+        subprocess.run(['git','-C',str(project),'worktree','add','-q','--detach',str(worktree)],check=True,capture_output=True)
+        ob.store_add(project,dict(t='open',id='existing-project-item',source='promise',session='root-test',owner='self',item='Keep the existing project journal',next='Finish the local check'))
+        def rows(root,*a,**kw):return list(ob.store_state(root)[0].values())
+        with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(project)),patch.object(ob,'needs_view',side_effect=lambda root,*a,**kw:(rows(root),[])),patch.object(ob,'needs_text',return_value='fixture'),patch.object(ob,'needs_footer',return_value='fixture'):
+            output=io.StringIO()
+            with redirect_stdout(output):
+                ob.main(['needs-you','--json','--root',str(worktree),'--session','root-test'])
+            check(any(row['id']=='existing-project-item' for row in json.loads(output.getvalue())['rows']),'needs-you --root worktree lost its project journal')
+        old_cwd=os.getcwd()
+        try:
+            os.chdir(worktree)
+            output=io.StringIO()
+            with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(project)),patch.object(ob,'status',side_effect=rows),redirect_stdout(output):
+                ob.main(['status','--json','--root','.'])
+            check(any(row['id']=='existing-project-item' for row in json.loads(output.getvalue())),'status --root . lost the same-project journal')
+        finally:
+            os.chdir(old_cwd)
+
+test_same_project_worktree_keeps_the_existing_needs_and_status_journal()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

@@ -48,6 +48,23 @@ OTHER_BRIEFS = [
     "The Reviewer asked for this: set up the walk for #2038 so Simon can test.",
 ]
 
+
+def typed_words_contract():
+    """Only words Simon typed ask for a walk (22 and 23 Dec 2026: 121 notes in a day answered agents' messages)."""
+    with tempfile.TemporaryDirectory() as state:
+        (Path(state) / "orch").write_text("orchestrator\n")
+        for text in ('<hc from="t9">READY, preview up, ready for review</hc>',
+                     "[from t9] READY #1: preview is up, what to test is in the PR",
+                     "<task-notification><summary>Hand Simon's walk of #1 over</summary></task-notification>",
+                     "SESSION WAKE [x]: reconcile every walk", "Base directory for this skill: /s\n\nwalk me through it",
+                     '<pasted_content id="a">let me test it myself</pasted_content>\nwhat broke here?'):
+            check(run(prompt(text), state) == {}, f"a message Simon did not type asks for no walk: {text!r}")
+        check(run(prompt('<pasted_content id="a">log</pasted_content>\nlet me test #2038 myself'), state),
+              "his own words beside a paste still route")
+
+
+typed_words_contract()
+
 with tempfile.TemporaryDirectory() as state:
     (Path(state) / "orch").write_text("orchestrator\n")
     for brief in WALK_BRIEFS:

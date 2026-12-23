@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Pins bin/decision_ledger.py and its native decision journal. The first case replays the 28 Nov 2026
-incident with generic names: "when you're done, auto merge" typed while the PR did not exist, "not A, the
-one you're working on now", "ie the new rule after the split"; the PR B opened later. The order binds to B,
-the guard allows B and denies A, a later hold blocks, and the ledger survives a restart (each hook call is a
-new process). No model call: the Haiku step runs on CLAUDE_HAIKU_JUDGE_STUB."""
+"""Pins bin/decision_ledger.py and its native decision journal: an order binds only through his own words or the one PR
+in the message he answered, only a named order reaches a worker, a withdrawn one is taken back. The 28 Nov 2026 words
+("when you're done, auto merge" typed while the PR did not exist, "not A, the one you're working on now") now stay open and
+ask once: a model's guess bound such an order to the wrong PR (24 Dec 2026). The guard allows B and denies A, a later hold
+blocks, and the ledger survives a restart (each hook call is a new process). No model call: the Haiku step runs on
+CLAUDE_HAIKU_JUDGE_STUB."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import importlib.util
 import io
@@ -27,9 +29,9 @@ TMP = Path(tempfile.mkdtemp(prefix="decision-ledger-"))
 PROJECT = TMP / "project"
 STUB = TMP / "stub.json"
 PRS = TMP / "prs.json"
-M1 = "ok when you are done auto merge"
-M2 = "no not 1528, the one you are working on now"
-M3 = "ie the new rule after we changed to the split"
+M1 = "merge the banner label PR when its checks pass"
+M2 = "merge the banner label PR after it is ready"
+M3 = "merge the banner label PR once CI passes"
 A, B = "1528", "1556"
 
 
@@ -93,6 +95,14 @@ def hook(env: dict, payload: dict) -> str:
 
 def prompt(env: dict, text: str) -> str:
     return hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1"})
+
+
+def replied(env: dict, text: str, reply: str) -> str:
+    """His prompt under a message that is already in the transcript."""
+    path = TMP / "answered.jsonl"
+    path.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                                "content": [{"type": "text", "text": reply}]}}) + "\n")
+    return hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1", "transcript_path": str(path)})
 
 
 def decision(action, quote, target="", text="", exclude=(), condition="when_done", supersedes=()):
@@ -263,7 +273,7 @@ def order_survives_timeouts(env: dict, dl) -> None:
     os.environ["CLAUDE_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(PROJECT)  # an earlier case points it elsewhere
     prs(("2043", "Backfill missed upgrades to Meta", "poi-2043-backfill"), ("2044", "Other fix", "poi-2044"))
     stub({"decision-extract": "timeout", "decision-bind": "timeout"})
-    prompt(env, said)
+    replied(env, said, "The backfill in PR #2043 is ready. Merge it when its checks pass, or do you want to look first?")
     check(not any(d.get("pr") == "2043" for d in dl.replay(PROJECT).values()),
           "fixture: a timed-out extraction logged a decision")
     check('"t": "unextracted"' in (PROJECT / ".context" / "decisions.jsonl").read_text(),
@@ -367,6 +377,35 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     reply = "Status: CI is green.\nmerge #2116 when ready\nThen I clean up."
     check("2116" not in g.strip_echoes(reply + "\n\nwhy?", reply.split("\n")),
           "(1) a short order line inside a pasted multi-line reply was kept as his order")
+
+    # (1b) 2026-12-23: he complained about missing links with the reply's own closing line behind his words; the hook
+    # logged four merge orders. Words quoted from a reply order nothing, and his real order beside them still does.
+    closing = "Still open with you: `merge 2760 2720 in time for midnight`, `merge 2727`, `merge 2745` and `picks yes`."
+    quoted = "Still open with you: merge 2760 2720 in time for midnight, merge 2727, merge 2745 and picks yes."
+    linked = "Reply `merge 2116 when ready` or see [#2121](https://github.com/o/r/pull/2121) now that the checks are green again."
+    hold = "I suggest you hold #2116 until the last checks are green."
+    for text, reply, want in (
+            ("you're still not providing links alywas " + quoted, closing, []),
+            (quoted + " where are the links", closing, []),
+            ('what is this? "' + quoted + '"', closing, []),
+            ("why no link? merge 2760 2720 in time for midnight, merge 2727, merge 2745", closing, []),
+            ("you're not providing links " + quoted + "\nmerge 2745", closing, ["2745"]),
+            ("merge 2727", closing, ["2727"]), ("ok merge 2727", closing, ["2727"]),
+            ("ok merge 2760 2720 in time for midnight", closing, ["2760", "2720"]),
+            ("yes merge 2760 2720 in time for midnight, merge 2727, merge 2745", closing, ["2760", "2720", "2727", "2745"]),
+            ("ok merge 2116 when ready", linked, ["2116"]),
+            ("merge these 2 \u00b7 #12 the sign-up consent box here \u00b7 #13 the steadier sign-in screen and make one of them",
+             "Ready: \u00b7 #12 the sign-up consent box here \u00b7 #13 the steadier sign-in screen", ["12", "13"]),
+            ("see #2121 now that the checks are green again. why? merge #2116", linked, ["2116"])):
+        got = [n for n, _, _ in dl.explicit_orders(g.strip_echoes(text, ["Earlier reply.", reply]))]
+        check(got == want, f"(1b) {text[:70]!r} ordered {got}, not {want}")
+    check(g.strip_echoes("ok merge it when the checks are green", ["Say merge it when the checks are green."]) != "ok", "(1b) an order without a number was cut")
+    check("hold #2116 until" in g.strip_echoes("ok then hold #2116 until the last checks are green.", [hold]), "(1b) a hold he took over was dropped")
+    tpath.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [
+        {"type": "text", "text": "All good.\n\n" + closing}]}}) + "\n")
+    before = len(dl.replay(project))
+    say("you're still not providing links alywas " + quoted, transcript=str(tpath))
+    check(len(dl.replay(project)) == before, f"(1b) the quoted closing line was logged: {list(dl.replay(project).values())[before:]}")
 
     # (a) every form he types logs one order per PR, with its condition.
     sk = ("<command-message>sk:ship-full-detailed-workflow</command-message>\n<command-name>/sk:ship-full-detailed-workflow"
@@ -1357,6 +1396,16 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_worker_role_envelopes_never_supply_own_words(dl):
+    reader = dl._typed()
+    for text in ('<agent-worker-role>\nRole.\n</agent-worker-role>\n\nmerge #42',
+                 '<agent-worker-role>\nmerge #42', '<agent-worker-role changed>\nship #42',
+                 '<AGENT-WORKER-ROLE>\nimplement'):
+        check(reader.own_text(text) == '', 'an intact, cut-off or altered worker envelope supplied human authority')
+    for text in ('merge #42', 'Fix the worker role envelope parser.', 'Please show the complete result.'):
+        check(reader.own_text(text) == text, 'ordinary own words changed while classifying the worker envelope')
+
+
 def test_an_unnamed_merge_order_lapses_after_a_day(dl):
     """23 Dec 2026: 11 merge orders without a PR were still open, up to 14 days old, each free to bind to a new PR."""
     from unittest.mock import patch
@@ -1370,7 +1419,7 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
                              "target_text": "", "exclude": [], "condition": "now", "supersedes": [], "open_before": [], "head": "",
                              "ts": at, **row})
         add("old", 25), add("fresh", 23), add("named", 400, target="12"), add("yes", 400, action="approve"), add("again", 400)
-        add("bound", 400), add("work", 30, condition="when_done", target_text="the gift copy change", open_before=["5"])
+        add("bound", 400), add("work", 30, condition="when_done", target_text="banner label", quote="merge the banner label PR", open_before=["5"])
         add("stale", 24 * 8, condition="when_done", target_text="the other change")
         dl.append(root, {"t": "bind", "id": "bound", "pr": "9"})
         def state():
@@ -1380,10 +1429,10 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
         check(state() == want, f"only an order that names no PR lapses: {state()}")
         check(not dl.carriable(dl.replay(root)["old"]), "a lapsed order never comes back on its own")
         shown = dl.lapsed_rows(dl.replay(root))
-        check([d["id"] for d, _ in shown] == ["old", "stale"] and '"merge this"' in shown[0][1],
+        check([d["id"] for d, _ in shown] == ["old", "fresh", "work", "stale"] and '"merge this"' in shown[0][1],
               f"a lapsed order is shown with his words, one from long ago is not: {shown}")
         dl.append(root, {"t": "lapse-shown", "id": "old"})
-        check([d["id"] for d, _ in dl.lapsed_rows(dl.replay(root))] == ["stale"], "it is shown once")
+        check([d["id"] for d, _ in dl.lapsed_rows(dl.replay(root))] == ["fresh", "work", "stale"], "it is shown once")
         offered = []
         def judge(kind, data, **_):
             offered.append([c["number"] for c in data["candidates"]])
@@ -1391,8 +1440,8 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
         with patch.object(dl, "_haiku", judge):
             dl.bind(root, [{"number": "5", "title": "older"}])
             check(state()["work"] == ("pending", "") and not offered, "a day later a PR that was open already is not its work")
-            dl.bind(root, [{"number": "5", "title": "older"}, {"number": "7", "title": "gift copy"}])
-        check(offered[0] == ["7"] and state()["work"] == ("pending", "7"), f"the PR its own work opens still binds: {offered}")
+            dl.bind(root, [{"number": "5", "title": "older"}, {"number": "7", "title": "Banner label"}])
+        check(not offered and state()["work"] == ("pending", "7"), "its own description binds without a model guess")
         lines = (root / dl.STORE).read_text().splitlines()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()), \
                 patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
@@ -1546,6 +1595,273 @@ def test_a_relay_uses_the_name_hc_knows(dl):
                 dict(name="c", ssh="x", boundary="personal"), dict(name="d", local=True, ssh="x", boundary="shared")]
         (folder / "machines.json").write_text(json.dumps({"machines": rows}))
         check(dl.relay_machines(PROJECT) == ["vps-a", "b"], "a relay went to a wrong or unknown machine name")
+
+
+class ReplacedFixture:
+    """A real origin with a squash-merged #201, a clone that has not fetched it, and a fake GitHub that only this sees."""
+
+    def __init__(self, tmp):
+        self.seed, self.root, origin = Path(tmp) / "seed", Path(tmp) / "clone", Path(tmp) / "origin.git"
+        self.msg = Path(tmp) / "msg"
+        self.msg.write_text("test: fixture\n")
+        self.seed.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.base = self.commit("shared", "base")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.seed), str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.root)], check=True, capture_output=True)
+        self.git("remote", "add", "origin", str(origin))
+        self.prs, self.writes, self.lists, self.down = {}, [], 0, False
+        self.pr("101"), self.pr("102"), self.pr("103"), self.pr("104", "someone-else")
+        self.pr("105"), self.pr("106"), self.pr("107", "someone-else"), self.pr("108")
+        self.git("checkout", "-q", "--detach", self.base)
+        self.prs["108"]["base"]["sha"] = self.commit("rewritten", "a base the default branch does not hold")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/rewritten")
+        self.git("checkout", "-q", "main")
+        for n in ("101", "103", "104", "105", "107", "108"):
+            self.commit("work-" + n, n)
+        self.prs["201"] = self.row("201", self.git("rev-parse", "HEAD"), "me", state="closed", merged=True,
+                                   body="Fix\n\nSupersedes: #101, #102, #103, #104, #108")
+        self.commit("later", "an unrelated merge")
+        self.push_main()
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                   GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid")
+        return subprocess.run(["git", *args], cwd=self.seed, env=env, text=True, capture_output=True, check=True).stdout.strip()
+
+    def commit(self, name, text):
+        (self.seed / name).write_text(text + "\n")
+        self.git("add", name)
+        self.git("commit", "-q", "-F", str(self.msg))
+        return self.git("rev-parse", "HEAD")
+
+    def push_main(self):
+        self.main = self.git("rev-parse", "main")
+        self.git("push", "-q", "origin", "main")
+
+    def row(self, n, sha, login, state="open", merged=False, body=""):
+        repo = {"full_name": "org/repo"}
+        return {"number": int(n), "state": state, "merged": merged, "body": body, "user": {"login": login}, "comments": [],
+                "base": {"ref": "main", "sha": self.base, "repo": repo}, "head": {"sha": sha, "repo": repo}}
+
+    def pr(self, n, login="me"):
+        self.git("checkout", "-q", "--detach", self.base)
+        sha = self.commit("work-" + n, n)
+        self.git("push", "-q", "origin", f"HEAD:refs/pull/{n}/head")
+        self.prs[n] = self.row(n, sha, login)
+
+    def github(self, cwd, capability):
+        def call(args):
+            if self.down:
+                raise RuntimeError("GitHub operation failed")
+            if args == ["api", "user"]:
+                return {"login": "me"}
+            if args[:2] == ["pr", "close"]:
+                self.writes.append(args[2])
+                self.prs[args[2]]["state"] = "closed"
+                self.prs[args[2]]["comments"].append({"body": args[-1]})
+                return ""
+            where = args[1].split("?")[0].split("/")[3:]
+            if not where:
+                return {"default_branch": "main"}
+            if where[0] == "branches":
+                return {"commit": {"sha": self.main}}
+            if where == ["pulls"]:
+                self.lists += 1
+                return [p for p in self.prs.values() if p["state"] == "open"]
+            if where[0] == "issues" and where[2:] == ["comments"]:
+                return self.prs[where[1]]["comments"]
+            if where == ["issues", "50"]:
+                return {"number": 50, "title": "an issue, not a PR"}
+            if where[0] == "pulls" and where[1] in self.prs:
+                return self.prs[where[1]]
+            raise RuntimeError("unexpected GitHub call " + " ".join(args))
+        return call
+
+    def open(self):
+        return {n for n, p in self.prs.items() if p["state"] == "open"}
+
+
+@contextlib.contextmanager
+def replaced_fixture(dl):
+    """The ledger with a fake GitHub; `merged(n)` is one confirmed merge, `started` the background runs it launched."""
+    from unittest.mock import patch
+    import monitoring_only
+    real_popen, started = subprocess.Popen, []
+    def popen(argv, *a, **kw):
+        if "close-replaced" in argv:
+            started.append(argv)
+            return None
+        return real_popen(argv, *a, **kw)
+    with tempfile.TemporaryDirectory(prefix="replaced-") as tmp:
+        fx = ReplacedFixture(tmp)
+        env = {k: v for k, v in os.environ.items() if k not in ("DECISION_LEDGER_HOME", "AGENT_DELEGATED_WORKER")}
+        env.update(AGENT_ORCHESTRATOR_LOG=str(Path(tmp) / "log.jsonl"), CLAUDE_PROJECT_DIR=str(fx.root))
+        def merged(n, run=True):
+            dl.append(fx.root, dict(t="decision", id="order-" + n, action="merge", target=n, session="s",
+                                    condition="now", quote="merge #" + n, head=fx.prs[n]["head"]["sha"]))
+            with patch.object(dl, "_retirement_states", return_value={n: "MERGED"}):
+                dl.retire(fx.root, set())
+            check(dl.replay(fx.root)["order-" + n]["status"] == "executed", f"merge #{n} was not recorded as done")
+            while run and started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    check(dl.main(started.pop(0)[2:]) == 0, "the background run failed loudly")
+        with patch.dict(os.environ, env, clear=True), patch.object(dl, "_home", return_value=TMP / "state"), \
+                patch.object(dl, "reap"), patch.object(dl.subprocess, "Popen", side_effect=popen), \
+                patch.object(monitoring_only, "origin_slug", return_value="org/repo"), \
+                patch("guarded_rollback.github", side_effect=fx.github):
+            yield fx, merged, started
+
+
+def test_a_merge_closes_the_prs_it_replaced(dl):
+    """"did you superseeded the prior prs? which you merged?" (2026-12-14): a confirmed merge closes what it replaced."""
+    with replaced_fixture(dl) as (fx, merged, started):
+        dl.append(fx.root, dict(t="decision", id="keep", action="hold", target="103", quote="keep #103 open"))
+        merged("201")
+        check("101" not in fx.open(), "a merged PR left the older PR it names on its Supersedes line open")
+        check("105" not in fx.open(), "our own open PR whose whole change is on the default branch stayed open")
+        if not hasattr(dl, "close_replaced"):
+            return
+        check(sorted(fx.writes) == ["101", "105"], f"closed something else: {fx.writes}")
+        check({"102", "103", "104", "106", "107", "108"} <= fx.open(), f"a refused PR was closed: open {sorted(fx.open())}")
+        check(fx.main in fx.prs["101"]["comments"][0]["body"], "the closing comment carries no evidence")
+        check(fx.lists == 1, f"one merge read the PR list {fx.lists} times")
+        rows = dict(dl.replaced_rows(fx.root))
+        notes = " ".join(rows.values())
+        check(all(w in notes for w in ("#102 is still open after #201", "unique", "hold on closing #103", "another owner"))
+              and len(rows) == 4 and "#106" not in notes and "#107" not in notes, f"notes: {rows}")
+        with contextlib.redirect_stdout(io.StringIO()):
+            dl.main(["close-replaced", "--pr", "201", "--root", str(fx.root)])
+        check(sorted(fx.writes) == ["101", "105"] and fx.lists == 1, "the same merge event acted twice")
+        dl.replaced_told(fx.root, [next(i for i in rows if i.startswith("102"))])
+        check(len(dl.replaced_rows(fx.root)) == 3, "a note that was shown is shown again")
+        # #102's own work lands with a later merge: that event tries it again and closes it, the others stay.
+        fx.git("checkout", "-q", "main")
+        fx.prs["202"] = fx.row("202", fx.commit("work-102", "102"), "me", state="closed", merged=True, body="No line here")
+        fx.push_main()
+        merged("202")
+        check(sorted(fx.writes) == ["101", "102", "105"], f"the next merge did not retry the refused PR: {fx.writes}")
+        check({"103", "104", "106", "107", "108"} <= fx.open(), "a retry closed a refused PR")
+        log = [json.loads(x) for x in Path(os.environ["AGENT_ORCHESTRATOR_LOG"]).read_text().splitlines()]
+        check([(r["t"], r["closed"], r["open"]) for r in log] == [("replaced-prs", 2, 4), ("replaced-prs", 1, 3)],
+              f"counts: {log}")
+
+
+def test_one_bad_number_stops_no_other_close(dl):
+    """An issue, an unknown number and another repository's PR on the line: each PR is fetched and judged on its own."""
+    with replaced_fixture(dl) as (fx, merged, started):
+        fx.prs["201"]["body"] = "Supersedes: #50, #60, other/repo#106, org/repo#101, #102"
+        merged("201")
+        check(sorted(fx.writes) == ["101", "103", "105"], f"a number that is no PR stopped the other closes: {fx.writes}")
+        state = json.loads((fx.root / ".context" / "replaced-prs.json").read_text())
+        check(set(state["open"]) == {"102"}, f"a number that is no PR stays in the retry list: {state['open']}")
+        notes = [line for _, line in dl.replaced_rows(fx.root)]
+        check(sum("no PR in this repository" in line for line in notes) == 2 and any("#50" in line for line in notes)
+              and any("#60" in line for line in notes), f"a dropped number needs one note: {notes}")
+        check("106" in fx.open() and not any("#106" in line for line in notes), "another repository's PR was read as ours")
+        if hasattr(dl, "replaced_told"):
+            dl.replaced_told(fx.root, [ident for ident, _ in dl.replaced_rows(fx.root)])
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check(not any("#50" in line or "#60" in line for _, line in dl.replaced_rows(fx.root)), "a dropped number came back")
+
+
+def test_a_workers_merge_is_closed_from_home(dl):
+    """A delegated worker's own merge, run in its worktree, is recorded; the home session's prompt or merge runs it once."""
+    from unittest.mock import patch
+    with replaced_fixture(dl) as (fx, merged, started):
+        worker = fx.root.parent / "worker"
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(worker)], cwd=fx.root, check=True, capture_output=True)
+        def saved(n):
+            path = fx.root / ".context" / "replaced-prs.json"
+            return json.loads(path.read_text())["merged"].get(n) if path.exists() else None
+        as_worker = {"AGENT_DELEGATED_WORKER": "1", "CLAUDE_PROJECT_DIR": str(worker)}
+        def worker_merges(n):
+            ran = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "w", "cwd": str(worker),
+                   "tool_input": {"command": f"gh pr merge {n} --squash"}, "tool_response": {}}
+            with patch.dict(os.environ, as_worker), patch.object(sys, "stdin", io.StringIO(json.dumps(ran))):
+                check(dl.main(["hook"]) == 0, "the worker's hook failed")
+        def home_prompt(*numbers):
+            said = {"hook_event_name": "SessionStart", "session_id": "home", "cwd": str(fx.root)}
+            rows = [{"number": n, "title": "", "head": "", "queue": {}} for n in numbers]
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(said))), patch.object(dl, "open_prs", return_value=rows), \
+                    patch.object(dl, "retry_unextracted"), patch.object(dl, "drain_intakes"), patch.object(dl, "pair_orders"), \
+                    patch.object(dl, "pickup_orders", return_value=([], None)), patch.object(dl, "finish_class_page"), \
+                    patch("obligations.quiet_context", return_value=""), patch.object(dl, "sync_in_background"), contextlib.redirect_stdout(io.StringIO()):
+                dl.main(["refresh"])
+        def run_started():
+            while started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    dl.main(started.pop(0)[2:])
+        worker_merges("201")
+        check(saved("201") == "waiting" and not started and not fx.writes, f"a worker's merge left no record: {saved('201')}")
+        home_prompt("101", "102", "201")
+        check(not started, "a prompt started a run for a PR that is still open")
+        home_prompt("101", "102")
+        check(len(started) == 1, "the home session's next prompt did not pick the worker's merge up")
+        run_started()
+        check("101" not in fx.open() and saved("201") == "done", "the worker's merge closed nothing")
+        home_prompt("102")
+        check(not started, "a handled merge started another run")
+        # A second worker merge is picked up by the home session's next merge, with no prompt between them.
+        fx.prs["203"] = fx.row("203", fx.main, "me", state="closed", merged=True, body="Supersedes: #106")
+        with patch.dict(os.environ, as_worker):
+            dl.close_replaced_in_background(worker, "203")
+        check(saved("203") == "waiting" and not started, "a worker's confirmed merge left no record")
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check(saved("203") == "done" and any("#106 is still open after #203" in line for _, line in dl.replaced_rows(fx.root)),
+              "the next home merge did not pick the worker's merge up")
+
+
+def test_a_merge_made_in_another_clone_is_closed_from_home(dl):
+    """A worker merged in its own clone or on another machine: the regular merge check of this checkout starts it, once."""
+    from unittest.mock import patch
+    import obligations
+    with replaced_fixture(dl) as (fx, merged, started):
+        seen = {"number": 201, "url": "https://github.com/org/repo/pull/201", "headRefOid": fx.prs["201"]["head"]["sha"],
+                "mergedAt": "2026-12-14T10:00:00Z", "mergeCommit": {"oid": fx.main}}
+        with patch.object(obligations, "register"):
+            obligations.note_product_merges(fx.root, [seen])
+            check(len(started) == 1, "a merge first seen by the regular check started no closing run")
+            while started:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    dl.main(started.pop(0)[2:])
+            check("101" not in fx.open(), "a merge made in another clone closed nothing")
+            obligations.note_product_merges(fx.root, [seen])
+        check(not started, "a merge already seen started another run")
+
+
+def test_a_failed_closure_never_reaches_the_merge(dl):
+    """The merge is recorded whatever the closing does; an unreachable GitHub is one note and waits for the next merge."""
+    from unittest.mock import patch
+    with replaced_fixture(dl) as (fx, merged, started):
+        with patch.object(dl.subprocess, "Popen", side_effect=OSError):
+            dl.close_replaced_in_background(fx.root, "201")
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": "/nowhere"}):
+            dl.close_replaced_in_background(fx.root, "201")
+        with patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
+            dl.close_replaced_in_background(fx.root, "201")
+        check(not started, "a test home or a delegated worker started a real run")
+        import obligations  # a merge with no typed order is confirmed by the session's own merged event
+        with patch.object(obligations, "event", return_value={}), patch.object(obligations, "_root", return_value=str(fx.root)), \
+                patch.object(obligations.subprocess, "run"), contextlib.redirect_stdout(io.StringIO()):
+            obligations.main(["event", "merged", "--pr", "201"])
+        check(len(started) == 1 and started.pop()[-3:] == ["201", "--root", str(fx.root)], "a merged event started nothing")
+        merged("201", run=False)
+        check(len(started) == 1 and not fx.writes, "the merge path did the closing itself")
+        fx.down = True
+        merged_run = started.pop()[2:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            check(dl.main(merged_run) == 0, "an unreachable GitHub failed the run")
+        rows = dl.replaced_rows(fx.root)
+        check(not fx.writes and len(rows) == 1 and "#201" in rows[0][1] and "GitHub operation failed" in rows[0][1],
+              f"an unreachable GitHub was silent: {rows}")
+        fx.down = False
+        fx.prs["202"] = fx.row("202", fx.main, "me", state="closed", merged=True)
+        merged("202")
+        check("101" not in fx.open() and not any("were not checked" in line for _, line in dl.replaced_rows(fx.root)),
+              "the next merge did not pick the waiting one up")
 
 
 def test_a_failed_sync_never_reaches_the_prompt(dl):
@@ -1729,17 +2045,193 @@ def test_an_empty_git_folder_is_no_checkout(dl) -> None:
             check(dl.checkout_of(top / path) == top / want, f"{path} was read as {dl.checkout_of(top / path)}")
 
 
+def grounded_binding_and_withdrawal_cases(dl):
+    """Invented fixtures: human scope is code-bound; only named orders travel; withdrawals are delivered once."""
+    import monitoring_only
+    import lost_machine
+    candidates = [dict(number="731", title="Banner label controls", branch="feature/banner-label", head="a" * 40),
+                  dict(number="732", title="Trace console update", branch="feature/trace", head="b" * 40)]
+
+    def capture(root, words, previous="", target="732", description="the assistant's banner-label summary", inventory=None, excluded=()):
+        verdict = {"data": {"decisions": [dict(action="merge", target=target, target_text=description,
+                                                quote=words, condition="when_ready", exclude=list(excluded))]}}
+        with patch.object(dl, "_extract", return_value=(verdict, False)), patch.object(dl, "not_his", return_value=""), \
+                patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+            dl.record(root, {"session_id": "fixture", "prompt": words, "prior_reply": previous[-1500:], "binding_reply": previous}, prs=candidates if inventory is None else inventory, captured=True)
+        return next((d for d in dl.replay(root).values() if d["action"] == "merge" and d["quote"] == words), None)
+
+    def relay_context(root):
+        stack = __import__('contextlib').ExitStack()
+        stack.enter_context(patch.object(monitoring_only, "origin_slug", return_value="example/tooling"))
+        stack.enter_context(patch.object(dl, "relay_machines", return_value=["fixture-box"]))
+        stack.enter_context(patch.object(dl, "_owner", return_value="fixture-box/t3"))
+        stack.enter_context(patch.object(dl, "_set_draft", return_value=False))
+        delivered = stack.enter_context(patch.object(dl, "_deliver", return_value=True))
+        told = stack.enter_context(patch.object(lost_machine, "tell", return_value=True))
+        return stack, delivered, told
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        words = "please merge it after checks pass"
+        row = capture(root, words, "The review is finished.")
+        with patch.object(dl, "_haiku", return_value={"data":{"pr":"732"}}) as model:
+            dl.bind(root, candidates)
+        state = dl.replay(root)
+        check(not state[row["id"]]["pr"] and not model.called, "a capture/bind model guess selected an unnamed PR")
+        check(not dl.relay_wants(state), "an unnamed order produced a relay")
+        try:
+            dl.forward(root, row["id"], "example/tooling")
+            check(False, "an unnamed order produced a signed token")
+        except SystemExit:
+            pass
+        stack, delivered, told = relay_context(root)
+        with stack:
+            dl.sync(root)
+            check(not delivered.called and not told.called, "the wrong binding reached a worker")
+        notices = dl.lapsed_rows(dl.replay(root))
+        check(len(notices)==1 and 'merge #N' in notices[0][1] and words in notices[0][1], "unbound question missing its exact reply")
+        dl.append(root, dict(t="lapse-shown", id=row["id"]))
+        check(not dl.lapsed_rows(dl.replay(root)), "the unbound question repeated")
+        dl.append(root, dict(t="decision", id="legacy-unbound", action="merge", target="", target_text="banner label",
+                             quote=words, condition="when_ready", session="fixture"))
+        dl.bind(root, candidates)
+        check(not dl.replay(root)["legacy-unbound"]["pr"], "legacy target_text supplied words missing from his quote")
+
+    for words, previous, choices, expected in (
+            ("merge the banner label PR when green", "", candidates, "731"),
+            ("merge it after checks pass", "PR #731 is ready.", candidates, "731"),
+            ("yes merge it and deploy", "PR #731 is ready.",
+             [candidates[0], {**candidates[1], "title": "And deploy"}], "731"),
+            ("merge it to main", "PR #731 is ready.", candidates, "731"),
+            ("merge this and deploy", "PR #731 is ready.", candidates, "731"),
+            ("merge that to main", "PR #731 is ready.", candidates, "731"),
+            ("merge the banner label PR", "PR #732 is ready.", candidates, ""),
+            ("merge it after checks pass", "https://github.com/example/tooling/pull/731", candidates, "731"),
+            ("merge it after checks pass", "https://github.com/elsewhere/tooling/pull/731", candidates, ""),
+            ("merge all the housekeeping PRs", "PR #731 is ready.", candidates, ""),
+            ("merge the banner label PR", "", [candidates[0], {**candidates[1],"title":"Banner label spacing"}], ""),
+            ("merge the banner label PR", "", [{**candidates[0],"title":"DO NOT MERGE: Banner label"}], ""),
+            ("merge it after checks pass", "PR #731 and PR #732 are ready.", candidates, ""),
+            ("ok when you are done auto merge", "", candidates, ""),  # his words of 28 Nov 2026: no PR, no guess
+            ("ok when you are done auto merge", "PR #731 is ready.", candidates, "731"),
+            ("no not 731, the one you are working on now", "PR #731 is ready.", candidates, ""),
+            ("ok so do that ie automerge", "PR #731 is ready.", candidates, "731"),
+            ("merge it after checks pass", "PR #731. " + "details " * 300 + "PR #732 is ready.", candidates, "")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if words.startswith("no not"):  # a correction is read only after an order that named no PR
+                capture(root, "please merge it after checks pass", "The review is finished.", inventory=choices)
+            row = capture(root, words, previous, inventory=choices)
+            check(row, f"no order recorded for invented quote {words!r}")
+            if not row:
+                continue
+            dl.bind(root, choices)
+            bound = dl.replay(root)[row["id"]]
+            check(bound["pr"]==expected, f"code-grounded binding mismatch for invented quote {words!r}")
+            if expected:
+                check(expected in dl.surface_text(dl.ready(root,"fixture",prs=choices)), "parent lost a grounded order")
+                check(not dl.relay_wants(dl.replay(root)), "descriptive/reply binding became worker authority")
+                stack, delivered, told = relay_context(root)
+                with stack:
+                    dl.sync(root)
+                    check(not delivered.called and not told.called, "parent-only authority was sent to a worker")
+                try:
+                    dl.forward(root, bound["id"], "example/tooling")
+                    check(False, "parent-only authority produced a merge token")
+                except SystemExit:
+                    pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        two = [candidates[0], {**candidates[1], "title": "Banner label spacing"}]
+        row = capture(root, "merge the banner label PR", inventory=two, excluded=["732"])
+        dl.bind(root, two)
+        check(not dl.replay(root)[row["id"]]["pr"], "a model exclusion manufactured a unique match")
+
+    for words in ("#731 looks good. Merge it when ready.",
+                  "https://github.com/example/tooling/pull/731\nmerge it when ready"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl, "not_his", return_value=""):
+                dl.record(root, {"session_id": "fixture", "prompt": words}, prs=candidates, captured=True)
+            row = next((d for d in dl.replay(root).values() if d.get("kind") == "explicit" and d["pr"] == "731"), {})
+            check(bool(row), "the whole typed message lost its explicit numbered order")
+            stack, delivered, told = relay_context(root)
+            with stack:
+                dl.sync(root)
+            check(delivered.called and delivered.call_args.args[1]["action"] == "merge" and told.called,
+                  "a proven explicit order with a short pronoun quote lost its worker token/message")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dl.append(root, dict(t="decision", id="held-parent-fixture", action="hold", target="731", quote="hold #731"))
+        stack, delivered, told = relay_context(root)
+        with stack, patch.object(dl, "_set_draft", return_value=True) as draft:
+            delivered.side_effect = lambda machine, token: bool(dl.receive(token))
+            dl.sync(root)
+            check(draft.call_args.args[-1] is True and delivered.call_args.args[1]["action"] == "hold",
+                  "the fixture hold did not reach the worker and draft the PR")
+            told.reset_mock()
+            row = capture(root, "yes merge it", "PR #731 is ready.")
+            dl.sync(root)
+            check(draft.call_args.args[-1] is False, "a parent-only reply did not ready its held draft")
+            check(delivered.call_args.args[1]["action"] == "release" and not told.called,
+                  "lifting the hold lost the release token or sent a merge instruction")
+            check(dl.relayed_for("731", "example/tooling") is None,
+                  "a parent-only hold release granted worker merge authority")
+            before = delivered.call_count
+            dl.sync(root)
+            check(delivered.call_count == before, "an acknowledged hold release repeated")
+
+    for unreachable in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl,"not_his",return_value=""):
+                dl.record(root, {"session_id":"fixture","prompt":"merge #731","prior_reply":""}, prs=candidates, captured=True)
+            row = next(iter(dl.replay(root).values()))
+            stack, delivered, told = relay_context(root)
+            with stack:
+                dl.sync(root)
+                check(delivered.call_count==1 and delivered.call_args.args[1]["action"]=="merge" and told.call_count==1,
+                      "typed numbered merge lost its token or worker message")
+                owner = told.call_args.args[0]
+                dl.append(root, dict(t="cancel", id=row["id"], reason="fixture withdrawal"))
+                if unreachable:
+                    delivered.return_value = False
+                    told.return_value = False
+                    dl.sync(root)
+                    delivered.return_value = True
+                    told.return_value = True
+                dl.sync(root)
+                check(delivered.call_args.args[1]["action"]=="hold", "cancel did not replace the merge token by a hold")
+                check(told.call_args.args==(owner, "[from decision ledger] The merge order for #731 is withdrawn: do not merge it."),
+                      "withdrawal did not reach the same worker with the exact line")
+                count = told.call_count
+                dl.sync(root)
+                check(told.call_count==count and count==(3 if unreachable else 2), "withdrawal was repeated or not retried")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        dl.append(root, dict(t="decision",id="never-told",action="merge",target="731",quote="merge #731",condition="now"))
+        dl.append(root, dict(t="cancel",id="never-told",reason="fixture"))
+        stack, delivered, told = relay_context(root)
+        with stack:
+            dl.sync(root)
+            check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
     test_an_empty_git_folder_is_no_checkout(dl)
+    grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open
     prs((A, "Older unrelated work", "poi-9-older"))
-    stub({"decision-extract:auto merge": decision("merge", M1),
-          "decision-extract:no not 1528": decision("merge", M2, text="the one the agent is working on now", exclude=[A]),
-          "decision-extract:ie the new rule": decision("merge", M3, text="the new rule after the split", exclude=[A]),
+    stub({"decision-extract:" + M1: decision("merge", M1),
+          "decision-extract:" + M2: decision("merge", M2, text="untrusted paraphrase", exclude=[A]),
+          "decision-extract:" + M3: decision("merge", M3, text="untrusted paraphrase", exclude=[A]),
           "decision-bind": {"ok": True, "reason": "match", "data": {"pr": B}}})
     for m in (M1, M2, M3):
         out = prompt(env, m)
@@ -1749,7 +2241,7 @@ def main() -> int:
     check((PROJECT / ".context" / "decisions.jsonl").exists(), "decisions.jsonl was not written")
 
     # 2. Stop does no ledger work; the next prompt binds PR B and receives its context.
-    prs((A, "Older unrelated work", "poi-9-older"), (B, "Alert rule for the split test", "poi-1-alert-rule"))
+    prs((A, "Older unrelated work", "poi-9-older"), (B, "Banner label controls", "feature/banner-label"))
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
     check(not out, f"Stop visibly acknowledged the bound merge: {out[:200]}")
     context=json.loads(prompt(env,"thanks"))["hookSpecificOutput"]
@@ -1784,7 +2276,9 @@ def main() -> int:
 
     # 3b. relay: the merge Simon typed in the Orchestrator reaches a worker (another session, another machine)
     # as a verified token, never as relayed text (2026-12-03: an order repeated 4 times across machines).
-    pending = [d for d in dl.replay(PROJECT).values() if d["status"] == "pending" and d["pr"] == B]
+    dl.append(PROJECT, dict(t="decision", id="named-relay-fixture", action="merge", target=B, kind="explicit",
+                           quote="merge #" + B, condition="when_ready", session="s1"))
+    pending = [d for d in dl.replay(PROJECT).values() if d["id"] == "named-relay-fixture"]
     check(bool(pending), "no pending merge bound to B to relay")
     if pending:
         token = dl.forward(PROJECT, pending[0]["id"], "o/r")
@@ -1826,9 +2320,9 @@ def main() -> int:
     check(prompt(env, "wait") == "", "a superseded decision was surfaced")
 
     # 6. executed after the merge runs
-    prs((B, "Alert rule for the split test", "poi-1-alert-rule"))
+    prs((B, "Banner label controls", "feature/banner-label"))
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
-    check(f"#{B}" in prompt(env,"yes merge it"), "a new bound merge was not delivered quietly")
+    check(f"#{B}" in replied(env, "yes merge it", f"PR #{B} is ready. Merge it?"), "a new bound merge was not delivered quietly")
     check(not prompt(env,"ok go"), "an unchanged merge reminder repeated on the next prompt")
     other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
                        "and ready for me to do the final human review tomorrow", "session_id": "s2"})
@@ -1878,7 +2372,7 @@ def main() -> int:
     prompt(env, "merge #1848 #1649 #1857")
     prompt(env, "merge if ready https://github.com/o/r/pull/1595")
     prompt(env, "1656 Add the logging to the other paywalls. And when you're done, merge this in.")
-    got = {d["pr"]: d["condition"] for d in dl.replay(PROJECT).values() if d.get("kind") == "explicit"}
+    got = {d["pr"]: d["condition"] for d in dl.replay(PROJECT).values() if d.get("kind") == "explicit" and d["id"] != "named-relay-fixture"}
     check(got == {"1848": "now", "1649": "now", "1857": "now", "1595": "when_ready", "1656": "when_ready"},
           f"explicit orders were not logged one per PR with their condition: {got}")
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
@@ -1995,12 +2489,18 @@ def main() -> int:
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
+    test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
+    test_a_merge_closes_the_prs_it_replaced(dl)
+    test_one_bad_number_stops_no_other_close(dl)
+    test_a_workers_merge_is_closed_from_home(dl)
+    test_a_merge_made_in_another_clone_is_closed_from_home(dl)
+    test_a_failed_closure_never_reaches_the_merge(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

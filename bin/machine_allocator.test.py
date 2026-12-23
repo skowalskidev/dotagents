@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """machine_allocator.py: hard filters, busy machines, proportional spread, big-task fallback, learning."""
 import importlib.util
+import copy
 import json
 import os
 import re
@@ -976,6 +977,15 @@ class MeasuredCpuPlacement(unittest.TestCase):
             self.assertEqual(measured['assigned_tasks'], 1)
             self.assertEqual(len(measured['eligible_ids']),150)
             self.assertEqual(checkout.call_count, 2)
+            # A requeued row whose worker ended can name no project: held, it counts as queued and hides nothing else.
+            unplaced = dict(label='ended worker', boundary='work', state='queued', discovery_hold='no done report')
+            parked.write_text(json.dumps(ready + [unplaced]))
+            readings = sample()
+            self.assertEqual((readings['queue']['values']['queued'], readings['balancer/box']['values']['eligible']), (151,150))
+            unplaced.pop('discovery_hold')
+            parked.write_text(json.dumps(ready + [unplaced]))
+            self.assertIsNone(sample()['balancer/box']['values']['eligible'])
+            parked.write_text(json.dumps(ready))
             subprocess.run(['git','-C',str(dest),'remote','set-url','origin','fixture-other'],check=True)
             self.assertEqual(sample()['balancer/box']['values']['eligible'],0)
             subprocess.run(['git','-C',str(root),'remote','remove','origin'],check=True)
@@ -3028,6 +3038,7 @@ class Cli(unittest.TestCase):
             out, err = waiter.communicate(timeout=30)
             self.assertEqual(waiter.returncode, 0, out + err)
             self.assertIn('waiting for headroom', waiting + err)
+            self.assertRegex(waiting + err, r'\d+s elapsed')
             self.assertIn('place on mac', out)
 
     def test_remote_wait_uses_a_setup_worker_when_it_becomes_ready(self):
@@ -3155,6 +3166,29 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(alloc.job_size(brief), 'big', brief)
         for brief in ('', None, 'close the obligation', 'fix the copy\n<!-- connector-catalog -->\ndocker.compose: preview e2e'):
             self.assertEqual(alloc.job_size(brief), 'small', brief)
+
+    def test_declared_job_size_survives_park_and_queue_placement(self):
+        brief = 'Fix a script. Later the reviewer runs a browser walk on another machine.'
+        self.assertEqual(alloc.job_size(brief), 'big', 'the original conservative fallback remains')
+        row = dict(boundary='work', agent='claude', priority='normal', brief=brief, size='small')
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['asus'])
+        row['size'] = 'big'
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), [])
+        with tempfile.TemporaryDirectory() as temp:
+            env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json'))
+            proc = subprocess.run([sys.executable, str(SOURCE), 'park', '--state', 'queued', '--label', 'declared',
+                                   '--boundary', 'work', '--agent', 'claude', '--job', 'small', '--brief', brief],
+                                  env=env, text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(alloc.read_parked()[0]['size'], 'small')
+
+    def test_a_wait_names_elapsed_time_without_relaxing_admission(self):
+        result = alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))
+        before = copy.deepcopy(result)
+        self.assertIn('901s elapsed', alloc.placement_wait(result, 901.9))
+        self.assertIn('small jobs only', alloc.placement_wait(result, 901.9))
+        self.assertEqual(result, before)
 
     def test_the_log_row_shows_agents_against_the_cap(self):
         row = alloc.capacity_rows([self.weak], self.loads(weak=3), [])[0]

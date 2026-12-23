@@ -52,6 +52,32 @@ DO read the open-item query yourself and render pending steps directly, one line
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
 a human-only approval asks for reply words such as "reply merge 812", or the exact UI action.
 **Never ask Simon to paste or type a command, including a `! <command>` line.** Run it yourself.
+The one exception is a command only he can run:
+
+**Do everything yourself; a command only he can run comes as one block ready to paste.**
+Simon's words (24 Dec 2026): "both are true ie do all yourself but if it's a necessity for me to paste
+them then give me ready to paste ones eg due to permission blocks etc but by default do everything youself"
+**DO** run every command yourself, by every allowed route (`rules/connectors.md`).
+**DO** give him one complete block when it can't be done without him (a permission block, a login, something
+only he may run): the reason, where to paste it, the full command, what he should see.
+**DON'T** hand him a command you could have run, or one he has to fill in.
+EXAMPLE:
+
+~~~
+Action needed: start the worker once
+Only you can run this: the permission check refused it for every agent.
+Paste it in Herdr tab `worker-a setup`.
+
+```sh
+bash /tmp/start-worker.sh --name demo
+```
+
+You should see: `worker started`.
+~~~
+
+TEST: `check-action` passes this block and fails it without the reason, the place, what he should see, or
+with a `<gap>` or a second command block (`hooks/outbound-message-guard.test.py`).
+
 For human input, open a visible named Herdr space on the target machine in its trusted project folder. Open it with `focus: false` and name the space and tab in the ask: Herdr's sound and toast bring him there. Name an existing blocked agent's tab the same way.
 For Claude fleet login follow `references/agent-hosts.md` § Fleet Claude login.
 Observe that the terminal is waiting at the expected prompt before asking. The ask names only
@@ -62,7 +88,7 @@ If a native takeover is required, invoke it before asking and wait for returned 
 Return to the terminal/browser after his input and finish the command's verification yourself.
 A command explicitly requested as information may be shown outside an Action needed block;
 it is never assigned to Simon. `check-action` rejects shell-command fences and inline shell commands inside
-Action needed. TEST: a long SSH ask fails; the named-terminal password ask passes.
+Action needed, the ready block above excepted. TEST: a long SSH ask fails; the named-terminal password ask passes.
 
 DO copy this shape for a chat reply, Slack/DM, PR comment or message sent for Simon:
 
@@ -736,9 +762,16 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 ## Links
 
-Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
+Link **every mention** of a PR, issue, commit, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
-The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans, fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
+The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans other than his reply words (those hold the reply once), fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
+
+Simon's words: "you're still not providing links alywas" (23 Dec 2026).
+
+**DO write the link yourself, every time.** `hooks/link-display.py` adds a forgotten one to the shown reply; it refuses nothing, costs no turn and can't know what the PR does.
+DON'T rely on it for a ticket of an unknown tracker or a PR of another repository: only you know where that lives.
+EXAMPLE: "#123 waits" is shown as "[#123](https://github.com/org/repo/pull/123) waits".
+TEST: a reply on his screen with a bare PR number of this repository = 0.
 
 The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
 
@@ -871,6 +904,9 @@ the repository's checkouts and worktrees (an incremental `bin/transcript_index.p
 the signed decision ledger and the PR's comments. Give one bullet per question with its latest delivered answer
 (an answer is verified when it is in a delivered final reply). Mark corrections. Show an unverified answer when no
 source establishes it. TEST: a fixture transcript question about a PR yields its Q&A row (`bin/pr_status.test.py`).
+**DO answer "what are the questions and answers" for a PR with the questions he typed on it, in his words,** each with the
+answer he got and the later correction, as `pr_status.py` prints them. DON'T write generic questions of your own. TEST: every
+question in the reply is a `Q:` line of that run.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check, conflict or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the

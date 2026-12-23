@@ -276,6 +276,15 @@ def ingest(root, sid, channel, messages, thread="", transcript="", observed=Fals
         own = next((m for m in messages if m["ts"] == o["msg_ts"]), None)
         if own:
             _remember_self(own["uid"])
+        if own and observed and not o.get('ask') and isinstance(own.get('text'),str):
+            original=own['text']
+            if asks(original) is False:
+                ob.store_add(root,dict(t='close',id=o['id'],session=sid,
+                                      evidence='observed original message contains no ask'),blocking=False)
+                continue
+            changes={'ask':original[:400]}
+            ob.store_add(root,dict(t='update',id=o['id'],session=sid,changes=changes),blocking=False)
+            o={**o,**changes}
         selves = _selves()
         if not selves:
             continue

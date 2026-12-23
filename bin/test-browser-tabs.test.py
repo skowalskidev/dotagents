@@ -201,8 +201,155 @@ def check_label_cli() -> None:
     check((Path(walks) / "my-space").is_file(), "label must record the owner's heartbeat")
 
 
+class Site(BaseHTTPRequestHandler):
+    """/one sets a cookie and moves to /two by itself; each page's title holds its name, its width and its cookie."""
+    def do_GET(self):
+        move = "setTimeout(() => location.href = '/two', 300)" if self.path == "/one" else ""
+        title = "document.title = '%s ' + innerWidth + ' [' + '%s' + ']'" % (self.path, self.headers.get("Cookie", ""))
+        body = f"<!doctype html><meta name=viewport content='width=device-width'><title>x</title><script>{title};{move}</script>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        if self.path == "/one":
+            self.send_header("Set-Cookie", "who=me")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *_):
+        pass
+
+
+def check_open_gives_one_labelled_window_per_persona() -> None:
+    found, _ = node_playwright.find()
+    if not found:
+        return  # check_label_survives_the_page already reports it
+    chrome = subprocess.run(["node", "-p", "require(process.env.PW).chromium.executablePath()"], capture_output=True,
+                            text=True, env=dict(os.environ, PW=found[0])).stdout.strip()
+    site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    here = f"http://127.0.0.1:{site.server_port}"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        browser = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=0", "--no-first-run",
+                                    # Playwright's own launch() default; Ubuntu refuses the sandbox to an unpacked browser. Only /one and /two open here.
+                                    *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
+                                    f"--user-data-dir={tmp}/p"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ready = Path(tmp) / "p" / "DevToolsActivePort"
+            for _ in range(150):
+                if ready.exists() and ready.read_text().strip():
+                    break
+                time.sleep(0.1)
+            if not ready.exists():
+                check(False, f"the test's own browser never started: {chrome} (exit {browser.poll()})")
+                return
+            port = ready.read_text().split()[0]
+            env = {"AGENT_TEST_BROWSER_WALKS_DIR": tmp, "AGENT_TEST_BROWSER_TABS_ANY_BROWSER": "1",
+                   "AGENT_TEST_BROWSER_TABS_SESSIONS": "/x/auckland"}
+
+            def opened(url, persona):
+                args = ["open", "--port", port, "--url", url, "--task", "PR 7", "--persona", persona, "--owner", "auckland"]
+                return run(args, env=env)
+
+            def titles(want):
+                for _ in range(50):
+                    rows = json.loads(run(["list", "--port", port, "--owner", "auckland", "--json"], env=env).stdout)
+                    got = sorted(r["title"] for r in rows if r["title"].startswith("▶ "))
+                    if got == want:
+                        break
+                    time.sleep(0.1)
+                return got
+
+            sender = "\u25b6 PR 7 \u00b7 SENDER \u00b7 /two 402 [who=me] \u00b7 @auckland"
+            friend = "\u25b6 PR 7 \u00b7 FRIEND \u00b7 /two 402 [] \u00b7 @auckland"
+            import urllib.request
+            initial = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+            preserved = {p["id"] for p in initial if p.get("type") == "page"}
+            first = opened(here + "/one", "SENDER")
+            check(first.returncode == 0, "open must succeed: " + first.stderr)
+            got = titles([sender])
+            check(got == [sender], f"the label and the phone width must hold after the page moves on: {got}")
+            again = opened(here + "/one", "SENDER")
+            got = titles([sender])
+            check(got == [sender] and again.stdout != first.stdout, f"the previous window must close: {got}")
+            check(opened(here + "/two", "FRIEND").returncode == 0, "a second persona must open")
+            got = titles([friend, sender])
+            check(got == [friend, sender], f"each persona keeps its own window and its own cookies: {got}")
+            bad = opened("http://127.0.0.1:1/", "SENDER")
+            got = titles([friend, sender])
+            check(bad.returncode == 1 and got == [friend, sender], f"a page that fails to load must leave nothing: {got}")
+            after = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+            check(preserved <= {p["id"] for p in after}, "open removed an initially unowned browser window")
+        finally:
+            browser.kill()
+            browser.wait()
+            site.shutdown()
+
+
+
+def check_owned_open_cleanup_and_notice():
+    from unittest.mock import patch
+    import importlib.util, argparse, io
+    spec = importlib.util.spec_from_file_location("walk_tabs", TOOL)
+    tabs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tabs)
+    own = label("PR 7", "SENDER", "new", "mine")
+    old = label("PR 7", "SENDER", "old", "mine")
+    foreign = label("PR 1", "", "foreign old", "other")
+    found = [dict(id="new", title=own, url="http://walk.test/"), dict(id="old", title=old, url="http://walk.test/"),
+             dict(id="foreign", title=foreign, url="http://walk.test/"), dict(id="blank", title="", url="about:blank")]
+    read, write = os.pipe()
+    os.write(write, b'{"id":"new"}\n')
+    os.close(write)
+    class Child:
+        stdout = os.fdopen(read, "rb")
+        def poll(self): return None
+        def kill(self): check(False, "a ready keeper was killed")
+        def wait(self, timeout): return 0
+    closed = []
+    def close(port, target):
+        closed.append(target)
+        # A refusal must be named but never block the walk.
+        return False
+    args = argparse.Namespace(owner="mine", task="PR 7", persona="SENDER", size="402x750", port=9222,
+                              url="http://walk.test/", front=False)
+    with patch.object(tabs, "pages", return_value=found), patch.object(tabs, "is_test_browser", return_value=True), \
+         patch.object(tabs, "live_owners", return_value=set()), patch.object(tabs, "touch"), \
+         patch.object(tabs.node_playwright, "find", return_value=(["fixture-sdk"], [])), \
+         patch.object(tabs.subprocess, "Popen", return_value=Child()), patch.object(tabs, "close", side_effect=close), \
+         patch("sys.stdout", new_callable=io.StringIO) as output:
+        code = tabs.open_window(args)
+        # It names a genuine earlier task as well as unknown windows on each step.
+        step_pages = found + [dict(id="earlier", title=label("PR 1", "", "my earlier", "mine"), url="http://walk.test/")]
+        with patch.object(tabs, "pages", return_value=step_pages):
+            step = tabs.walk_step(args)
+        text = output.getvalue()
+    # A startup timeout reaps its own child and leaves every old target untouched.
+    read, write = os.pipe()
+    os.close(write)
+    class TimeoutChild:
+        stdout = os.fdopen(read, "rb")
+        killed = False
+        reaped = False
+        def poll(self): return None
+        def kill(self): self.killed = True
+        def wait(self, timeout): self.reaped = True; return -9
+    child = TimeoutChild()
+    with patch.object(tabs, "pages", return_value=found), patch.object(tabs, "is_test_browser", return_value=True), \
+         patch.object(tabs.node_playwright, "find", return_value=(["fixture-sdk"], [])), \
+         patch.object(tabs.subprocess, "Popen", return_value=child), \
+         patch.object(tabs.selectors, "DefaultSelector") as selector, patch.object(tabs, "close") as closer, \
+         patch("sys.stderr", new_callable=io.StringIO):
+        selector.return_value.__enter__.return_value.select.return_value = []
+        check(tabs.open_window(args) == 1 and child.killed and child.reaped,
+              "startup timeout failed to kill/reap only its keeper")
+        closer.assert_not_called()
+
+    check(closed == ["old"], "open closed a window without exact own label: " + repr(closed))
+    check(code == step == 0 and "Walk window: " + own in text and "Leftover window: " + foreign in text
+          and "my earlier" in text and "unlabelled window blank" in text, "leftovers blocked or vanished: " + text)
+
+
 def main() -> int:
-    for fn in (check_label_cli, check_sweep_closes_only_stale_tabs, check_label_survives_the_page):
+    for fn in (check_label_cli, check_sweep_closes_only_stale_tabs, check_label_survives_the_page, check_open_gives_one_labelled_window_per_persona, check_owned_open_cleanup_and_notice):
         fn()
     for msg in FAILURES:
         print("FAIL", msg)

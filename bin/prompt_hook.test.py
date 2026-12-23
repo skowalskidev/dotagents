@@ -192,6 +192,58 @@ class PromptBudget(unittest.TestCase):
             os.close(owner)
         wait_for_refresh("fixture", self.payload)
 
+    def test_status_refresh_does_not_queue_another_pass_while_reader_is_locked(self):
+        folder = prompt_hook._directory('status-fixture', self.payload)
+        owner = prompt_hook._locked(folder/'worker.lock')
+        self.assertIsNotNone(owner)
+        try:
+            with patch.object(os, 'fork', side_effect=AssertionError('second reader launched')):
+                for _ in range(2):
+                    self.assertEqual(prompt_hook.deferred_context('status-fixture', self.payload,
+                        [sys.executable, '-c', 'print("fixture")'], coalesce=False), '')
+            self.assertFalse((folder/'dirty').exists(), 'a status ask must not queue a second reader')
+        finally:
+            os.close(owner)
+
+    def test_status_prints_before_single_slow_refresh_finishes(self):
+        import argparse, io, pr_status
+        stamp = '2026-12-23T12:00:00+00:00'
+        row = dict(number=101, title='Retain saved choice', url='https://github.com/org/repo/pull/101',
+                   state='OPEN', isDraft=False, updatedAt=stamp, headRefOid='a'*40,
+                   mergeable='MERGEABLE', mergeStateStatus='CLEAN', reviewDecision='APPROVED',
+                   autoMergeRequest=None, commits=dict(nodes=[]))
+        snapshot = dict(repo='org/repo', viewer='owner', at=stamp, prs=[row], authored_open=[101],
+                        review_requested=[], session_prs=[])
+        facts = dict(actions={}, owners={}, history={'101': dict(questions=[], unread=0)})
+        saved = dict(snapshot=snapshot, facts=facts, questions_at=time.time())
+        record, release, done = [self.home/name for name in ('launches', 'release', 'finished')]
+        code = ('from pathlib import Path; import sys,time\n'
+                'record,release,done=map(Path,sys.argv[1:])\n'
+                'with record.open("a") as f: f.write("launched\\n")\n'
+                'while not release.exists(): time.sleep(.01)\n'
+                'done.write_text(str(time.monotonic()))\n')
+        argv = [sys.executable, '-c', code, str(record), str(release), str(done)]
+        original = prompt_hook.deferred_context
+        output = io.StringIO()
+        def delayed(producer, payload, ignored, **options):
+            self.assertIn(pr_status.GLANCE_HEADER, output.getvalue())
+            return original(producer, payload, argv, budget=4, coalesce=False)
+        args = argparse.Namespace(root=self.project, snapshot=None, repo=None, gh='gh', history_seconds=120)
+        try:
+            with patch.object(pr_status, 'saved_facts', return_value=saved), patch.object(pr_status, 'record_qa'), \
+                    patch.object(pr_status, 'collect', side_effect=TimeoutError('fixture live list')), \
+                    patch.object(prompt_hook, 'deferred_context', side_effect=delayed), contextlib.redirect_stdout(output):
+                self.assertEqual(pr_status.fast_orchestrator(args), 0)
+                self.assertFalse(done.exists(), 'the first output must precede refresh completion')
+                self.assertEqual(pr_status.fast_orchestrator(args), 0)
+            release.touch()
+            wait_for_refresh('pr-status', dict(cwd=str(self.project), session_id='pr-status'))
+            self.assertEqual(record.read_text().splitlines(), ['launched'])
+            self.assertTrue(done.is_file())
+        finally:
+            release.touch()
+            wait_for_refresh('pr-status', dict(cwd=str(self.project), session_id='pr-status'))
+
     def test_one_worker_per_producer_context_delivered_once(self):
         record = self.home / "launches"
         release = self.home / "release"
