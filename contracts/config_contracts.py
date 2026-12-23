@@ -1470,6 +1470,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Android release preflight matches the selected keystore alias certificate to the store's registered upload certificate before packaging; Play App Signing's distribution certificate does not replace the upload-key check.",
             "Ship live by default owns the shape order (no switch, kill switch on, Simon-asked split), the Keep-off line quoting Simon, the ban on offering a switched-off merge, the lock-in selector list, and the watcher on every user-facing feature deploy, switched or not.",
             "Create local temporary refs with exact owner/OID receipts and reflogs through bin/task_refs.py. Retire only successfully created unchanged refs; namespace discovery and tip equality alone never establish ownership.",
             "Guarded rollout owns five durable checkpoints, read-only observations outside the SRE quiet window, hard/soft regression evidence, SRM failure, false-positive checks, scoped switch-first rollback and the morning per-arm summary.",
