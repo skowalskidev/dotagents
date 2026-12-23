@@ -716,6 +716,19 @@ declares for its monitoring bot merges without his merge word once it meets the 
 TEST: each monitoring-only merge traces to a gate PASS whose reason ends with the bar phrase, on that exact head, and
 the hand-back reports it in one line; no hand-back asks Simon for a merge word his session already gave.
 
+DO watch the current merge attempt through `RemovedFromMergeQueueEvent` (reason and beforeCommit),
+`mergeQueueEntry` and `mergeStateStatus`. A current removal or queued DIRTY returns repair work to
+the work queue under the same human holds and merge authority; a later reentry retires the old removal.
+Never retry a manual dequeue against a human hold. Follow the matching `merge_group` Actions run,
+not only the PR-head check or a merged-PR listener. Use
+`gh run list --event merge_group --json databaseId,headBranch,headSha,status,conclusion,createdAt`
+to identify the current `gh-readonly-queue/<base>/pr-<number>-...` run, then `gh run watch <databaseId>`
+in the background under the existing bounded-wait protocol. Reread queue/removal state afterwards;
+use this read path when an event listener is unavailable too. A failed current group run creates
+repair work; a newer in-progress attempt replaces an older failed run. Ordinary draft/base drift
+still waits for merge prep. The queue tests a different commit from the PR head
+([GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)).
+
 ## Merging several PRs at once — one batch, one CI run, one deploy
 
 DO prepare dependent PRs before their parents land (§ Stacked PRs verify in parallel).

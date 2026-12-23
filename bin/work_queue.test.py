@@ -1912,6 +1912,98 @@ class PromptHookBudget(unittest.TestCase):
         self.assertIn('source placement requirements unverified', later[0])
 
 
+class MergeQueueWaits(unittest.TestCase):
+    def test_removal_and_dirty_restart_repair_but_a_human_hold_wins(self):
+        pr = dict(number=42, state='OPEN', isDraft=False, title='change', headRefOid='a'*40,
+                  mergeQueueEntry=None, autoMergeRequest={'enabledAt':'2026-12-23T01:00:00Z'},
+                  mergeQueueEvents=[{'__typename':'AddedToMergeQueueEvent','createdAt':'2026-12-23T01:00:00Z'},
+                                    {'__typename':'RemovedFromMergeQueueEvent','createdAt':'2026-12-23T01:10:00Z','reason':'merge_conflict','actor':{'__typename':'Bot'}}])
+        found = wq.pr_assignment(pr, {})
+        self.assertIsNotNone(found)
+        self.assertIn('removed from merge queue', found[2])
+        self.assertIsNone(wq.pr_assignment(pr, {'42':'hold'}))
+        dirty = dict(pr, mergeQueueEvents=[], mergeStateStatus='DIRTY')
+        self.assertIn('conflict', wq.pr_assignment(dirty, {})[2])
+        self.assertIsNone(wq.pr_work(dict(dirty, autoMergeRequest=None)))
+
+    def test_real_removal_reasons_repair_only_known_automation_failures(self):
+        for reason, actor, repair in [('merged','Bot',False),('failed_checks','Bot',True),
+                                      ('merge_conflict','Bot',True),('manual','User',False),
+                                      ('QUEUE_CLEARED','User',False),('unknown_new_reason','Bot',False),
+                                      ('failed_checks','User',False),('failed_checks',None,False),
+                                      (None,'Bot',False)]:
+            event=dict(__typename='RemovedFromMergeQueueEvent',createdAt='2026-12-23T01:10:00Z',reason=reason,
+                       actor={'__typename':actor} if actor else None)
+            if reason is None: event.pop('reason')
+            if actor is None: event.pop('actor')
+            pr=dict(number=42,state='OPEN',isDraft=False,headRefOid='a'*40,mergeQueueEntry=None,
+                    autoMergeRequest={'enabledAt':'x'},mergeQueueEvents=[event])
+            self.assertEqual(wq.pr_assignment(pr,{}) is not None,repair,(reason,actor))
+            if not repair:
+                self.assertTrue(wq.merge_wait_notice(pr),(reason,actor))
+
+    def test_the_newest_added_removed_pair_wins_over_an_older_failure(self):
+        events=[dict(__typename='AddedToMergeQueueEvent',createdAt='2026-12-23T01:00:00Z'),
+                dict(__typename='RemovedFromMergeQueueEvent',createdAt='2026-12-23T01:10:00Z',reason='failed_checks',actor={'__typename':'Bot'}),
+                dict(__typename='AddedToMergeQueueEvent',createdAt='2026-12-23T02:00:00Z'),
+                dict(__typename='RemovedFromMergeQueueEvent',createdAt='2026-12-23T02:10:00Z',reason='merged',actor={'__typename':'Bot'})]
+        pr=dict(number=42,state='OPEN',isDraft=False,mergeQueueEvents=events)
+        self.assertIsNone(wq.pr_assignment(pr,{}))
+        self.assertIn('merged',wq.merge_wait_notice(pr))
+
+    def test_manual_removal_leaves_head_check_repair_available(self):
+        pr=dict(number=42,state='OPEN',isDraft=False,headRefOid='a'*40,
+                mergeQueueEvents=[dict(__typename='RemovedFromMergeQueueEvent',createdAt='2026-12-23T01:00:00Z',reason='manual',actor={'__typename':'User'})])
+        with patch.object(wq,'pr_repair',return_value='head check failed: fix it'):
+            assignment=wq.pr_assignment(pr,{})
+            self.assertIn('head check failed',assignment[2])
+            self.assertIn('Leave merge and close pending',assignment[1])
+        self.assertIsNone(wq.merge_wait_repair(pr))
+
+    def test_merge_group_read_skips_under_one_second_and_passes_remaining_budget(self):
+        from unittest.mock import Mock
+        route=Mock()
+        route.graphql.return_value={'data':{'repository':{'p42':{'timelineItems':{'nodes':[]}}}}}
+        route.return_value={'workflow_runs':[]}
+        prs=[dict(number=42,mergeQueueEntry={'id':'entry'})]
+        with patch.object(wq.time,'monotonic',return_value=10),patch.object(wq,'log_line') as log:
+            wq.observe_merge_waits(route,prs,'fixture/project',10.5)
+        route.assert_not_called();self.assertTrue(log.called)
+        with patch.object(wq.time,'monotonic',return_value=10):
+            wq.observe_merge_waits(route,prs,'fixture/project',13)
+        self.assertEqual(route.call_args.kwargs['timeout'],3)
+
+    def test_reentry_and_new_running_attempt_retire_old_failures(self):
+        pr = dict(number=42, isDraft=False, headRefOid='a'*40, mergeQueueEntry={'id':'entry'},
+                  mergeQueueEvents=[{'__typename':'RemovedFromMergeQueueEvent','createdAt':'2026-12-23T01:10:00Z'}],
+                  mergeGroupRuns=[dict(id=2,event='merge_group',head_branch='gh-readonly-queue/main/pr-42-a',
+                                       status='in_progress',conclusion=None,workflow_id=1,created_at='2026-12-23T02:00:00Z')])
+        self.assertIsNone(wq.pr_work(pr))
+        failed = dict(pr, mergeGroupRuns=[dict(pr['mergeGroupRuns'][0], status='completed',conclusion='failure')])
+        self.assertIn('merge_group', wq.pr_work(failed))
+        self.assertNotIn('head checks', wq.pr_work(failed))
+
+    def test_merge_wait_read_uses_timeline_and_the_matching_group_run(self):
+        import time
+        class Route:
+            def __init__(self): self.reads=[]
+            def graphql(self, query, **kw):
+                self.reads.append(query)
+                return {'data': {'repository': {'p42': {'timelineItems': {'nodes': [
+                    {'__typename':'AddedToMergeQueueEvent','createdAt':'2026-12-23T01:00:00Z'}]}}}}}
+            def __call__(self, args, **kwargs):
+                self.reads.append(args)
+                return {'workflow_runs': [dict(id=n,event='merge_group',head_branch=f'gh-readonly-queue/main/pr-{pr}-a',
+                    status='completed',conclusion='failure',workflow_id=1,created_at='2026-12-23T02:00:00Z')
+                    for n,pr in ((1,42),(2,43))]}
+        route=Route();prs=[dict(number=42,mergeQueueEntry={'id':'entry'})]
+        wq.observe_merge_waits(route, prs, 'fixture/project', time.monotonic()+10)
+        self.assertEqual([r['id'] for r in prs[0]['mergeGroupRuns']], [1])
+        self.assertIn('REMOVED_FROM_MERGE_QUEUE_EVENT', route.reads[0])
+        self.assertIn('actor{__typename}',route.reads[0])
+        self.assertIn('event=merge_group', route.reads[1][1])
+
+
 class BaseMergesOnceAtMergePrep(unittest.TestCase):
     """2026-12-13: one PR branch carried 22 'Merge main' commits (12 in two days) because BEHIND and DIRTY drafts
     were queued as 'merge origin/main' work. The base merges in once, at merge prep."""
