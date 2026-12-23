@@ -232,6 +232,13 @@ def job_size(brief):
     return 'big' if BIG_JOB.search(text.split('<!-- connector-catalog -->')[0]) else 'small'
 
 
+
+def placement_wait(result, elapsed):
+    """A bounded wait says how long it has lasted; it never changes admission or invents a split."""
+    reasons = '; '.join('%s %s' % kv for kv in sorted(result['busy'].items()))
+    return 'waiting for headroom (%ds elapsed): %s' % (max(0, int(elapsed)), reasons)
+
+
 def classify_priority(label, merge_prs=()):
     """(priority, reason) from a task label when the caller passed no --priority: live words, then a PR number with
     a live merge order of Simon's (merge_order_prs: "#123", "PR 123", "pull/123"), then high words, then low words,
@@ -3338,8 +3345,7 @@ def cmd_place(args):
         remaining = deadline - time.monotonic()
         if result['placements'] or not result['busy'] or remaining <= 0:
             break
-        print('waiting for headroom: %s' % '; '.join('%s %s' % kv for kv in sorted(result['busy'].items())),
-              file=sys.stderr)
+        print(placement_wait(result, time.monotonic() - started), file=sys.stderr)
         time.sleep(min(PLACE_RETRY_S, remaining))
     if args.json:
         print(json.dumps(result, indent=2))
@@ -3523,7 +3529,8 @@ def cmd_park(args):
         rows = [r for r in read_parked() if r.get('label') != args.label]
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
-                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where})
+                     'agent': agent, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
+                     **({'size': args.job} if getattr(args, 'job', None) else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
     return 0
@@ -4392,7 +4399,7 @@ def main(argv=None):
     p = sub.add_parser('place')
     p.add_argument('--boundary', required=True, choices=('work', 'personal'))
     p.add_argument('--kind', default='general', choices=sorted(KINDS))
-    p.add_argument('--size', default='small', choices=('small', 'big'))
+    p.add_argument('--size', '--job', dest='size', default='small', choices=('small', 'big'))
     p.add_argument('--agent', default='claude', choices=('claude', 'codex'))
     p.add_argument('--count', type=int, default=1)
     p.add_argument('--stage', default='all', choices=('all', 'code', 'native'),
@@ -4424,7 +4431,7 @@ def main(argv=None):
         p.add_argument('--from', dest='source', required=name == 'should-move')
         p.add_argument('--boundary', required=name == 'should-move', choices=('work', 'personal'))
         p.add_argument('--kind', default='general', choices=sorted(KINDS))
-        p.add_argument('--size', default='small', choices=('small', 'big'))
+        p.add_argument('--size', '--job', dest='size', default='small', choices=('small', 'big'))
         p.add_argument('--agent', default='claude' if name == 'should-move' else 'codex', choices=('claude', 'codex'))
         p.add_argument('--remaining-s', type=duration, required=name == 'should-move', help='estimated seconds of work left')
         p.add_argument('--pinned', help='why it may not move: a held lease or simulator, mid-push, mid-merge')
@@ -4461,6 +4468,7 @@ def main(argv=None):
     p.add_argument('--worker', help='the paused worker\'s hc address, for the resume line')
     p.add_argument('--boundary', choices=('work', 'personal'))
     p.add_argument('--kind', choices=sorted(KINDS))
+    p.add_argument('--job', choices=('small', 'big'), help='declared execution size, retained by the queue')
     p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,

@@ -215,8 +215,13 @@ DO keep every machine at or under its agent cap (`agent_cap`): a worker holds mi
 its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB give 2, 4 cores and 15.6 GiB
 give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
 again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
-stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
-machine while a strong one is registered. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
+stack, browser run, emulator or whole suite assigned here, read by `job_size`) never goes to the weak
+machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
+and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
+`job_size` keeps its conservative text rule. A small label never bypasses a heavy-step or stack lease.
+A headroom wait names elapsed seconds without changing admission. DO name the native operation or
+home-only login behind `--needs macos`; a web walk, browser recording, test or review uses ordinary
+fleet placement, with normal queueing or Mac spill when servers have no room. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
 `machine_allocator.test.py AgentCap` (the fix for 7 agents and 7 kernel OOM kills on the weakest box,
 2026-12-22).
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
