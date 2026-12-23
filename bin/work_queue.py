@@ -1467,7 +1467,7 @@ def prepare_launch(args):
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
-                                     priority=row['priority'], label=row['label'], reason=None, parent=parent, job=row.get('size'),
+                                     priority=row['priority'], label=row['label'], reason=None, parent=parent, job=row.get('size'), role=row.get('role'), task_tier=row.get('task_tier'),
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
     launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
@@ -1918,6 +1918,26 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
                        % (r['label'], address, why))
     return out
 
+
+
+def enqueue_busy_launch(job):
+    """Durably accept a capacity-blocked launch once. The existing fleet dispatcher starts it later.
+    An existing queued, human-held or uncertain running row wins; no retry replaces that owner."""
+    if not job.get('boundary') or not Path(job.get('cwd') or '').is_absolute():
+        raise ValueError('automatic queueing needs the verified project path and boundary')
+    key = project_key(job['cwd']) or str(Path(job['cwd']).resolve())
+    with queue_lock():
+        rows = alloc.read_parked()
+        old = next((row for row in rows if row.get('state', 'queued') in OPEN_ROW_STATES
+                    and row.get('label') == job['label']
+                    and (project_key(row.get('cwd') or '') or str(Path(row.get('cwd') or '').resolve())) == key), None)
+        if old:
+            return dict(label=old['label'], state=old.get('state', 'queued'), created=False)
+        row = dict(job, state='queued', at=now_ts(), worker=None, owner=None,
+                   project_key=key, auto_launch=True)
+        rows.append(row)
+        write(rows=rows)
+        return dict(label=row['label'], state='queued', created=True)
 
 def claim_for_hand_launch(name, label, brief, terms, ts=None, cwd=None, succeeds=None, parent=None):
     """worker_launch.py's claim on the queue row it duplicates: (token, row label) after claiming a queued row,
