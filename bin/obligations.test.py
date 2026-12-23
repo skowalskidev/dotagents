@@ -2373,6 +2373,28 @@ delivery_contract()
 conditional_promise_isolation()
 
 
+
+def cut_message_contract():
+    """An agent's message delivered in two pieces: the second piece has words, a closing tag and no opening one."""
+    import typed_messages as tm
+    tail = "to reload and restart voice. Not checked by me: a real spoken check needs paid calls. Starting now.</hc>"
+    for name, text, want in (
+            ("the tail of a cut message", tail, ""),
+            ("a lone closing tag", "</hc>", ""),
+            ("the tail of a cut paste", "and restart the server.\n</pasted_content id=\"bf3d\">", ""),
+            ("his words after a tail", tail + "\nmake the arrow bigger please", "make the arrow bigger please"),
+            ("his words before a whole message", "make the arrow bigger please <hc from=\"t9\">done, sha abc</hc>",
+             "make the arrow bigger please"),
+            ("a worker's name and terminal", "simcheck-2661 (t18z): prep done on dc3747b28, nothing booted.", ""),
+            ("a worker's name", "simcheck-2661: stopped. Repeat and older build cancelled.", ""),
+            ("a worker's name and state", "dropped-tests-learnings done: no dropped test has a winner missing.", ""),
+            ("his shorthand for a PR", "pr-2706: merge", "pr-2706: merge"),
+            ("his remark on a part", "sign-in: make the button bigger", "sign-in: make the button bigger"),
+            ("his words with no tag at all", "make the arrow bigger please", "make the arrow bigger please")):
+        check(ob.own_words(text) == want, f"cut message, asks: {name}: {ob.own_words(text)!r}")
+        check(tm.own_text(text) == want, f"cut message, typed words: {name}: {tm.own_text(text)!r}")
+
+
 def recorder_line_contract():
     """23 Dec 2026: one entry with no match held 3,210 messages of one session for eight days."""
     import hashlib
@@ -2461,6 +2483,7 @@ def late_ask_contract():
 
 
 recorder_line_contract()
+cut_message_contract()
 needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
