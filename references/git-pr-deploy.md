@@ -492,8 +492,13 @@ When both native session IDs differ, read both; an unreadable session refuses. R
 regardless of their repository; other sessions stay scoped to the target repository. Holds have no expiry.
 Only Simon's later native merge word naming this PR (`merge #N`) releases a numbered or unnumbered hold.
 Codex releases require session_meta source `cli`; exec, sub-agent and unknown sources grant none.
-A first native message grants no release. The refusal quotes his words and date, names the exact reply,
-and says "type it in a session you already typed in". An agent's journal entry grants no release.
+Claude holds use the shared broad typed-message reader, including its accepted own words and queued human
+messages after a directory change. A running Claude session's release keeps native human-origin checks
+and drops only folder comparison; SDK prompts, relays and first messages grant no release. Standing-grant
+readers keep their existing folder checks. The two merge checks share native byte cursors, reverify source
+frames, and read new pages after the scan; the broad typed reader uses its existing transcript index.
+The refusal quotes his words and date and names the exact reply "in this session, or in a session of this
+repository you already typed in". An agent's journal entry grants no release.
 With `-R`, head-branch deletion covers GitHub only; remove the local branch and worktree through the
 usual task-owned cleanup. A missing, empty or
 malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned

@@ -262,7 +262,7 @@ def source_tail_pending(raw):
     return False
 
 
-def _standing_frame(raw, path, session, project, offset, cache, *, native_text=False):
+def _standing_frame(raw, path, session, project, offset, cache, *, native_text=False, same_project=True):
     row = json.loads(raw)
     if (not isinstance(row, dict) or row.get("isSidechain") is not False or row.get("isMeta")
             or row.get("via") or row.get("sessionId") != session or not isinstance(row.get("cwd"), str)):
@@ -291,9 +291,11 @@ def _standing_frame(raw, path, session, project, offset, cache, *, native_text=F
     else:
         return None
     cwd = Path(row["cwd"])
-    if not cwd.is_absolute() or path.parent.name != re.sub(r"[^A-Za-z0-9]", "-", str(cwd)):
+    if not cwd.is_absolute():
         return None
-    if cwd != project:
+    if same_project and path.parent.name != re.sub(r"[^A-Za-z0-9]", "-", str(cwd)):
+        return None
+    if same_project and cwd != project:
         source_repo = _repo_identity(cwd, cache)
         if not source_repo or source_repo != _repo_identity(project, cache):
             return None
@@ -311,8 +313,8 @@ def _standing_frame(raw, path, session, project, offset, cache, *, native_text=F
                 transcript=str(path), source_offset=offset, source_length=len(raw))
 
 
-def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, tail=False, *, native_text=False):
-    """Read a bounded byte window. The cursor is a lookup hint, never native source proof."""
+def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, tail=False, *, native_text=False, same_project=True):
+    """Read a bounded byte window. Cursors are hints; only the running merge-hold reader opts out of cwd scope."""
     rows = []
     repos = {}
     cursor = cursor if isinstance(cursor,dict) else {}
@@ -351,7 +353,8 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
                             next_offset = min(next_offset,hit.start())
                         continue
                     try:
-                        event = _standing_frame(data[frame:end+1],path,session,project,frame,repos,native_text=native_text)
+                        event = _standing_frame(data[frame:end+1],path,session,project,frame,repos,
+                                                native_text=native_text,same_project=same_project)
                     except (TypeError,ValueError):
                         continue
                     if not event:
@@ -369,18 +372,19 @@ def standing_page(path, session, root, terminal="", cursor=None, limit=4 << 20, 
         return rows, {}
 
 
-def standing_events(path, session, root, terminal="", *, native_text=False):
+def standing_events(path, session, root, terminal="", *, native_text=False, same_project=True):
     """Compatibility reader for an entire transcript; hooks use one bounded page at a time."""
     rows, cursor = [], {}
     while True:
-        events, next_cursor = standing_page(path,session,root,terminal,cursor,native_text=native_text)
+        events, next_cursor = standing_page(path,session,root,terminal,cursor,
+                                          native_text=native_text,same_project=same_project)
         rows.extend(events)
         if not next_cursor or next_cursor.get("offset")==cursor.get("offset") or next_cursor["offset"]>=next_cursor["size"]:
             return rows
         cursor = next_cursor
 
 
-def verify_standing_event(entry, root, *, allow_first=False, native_text=False):
+def verify_standing_event(entry, root, *, allow_first=False, native_text=False, same_project=True):
     """Re-read a complete newline-delimited source frame. Journal fields and offsets are untrusted."""
     if not isinstance(entry, dict) or entry.get("via"):
         return False
@@ -396,7 +400,8 @@ def verify_standing_event(entry, root, *, allow_first=False, native_text=False):
             raw = f.readline(length + 1)
             if len(raw) != length or not raw.endswith(b"\n"):
                 return None
-            return _standing_frame(raw, path, entry["session"], project, offset, repos,native_text=native_text)
+            return _standing_frame(raw, path, entry["session"], project, offset, repos,
+                                   native_text=native_text,same_project=same_project)
 
         with path.open("rb") as f:
             event = frame_at(f, entry["source_offset"], entry["source_length"])

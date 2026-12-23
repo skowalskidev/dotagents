@@ -121,12 +121,12 @@ def current_session(clone, sid=None):
     return {"session_id": sid, "transcript_path": path}
 
 
-def native_hold(clone, repo, pr):
+def native_hold(clone, repo, pr, read_cache=None):
     """Use the real account's journal key home, not a command-prefix override."""
     before = os.environ.get("DECISION_LEDGER_HOME")
     os.environ["DECISION_LEDGER_HOME"] = str(system_home() / ".agents" / "state")
     try:
-        _native_hold(clone, repo, pr)
+        _native_hold(clone, repo, pr, read_cache)
     finally:
         if before is None:
             os.environ.pop("DECISION_LEDGER_HOME", None)
@@ -134,44 +134,66 @@ def native_hold(clone, repo, pr):
             os.environ["DECISION_LEDGER_HOME"] = before
 
 
-def session_messages(payload, clone, roots, running=False):
-    """Running sessions apply regardless of cwd; other sessions remain scoped to this repository."""
+def native_events(payload, clone, read_cache, *, native_text=False, same_project=True, terminal=""):
+    """Reuse bounded native page cursors within one merge; never cache source verification."""
     import human_record
+    key = (payload["transcript_path"], payload["session_id"], str(clone), native_text, same_project, terminal)
+    saved = read_cache.setdefault(key, {"events": [], "cursor": {}})
+    while True:
+        before = saved["cursor"]
+        batch, cursor = human_record.standing_page(payload["transcript_path"], payload["session_id"], clone, terminal,
+            cursor=before, native_text=native_text, same_project=same_project)
+        if not cursor:
+            saved.update(events=[], cursor={})
+            break
+        if before and (cursor.get("identity") != before.get("identity") or cursor["offset"] < before["offset"]):
+            saved["events"] = []
+        saved["events"].extend(batch)
+        saved["cursor"] = cursor
+        if cursor["offset"] >= cursor["size"] or cursor["offset"] == before.get("offset"):
+            break
+    return saved["events"]
+
+
+def session_messages(payload, clone, roots, running=False, read_cache=None):
+    """Broad running Claude holds, strictly verified releases; other sessions retain repository scope."""
+    import human_record
+    read_cache = {} if read_cache is None else read_cache
     path, sid = Path(payload["transcript_path"]), payload["session_id"]
     try:
-        # Validate complete input as well: the native Claude reader skips malformed frames.
         with path.open(encoding="utf-8") as stream:
-            rows = [json.loads(line) for line in stream if line.strip()]
-        if not rows or not all(isinstance(row, dict) for row in rows):
-            raise ValueError("empty or malformed native transcript")
-        if rows[0].get("type") == "session_meta":
-            meta = rows[0].get("payload") or {}
-            if meta.get("id") != sid:
-                raise ValueError("native transcript session identity differs")
-            cwd = meta.get("cwd")
-            scopes = {}
-            for row in rows[1:]:
-                body = row.get("payload") or {}
-                if row.get("type") == "turn_context":
-                    cwd = body.get("cwd")
-                if row.get("type") == "response_item" and body.get("type") == "message" and body.get("role") == "user":
-                    stamp = str(row.get("timestamp") or "")
-                    scopes[stamp] = scopes.get(stamp, True) and bool(cwd and Path(cwd).resolve() in roots)
-            return [{"quote": text, "ts": stamp, "release_eligible": meta.get("source") == "cli" and index > 0}
-                    for index, (text, stamp) in enumerate(human_record._typed_stamped(str(path)))
-                    if running or scopes.get(stamp)]
-        if rows[0].get("type") == "response_item":
-            raise ValueError("native Codex session metadata is missing")
-        if running:
-            native_roots = {row["cwd"] for row in rows if isinstance(row.get("cwd"), str)
-                            and path.parent.name == re.sub(r"[^A-Za-z0-9]", "-", row["cwd"])}
-            if len(native_roots) != 1:
-                raise ValueError("native session project unknown or ambiguous")
-            clone = Path(native_roots.pop())
-        events = human_record.standing_events(str(path), sid, clone, native_text=True)
-        return [{"quote": event["message"], "ts": event["ts"], "release_eligible": event.get("eligible_for_grant", False)}
-                for event in events
-                if human_record.verify_standing_event(event, clone, allow_first=True, native_text=True)]
+            first = json.loads(next((line for line in stream if line.strip()), ""))
+            if not isinstance(first, dict):
+                raise ValueError("malformed native transcript")
+            if first.get("type") == "session_meta":
+                meta = first.get("payload") or {}
+                if meta.get("id") != sid:
+                    raise ValueError("native transcript session identity differs")
+                cwd, scopes = meta.get("cwd"), {}
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    body = row.get("payload") or {}
+                    if row.get("type") == "turn_context":
+                        cwd = body.get("cwd")
+                    if row.get("type") == "response_item" and body.get("type") == "message" and body.get("role") == "user":
+                        stamp = str(row.get("timestamp") or "")
+                        scopes[stamp] = scopes.get(stamp, True) and bool(cwd and Path(cwd).resolve() in roots)
+                return [{"quote": text, "ts": stamp, "release_eligible": meta.get("source") == "cli" and index > 0}
+                        for index, (text, stamp) in enumerate(human_record._typed_stamped(str(path)))
+                        if running or scopes.get(stamp)]
+            if first.get("type") == "response_item":
+                raise ValueError("native Codex session metadata is missing")
+        # The existing typed index reads only appended input and applies no cwd scope. Its broad words veto only.
+        holds = [{"quote": text, "ts": stamp, "release_eligible": False}
+                 for text, stamp in human_record._typed_stamped(str(path))] if running else []
+        events = native_events(payload, clone, read_cache, native_text=True, same_project=not running,
+                               terminal=os.environ.get("HC_TERMINAL_ID", "") if running else "")
+        return holds + [{"quote": event["message"], "ts": event["ts"],
+                         "release_eligible": event.get("eligible_for_grant", False)} for event in events
+                if human_record.verify_standing_event(event, clone, allow_first=True,
+                                                     native_text=True, same_project=not running)]
     except (OSError, ValueError, TypeError, AttributeError) as error:
         raise RuntimeError("native session transcript unreadable: " + sid) from error
 
@@ -243,9 +265,10 @@ def unreleased_hold(holds, messages, repo, pr):
     return None
 
 
-def _native_hold(clone, repo, pr):
+def _native_hold(clone, repo, pr, read_cache=None):
     """Read existing signed vetoes and native user controls; never create a merge order or a release."""
     import decision_ledger
+    read_cache = {} if read_cache is None else read_cache
     ids = list(dict.fromkeys(os.environ.get(name) for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
                              if os.environ.get(name)))
     payloads = [current_session(clone, sid) for sid in ids] if len(ids) > 1 else [current_session(clone)]
@@ -259,6 +282,13 @@ def _native_hold(clone, repo, pr):
         holds.extend(row for row in decision_ledger.signed_rows(root, ("decision",))
                      if row.get("action") in ("hold", "cancel") and not row.get("target"))
     messages, control_cache = [], {}
+    sources = {(str(row.get("transcript") or ""), str(row.get("session") or "")) for row in state.values()}
+    active = {(payload["transcript_path"], payload["session_id"]) for payload in payloads}
+    sources.update(active)
+    for path, sid in sources:
+        if path and sid:
+            control_cache[path, sid] = native_events({"transcript_path": path, "session_id": sid}, clone, read_cache,
+                terminal=os.environ.get("HC_TERMINAL_ID", "") if (path, sid) in active else "")
     for payload in payloads:
         control = decision_ledger.policy_native_control(payload, clone, repo, pr, state, cache=control_cache)
         if control and not control[1]:
@@ -266,7 +296,7 @@ def _native_hold(clone, repo, pr):
             quote = str(event.get("matched_clause") or event.get("message") or "")
             holds.append({"quote": quote, "ts": event.get("ts"), "policy_veto":
                           not quote or decision_ledger.standing_clause(quote) or not typed.holds(quote, pr)})
-        messages.extend(session_messages(payload, clone, roots, running=True))
+        messages.extend(session_messages(payload, clone, roots, running=True, read_cache=read_cache))
     holds.extend({**message, "target": pr if typed.PR_REF_RE.search(message["quote"]) else ""}
                  for message in messages if typed.holds(message["quote"], pr))
     if not holds:
@@ -276,14 +306,15 @@ def _native_hold(clone, repo, pr):
         if payload["transcript_path"] in seen:
             continue
         try:
-            messages.extend(session_messages(payload, clone, roots))
+            messages.extend(session_messages(payload, clone, roots, read_cache=read_cache))
         except RuntimeError:
             pass  # Cannot clear a signed hold using an unreadable source.
     held = unreleased_hold(holds, messages, repo, pr)
     if held:
         words = " ".join(str(held.get("quote") or "original hold words unavailable").split())[:300]
         raise RuntimeError(f'explicit hold: "{words}" ({held.get("ts") or "date unknown"}); '
-                           f'type "merge #{pr}" to release it; type it in a session you already typed in (a first message does not count)')
+                           f'type "merge #{pr}" in this session, or in a session of this repository you already typed in '
+                           '(a first message does not count)')
 
 
 def local_gate(clone, head, branch):
@@ -411,7 +442,8 @@ def merge(repo, pr, clone):
 
     facts = view()
     head, branch = facts["head"].get("sha"), facts["head"].get("ref")
-    native_hold(clone, repo, pr)
+    read_cache = {}
+    native_hold(clone, repo, pr, read_cache)
     gate_reason = local_gate(clone, head, branch)
     no_ci = live_gate(clone, repo, pr, head, gate_reason)
     scanned, problems = scan(repo, pr, clone)
@@ -423,7 +455,7 @@ def merge(repo, pr, clone):
     if view()["head"]["sha"] != head:
         raise RuntimeError("PR head changed after the scan")
     require_repo(repo)
-    native_hold(clone, repo, pr)
+    native_hold(clone, repo, pr, read_cache)
     gate_reason = local_gate(clone, head, branch)
     if no_ci:
         no_ci_gate(gate_reason, head)

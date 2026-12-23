@@ -77,7 +77,8 @@ class KeptLikeConfig(unittest.TestCase):
         self.sid = "11111111-1111-4111-8111-111111111111"
         self.other_sid = "22222222-2222-4222-8222-222222222222"
         patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": self.sid,
-                               "CODEX_HOME": str(self.home / ".codex")}).start()
+                               "CODEX_HOME": str(self.home / ".codex"), "HC_TERMINAL_ID": "",
+                               "AGENT_SENDS_STORE": str(self.home / "agent-sends.jsonl")}).start()
         self.payload = self.native(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
         self.context = patch.object(prs, "current_session", return_value=self.payload, create=True).start()
         import guarded_rollback
@@ -124,6 +125,24 @@ class KeptLikeConfig(unittest.TestCase):
         path.write_text("".join(json.dumps(row) + "\n" for row in rows))
         patch.object(human_record.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))).start()
         return {"session_id": sid, "transcript_path": str(path)}
+
+    def append_claude(self, payload, text, stamp, cwd, *, queued=False, sdk=False):
+        path = Path(payload["transcript_path"])
+        row = {"type": "user", "isSidechain": False, "sessionId": payload["session_id"], "cwd": str(cwd),
+               "origin": {"kind": "human"}, "promptSource": "typed", "turnOrigin": "human",
+               "uuid": str(uuid.uuid4()), "timestamp": stamp, "message": {"role": "user", "content": text}}
+        if queued:
+            row.pop("message")
+            row.update(type="attachment", promptSource="queued", attachment={"type": "queued_command",
+                       "origin": {"kind": "human"}, "humanTurn": True, "commandMode": "prompt",
+                       "prompt": text, "timestamp": stamp})
+        if sdk:
+            row.update(origin={"kind": "sdk"}, promptSource="sdk", turnOrigin="sdk")
+            if queued:
+                row["attachment"]["origin"] = {"kind": "sdk"}
+                row["attachment"]["humanTurn"] = False
+        with path.open("a") as stream:
+            stream.write(json.dumps(row) + "\n")
 
     def journal_hold(self, root=None, quote="don't merge before i tell you", target="", stamp="2001-01-01T00:00:01Z", kind=None):
         import decision_ledger
@@ -401,7 +420,7 @@ class KeptLikeConfig(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("2001-01-01", text)
         self.assertIn('type "merge #17"', text)
-        self.assertIn("type it in a session you already typed in", text)
+        self.assertIn("in this session, or in a session of this repository you already typed in", text)
         self.assertIn("a first message does not count", text)
 
     def test_sibling_worktree_signed_unnumbered_hold_refuses(self):
@@ -476,6 +495,99 @@ class KeptLikeConfig(unittest.TestCase):
                 self.assertEqual(code, 0, text)
                 self.calls.clear()
                 self.scanner.reset_mock()
+
+    def test_running_claude_hold_after_folder_change_blocks_merge(self):
+        self.real_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        moved = self.home / "moved"
+        moved.mkdir()
+        self.append_claude(payload, "hold off merging this", "2001-01-01T00:00:01Z", moved)
+        self.refused("hold off merging this")
+        self.assertFalse(self.scanner.called)
+
+    def test_running_claude_named_release_after_folder_change_counts(self):
+        self.real_hold()
+        self.journal_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        moved = self.home / "moved"
+        moved.mkdir()
+        self.append_claude(payload, "merge #17", "2001-01-01T00:00:02Z", moved)
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+
+    def test_queued_claude_hold_and_release_after_folder_change(self):
+        self.real_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        moved = self.home / "moved"
+        moved.mkdir()
+        self.append_claude(payload, "hold off merging this", "2001-01-01T00:00:01Z", moved, queued=True)
+        self.refused("hold off merging this")
+        self.append_claude(payload, "merge #17", "2001-01-01T00:00:02Z", moved, queued=True)
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+
+    def test_sdk_claude_prompt_after_folder_change_never_releases(self):
+        self.real_hold()
+        self.journal_hold()
+        moved = self.home / "moved"
+        moved.mkdir()
+        for queued in (False, True):
+            with self.subTest(queued=queued):
+                payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+                self.context.return_value = payload
+                self.append_claude(payload, "merge #17", "2001-01-01T00:00:02Z", moved, queued=queued, sdk=True)
+                self.refused("don't merge before i tell you")
+                self.calls.clear()
+
+    def test_first_claude_human_message_after_sdk_prompt_never_releases(self):
+        self.real_hold()
+        self.journal_hold()
+        payload = self.claude(self.sid, [])
+        self.append_claude(payload, "work on the feature", "2001-01-01T00:00:00Z", self.clone, sdk=True)
+        self.context.return_value = payload
+        moved = self.home / "moved"
+        moved.mkdir()
+        self.append_claude(payload, "merge #17", "2001-01-01T00:00:02Z", moved)
+        self.refused("don't merge before i tell you")
+
+    def test_cached_native_pages_keep_the_launch_brief_filter(self):
+        import human_record
+        self.real_hold()
+        self.journal_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        self.append_claude(payload, "please merge #17 when ready", "2001-01-01T00:00:02Z", self.clone)
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "fixture-terminal"}), \
+                patch.object(human_record, "is_brief", return_value=True) as brief:
+            self.refused("don't merge before i tell you")
+            self.assertTrue(brief.called)
+            self.assertTrue(all(call.args[1] == "fixture-terminal" for call in brief.call_args_list))
+        with patch.object(human_record, "is_brief", return_value=False):
+            code, text = self.go()
+            self.assertEqual(code, 0, text)
+
+    def test_after_scan_reuses_native_cursor_and_sees_new_queued_hold(self):
+        import human_record
+        self.real_hold()
+        payload = self.claude(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.return_value = payload
+        before_scan = Path(payload["transcript_path"]).stat().st_size
+        moved = self.home / "moved"
+        moved.mkdir()
+        def scan(*_):
+            self.append_claude(payload, "hold off merging this", "2001-01-01T00:00:01Z", moved, queued=True)
+            return self.HEAD, []
+        self.scanner.side_effect = scan
+        with patch.object(human_record, "standing_page", wraps=human_record.standing_page) as pages:
+            self.refused("hold off merging this")
+        calls = [call for call in pages.call_args_list if call.kwargs.get("same_project") is False]
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(calls[0].kwargs["cursor"], {})
+        self.assertEqual(calls[1].kwargs["cursor"]["offset"], before_scan)
+        self.assertEqual(self.scanner.call_count, 1)
 
     def test_model_shaped_unnumbered_holds_without_kind_block_merge(self):
         import decision_ledger
