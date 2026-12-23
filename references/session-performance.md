@@ -113,6 +113,10 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    mostly model latency, so it is reported and never decides the session effort score. Counts decide: turns, tool calls, output
    tokens, repeated checks.
 
+   Each automated unit keeps its own record; `python3 ~/.agents/bin/kpi.py units [--days 7] [--with-gh]`
+   reads them all into one view, so the end-of-session learning judges every unit and the whole together and
+   never trades one unit's SLI for another's.
+
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
    line per gated candidate with its class and deciding words (the classifier's own line), so Simon can
    overrule a class; then the landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done

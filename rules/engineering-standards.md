@@ -11,6 +11,8 @@ never proves the outcome. How: `references/contracts-and-outcomes.md` § Evidenc
 DON'T let a change remove a feature, or make results worse, fewer or slower.
 How: `references/testing-strategy.md` § Regression check.
 
+DO give everything we build logs and tests.
+
 ## Versions — start with the latest stable
 
 **Default to the latest stable versions** of the runtime and deps when scaffolding or adding tooling,

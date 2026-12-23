@@ -123,6 +123,7 @@ TEST: each asked-for item ends done or blocked by a Simon-only reason above; a v
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
 **Work in fix → verify → fix loops.** Close every change only after real use proves its intended outcome.
+No reading is not a good reading.
 Register its metric and bounded observations in that file's § Runtime asks.
 
 ### Prove every point of the ask was built, before handing back
