@@ -1447,12 +1447,14 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    it is green, never later.
 6. Stop when every row reads `observed` with a production event after the last deploy and every
    guarded-rollout checkpoint has a verdict or a durable watcher owner and next run.
+   This ends the watch; the ask closes by `references/planning-and-tracking.md` § Runtime asks.
 
 The order follows canary practice: judge a release on production evidence, roll back on a failed
 analysis, then fix forward ([Google SRE Workbook, Canarying Releases](https://sre.google/workbook/canarying-releases/);
 Flagger rolls back automatically on failed metric analysis, [Flagger, Metrics Analysis](https://docs.flagger.app/usage/metrics)).
 NUMBER: at most 3 fix rounds per intended outcome; the fourth failure is a FLAG to Simon naming the
 outcome, each round's PR and the failure it showed.
+The ask stays open; the flag does not close it.
 TEST: every merged PR has an intended-outcome row; every failed row has a fix PR opened in the same
 turn the failure was seen (the fix for a bot whose self-merge ability merged, then a CI permission error
 no test met blocked every self-merge in production until Simon noticed and fixed it himself).

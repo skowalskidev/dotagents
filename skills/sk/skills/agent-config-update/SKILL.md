@@ -213,6 +213,7 @@ For each correction prompt, reverse-engineer the failure, not just the words:
 - **Check it against the skill first.** If the skill already states this rule and Claude ignored it, the
   fix is to *sharpen* the existing line (make it louder, add the failing case as an example), NOT to add
   a second copy. If it's genuinely new, it's an addition.
+  Sharpen means add to it; the existing words stay.
 
 ### Gate each learning for durability before it is written
 

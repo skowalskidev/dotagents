@@ -92,6 +92,7 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    it, add only what is missing at its one home, generalize per its Step 4, and keep private text out
    of the public repo (paraphrase the mechanism, never quote the prompt). Land through
    `/sk:agent-config-sync` under `rules/self-healing-config.md`.
+   Sharpen means add to it; the existing words stay.
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in

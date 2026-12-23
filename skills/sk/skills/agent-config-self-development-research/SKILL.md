@@ -47,7 +47,7 @@ so apply it hard.
 **Reject on sight:**
 
 - Rewording, restructuring or renaming that changes no behaviour.
-- Anything below roughly **10k stars** (the bar in `rules/engineering-standards.md`), or any
+- Anything below the adoption floor in `references/code-best-practices.md` § Mainstream first, or any
   single blogger's preference presented as consensus.
 - A change he has already made, already declined, or already documented as a deliberate choice.
   **Read the git log and the surrounding comments before proposing** — his config records why
