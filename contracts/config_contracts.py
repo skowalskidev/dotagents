@@ -1355,6 +1355,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A capability reaches its service through the first working route, from one registry, with no credential in a repo.",
         "purpose": "The connector engine's how-to, the registry schema and the route order.",
         "criteria": [
+            "Connector recipes run with -C set to the owning repository, whose resolved boundary and connected workspace agree; scratch files use absolute paths and never choose service identity.",
             "Diagnose exact-action capability through host catalog and native status, bounded authorized checks, tool schemas and CLI version support; distinguish authentication, unavailable tools, unreachable services, missing features and policy denials.",
             "Schema and route order here match what bin/connector_registry.py actually reads and returns, with primary sources for the layout.",
             "Uses official account connectors before custom app setup, separates installation from per-host verified actions, and sends requested completion messages once with workspace/recipient checks and a delivery receipt.",
