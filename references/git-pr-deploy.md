@@ -593,6 +593,21 @@ TEST: zero unique change in a verified destination closes the PR with evidence a
 Needs you. Unique work or unapproved new scope leaves it open. `bin/decision_ledger.test.py` exercises
 containment, scope, closure retries and native order transfer.
 
+**A merge closes what it replaced, by itself.** Simon's words, 14 Dec 2026: "did you superseeded the prior prs?
+which you merged? if not then fix the config"
+DO name every PR a new one replaces on one `Supersedes: #A, #B` line in its body. When GitHub reports it merged,
+`bin/decision_ledger.py close-replaced --pr <N>` starts in the background and runs the command above with `--to-main`
+for each named PR, and for each open PR of ours whose whole change the default branch already holds.
+A delegated worker's merge is recorded, and the next prompt or merge of a home session on that machine runs it.
+A merge made in another clone or on another machine starts it at the regular merge check of the home checkout.
+DO read its note when one stays open: it names the PR and the reason once, and the next merge tries it again.
+DON'T close a refused one by hand: another author's PR, unique work, a hold on closing and missing evidence stay refused.
+A reference to another repository (`owner/repo#50`) is ignored. A number that is no PR here gets one note and no retry.
+EXAMPLE: #201 merges with `Supersedes: #101, #102`. #101 closes with its evidence comment; #102 still has a file
+the default branch lacks, so it stays open and the note says so.
+TEST: `python3 ~/.agents/bin/decision_ledger.py close-replaced --pr <N> --root <repo>` prints no `closed` number for a
+merge that was already handled.
+
 ### Simon's merge order stands until the PR merges
 
 Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times
