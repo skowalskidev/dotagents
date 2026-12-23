@@ -298,7 +298,7 @@ def test_sub_orchestrator_native_parent_and_single_layer():
          patch.object(_wl,'dispatch',return_value={'delivered':True}),patch('agent_door.check',return_value=''):
         address=ar.start(roles,'sub-orchestrator','/repo','area fixture',argv=['fixture-agent'],scope='project',area='billing')
         check(address=='t-child' and made[0][made[0].index('--parent')+1]=='t-top','project Sub-orchestrator is a native child of its Top')
-        check('--outlive-parent' not in made[0] and '--no-parent' not in made[0],'native parent lifetime is retained')
+        check('--outlive-parent' in made[0] and '--no-parent' not in made[0],'the real birth parent is retained without ending the child on handover')
         child=live[-1]
         check(ar.find(roles,'sub-orchestrator',[dict(child,name='wrong',where='wrong')],profile='personal',area='billing')['address']=='t-child',
               'role lookup is independent of names and tabs')
@@ -306,9 +306,6 @@ def test_sub_orchestrator_native_parent_and_single_layer():
               'a named but unlabelled terminal is no Sub-orchestrator')
         check(ar.find(roles,'sub-orchestrator',[dict(child,parent=None)],profile='personal',area='billing') is None,
               'labels do not invent a native parent')
-        live.append(dict(address='t-worker',state='live',parent='t-top',labels=dict(role='worker',profile='personal')))
-        check(ar.find(roles,'sub-orchestrator',[dict(child,parent='t-worker')],profile='personal',area='billing') is None,
-              'a native child of a worker is not a Sub-orchestrator layer')
         for source in ('worker','sub-orchestrator'):
             live[:]=[top,dict(address='t-leaf',state='live',parent='t-top',labels=dict(role=source,scope='project',profile='personal'))]
             with patch.dict(_os.environ,{'HC_TERMINAL_ID':'t-leaf'}):
@@ -346,6 +343,105 @@ def test_sub_role_row_migration_keeps_evidence_and_deadline():
         check((row['owner'],row['scope'],row['evidence'],row['next_check_at'],row['state']) ==
               ('sub-orchestrator','config','https://example.invalid/proof',12345,'open'),'migration preserves state, proof and deadline')
 
+
+def test_handover_child_lookup_survives_label_move_and_end_without_second_start():
+    child=dict(address='cfg',state='live',agent='codex',parent='old',labels=dict(role='sub-orchestrator',scope='config',area='config',profile='personal'))
+    old=dict(address='old',state='live',agent='codex',labels={})
+    successor=dict(address='successor',state='live',agent='codex',labels=dict(role='orchestrator',profile='personal'))
+    live=[child,old,successor]
+    def seen(*tags):return [dict(t,labels=dict(t['labels'])) for t in live if not tags or t['labels'].get(tags[0].split('=')[0])==tags[0].split('=')[1]]
+    def native(cmd):return subprocess.CompletedProcess(cmd,0,json.dumps(next((t for t in live if t['address']==cmd[2]),{})),'')
+    with patch.object(ar,'_terminals',side_effect=seen),patch.object(ar,'_run',side_effect=native), \
+         patch.object(ar,'profile_here',return_value=('personal',True)),patch.object(ar.boundaries,'profiles',return_value=IDENT['profiles']), \
+         patch.object(ar,'start',return_value='unwanted-second') as started,patch.object(_wl,'dispatch',return_value=dict(delivered=True)),patch('agent_door.check',return_value=''):
+        for state in ('live','finished'):
+            old['state']=state
+            got=ar.find(roles,'sub-orchestrator',[child],profile='personal',scope='config')
+            check((got or {}).get('address')=='cfg','old parent '+state+' without Top label must not hide a born child')
+        got=ar.send(roles,'sub-orchestrator','/fixture','next message',argv=['fixture-agent'],scope='config')
+        check(got==(0,'cfg') and not started.called,'handover must not start a second config service')
+        check(ar.find(roles,'sub-orchestrator',[dict(child,parent=None)],profile='personal',scope='config') is None,
+              'a labelled terminal that never had a native parent stays rejected')
+
+
+def test_sub_handover_keeps_one_child_and_reports_to_current_profile_top():
+    if not getattr(ar,'report_to_origin',None):check(False,'role-routed config reporting is missing');return
+    import obligations,config_home,threading
+    top=dict(address='top-old',state='live',agent='codex',labels=dict(role='orchestrator',profile='personal'))
+    successor=dict(address='top-new',state='live',agent='codex',labels={})
+    work=dict(address='work-top',state='live',agent='codex',labels=dict(role='orchestrator',profile='acme'))
+    child=dict(address='cfg',state='live',agent='codex',parent='top-old',labels=dict(role='sub-orchestrator',scope='config',area='config',profile='personal'))
+    live=[top,successor,work,child];sent=[];made=[]
+    def seen(*tags):return [dict(t,labels=dict(t['labels'])) for t in live if not tags or t['labels'].get(tags[0].split('=')[0])==tags[0].split('=')[1]]
+    def native(cmd):
+        if cmd[:2]==['hc','get']:return subprocess.CompletedProcess(cmd,0,json.dumps(next((t for t in live if t['address']==cmd[2]),{})),'')
+        if cmd[:2]==['hc','run']:
+            tags=dict(cmd[i+1].split('=',1) for i,x in enumerate(cmd) if x=='--label')
+            row=dict(address='cfg-again',state='live',agent='codex',parent=cmd[cmd.index('--parent')+1],labels=tags)
+            made.append(cmd);live.append(row)
+            return subprocess.CompletedProcess(cmd,0,json.dumps(row),'')
+        return subprocess.CompletedProcess(cmd,0,'','')
+    def label(address,*tags):next(t for t in live if t['address']==address)['labels'].update(tag.split('=',1) for tag in tags)
+    def send(address,text):sent.append((address,text));return dict(delivered=True)
+    with _tf.TemporaryDirectory() as td,patch.dict(_os.environ,{'HC_TERMINAL_ID':'cfg','AGENT_ROLES_LOCK':td+'/lock'}), \
+         patch.object(ar,'profile_here',return_value=('personal',True)),patch.object(ar.boundaries,'profiles',return_value=IDENT['profiles']), \
+         patch.object(ar,'_terminals',side_effect=seen),patch.object(ar,'_run',side_effect=native), \
+         patch.object(_wl,'dispatch',side_effect=send),patch('agent_door.check',return_value=''), \
+         patch.object(config_home,'is_home',return_value=(True,'fixture')),patch('machine_allocator.quiet_active',return_value=False):
+        root=_P(td)
+        for ident,profile in [('home-ask','personal'),('work-ask','acme')]:
+            obligations.store_add(root,dict(t='open',id=ident,ts=10,owner='sub-orchestrator',scope='config',item='made-up config fix',
+                                          reply_to=dict(role='orchestrator',profile=profile)))
+        check(ar.report_to_origin(roles,root,'home-ask','proof A')==(0,'top-old'),'report initially resolves the old profile Top')
+        ar.move_labels('top-old','top-new',label=label,labelled={'top-old':dict(top['labels'])})
+        check(ar.find(roles,'sub-orchestrator',profile='personal',scope='config')['address']=='cfg',
+              'moving the Top label does not hide its live Sub-orchestrator')
+        check(ar.send(roles,'sub-orchestrator',str(root),'next config message',argv=['fixture-agent'],scope='config')==(0,'cfg') and not made,
+              'a config message after handover reaches the existing child and starts no second one')
+        check(ar.report_to_origin(roles,root,'home-ask','proof B')==(0,'top-new'),'the next report resolves the successor by role')
+        top['state']='finished'
+        check(ar.find(roles,'sub-orchestrator',profile='personal',scope='config')['address']=='cfg','an ended birth parent does not hide the child')
+        check(ar.report_to_origin(roles,root,'work-ask','proof C')==(0,'work-top'),'config work returns to its originating profile Top')
+        with patch.object(ar,'reply_route',return_value=dict(role='orchestrator',profile='personal')):
+            check(ar.report_to_origin(roles,root,'work-ask','service fault',own_fault=True)==(0,'top-new'),'a service fault goes to the home Top')
+        child['parent']=None
+        check(ar.find(roles,'sub-orchestrator',profile='personal',scope='config') is None,'a never-parented labelled terminal is no Sub-orchestrator')
+        child['parent']='top-old'
+        before=len(sent)
+        check(ar.report_to_origin(roles,root,'missing-origin','unknown')[0]==2 and len(sent)==before,'unknown origin sends nothing, rather than guessing home')
+        work['state']='finished'
+        check(ar.report_to_origin(roles,root,'work-ask','waiting')[0]==2 and not made,'an absent origin Top waits without starting a Top in the wrong profile')
+        check(all(row['state']=='open' and not row['evidence'] for row in obligations.store_state(root)[0].values()),
+              'reports and source routes never finish rows or mint state proof')
+        check(not ar.config_idle(root,[])['can_close'],'open rows retain the config service without workers')
+        for ident in ('home-ask','work-ask'):obligations.store_add(root,dict(t='close',id=ident,ts=20,evidence='https://example.invalid/proof'))
+        check(ar.config_idle(root,[])['can_close'],'no open row and no worker permits closing')
+        worker=dict(address='worker',state='live',status=dict(app='codex'),labels=dict(scope='config'))
+        check(ar.config_idle(root,[worker])['workers']==1 and not ar.config_idle(root,[worker])['can_close'],
+              'native status app counts a live config worker even without an agent field')
+        unknown=dict(worker,labels={})
+        check(ar.config_idle(root,[unknown])['unknown_workers']==1 and not ar.config_idle(root,[unknown])['can_close'],'unknown worker scope keeps the service open')
+        with patch.object(ar,'_terminals',side_effect=SystemExit('fixture unavailable')):
+            check(not ar.config_idle(root)['can_close'],'failed inventory is unknown, never idle')
+        child['state']='finished';got=[]
+        both=[threading.Thread(target=lambda:got.append(ar.send(roles,'sub-orchestrator',str(root),'reopened config work',argv=['fixture-agent'],scope='config'))) for _ in range(2)]
+        [t.start() for t in both];[t.join(3) for t in both]
+        check(len(made)==1 and got==[(0,'cfg-again')]*2,'two messages after idle close start exactly one service again')
+        check(live[-1]['parent']=='top-new' and '--outlive-parent' in made[0],'the restarted service proves the successor as birth parent and survives its later handover')
+
+
+def test_source_profile_route_is_metadata_and_unknown_stays_unknown():
+    if not getattr(ar,'reply_route',None):check(False,'source-profile route metadata is missing');return
+    with patch.object(ar.boundaries,'profiles',return_value=IDENT['profiles']), \
+         patch.object(ar,'_run',return_value=subprocess.CompletedProcess([],0,json.dumps(dict(address='worker',labels=dict(profile='acme'))),'')):
+        check(ar.reply_route(source='worker')==dict(role='orchestrator',profile='acme'),'a native source becomes a role/profile route without message text')
+    with patch.object(ar,'_run',return_value=subprocess.CompletedProcess([],1,'','unknown')):
+        check(ar.reply_route('/unknown') is None,'an unknown checkout is no known home profile')
+
+
+test_handover_child_lookup_survives_label_move_and_end_without_second_start()
+test_sub_handover_keeps_one_child_and_reports_to_current_profile_top()
+test_source_profile_route_is_metadata_and_unknown_stays_unknown()
 
 test_sub_orchestrator_native_parent_and_single_layer()
 test_sub_role_row_migration_keeps_evidence_and_deadline()

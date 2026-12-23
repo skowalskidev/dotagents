@@ -287,6 +287,19 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         self.assertEqual(row['state'],'open')
         self.assertNotIn('text',row['source_message'])
 
+    def test_filed_ask_keeps_its_source_profile_route_separate_from_proof(self):
+        import agent_roles
+        self.assertIsNotNone(getattr(agent_roles,'reply_route',None),'source-profile route helper is missing')
+        asks=self.one('missing',about='config')
+        asks[0]['origin_root']='/fixture/origin-project'
+        asks.append(dict(asks[0],key=asks[0]['key']+'-second'))
+        with patch.object(agent_roles,'reply_route',return_value=dict(role='orchestrator',profile='fixture-work')) as route:
+            aa.put_down(self.root,asks,NOW)
+        route.assert_called_once_with('/fixture/origin-project')
+        for row in aa.obligations.store_state(self.root)[0].values():
+            self.assertEqual(row.get('reply_to'),dict(role='orchestrator',profile='fixture-work'))
+            self.assertEqual((row['scope'],row['evidence'],row['state']),('config','','open'))
+
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):
             aa.obligations.store_add(self.root, {"t": "open", "id": "r1", "ts": T - 999, "source": source, "item": "calendar export button"})
@@ -417,6 +430,42 @@ class ItRunsByItself(unittest.TestCase):
     def test_a_run_with_failed_calls_is_no_good_run(self):
         asks, meter = aa.audit(said("add the calendar export button"), [], NOW, lambda *_: (None, {}))
         self.assertEqual(self.call(aa.tick, NOW, (asks, meter))[0], 3)
+
+
+class AskSourceProfiles(unittest.TestCase):
+    def test_cached_and_fresh_asks_keep_native_source_root_outside_model_judgement(self):
+        messages=said('add the calendar export button')
+        messages[0]['origin_root']='/fixture/source'
+        memory=aa.Memory()
+        for run in range(2):
+            asks,_=aa.audit(messages,[],NOW,fake([ask()],{1:('missing',[])}),memory)
+            self.assertEqual(asks[0].get('origin_root'),'/fixture/source')
+
+    def test_chat_reader_distinguishes_config_chat_from_project_chat(self):
+        import re,datetime,os
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/'shop';config=Path(td)/'agents';projects=Path(td)/'chats'
+            project_dir=projects/'shop';config_dir=projects/re.sub(r'[^A-Za-z0-9]','-',str(config))
+            project_dir.mkdir(parents=True);config_dir.mkdir()
+            for folder,text in [(project_dir,'add the calendar export button'),(config_dir,'keep the source profile')]:
+                row=dict(type='user',timestamp=datetime.datetime.fromtimestamp(T,datetime.timezone.utc).isoformat(),message=dict(role='user',content=text))
+                target=folder/'fixture.jsonl'
+                target.write_text(json.dumps(row,separators=(',',':'))+'\n')
+                os.utime(target,(T+1,T+1))
+            with patch.object(aa,'PROJECTS',projects),patch.object(aa,'CONFIG',config),patch.object(aa,'worker_chats',return_value=set()),patch.object(aa.agent_sends,'noted',return_value=False):
+                messages,_=aa.read_chats(root,T-1,T+1)
+            self.assertEqual({m['text']:m.get('origin_root') for m in messages},
+                             {'add the calendar export button':str(root),'keep the source profile':str(config)})
+
+    def test_config_message_wakes_service_but_missing_project_top_still_waits(self):
+        import agent_roles
+        with patch.object(agent_roles,'load',return_value={}),patch.object(agent_roles,'find',return_value=None), \
+             patch.object(agent_roles,'profile_here',return_value=('fixture',True)),patch.object(agent_roles,'send',return_value=(0,'fixture-service')) as send:
+            self.assertTrue(aa.role_send('/fixture/project','config','fault'))
+            self.assertEqual(send.call_args.args[1],'sub-orchestrator')
+            self.assertEqual(send.call_args.kwargs['scope'],'config')
+            self.assertFalse(aa.role_send('/fixture/project','project','waiting'))
+            self.assertEqual(send.call_count,1)
 
 
 class LoopsAndJudgesReallyRan(unittest.TestCase):

@@ -262,16 +262,6 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=
     area = "config" if role == SUB and scope == "config" else area
     found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, tab_for(roles, role), scope)
              and (role != SUB or t.get("parent") and (t.get("labels") or {}).get("area") == area)]
-    if role == SUB:
-        for child in found:
-            native = _run(["hc","get",child["parent"],"--json"])
-            top = json.loads(native.stdout) if not native.returncode else {}
-            tags = top.get("labels") or {}
-            if (top.get("state") == "live" and tags.get("role") == "orchestrator"
-                    and (tags.get("scope") or "project") == "project"
-                    and tags.get("profile") == child["labels"].get("profile")):
-                return child
-        return None
     return found[0] if found else None
 
 
@@ -350,7 +340,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         flags=agent_setup.launch_flags(provider,"lead")
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
-    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,
+    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
     result=_run(command)
@@ -414,11 +404,18 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def send(roles, role, cwd, message, argv=None, scope="project", area=""):
+def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22)."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
+    if target_profile is not None:
+        profiles=boundaries.profiles()
+        if role != "orchestrator" or scope != "project" or target_profile not in profiles:
+            return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
+        profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+    if not t and target_profile is not None:
+        return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
     if not t:
         with _one_at_a_time():
             t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
@@ -485,6 +482,57 @@ def _opts(args):
     return cwd, argv, " ".join(rest), handover
 
 
+def reply_route(cwd=None, *, source=None):
+    """The existing row stores a role/profile, never a terminal address or message text."""
+    if source:
+        native=_run(["hc","get",source,"--json"])
+        item=json.loads(native.stdout) if not native.returncode else {}
+        profile=(item.get("labels") or {}).get("profile")
+    else:
+        cwd=str(cwd or CONFIG)
+        native=_run(["git","-C",cwd,"rev-parse","--show-toplevel"])
+        if native.returncode or not native.stdout.strip(): return None
+        profile=profile_here(cwd)[0]
+    return dict(role="orchestrator",profile=profile) if isinstance(profile,str) and profile in boundaries.profiles() else None
+
+
+def report_to_origin(roles,root,row_id,text,*,own_fault=False):
+    import obligations
+    route=reply_route(str(CONFIG)) if own_fault else obligations.store_state(Path(root))[0].get(row_id,{}).get("reply_to")
+    if not isinstance(route,dict) or route.get("role") != "orchestrator" or not isinstance(route.get("profile"),str) or route["profile"] not in boundaries.profiles():
+        return 2,"WAITING: missing originating profile route; the row stays open"
+    result=send(roles,"orchestrator",str(root),text,target_profile=route["profile"])
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='sub-orchestrator-route',at=time.time(),kind='own-fault' if own_fault else 'origin',delivered=result[0]==0)],orchestrator_log.log_path())
+    except OSError: pass
+    return result
+
+
+def config_idle(root,terminals=None):
+    """A status check, never a kill: unknown inventory and every open config row retain the service."""
+    import obligations
+    rows=sum(row.get('state') in ('open','blocked') for row in obligations.store_state(Path(root))[0].values())
+    workers,unknown=0,0
+    if terminals is None:
+        try:
+            terminals=[]
+            for item in _terminals('scope=config'):
+                native=_run(["hc","get",item['address'],"--json"])
+                if native.returncode: unknown+=1
+                else: terminals.append(dict(item,**json.loads(native.stdout)))
+        except (OSError,ValueError,KeyError,SystemExit): unknown+=1
+    for item in terminals:
+        if item.get('state') != 'live': continue
+        labels=item.get('labels') or {}
+        if labels.get('role') in ('orchestrator','reviewer',SUB): continue
+        status=item.get('status') or {}
+        app=item.get('agent') or (status.get('app') if isinstance(status,dict) else None)
+        if not app or labels.get('scope') != 'config': unknown+=1
+        elif app not in SHELLS: workers+=1
+    return dict(rows=rows,workers=workers,unknown_workers=unknown,can_close=not(rows or workers or unknown))
+
+
 def migrate_config_rows(root,at=None):
     """One explicit migration, not an accepted role alias; preserve source, proof and state."""
     import obligations
@@ -499,6 +547,22 @@ def migrate_config_rows(root,at=None):
 
 def main(argv):
     roles = load()
+    if argv[:1] == ["source-route"]:
+        opts=dict(zip(argv[1::2],argv[2::2]))
+        route=reply_route(source=opts.get("--from")) if opts.get("--from") else None
+        print(json.dumps(route))
+        return 0 if route else 2
+    if argv[:1] == ["config-idle"]:
+        cwd,_a,_t,_h=_opts(argv[1:])
+        print(json.dumps(config_idle(cwd)))
+        return 0
+    if argv[:1] in (["report-to-origin"],["report-own-fault"]):
+        own=argv[0]=="report-own-fault"
+        if not own and len(argv)<2: return 2
+        cwd,_a,text,_h=_opts(argv[1:] if own else argv[2:])
+        code,line=report_to_origin(roles,cwd,"" if own else argv[1],text,own_fault=own)
+        print(line)
+        return code
     if argv[:1] == ["migrate-config-rows"]:
         cwd,_a,_t,_h=_opts(argv[1:])
         print(migrate_config_rows(cwd))

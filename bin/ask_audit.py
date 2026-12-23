@@ -170,6 +170,7 @@ def read_chats(root, since, until):
         if path.stat().st_mtime < since:
             continue
         mine, answers, first = [], [], True
+        origin_root = str(CONFIG if path.parent.name == re.sub(r"[^A-Za-z0-9]", "-", str(CONFIG)) else root)
         with open(path, "rb") as f:
             for line in f:
                 reply = b'"end_turn"' in line
@@ -191,7 +192,7 @@ def read_chats(root, since, until):
                 brief, first = first and path.stem in workers, False
                 if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
                     seen.add((round(t), text))
-                    mine.append({"t": t, "sid": path.stem, "text": text})
+                    mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root})
         said += mine
         replies += answers if mine else []
     said.sort(key=lambda m: m["t"])
@@ -399,7 +400,7 @@ def list_asks(said, model, meter, memory):
         if not kept["version"] and len(by_id[i]["text"]) <= LONG:
             kept["version"] = version
     asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
-             "originals": originals(m["text"])}
+             "originals": originals(m["text"]), "origin_root": m.get("origin_root")}
             for m in said if m["id"] in listed for a in listed[m["id"]]["asks"]]
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
@@ -502,7 +503,7 @@ def audit(said, docs, until, model=auditor.model, memory=None):
                              and not any(o in d.get("names", ()) or o in d["text"].lower() for d in named)]
     meter["not compared"] = sum(bool(a["not compared"]) for a in asks)
     by_id = {m["id"]: m for m in said}
-    asks += [{"id": f"u{i}", "key": digest(round(by_id[i]["t"]), by_id[i]["text"]), "config": False, "t": by_id[i]["t"], "sid": by_id[i]["sid"], "from": i, "quote": by_id[i]["text"][:200], "ask": "a message no check could read",
+    asks += [{"id": f"u{i}", "key": digest(round(by_id[i]["t"]), by_id[i]["text"]), "config": False, "t": by_id[i]["t"], "sid": by_id[i]["sid"], "origin_root": by_id[i].get("origin_root"), "from": i, "quote": by_id[i]["text"][:200], "ask": "a message no check could read",
               "type": "do", "again": False, "state": "unread", "proof": [], "why": "no usable answer for this message", "said": ""} for i in unread]
     return sorted(asks, key=lambda a: a["t"]), {**meter, "seconds": round(time.monotonic() - started), "messages": len(said)}
 
@@ -565,19 +566,23 @@ def table(asks, meter):
 def put_down(root, asks, now=None, filed=None):
     """One row per open ask, closed again on proof. (opened, closed) as lists of asks. Every project's run reads the config
     chats too, so `filed` remembers which project holds the row and no ask gets two."""
+    import agent_roles
     filed = {} if filed is None else filed
     now, have = now or time.time(), obligations.store_state(Path(root))[0]
-    opened, closed = [], []
+    opened, closed, routes = [], [], {}
     for a in asks:
         rid = f"ask-{a['key']}"
         if filed.setdefault(a["key"], str(root)) != str(root):
             continue
         live = have.get(rid, {}).get("state") in ("open", "blocked")
         if a["state"] in OPEN_STATES and not live:
+            origin=a.get("origin_root") or str(root)
+            if origin not in routes: routes[origin]=agent_roles.reply_route(origin)
             obligations.store_add(Path(root), {
                 "t": "open", "id": rid, "ts": now, "source": SOURCE, "session": a["sid"], "owner": "sub-orchestrator" if a["config"] else "orchestrator", "scope": "config" if a["config"] else "project",
                 "item": f"he asked, {local(a['t'])}: \"{a['quote']}\"",
                 "source_message": {"session": a["sid"], "at": a["t"]},
+                "reply_to": routes[origin],
                 "evidence": "", "next_check_at": now + obligations.OVERDUE_MIN * 60,
                 "next": "read the message, list its asks and answer them" if a["state"] == "unread" else f"do it and close with the pull request or commit. Open: {a['why']}"})
             opened.append(a)
@@ -591,14 +596,14 @@ TELL_AGAIN_S, TELL_MAX = obligations.ALERT_AGAIN_S, 8
 
 
 def role_send(root, scope, message):
-    """True once it reached the live Orchestrator of that scope. None live: the rows wait, nothing is started unattended."""
+    """True on confirmed role delivery. Config messages atomically wake their shared service; an absent project Top leaves its rows waiting."""
     import agent_roles
     roles, cwd = agent_roles.load(), str(CONFIG if scope == "config" else root)
-    profile, owner = agent_roles.profile_here(cwd)
     role = "sub-orchestrator" if scope == "config" else "orchestrator"
-    if not agent_roles.find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope):
-        return False
-    return agent_roles.send(roles, role, cwd, message, scope=scope)[0] == 0
+    if scope != "config":
+        profile, owner = agent_roles.profile_here(cwd)
+        if not agent_roles.find(roles,role,profile=profile,owner=owner,cwd=cwd,scope=scope): return False
+    return agent_roles.send(roles,role,cwd,message,scope=scope)[0] == 0
 
 
 def hand_over(root, asks, told, filed, now=None, send=role_send):

@@ -407,6 +407,15 @@ class MissesHaveAnOwner(unittest.TestCase):
         outcome.own_misses([dict(self.row(),state='observed',observed_at=290)],300,self.root)
         self.assertEqual(self.rows()['outcome-r1']['state'],'closed')
 
+    def test_service_fault_row_keeps_the_home_role_route_without_state_proof(self):
+        import agent_roles
+        self.assertIsNotNone(getattr(agent_roles,'reply_route',None),'profile route helper missing')
+        with mock.patch.object(agent_roles,'reply_route',return_value=dict(role='orchestrator',profile='fixture-home')):
+            outcome.own_misses([self.row()],100,self.root)
+        held=self.rows()['outcome-r1']
+        self.assertEqual(held.get('reply_to'),dict(role='orchestrator',profile='fixture-home'))
+        self.assertEqual((held['scope'],held['state'],held['evidence']),('config','open',''))
+
     def test_only_landed_config_changes_and_never_from_a_test_store(self):
         outcome.own_misses([dict(self.row(),session='a-chat'),self.row(staged=True)],100,self.root)
         self.assertEqual(self.rows(),{})
