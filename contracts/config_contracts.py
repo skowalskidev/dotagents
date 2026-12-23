@@ -68,7 +68,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's typed instructions survive a slow prompt turn and reach their scoped work ledger.",
         "purpose": "Capture the current input with bounded synchronous work and resume pending intake.",
         "criteria": ["Durable intake identifies the native event before deferred reconciliation; persisted recovery pointers exclude raw prompt content and credentials.",
-                     "A prompt typed through Herdr (promptSource sdk) or typed mid-turn (queue-operation) reaches the ledger with the time it was typed. An entry with no transcript match leaves the line after 10 minutes, is kept in .intent-ledger/unread and marks the session unrecorded; one whose words are known but cannot be written is tried 20 times first; a timer's or an agent's message is never an ask; one recovery pass runs per session (bin/obligations.test.py recorder_line_contract)."],
+                     "A prompt typed through Herdr (promptSource sdk) or typed mid-turn (queue-operation) reaches the ledger with the time it was typed. An entry with no transcript match leaves the line after 10 minutes, is kept in .intent-ledger/unread and marks the session unrecorded; one whose words are known but cannot be written is tried 20 times first; a timer's or an agent's message is never an ask; one recovery pass runs per session (bin/obligations.test.py recorder_line_contract). An ask written down long after it was typed waits for a verdict and starts no worker; an ask that opens with a picture is his; a message with a sender label is not."],
     },
     "contracts/prompt_hooks.json": {
         "mission": "Every registered producer keeps an explicit prompt-intake mode.",
@@ -185,6 +185,7 @@ CONTRACTS: dict[str, dict] = {
             "Retry stage metadata lock contention for at most 30 seconds within its deadline, revalidating the same lease before one payload grant. Honor cancellation; retain failed cleanup receipts. Never retry payloads or ownership/resource refusals.",
             "Retry priority-state lock contention within one 10-second heartbeat and the command deadline; an expired or replaced priority stops only the owned payload.",
             "Snapshot status/watchdog metadata under a short lock; run external probes outside it. Reclaim mutations revalidate the current owner and lease, never trust a stale diagnostic snapshot.",
+            "Releasing a simulator lease drops the claim on that same device when the same owner still holds it and the device is shut down; another device, a changed owner and a still-booted device keep theirs (bin/local-capacity.test.py test_release_drops_only_the_exact_owned_simulator_claim).",
             "Count at most MAX_BOOTED_SIMULATORS (1) device machine-wide: claimed, leased or not Shutdown, unleased devices included; a second claim-sim or simulator run exits 75 naming the holder, the same owner included.",
             "Reserve one slot while the priority owner lacks a lease; admit secondary owners into spare slots under ordinary guards. Keep priority expiry at default 60, maximum 180 minutes; never steal another owner's lease.",
             "Retry foreground run admission every 10 seconds for 5 minutes by default, configurable to 0..60 minutes; launch once, never restart a started command, and return 75 on exhausted admission.",
@@ -607,6 +608,7 @@ CONTRACTS: dict[str, dict] = {
             "visible --before --after exits 1 when no pixel differs, or when the changed box is under 24 px a side or 0.1% of the frame scaled to the comparison side width, and exits 0 printing the box as a callout (bin/pr-evidence.test.py test_visible).",
             "compare preserves per-scenario capture SHAs and proves drift reuse with a runtime-tree Git diff (empty or test files only), rejecting runtime changes; it validates matched dimensions and contiguous whole-clip step intervals; always left base and right head, stable CHANGED/AFFECTED/UNCHANGED ordering, title card, scenario/tag/sha and step captions above each clip, MP4 chapters and written verdict timestamp table; refuses stale base, dirty head, hidden cuts, clipped labels and exceeded duration or upload budgets. Test with actual synthetic encoded clips in bin/pr-evidence.test.py.",
             "shots and video require --before-sha and refuse it unless it is a commit on --base (the PR's original base stays valid after main is merged into the branch); a PR commit fails; with --evidence-base it must equal that recorded base; each output gets a <out>.json provenance (bin/pr-evidence.test.py test_before_comes_from_the_base, test_evidence_base).",
+            "one-set and evidence-base replace a live PR body only after a non-empty read and an unchanged second read; otherwise they change nothing and exit non-zero (bin/pr-evidence.test.py test_live_body_safety).",
             "evidence-base records the PR's original base once as <!-- evidence-base: sha --> (the first parent of its oldest commit), never moves an existing marker except with --repin, and reads it back from a saved body (bin/pr-evidence.test.py test_evidence_base).",
             "Stack the red BEFORE band (base) and green AFTER band (#PR) above each frame with vstack or paste; never overlay a caption on the UI.",
             "Lay portrait frames side by side at 780 px with a 40 px gap and 150 px bands; stack landscape frames at 1280 px with a 30 px gap and 130 px bands.",
@@ -1355,6 +1357,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A capability reaches its service through the first working route, from one registry, with no credential in a repo.",
         "purpose": "The connector engine's how-to, the registry schema and the route order.",
         "criteria": [
+            "Connector recipes run with -C set to the owning repository, whose resolved boundary and connected workspace agree; scratch files use absolute paths and never choose service identity.",
             "Diagnose exact-action capability through host catalog and native status, bounded authorized checks, tool schemas and CLI version support; distinguish authentication, unavailable tools, unreachable services, missing features and policy denials.",
             "Schema and route order here match what bin/connector_registry.py actually reads and returns, with primary sources for the layout.",
             "Uses official account connectors before custom app setup, separates installation from per-host verified actions, and sends requested completion messages once with workspace/recipient checks and a delivery receipt.",
@@ -1470,6 +1473,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A commit is navigable a year later, a set of PRs merges and deploys in either order with no outage, and a deploy is verified working, not assumed working.",
         "purpose": "Commit shape, PR hygiene, pre-merge deploy safety, live release preflight, and verifying a deploy actually worked.",
         "criteria": [
+            "Android release preflight matches the selected keystore alias certificate to the store's registered upload certificate before packaging; Play App Signing's distribution certificate does not replace the upload-key check.",
             "Ship live by default owns the shape order (no switch, kill switch on, Simon-asked split), the Keep-off line quoting Simon, the ban on offering a switched-off merge, the lock-in selector list, and the watcher on every user-facing feature deploy, switched or not.",
             "Create local temporary refs with exact owner/OID receipts and reflogs through bin/task_refs.py. Retire only successfully created unchanged refs; namespace discovery and tip equality alone never establish ownership.",
             "Guarded rollout owns five durable checkpoints, read-only observations outside the SRE quiet window, hard/soft regression evidence, SRM failure, false-positive checks, scoped switch-first rollback and the morning per-arm summary.",
@@ -1609,6 +1613,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees the whole shape before work starts, and no ask is silently dropped between the plan and the hand-back.",
         "purpose": "Plan first, track every ask, verify foundations, scope a feature fully.",
         "criteria": [
+            "A port's state inventory compares each corresponding screen's exact text, prices, currency, billing interval and offer conditions under the same locale and cohort before it claims parity.",
             "Before repeating a decision question, recover the prior answer from the task decisions, reconcile notes or native typed transcript, including a worker's session; cite its timestamp and ask only for an unresolved difference. A same-as answer uses Port parity.",
             "Every derived acceptance criterion cites a source quote or user decision before dispatch; agent assumptions remain labelled and generic layout checks cannot contradict intentional source behaviour.",
             "Names the durability tiers — the ticket outlives all, .context/ survives a restart but "
@@ -1684,6 +1689,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The suite proves the thing works and spends nothing doing it.",
         "purpose": "Test structure, the edge-case hunt before every walkthrough, the pre-merge end-to-end walk on a local stack, the old app build walk against the new backend, production compatibility gates, local time-driven simulations, production-data preview fidelity and the no-billable-calls guarantee.",
         "criteria": [
+            "Money and access verification reads through the real database policy as each scenario's actual user, records role and observed rows, and proves another-user refusal; privileged or stubbed entitlement reads do not prove client access.",
             "Owns the resource preflight: before a session's first heavy run, the worker cap comes from the tool's documented default, available memory and measured per-worker peak, keeping 25% free; an oversubscription OOM or timeout is a missed preflight.",
             "Local load tests prove process-wide egress isolation before startup; native transports and persisted settings are covered, and unguarded arms stay blocked.",
             "Benchmark arms record declared host-contention ceilings and samples; contaminated or incomparable arms are INVALID, excluded from verdicts and rerun under matched clean conditions.",

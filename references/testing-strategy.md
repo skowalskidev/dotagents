@@ -390,7 +390,10 @@ bypasses for anything blocking a fast loop:
   rewriting due dates or marking jobs complete cannot prove scheduling. A person's first walk follows
   § Human-driven sessions.
 - **Stub only external provider boundaries.** Replace the provider transport or adapter in test
-  setup; keep the real routing, auth, validation, policy and persistence. A fake must not return ahead
+  setup; keep the real routing, auth, validation, policy and persistence. For money or access, read
+  through the real database policy as each scenario's actual guest or signed-in user. A table owner,
+  service role or stubbed entitlement row cannot prove that user's access. Record the role, identity,
+  expected rows and observed result; include a different-user refusal. A fake must not return ahead
   of the code being proved. Verify unexpected calls fail the test, including when the app catches them.
 - **DO trace from the side effect a check must observe back to its entry point, in the mode the check
   runs in (fixture, mock or live), before running it.** A path the fixture returns ahead of is not

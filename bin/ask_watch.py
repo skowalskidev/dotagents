@@ -261,7 +261,7 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
         age = ts - state[key]['moved_at']
         if live_owner(matched, pr, alive, item, terms) or age < interval(item):
             continue
-        if ts - (item.get('since') or ts) > WINDOW_S and not item.get('merge_order'):
+        if (item.get('late') or ts - (item.get('since') or ts) > WINDOW_S) and not item.get('merge_order'):
             older += 1
             continue
         if conversational(item):
