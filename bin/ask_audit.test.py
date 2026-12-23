@@ -87,6 +87,25 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
                 ("dropped", [doc("his", "leave the calendar export button out")], "do", "dropped"), ("bogus", [pr(1, "merged")], "do", "missing")):
             self.assertEqual(verdict(state, docs, kind), want, (state, docs, kind))
 
+    def test_a_pull_request_named_only_in_the_reason_or_by_title_counts(self):
+        """"Hide all the limits" came out missing while #2738, found by no word of his, was building it."""
+        def model(system, words, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [ask()]}, {}
+            self.assertIn("PR#2738 | open | Terms and public pages", words)
+            return {"verdicts": [{"id": "a1", "state": "running", "proof": [], "why": "being built in #2738"}]}, {}
+        asks, _ = aa.audit(said("add the calendar export button"), [{**pr(2738, "open", "Terms and public pages"), "made": T + 60}], NOW, model)
+        self.assertEqual((asks[0]["state"], asks[0]["proof"]), ("running", ["PR#2738"]))
+
+    def test_the_question_to_him_may_stand_elsewhere_in_the_same_reply(self):
+        parts = aa.reply_docs([{"t": T + 60, "sid": "chat", "text": "The calendar export button is worth little to members.\n\nYour call: reply `drop it` or `build it`."}])
+        self.assertEqual(verdict("waiting", parts[:1]), "waiting")
+
+    def test_a_hold_is_kept_until_something_breaks_it(self):
+        self.assertEqual(verdict("kept", [], "hold"), "kept")
+        self.assertEqual(verdict("kept", [pr(1, "merged")], "hold"), "missing")
+        self.assertEqual(verdict("kept", [], "do"), "missing")
+
     def test_an_id_the_model_made_up_proves_nothing(self):
         self.assertEqual(verdict("done", [], named=["PR#77", "COMMIT abc"]), "claimed")
 

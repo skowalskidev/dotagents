@@ -8,6 +8,10 @@ import tempfile
 from io import BytesIO
 from unittest.mock import patch
 from pathlib import Path
+import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
+_state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
+atexit.register(_state_shutil.rmtree, _state, True)
+_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock")
 
 SCRIPT = Path(__file__).resolve().parent / "worker_liveness.py"
 FAILS = []

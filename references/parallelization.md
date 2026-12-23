@@ -1144,6 +1144,18 @@ TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrato
 belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded to the Orchestrator:`
 line.
 
+### The check on open asks: is it really done
+
+The Config Orchestrator keeps one list of everything Simon asked, made by code from the messages he typed (`bin/ask_audit.py`).
+**DO start every ask as missing and let only proof change that:** a merged pull request, a commit on main, a row closed with
+evidence, or his own later words for a dropped one. "The agent says it is done" is no proof.
+**DO give every missing ask an owner the moment it is found:** `ask_audit.py run --file` writes one row in his words, for the
+Orchestrator or, when it is about the agents, for the Config Orchestrator. Again missing at the next run: that ask goes first.
+**DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
+**DON'T close a row to silence it.** Closed without proof, it opens again. **DON'T let the check merge, send, spend or answer for him.**
+EXAMPLE: he asked for "more pro+" in an overnight list; an agent dropped it on its own numbers and he found out by asking again.
+TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand agree on at least 38, and no open one is called done.
+
 ### The plan check: one look at a plan before it starts, one at the end
 
 A check, not a role (`contracts/agent_roles.json` `checks.plan`), run by `bin/auditor.py`: a strong model with a fresh context that sees only

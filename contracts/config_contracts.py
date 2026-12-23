@@ -2195,6 +2195,20 @@ CONTRACTS: dict[str, dict] = {
             "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
         ],
     },
+    "bin/ask_audit.py": {
+        "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
+        "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
+        "criteria": [
+            "An ask starts as missing. Done needs a merged pull request, a commit on main or a row closed with evidence; dropped needs his own later words; an agent's sentence proves nothing (bin/ask_audit.test.py OnlyProofChangesAnAsk).",
+            "Only text he typed is an ask: agent messages, briefs, notices and summaries are left out, and words he did not type are refused (HisWordsOnly, test_words_he_never_typed_are_refused).",
+            "A message no model answer accounts for is listed as unread, and a run with a failed call is no good run (EveryMessageIsAccountedFor, test_a_run_with_failed_calls_is_no_good_run).",
+            "The asks of one message are listed once and kept in a mode-600 file: a second run counts the same asks, newer instructions may add asks and never remove one, and an unreadable list stops the run (OneListPerMessage).",
+            "A finished ask that came with a file or design link shows whether its proof names that original (ComparedWithTheOriginal).",
+            "With --file each open ask is one row in his words with an owner, closed on proof and opened again when it was closed without; its own open row is no proof (EveryOpenAskHasAnOwner).",
+            "tick runs at most once per interval, one at a time, and writes a failed run down; report exits 1 when no good run exists (ItRunsByItself).",
+            "It merges, sends, spends and answers nothing. His words stay in state/auditor on this machine, never in the repo.",
+        ],
+    },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
         "purpose": "Judges each message between agents against the one table in contracts/agent_roles.json (`messages`), counts it, and in mode refuse turns a wrong one away with the right address.",

@@ -19,6 +19,10 @@ import worker_liveness as wl
 import obligations as ob
 import scheduled_tasks as st
 import worker_launch as launch
+import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
+_state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
+atexit.register(_state_shutil.rmtree, _state, True)
+_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock")
 # The liveness suite runs on system Python 3.9; the native adapter requires Python 3.11.
 # Load the pure environment function from its owner without importing native TOML support.
 source = Path(__file__).with_name('agent_runtime.py')
@@ -571,7 +575,7 @@ class Progress(unittest.TestCase):
                 self.assertEqual(wl.send_hook(dict(session_id='s1',hook_event_name='PreToolUse',tool_input={'command':command})), '')
                 send.assert_not_called()
                 asked = [c.args[0] for c in query.call_args_list]
-                self.assertIn(asked, ([], [['get', 't1']]), 'only the sender itself may be looked up, never the target')
+                self.assertLessEqual({tuple(a) for a in asked}, {('get', 't1'), ('get', 'box/t7')}, 'who writes to whom is looked up, nothing else')
 
     def test_busy_queue_is_unconfirmed_even_after_a_turn_change(self):
         turns=iter([12,13])
