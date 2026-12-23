@@ -1369,14 +1369,29 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
                              "target_text": "", "exclude": [], "condition": "now", "supersedes": [], "open_before": [], "head": "",
                              "ts": at, **row})
         add("old", 25), add("fresh", 23), add("named", 400, target="12"), add("yes", 400, action="approve"), add("again", 400)
-        add("bound", 400)
+        add("bound", 400), add("work", 30, condition="when_done", target_text="the gift copy change", open_before=["5"])
+        add("stale", 24 * 8, condition="when_done", target_text="the other change")
         dl.append(root, {"t": "bind", "id": "bound", "pr": "9"})
         def state():
             return {k: (d["status"], d["pr"]) for k, d in dl.replay(root).items()}
         want = {"old": ("cancelled", ""), "fresh": ("pending", ""), "named": ("pending", "12"), "yes": ("pending", ""),
-                "again": ("cancelled", ""), "bound": ("pending", "9")}
+                "again": ("cancelled", ""), "bound": ("pending", "9"), "work": ("pending", ""), "stale": ("cancelled", "")}
         check(state() == want, f"only an order that names no PR lapses: {state()}")
         check(not dl.carriable(dl.replay(root)["old"]), "a lapsed order never comes back on its own")
+        shown = dl.lapsed_rows(dl.replay(root))
+        check([d["id"] for d, _ in shown] == ["old", "stale"] and '"merge this"' in shown[0][1],
+              f"a lapsed order is shown with his words, one from long ago is not: {shown}")
+        dl.append(root, {"t": "lapse-shown", "id": "old"})
+        check([d["id"] for d, _ in dl.lapsed_rows(dl.replay(root))] == ["stale"], "it is shown once")
+        offered = []
+        def judge(kind, data, **_):
+            offered.append([c["number"] for c in data["candidates"]])
+            return {"data": {"pr": data["candidates"][0]["number"]}}
+        with patch.object(dl, "_haiku", judge):
+            dl.bind(root, [{"number": "5", "title": "older"}])
+            check(state()["work"] == ("pending", "") and not offered, "a day later a PR that was open already is not its work")
+            dl.bind(root, [{"number": "5", "title": "older"}, {"number": "7", "title": "gift copy"}])
+        check(offered[0] == ["7"] and state()["work"] == ("pending", "7"), f"the PR its own work opens still binds: {offered}")
         lines = (root / dl.STORE).read_text().splitlines()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()), \
                 patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):

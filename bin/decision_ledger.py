@@ -682,6 +682,8 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             out[e["id"]]["pr"] = str(e.get("pr", ""))
             if e.get("head"):
                 out[e["id"]]["head"] = e["head"]
+        elif t == "lapse-shown" and e.get("id") in out:
+            out[e["id"]]["lapse_shown"] = True
         elif t == "surfaced" and e.get("id") in out:
             out[e["id"]]["surfaced"] += 1
         elif t in ("queued", "executed", "ejected", "unqueued"):
@@ -734,7 +736,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
     for d in out.values():
         asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
         if (d["status"] == "pending" and d.get("action") == "merge" and d.get("kind") != "standing" and not d["pr"]
-                and asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S):
+                and asked and clock and (clock - asked).total_seconds() > (WORK_TTL_S if for_work(d) else UNNAMED_TTL_S)):
             d["status"], d["cancel_reason"] = "cancelled", LAPSED
     return out
 
@@ -742,7 +744,28 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
 # A merge order that still names no PR a day later must never bind to one he was not talking about then (23 Dec 2026:
 # 11 such rows were open, up to 14 days old). Repeating the order, or "merge the ones I asked for", starts a new day.
 UNNAMED_TTL_S = 86400
-LAPSED = "lapsed: named no PR within 24 h"
+LAPSED = "lapsed: named no PR in time"
+# "Merge it when you're done" waits for the PR its own work opens, which can take longer than a day. Past the first day
+# only a PR opened after the order counts (bind).
+WORK_TTL_S = 7 * 86400
+
+
+def for_work(d: dict) -> bool:
+    return d.get("condition") == "when_done" and bool(d.get("target_text"))
+
+
+def lapsed_rows(state: dict) -> list:
+    """[(order, line)] of orders that lapsed in the last week and were never shown: he typed them, so one never ends in
+    silence (Simon, 23 Dec 2026, through the Orchestrator)."""
+    out, clock = [], _instant(now())
+    for d in state.values():
+        asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
+        if d.get("cancel_reason") != LAPSED or d.get("lapse_shown") or not asked or (clock - asked).days >= 14:
+            continue
+        out.append((d, f'A merge order of his from {asked.astimezone():%d %b %H:%M} lapsed, because no PR was named or opened '
+                       f'for it: "{d.get("quote", "")[:200]}". Merge nothing on it. If its PR is open now, name it to him and ask '
+                       f'yes or no, so he need not repeat it.'))
+    return out
 
 
 def _fold_policies(out,policies,shown,keep_controls=False):
@@ -2530,6 +2553,9 @@ def bind(root: Path, candidates: list) -> None:
             continue
         cands = [{**{k:v for k,v in c.items() if k!="queue"}, "opened_after": c["number"] not in d.get("open_before", [])}
                  for c in candidates if c["number"] not in d.get("exclude", [])]
+        asked, clock = _instant(str(d.get("asked_at") or d.get("ts") or "")), _instant(now())
+        if asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S:
+            cands = [c for c in cands if c["opened_after"]]
         if not cands:
             continue
         got = _haiku("decision-bind", {"decision": {"target_text": d["target_text"], "exclude": d.get("exclude", []),
@@ -3012,9 +3038,14 @@ def main(argv: list) -> int:
                     if entry.get("kind") != "native-veto":
                         label = "Standing merge orders" if entry.get("action") == "merge" else "Standing orders updated"
                         rows.append((f"policy:{entry['id']}:{entry.get('event_id','')}", f"{label}: {entry['quote']}"))
+                ended = lapsed_rows(state)
+                rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
                 out = quiet_context(root,sid,"decisions",rows)
                 if out:
                     print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
+                for d, line in ended:
+                    if line in out:
+                        append(root, {"t": "lapse-shown", "id": d["id"]})
                 for d in classes:
                     if surface_text([d],root=root,heads=heads) in out:
                         append(root,dict(t="standing-surfaced",id=d["id"],pr=d["pr"],head=d["head"]))
