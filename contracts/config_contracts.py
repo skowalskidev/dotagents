@@ -4146,7 +4146,7 @@ CONTRACTS: dict[str, dict] = {
             "ls-remote inside a 3 s budget; a superseded head never blocks once its newer head is gated.",
             "Stage receipts: the hook's STAGES_HOTFIX/LIGHT/STANDARD/DEEP list is the one home of the stage skills each tier "
             "requires. PostToolUse `skill` (Skill tool), a typed leading /sk:<stage> prompt, and a Codex read of a stage "
-            "SKILL.md mapped by bin/agent_runtime.py append `receipt: <skill> <branch> <head>` for the HEAD of the checkout "
+            "SKILL.md mapped by bin/agent_runtime.py append `receipt: <skill> <branch> <head> OPENED -` for the HEAD of the checkout "
             "the work runs in: the payload cwd, or for a subagent (agent_id, whose cwd resets) the checkout its last "
             "Bash `cd`/`git -C` named, recorded per agent by PostToolUse `push`; the receipt still lands in the "
             "session's ledger. Any other skill records nothing. `gate PASS` names its tier (an untiered PASS exits 2) and exits 2 "

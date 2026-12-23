@@ -2555,6 +2555,14 @@ def result_publication_fetch_contract():
             except ValueError: check(True,'home fetch stays strict')
             entry(old,stamp+100+2*86400,'update by push')
             check(epoch()==stamp+100+2*86400,'home lost its verified push transition')
+            # A stale branch landing can repeat an old->marker transition; order is not a new epoch.
+            first=log.read_text().replace(str(stamp+100+2*86400),str(observed))
+            later=log.read_text()
+            log.write_text(later+first)
+            check(epoch()==observed,'later stale-branch push moved the first publication cutoff')
+            check(original(root,marker='RESULT_SCHEMA=1',path='engine.py')==observed,
+                  'product plans did not use the earliest qualifying publication')
+
 
 
 result_publication_fetch_contract()

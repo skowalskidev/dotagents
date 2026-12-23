@@ -1198,14 +1198,21 @@ def check_review(text, head=None, carry=None, dual=False):
         return 'Claude' if name.lower() == 'claude' else 'OpenAI'
     def output_ok(value):
         value = (value or '').strip()
-        return bool(value and not re.search(r"[<>]|\b(?:timed? out|timeout|skipped|empty)\b", value, re.I)
+        return bool(value and not re.search(r"[<>]", value) and not re.fullmatch(r"timed? out|timeout|skipped|empty", value, re.I)
                     and value.lower() not in ('none','-','n/a','path','report path','saved report path','output path'))
     lines = []
     for raw in visible.splitlines():
-        line = re.sub(r"^(?:[-*+] |\d+[.)] )", '', raw.strip()).replace('**','').replace('`','')
-        line = re.sub(r"(?<!\w)__(?=\S)|(?<=\S)__(?!\w)", '', line)
+        line = re.sub(r"^[\s> |+*\-\d.)]*(?:\[[ xX]\]\s*)?", '', raw.strip())
+        line = line.replace('**','').replace('`','').strip('*')
+        if line.startswith(('*','_')) and line.endswith(line[0]): line=line[1:-1]
+        line = re.sub(r"(?<!\w)_+(?=(?:Claude|OpenAI|Codex)\b)|(?<=:)_+(?=\s)", '', line)
+        line = re.sub(r"(?<!\w)_+(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)_+(?!\w)", r"\1", line, flags=re.I).strip(' |')
+        line = re.sub(r"\s+", ' ', line)
         lines.append(line)
         if not re.match(r"^(Claude|OpenAI|Codex) reader:", line, re.I):
+            # A visible blocking result is never silently lost to a formatting error.
+            if re.search(r"\b(Claude|OpenAI|Codex)\b", line, re.I) and re.search(r"\b(FIX|FAIL|BLOCKED)\b", line, re.I):
+                malformed[('unparsed',line)]='Review: a line names a reader and FIX, FAIL or BLOCKED but is no reader line; write it as one: '+line
             continue
         prefix = re.match(r"^(Claude|OpenAI|Codex) reader:\s*(\S+)?",line,re.I)
         key = (provider(prefix[1]), prefix[2] or '<missing>')
@@ -1251,62 +1258,63 @@ def check_review(text, head=None, carry=None, dual=False):
 
 
 def check_matrix_gaps(matrix):
-    """Read summary counts and Verdict cells, never a count-table header as a finding."""
-    clean = lambda value: re.sub(r"[*`_]",'',value).strip()
-    text = clean(matrix)
-    counts = {}
-    for label in ('GAP','NEEDS-DRIVING'):
-        # Label-number wins: COVERED 12 GAP 0 must not become 12 GAP.
-        match = re.search(r"\b"+label+r"\s*[:=]?\s*(\d+)\b",text,re.I)
-        if not match:match=re.search(r"\b(\d+)\s*"+label+r"\b",text,re.I)
-        if match:counts[label]=int(match[1])
-    out, pending = [], []
-    verdict_index = owner_index = None
-    count_header = None
+    """Read result cells under any header and summary counts by their declared columns."""
+    clean = lambda value: re.sub(r"[*`_]", '', value).strip()
+    counts, out, pending = {}, [], []
+    header = None
     lines = matrix.splitlines()
-    for i,line in enumerate(lines):
-        if not line.lstrip().startswith('|'):
-            verdict_index = owner_index = None; count_header=None
+    def cells_of(line):
+        return [clean(c.replace(r"\|", '|')) for c in re.split(r"(?<!\\)\|", line.strip().strip('|'))]
+    for i, line in enumerate(lines):
+        text = clean(line)
+        if '|' not in line:
+            header = None
+            # Each summary chooses its own direction; never read a following count as this label's count.
+            if re.match(r"^\d+\b", text):
+                pairs = re.findall(r"\b(\d+)\s+(GAP|NEEDS-DRIVING)\b", text, re.I)
+                for number, label in pairs: counts[label.upper()] = int(number)
+            elif re.match(r"^(?:COVERED|GAP|NEEDS-DRIVING|SKIPPED)\b", text, re.I):
+                for label, number in re.findall(r"\b(GAP|NEEDS-DRIVING)\s*[:=]?\s*(\d+)\b", text, re.I):
+                    counts[label.upper()] = int(number)
             continue
-        cells = [clean(cell) for cell in line.strip().strip('|').split('|')]
+        cells = cells_of(line)
         lower = [cell.lower() for cell in cells]
-        if all(re.fullmatch(r":?-+:?",cell or ' ') for cell in cells):continue
-        next_separator = i+1<len(lines) and bool(re.fullmatch(r"\s*\|[\s:|-]+\|\s*",lines[i+1]))
-        if next_separator:
-            count_header = cells if 'count' in lower or all(c.upper() in MATRIX_COUNTS for c in cells) else None
-            verdict_index = lower.index('verdict') if 'verdict' in lower and not count_header else None
-            owner_index = lower.index('owner') if 'owner' in lower else None
+        if all(re.fullmatch(r":?-+:?", cell or ' ') for cell in cells): continue
+        if i+1 < len(lines) and all(re.fullmatch(r":?-+:?", c or ' ') for c in cells_of(lines[i+1])):
+            header = lower
             continue
-        if count_header:
-            if 'count' in [c.lower() for c in count_header]:
-                labels=[c.upper() for c in cells]
-                for label in counts.keys() | {'GAP','NEEDS-DRIVING'}:
-                    if label in labels:
-                        n=cells[[c.lower() for c in count_header].index('count')]
-                        if n.isdigit():counts[label]=int(n)
-            else:
-                for label,n in zip(count_header,cells):
-                    if label.upper() in ('GAP','NEEDS-DRIVING') and n.isdigit():counts[label.upper()]=int(n)
-            continue
-        # A one-cell bare status is a result; a declared header above is never a result.
-        index = verdict_index if verdict_index is not None else 0 if len(cells)==1 else None
-        if index is None or index>=len(cells):continue
-        verdict = cells[index].upper()
-        if re.match(r"^GAP(?:\b|:)",verdict):
-            out.append('Test matrix: an open GAP row remains: '+line.strip())
-        if not re.match(r"^NEEDS-DRIVING(?:\b|:)",verdict):continue
-        pending.append(line)
-        inline=re.search(r"\bowner\s*:\s*([^|]+)",clean(line),re.I)
-        owner=inline[1].strip() if inline else cells[owner_index] if owner_index is not None and owner_index<len(cells) else ''
-        if owner.lower() in ('','-','?','none','unknown','tbd','unassigned','pending','n/a','nobody','nobody yet','no one','someone','not assigned'):
-            out.append('Test matrix: NEEDS-DRIVING row has no named owner: '+line.strip())
-    if counts.get('GAP',0)>0:out.append('Test matrix: open GAP rows must be closed before landing')
-    if counts.get('NEEDS-DRIVING',0)>len(pending):out.append('Test matrix: NEEDS-DRIVING count has no corresponding owned rows')
+        if header:
+            if 'count' in header:
+                for cell in cells:
+                    if cell.upper() in ('GAP','NEEDS-DRIVING'):
+                        n = cells[header.index('count')] if header.index('count') < len(cells) else ''
+                        if n.isdigit(): counts[cell.upper()] = int(n)
+                continue
+            count_columns = [(j,c.upper()) for j,c in enumerate(header) if c.upper() in ('GAP','NEEDS-DRIVING')]
+            if count_columns:
+                for j,label in count_columns:
+                    if j<len(cells) and cells[j].isdigit(): counts[label]=int(cells[j])
+                continue
+        for cell in cells:
+            verdict = re.sub(r"^(?:[^A-Za-z0-9]+|open\b\s*)+", '', cell, flags=re.I)
+            if re.fullmatch(r"GAP(?:\s*:.*)?", verdict, re.I):
+                out.append('Test matrix: an open GAP row remains: '+line.strip())
+            if not re.match(r"^NEEDS-DRIVING(?:\b|:)", verdict, re.I): continue
+            pending.append(line)
+            inline = re.search(r"\bowner\s*:\s*([^|]+)", clean(line), re.I)
+            j = header.index('owner') if header and 'owner' in header else len(cells)
+            owner = inline[1].strip() if inline else cells[j] if j<len(cells) else ''
+            if not re.search(r"[A-Za-z0-9]", owner) or owner.lower() in (
+                    'none','unknown','tbd','tbc','todo','unassigned','pending','n/a','nobody','nobody yet',
+                    'no one','someone','not assigned','later','to be decided','no owner'):
+                out.append('Test matrix: NEEDS-DRIVING row has no named owner: '+line.strip())
+    if counts.get('GAP',0)>0: out.append('Test matrix: open GAP rows must be closed before landing')
+    if counts.get('NEEDS-DRIVING',0)>len(pending): out.append('Test matrix: NEEDS-DRIVING count has no corresponding owned rows')
     return out
 
 
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None, title="", brief="", sensitive=True):
+               design_boards=(), carry=None, title="", brief="", sensitive=True, review_carry=None):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -1388,10 +1396,11 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     if not light and not hotfix:
         review = found.get("Review")
         title_review = next((t for _, t, _ in order if matches(t, "Review")), "")
-        dual = bool(DEEP_TIER.search(matrix or "") or any(deep_path(f) for f in changed or ()))
+        dual = bool(DEEP_TIER.search(matrix or "") or any(deep_path(f) for f in changed or ()
+                    if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f)))
         dual = dual or any(monitoring_path(f) for f in changed or ())
         missing += check_review(title_review + "\n" + (review or "") if review is not None else None,
-                                head, carry, dual)
+                                head, review_carry if not DEEP_TIER.search(matrix or "") else None, dual)
     if hotfix:
         missing += check_hotfix(found, list(changed or ()))
 
@@ -1752,6 +1761,22 @@ def evidence_waiver(missing, body, ordered):
     return [m for m in missing if m not in waived], waived
 
 
+def review_carry_for(head, root=None):
+    """Ask the receipt owner's native git rule; review carry needs no merge order."""
+    cache = {}
+    def carry(named):
+        if named not in cache:
+            try:
+                result = subprocess.run(['bash', str(HERE.parent/'hooks/intent-ledger.sh'),
+                                         'receipt-carries', named, head], cwd=root or os.getcwd(),
+                                        capture_output=True, text=True, timeout=15)
+                cache[named] = result.returncode == 0 and result.stdout.strip() == 'CARRY'
+            except (OSError, subprocess.SubprocessError):
+                cache[named] = False
+        return cache[named]
+    return carry
+
+
 def carry_for(repo, pr, head):
     """carry(named) for check_body, or None when Simon has not ordered the PR merged."""
     if not head or not merge_ordered(repo, pr, head=head, classes=False):
@@ -1873,6 +1898,7 @@ def main():
                     help="print the PR's reviews, review comments and non-bot comments, then exit")
     ap.add_argument("--class-evidence-waiver", action="store_true",
                     help="check the evidence-only stage waiver for an exact current class-policy head")
+    ap.add_argument("--generation-policy", action="store_true", help="read the native PR opening generation independently of local commits")
     ap.add_argument("--tier-policy", action="store_true", help="read the current PR generation sensitive-tier policy")
     ap.add_argument("--security-policy", action="store_true", help="read the existing-PR security-stage cutoff")
     ap.add_argument("--completion-policy", action="store_true", help="read the existing-PR completion-format cutoff")
@@ -1883,6 +1909,15 @@ def main():
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo):
         print(f"pr-landing-gate: usage: --repo must be owner/name, got {args.repo}", file=sys.stderr)
         return 2
+    if args.generation_policy:
+        try:
+            record=gh('api',f'repos/{args.repo}/pulls/{args.pr}')
+            if record.get('state') != 'open' or record.get('number') != args.pr: return 1
+            if not record.get('created_at'): return 1
+            legacy=not result_required(record['created_at'])
+            print(f'GENERATION_{"LEGACY" if legacy else "NEW"}:{args.repo}#{args.pr}')
+            return 0
+        except (RuntimeError,ValueError,KeyError,TypeError): return 1
     if args.tier_policy:
         if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):return 2
         try:
@@ -1963,7 +1998,7 @@ def main():
         created_at = None
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief,
-                         sensitive=result_required(created_at))
+                         sensitive=result_required(created_at), review_carry=review_carry_for(head))
     missing, format_notes = result_rollout(missing, created_at)
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')

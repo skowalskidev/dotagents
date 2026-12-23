@@ -103,6 +103,7 @@
 #         gates                   PreToolUse helper — print "<heading time> <gate line>" for each gate THIS session recorded (stdin
 #                                 payload: session_id, cwd). Read-only; silent when none; exit 3 when
 #                                 no ledger resolves.
+#         receipt-carries FROM TO read-only: ask delta_carries for review-line reuse on this checkout
 #         context                print changed ledger findings as native additionalContext
 #         stop                   compatibility no-op
 
@@ -131,7 +132,7 @@ WORKER_PROOF=0
 if [ "${AGENT_DELEGATED_WORKER:-}" = "1" ]; then
   # Workers own ship evidence, never the supervisor's asks, plan or intent ledger.
   case "$MODE" in
-    skill|receipt|stages|gate|gates) WORKER_PROOF=1 ;;
+    skill|receipt|stages|gate|gates|receipt-carries) WORKER_PROOF=1 ;;
     note) case "${2:-}" in design|gatelist) WORKER_PROOF=1 ;; *) exit 0 ;; esac ;;
     *) exit 0 ;;
   esac
@@ -149,7 +150,7 @@ fi
 command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT=""
-case "$MODE" in note|gate|stages|receipt|learning-count) ;; *) INPUT="$(cat 2>/dev/null)" ;; esac
+case "$MODE" in note|gate|stages|receipt|learning-count|receipt-carries) ;; *) INPUT="$(cat 2>/dev/null)" ;; esac
 [ -n "$INPUT" ] || INPUT='{}'
 
 jf() { printf '%s' "$INPUT" | jq -r "$1 // empty" 2>/dev/null; }
@@ -798,7 +799,7 @@ for name in sys.argv[1:]:
     path=Path(name)
     if not path.is_file():continue
     inside=False; fence=None; stamp=0.0
-    for line in path.read_text().splitlines():
+    for line in path.read_text(errors="replace").splitlines():
         delimiter=re.match(r'^\s*(`{3,}|~{3,})',line)
         if delimiter:
             char=delimiter[1][0]; width=len(delimiter[1]); tail=line[delimiter.end():]
@@ -888,19 +889,22 @@ load_bases() { # set CARRY_BASES to the default-branch refs in the carry checkou
 
 # security_required HEAD — inspect the PR delta in this checkout, sharing carry's real-path matcher.
 security_required() {
-  local d="${CARRY_DIR:-$PWD}" base paths
+  local d="${CARRY_DIR:-$PWD}" base paths rc
   load_bases
   base="${CARRY_BASES%% *}"
   if [ -n "$base" ]; then
     base="$(git -C "$d" merge-base "$base" "$1" 2>/dev/null)" || return 0
-    paths="$(git -C "$d" diff --no-renames --name-only "$base" "$1" 2>/dev/null)" || return 0
+    paths="$(git -c core.quotepath=true -C "$d" diff --no-renames --name-only "$base" "$1" 2>/dev/null)" || return 0
   else
     return 0  # An unknown PR base cannot prove that earlier sensitive paths are absent.
   fi
-  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk "$DEEP_PATH_AWK"'
+  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" LC_ALL=C awk "$DEEP_PATH_AWK"'
     $0 ~ ENVIRON["NP"] { next }
     deep_path($0) { found=1 }
     END { exit !found }'
+  rc=$?
+  [ "$rc" = 1 ] && return 1
+  return 0  # An awk error cannot prove the security stage unnecessary.
 }
 
 # commit_weight DIR COMMIT NPARENTS — print COMMIT's own product lines, or D when a product file it
@@ -916,7 +920,7 @@ commit_weight() {
   else
     git -C "$1" diff-tree --no-renames --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
       { a=($1=="-")?0:$1; r=($2=="-")?0:$2; print a+r "\t" $3 }'
-  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk -F'\t' "$DEEP_PATH_AWK"'
+  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" LC_ALL=C awk -F'\t' "$DEEP_PATH_AWK"'
     $2 == "" { next }
     $2 ~ ENVIRON["NP"] { next }
     deep_path($2) { deep=1; exit }
@@ -1055,18 +1059,20 @@ effective_tier() {
   [ "$1" = light ] || { printf '%s' "$1"; return 0; }
   local policy
   if open_pr "${3:-}"; then
-    # A non-GitHub origin is confirmed independently of a branch argument.
     if [ -z "$repo" ]; then printf light; return 0; fi
     if [ -n "${3:-}" ]; then
       if [ -z "$num" ]; then printf light; return 0; fi
-      policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --tier-policy --head "$2" 2>/dev/null)"
-      case "$policy" in
-        "TIER_LIGHT:$repo#$num@$2") printf light; return 0 ;;
-        "TIER_STANDARD:$repo#$num@$2") printf standard; return 0 ;;
-      esac
+      policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --generation-policy 2>/dev/null)"
+      if [ "$policy" = "GENERATION_LEGACY:$repo#$num" ]; then
+        echo "stages: note: existing PR retains its pre-publication Light tier" >&2
+        printf light; return 0
+      fi
     fi
   fi
-  if security_required "$2"; then printf standard; else printf light; fi
+  if security_required "$2"; then
+    echo "stages: Light becomes Standard: local diff touches a sensitive path; PR generation is new or unknown" >&2
+    printf standard
+  else printf light; fi
 }
 
 # stage_status TIER SHA [BRANCH] [CARRIABLE] — line 1: the tier's stages with no receipt on SHA (any
@@ -1306,6 +1312,16 @@ ledger_context() {
 
 run_mode() {
 case "$MODE" in
+receipt-carries)
+  # Read-only entry for the body gate; all delta policy remains in delta_carries.
+  [ -n "${2:-}" ] && [ -n "${3:-}" ] || exit 1
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$3" ] || exit 1
+  [ -n "$(git symbolic-ref -q --short HEAD 2>/dev/null)" ] || exit 1
+  delta_carries "$2" "$3" "$CARRY_MAX_LINES" || exit 1
+  echo CARRY
+  exit 0
+  ;;
+
 
 submit)
   # A prompt that cannot be read (jq fails) or recorded is marked, so readers see an incomplete input rather

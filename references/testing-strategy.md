@@ -1942,3 +1942,5 @@ The merged receipt reader orders both evidence ledgers by their receipt headings
 on a head, then the newest eligible carried result per stage and branch, decides. OPENED supplies no recheck.
 For a newly opened sensitive PR the hook and gate both apply Standard requirements to a Light label;
 verified already-open PRs retain their previous tier. Small monitoring-only changes retain Light.
+
+DO name the result column `Verdict` in the Test matrix; open GAP and ownerless NEEDS-DRIVING cells block under any header.

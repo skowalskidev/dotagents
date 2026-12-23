@@ -699,9 +699,9 @@ def product_rollout_epoch(config=None, *, marker=None, path="bin/obligations.py"
     if server_fetch:
         commit_time=int(fc.git(config,'show','-s','--format=%ct',first))
     with log.open() as stream:
-        for line in stream:
-            m=re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip())
-            if not m or m[1]=='0'*40:
+        entries=[re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip()) for line in stream]
+        for m in sorted((m for m in entries if m), key=lambda m:int(m[3])):
+            if m[1]=='0'*40:
                 continue
             pushed=m[4]=='update by push'
             fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])

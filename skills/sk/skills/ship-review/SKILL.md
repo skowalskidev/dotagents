@@ -174,3 +174,5 @@ Extra focus for this run (if any): $ARGUMENTS
 
 DO retain every reader's open FIX, FAIL or BLOCKED across older heads, timeouts and stale SHIPs.
 Clear it only with that same reader's completed SHIP on the current or proven carried head.
+
+DO count only actual review rounds in `Review rounds`. A small follow-up push whose review lines carry by the receipt hook rule adds no round.
