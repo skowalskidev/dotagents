@@ -38,7 +38,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   bin/typed_messages.py own_text() is empty) is a note, not an ask: it moves after 3 days once a later reconcile
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
-(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies past 30 days,
+(past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies and saved undelivered reports past 30 days,
 Claude Code scratch dirs of sessions idle SCRATCH_IDLE_D days with no process inside, and transcript indexes
 (bin/transcript_index.py): a session idle a day has its typed-message stream copied to
 state/ledger-archive/typed/<project>/<session>.typed.jsonl.gz (Simon's words outlive Claude Code's transcript sweep);
@@ -848,6 +848,15 @@ def machine(cwds, dry: bool = False) -> dict:
         return _machine(cwds, dry) if held else {"skipped": "another sweep holds the machine lock"}
 
 
+def prune_reports(dry: bool = False) -> list:
+    """Reports bin/worker_liveness.py lost_report saved for a later hand-over, 30 days on."""
+    folder = AGENTS / "state" / "worker-liveness" / "lost-reports"
+    old = [f for f in folder.glob("*.json") if not _recent(f, 30 * DAY)]
+    for f in old if not dry else []:
+        f.unlink(missing_ok=True)
+    return [f.name for f in old]
+
+
 def _machine(cwds, dry: bool = False) -> dict:
     out = {}
     try:
@@ -885,6 +894,7 @@ def _machine(cwds, dry: bool = False) -> dict:
         for d in old_ev:
             shutil.rmtree(d, ignore_errors=True)
     out["remote_evidence_removed"] = [d.name for d in old_ev]
+    out["lost_reports_removed"] = prune_reports(dry)
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry))):

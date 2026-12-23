@@ -566,6 +566,12 @@ LOST, LOST_FILE = 'report.lost', 'report.file'  # a worker's own labels, read by
 NOT_DELIVERED = re.compile(r'\{\s*"error"\s*:\s*\{.{0,400}?"(?:kind|message)"', re.S)
 
 
+def is_lost_file(path):
+    """A label is any program's to write, so the home machine reads a report only from the folder lost_report keeps them in."""
+    parts = Path(path).parts
+    return path.startswith('/') and '..' not in parts and parts[-4:-1] == ('state', 'worker-liveness', 'lost-reports') and path.endswith('.json')
+
+
 def lost_report(payload, run=subprocess.run, get=None):
     """A worker's message that hc refused is kept and marked on its own terminal, so the home machine's cleanup pass hands
     it to whoever leads now. WHY (22 Dec 2026): asus/t9c finished #1757, hc there would not send to the Orchestrator's new

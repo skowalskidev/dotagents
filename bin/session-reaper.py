@@ -2338,29 +2338,64 @@ def lead(cwd: str) -> str:
         return ""
 
 
-def relay_lost(now: float) -> dict:
-    """Hand over each worker message hc refused (bin/worker_liveness.py lost_report), live worker or ended. Its starter gets
-    it, else the project's Orchestrator. Unread or unsent, it stays marked and the next pass tries again."""
-    import worker_liveness as wl
-    rc, data = hc("ls", "--all", "--label", wl.LOST + "=1", "--json")
+def labelled(name: str, value: str):
+    """[(address, record, labels)] of every terminal, live or ended, that carries this label; None when that cannot be read.
+    A terminal on a machine Simon ruled out is left out before any call about it, so its label waits until he allows it."""
+    try:
+        import machine_allocator
+        out_of_bounds = machine_allocator.ruled_out()
+    except (OSError, ValueError, SystemExit):
+        return None
+    rc, data = hc("ls", "--all", "--label", name + "=" + value, "--json")
     if rc or not isinstance(data, dict):
-        return {"skipped": "hc unavailable"}
-    out = {"sent": [], "failed": []}
-    for term in data.get("terminals") or []:
-        addr = str(term.get("address") or "")
+        return None
+    found = []
+    for addr in (str(t.get("address") or "") for t in data.get("terminals") or []):
+        if addr.rpartition("/")[0] in out_of_bounds:
+            continue
         rc, info = hc("get", addr, "--json")
         labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
-        if rc or labels.get(wl.LOST) != "1":
-            continue
-        machine = addr.rpartition("/")[0]
-        rc, row = hc("file", "read", *(["--on", machine] if machine else []), str(labels.get(wl.LOST_FILE) or ""))
+        if not rc and labels.get(name) == value:
+            found.append((addr, info, labels))
+    return found
+
+
+LOST_KEEP_S = 30 * 86400  # as long as bin/state_retention.py keeps the saved report
+
+
+def relay_lost(now: float) -> dict:
+    """Hand over each worker message hc refused (bin/worker_liveness.py lost_report), live worker or ended. Its starter gets
+    it, else the project's Orchestrator. Unread or unsent, it stays marked and the next pass tries again. What was sent is
+    also remembered here, so a label that could not be changed never sends the same report twice."""
+    import worker_liveness as wl
+    rows = labelled(wl.LOST, "1")
+    if rows is None:
+        return {"skipped": "hc or the registry unavailable"}
+    out, memory = {"sent": [], "failed": []}, STATE / "lost-reports-sent.json"
+    try:
+        told = {k: at for k, at in json.loads(memory.read_text()).items() if now - at < LOST_KEEP_S}
+    except (OSError, ValueError, AttributeError, TypeError):
+        told = {}
+    for addr, info, labels in rows:
+        machine, path = addr.rpartition("/")[0], str(labels.get(wl.LOST_FILE) or "")
+        rc, row = (hc("file", "read", *(["--on", machine] if machine else []), path) if wl.is_lost_file(path) else (1, None))
+        to = key = ""
         try:
-            text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
-                addr, info.get("name") or "unnamed", row["to"], time.strftime("%H:%M %Z", time.localtime(row["at"])), addr, row["text"]) if rc == 0 else ""
+            if rc == 0:
+                key = "%s %s" % (addr, float(row["at"]))
+                text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
+                    addr, info.get("name") or "unnamed", row["to"], time.strftime("%H:%M %Z", time.localtime(row["at"])), addr, row["text"])
+                to = "sent before" if key in told else live_parent(info) or lead(str(info.get("cwd") or ""))
         except (ValueError, KeyError, TypeError):
-            text = ""
-        to = text and (live_parent(info) or lead(str(info.get("cwd") or "")))
-        done = bool(to) and to != addr and hc("send", to, text)[0] == 0 and hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
+            to = ""
+        if to and to != addr and key not in told and hc("send", to, text)[0] == 0:
+            told[key] = now
+            try:
+                STATE.mkdir(parents=True, exist_ok=True)
+                memory.write_text(json.dumps(told))
+            except OSError:
+                pass  # the label below still stops a second one
+        done = key in told and hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
         out["sent" if done else "failed"].append(addr + (" -> " + to if done else ""))
     return out
 
@@ -2370,15 +2405,12 @@ def relay_ended(now: float) -> dict:
     whose machine could not reach it (label told=no). Runs beside relay_handoffs, where the parents live.
     A parent that is gone passes it to its own parent. A failed send stays untold, so the next pass retries."""
     import session_park as sp
-    rc, data = hc("ls", "--all", "--label", sp.TOLD + "=no", "--json")
-    if rc or not isinstance(data, dict):
-        return {"skipped": "hc unavailable"}
+    rows = labelled(sp.TOLD, "no")
+    if rows is None:
+        return {"skipped": "hc or the registry unavailable"}
     out, groups = {"sent": [], "failed": []}, {}
-    for term in data.get("terminals") or []:
-        addr = str(term.get("address") or "")
-        rc, info = hc("get", addr, "--json")
-        labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
-        if rc or labels.get(sp.TOLD) != "no" or info.get("state") == "live":
+    for addr, info, labels in rows:
+        if info.get("state") == "live":
             continue
         parent = live_parent(info)
         line = sp.notice_line(addr, info.get("name"), labels.get(sp.ENDED) or "ended", labels.get(sp.WHY) or "",

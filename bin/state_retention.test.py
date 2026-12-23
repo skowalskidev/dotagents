@@ -477,7 +477,18 @@ def floor_case():
     check("disk-headroom" in found, "86% used is a disk-headroom finding")
 
 
+def lost_reports_case():
+    folder = sr.AGENTS / "state" / "worker-liveness" / "lost-reports"
+    folder.mkdir(parents=True)
+    for name, days in (("new.json", 29), ("old.json", 31)):
+        (folder / name).write_text("{}")
+        os.utime(folder / name, (sr.now() - days * sr.DAY,) * 2)
+    check(sr.prune_reports(dry=True) == ["old.json"] and (folder / "old.json").exists(), "a dry run removes no saved report")
+    check(sr.prune_reports() == ["old.json"] and [f.name for f in folder.iterdir()] == ["new.json"], "only a month-old report goes")
+
+
 def main():
+    lost_reports_case()
     relay_ask_case()
     obligations_case()
     transcript_index_case()

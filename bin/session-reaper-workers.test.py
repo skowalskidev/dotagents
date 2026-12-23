@@ -547,11 +547,14 @@ class Fleet(unittest.TestCase):
             self.assertFalse(any(a[0] == "send" for a in calls))
 
     def test_a_lost_report_reaches_whoever_leads_now(self):
-        labels = {"report.lost": "1", "report.file": "/s/t9.json"}
+        kept = "/h/.agents/state/worker-liveness/lost-reports/t9.json"
+        labels = {"report.lost": "1", "report.file": kept}
         rows = {"box/t9": {"address": "box/t9", "name": "pr-1757", "parent": "t1", "state": "finished", "cwd": "/r", "labels": labels},
                 "t1": {"address": "t1", "state": "finished", "parent": None}, "t17y": {"address": "t17y", "state": "live"}}
-        files, sent, ok = {"/s/t9.json": {"to": "t17y", "text": "#1757 done, PASS", "at": 1000}}, [], [1]
+        files, sent, calls = {kept: {"to": "t17y", "text": "#1757 done, PASS", "at": 1000}}, [], []
+        code = {"send": 1, "label": 0}
         def hc(*a, **kw):
+            calls.append(a)
             if a[0] == "ls":
                 return 0, {"terminals": [{"address": "box/t9"}] if labels["report.lost"] == "1" else []}
             if a[0] == "get":
@@ -561,17 +564,35 @@ class Fleet(unittest.TestCase):
                 return (0, files[a[4]]) if a[4] in files else (1, None)
             if a[0] == "send":
                 sent.append(a[1:])
-                return ok[0], {}
-            labels.update(x.split("=", 1) for x in a[2:])
-            return 0, {}
-        with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"):
+                return code["send"], {}
+            if not code["label"]:
+                labels.update(x.split("=", 1) for x in a[2:])
+            return code["label"], {}
+        import machine_allocator
+        out_of_bounds = {"box"}
+        with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"), \
+                patch.object(machine_allocator, "ruled_out", side_effect=lambda *_: out_of_bounds):
+            self.assertEqual(r.relay_lost(8900), {"sent": [], "failed": []})
+            self.assertEqual([c[0] for c in calls], ["ls"], "a machine Simon ruled out got a call")
+            self.assertEqual(labels["report.lost"], "1", "its worker lost the mark")
+            out_of_bounds.clear()
             self.assertEqual(r.relay_lost(9000), {"sent": [], "failed": ["box/t9"]})
-            ok[0] = 0
-            self.assertEqual(r.relay_lost(9100)["sent"], ["box/t9 -> t17y"], "a failed hand-over is tried again")
-            self.assertEqual(r.relay_lost(9200), {"sent": [], "failed": []}, "it is handed over once")
-            labels["report.lost"] = "1"
-            files.clear()
-            self.assertEqual(r.relay_lost(9300)["failed"], ["box/t9"], "an unreadable one stays marked")
+            code.update(send=0, label=1)
+            self.assertEqual(r.relay_lost(9100)["failed"], ["box/t9"], "a failed hand-over is tried again")
+            self.assertEqual(r.relay_lost(9150)["failed"], ["box/t9"])
+            self.assertEqual(len(sent), 2, "the label could not change, and the report went out again")
+            code.update(label=0)
+            self.assertEqual(r.relay_lost(9200)["sent"], ["box/t9 -> sent before"], "the label is still put right")
+            self.assertEqual(r.relay_lost(9250), {"sent": [], "failed": []}, "it is handed over once")
+            self.assertEqual(len(sent), 2)
+            for path, why in ((kept[:-7] + "gone.json", "an unreadable one stays marked"), ("/h/.ssh/id_x", "a file elsewhere is read"),
+                              ("/h/.agents/state/worker-liveness/lost-reports/../../x.json", "a way out of the folder is followed")):
+                labels.update({"report.lost": "1", "report.file": path})
+                calls.clear()
+                self.assertEqual(r.relay_lost(9300)["failed"], ["box/t9"], why)
+                self.assertEqual(any(c[0] == "file" for c in calls), path.endswith("gone.json"), why)
+            with patch.object(machine_allocator, "ruled_out", side_effect=ValueError):
+                self.assertIn("skipped", r.relay_lost(9400), "an unreadable registry lets every machine through")
         self.assertEqual([to for to, _ in sent], ["t17y", "t17y"])
         import agent_roles
         boss = {"address": "t17y", "state": "live", "agent": "claude-code", "labels": {"role": "orchestrator", "profile": "p"}}
