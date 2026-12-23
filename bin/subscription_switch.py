@@ -104,6 +104,9 @@ def is_orchestrator(term: dict, info: dict) -> bool:
                                                                                            'orchestrator-codex')
 
 
+SENDER = '[from subscription-switch] '  # a receiver never takes it for Simon's typing (bin/agent_sends.py)
+
+
 def instruction(provider: str, rebalance=False) -> str:
     if rebalance:
         return ("MEMORY REBALANCE (Simon's standing order): move this project worker to a ready remote. "
@@ -241,7 +244,7 @@ def migrate_locked(args, lock) -> int:
     for term, _info, _orch in movers:                       # phase A: every checkpoint at once
         if (done.get(term['address']) or {}).get('step') is None:
             if not args.dry_run:
-                hc('send', term['address'], instruction(provider, rebalance))
+                hc('send', term['address'], SENDER + instruction(provider, rebalance))
                 record(address=term['address'], step='asked', to=provider, destination=destination,
                        source_birth=_info.get('created_ms'))
     lines = []
@@ -762,7 +765,7 @@ def checked_send(address,birth,message,*,allow_working=False,before_send=None):
         raise Held('native recipient is not accepting this notice; supervisor preserves its current turn')
     if before_send:
         before_send()
-    result = hc('send','--json','--if',status,address,message)
+    result = hc('send','--json','--if',status,address,SENDER + message)
     response = json.loads(result.stdout or '{}') if not result.returncode else {}
     if type(response.get('turn')) is not int:
         raise Held('conditional native send unconfirmed; supervisor verifies recipient before retry')

@@ -213,6 +213,24 @@ def _transcript_index():
     return mod
 
 
+def _agent_sends():
+    """bin/agent_sends.py, imported on first use: it reads own_text from here."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import agent_sends
+    return agent_sends
+
+
+def _epoch(stamp):
+    """The time of a transcript line, or None."""
+    import datetime as dt
+    try:
+        return dt.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _typed_init() -> dict:
     return {"merge": [], "fresh": True, "handbacks": 0, "replied": True}
 
@@ -294,7 +312,10 @@ def _typed_step(state: dict, e: dict, streams) -> dict:
         elif isinstance(content, list) and not any(isinstance(x, dict) and x.get("type") == "tool_result"
                                                    for x in content):
             text = part_text(content)
-    text = strip_echoes(own_text(text), streams.read("said")) if text else ""
+    text = own_text(text) if text else ""
+    if text and _agent_sends().noted(text, _epoch(e.get("timestamp"))):
+        text = ""  # an agent's send that lost its label (bin/agent_sends.py)
+    text = strip_echoes(text, streams.read("said")) if text else ""
     if text:
         streams.append("typed", json.dumps([text, state["merge"], state["fresh"], state["handbacks"],
                                             str(e.get("timestamp") or "")]) + "\n")

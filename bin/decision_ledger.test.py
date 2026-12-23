@@ -48,8 +48,9 @@ def setup() -> dict:
     env = {**os.environ, "PATH": f"{TMP / 'bin'}:{os.environ['PATH']}", "CLAUDE_HAIKU_JUDGE": "on",
            "CLAUDE_HAIKU_JUDGE_STUB": str(STUB), "CLAUDE_HAIKU_JUDGE_HOME": str(TMP / "hj"),
            "DECISION_LEDGER_HOME": str(TMP / "state"), "AGENT_QUIET_CONTEXT_STATE":str(TMP/"digest"), "CLAUDE_PROJECT_DIR": str(PROJECT)}
+    env.update(AGENT_SENDS_STORE=str(TMP / "sends.jsonl"), AGENT_MACHINE_REGISTRY=str(TMP / "no-machines.json"))
     env.pop("AGENT_DELEGATED_WORKER", None)
-    os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_"))})
+    os.environ.update({k: v for k, v in env.items() if k.startswith(("CLAUDE_", "DECISION_", "AGENT_SENDS", "AGENT_MACHINE_REG"))})
     return env
 
 

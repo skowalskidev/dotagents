@@ -775,9 +775,13 @@ def hc_sends(command):
             j = i + 2
             while j < len(words) and words[j].startswith('--'):
                 j += 2 if words[j] in ('--if', '--timeout') else 1
-            if j + 1 < len(words):
-                sends.append((words[j], words[j+1]))
-            i = j + 2
+            to = j
+            j += 1
+            if j < len(words) and words[j] == '--':  # `hc send t1 -- 'text'`
+                j += 1
+            if j < len(words):
+                sends.append((words[to], words[j]))
+            i = j + 1
         else:
             i += 1
     return sends

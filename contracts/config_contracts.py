@@ -796,6 +796,18 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/pr-ci-wait.test.py passing under /usr/bin/python3.",
         ],
     },
+    "bin/agent_sends.py": {
+        "mission": "An agent's message that lost its sender label never merges a PR, and Simon's own typed order is never held up by the check.",
+        "purpose": "Notes each agent send as a SHA-256 on the machine it leaves, and tells the ledger, the transcript reader, the obligations and draft mode when an unlabelled prompt is an agent's.",
+        "criteria": [
+            "not_his names a reason when the text matches a note for this session from the 15 minutes before it, here or on another registered machine, equals a wake-up this session scheduled, or names a PR with PASS, FAIL, READY, BLOCKED, accepted or a sha; the last holds with no lookup (bin/agent_sends.test.py).",
+            "A refused prompt logs no merge order; its words are surfaced once per ledger, and a hold in it is logged (bin/agent_sends.test.py).",
+            "A machine whose registry row runs none is never contacted (bin/agent_sends.test.py).",
+            "The note store holds digests only, mode 600, 14 days; a failed write never stops a send.",
+            "Its docstring and references/git-pr-deploy.md § Native typed orders state that it does not prove Simon typed something.",
+            "Python 3.9+, standard library only; keep bin/agent_sends.test.py passing under /usr/bin/python3.",
+        ],
+    },
     "bin/worker_liveness.py": {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
         "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED, and each Herdr worker's screen and status (BLOCKED, NO_WORK, WEDGED, RUNNING, STALLED); next-input context reports newly stalled workers.",
@@ -803,7 +815,7 @@ CONTRACTS: dict[str, dict] = {
             "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
-            "The send hook refuses an `hc send` from a session with no HC_TERMINAL_ID until its text opens with `[from <name>]`, because the receiver would read it as typed by Simon (bin/worker_liveness.test.py).",
+            "The send hook refuses an `hc send` from a session with no HC_TERMINAL_ID, or one hc reports as `reported: false`, until its text opens with `[from <name>]`, because the receiver would read it as typed by Simon; it notes every other send for bin/agent_sends.py (bin/worker_liveness.test.py, bin/agent_sends.test.py).",
             "The prompt hook reports newly stalled workers once for the session. A changed finding returns as next-input context.",
             "inspect_terminal requires live agent status plus a fresh non-idle Herdr screen; a stale working status at an idle prompt is STALLED, while Codex's input remaining visible during Working is RUNNING.",
             "Herdr workers are WEDGED when queued messages sit at an idle prompt without a busy indicator, or their turn and substantive screen stay unchanged past 2x ETA; obligations and heartbeat share these observations and give a relaunch next action.",

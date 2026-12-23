@@ -245,7 +245,7 @@ def gate(text: str, task: str, terminal: str, path: str = LOG, known=registry_kn
 
 
 def reply(task: str, terminal: str, body: str, path: str = LOG, send=None, projected=False, timeout=20) -> str:
-    text = "DATA RESULT (from the home machine; secrets and personal data redacted):\n" + (body if projected else redact(body))
+    text = "[from data-broker] DATA RESULT (from the home machine; secrets and personal data redacted):\n" + (body if projected else redact(body))
     (send or (lambda t, m: subprocess.run(["hc", "send", t, m], check=True, timeout=timeout)))(terminal, text)
     _log([{"t": "reply", "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"), "task": task, "terminal": terminal}], path)
     return text

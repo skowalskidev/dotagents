@@ -610,7 +610,7 @@ def disarm() -> None:
 
 def resume_prompt(row: dict) -> str:
     git_info = row.get('git') or {}
-    return ('Resumed after the %s usage limit reset (quota checkpoint %s). Re-read the checkpoint, your living plan%s '
+    return ('[from quota-resume] Resumed after the %s usage limit reset (quota checkpoint %s). Re-read the checkpoint, your living plan%s '
             'and `python3 ~/.agents/bin/obligations.py status`; re-check each PR head and CI with gh instead of '
             'trusting the checkpoint; then continue from the return point: %s. No paid fallback: never buy or turn '
             'on usage credits.' % (row.get('window'), row.get('_path') or row['id'],

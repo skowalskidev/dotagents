@@ -420,6 +420,9 @@ def dispatch(address, text, **kwargs):
         pending = {}
     if pending:
         kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
+    unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text)
+    if unnamed:
+        return {'delivered': False, 'address': address, 'next': unnamed[0]}
     import machine_allocator as alloc
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
@@ -470,13 +473,21 @@ WAIT_CLAIM = re.compile(r"\b(waiting|pending|not ready|rebuilding|due|ETA)\b", r
 UNTAGGED = 'UNTAGGED_SENDER'
 
 
-def untagged_sender(text):
-    """hc tags a send with its sender only when it knows the terminal it runs in. Without that, the receiver reads
-    the message as typed by Simon (22 Dec 2026: a worker's "#2706 accepted ..." became his merge order)."""
-    if os.environ.get('HC_TERMINAL_ID') or re.match(r'\s*(?:\[from [\w.:/ -]+\]|/)', text):
+# A named sender, or a bare built-in command such as /compact. A skill call (/sk:...) can order a merge, so it needs a name.
+NAMED = re.compile(r'\s*(?:\[from [\w.:/ -]+\]|/[a-z-]+(?:\s*$|\s+(?!.*(?:#\d|/pull/))))', re.S)
+
+
+def untagged_sender(text, get=None):
+    """hc tags a send with its sender only when the sending program has reported itself to hc. Without that, the
+    receiver reads the message as typed by Simon (22 Dec 2026: a worker's "#2706 accepted ..." became his merge order;
+    it had a terminal id, but hc showed `reported: false` for it)."""
+    if NAMED.match(text):
         return []
-    return [UNTAGGED + ': this session has no Herdr terminal id, so the receiver would read this as typed by Simon. '
-            'Start the text with "[from <your session name>] " and send it again.']
+    terminal = os.environ.get('HC_TERMINAL_ID')
+    why = 'this session has no Herdr terminal id' if not terminal else \
+        'hc does not recognise this session' if (get or hc_json)(['get', terminal]).get('reported') is False else ''
+    return why and [UNTAGGED + ': ' + why + ', so the receiver would read this as typed by Simon. Start the text '
+                    'with "[from <your session name>] " and send it again.'] or []
 
 
 def report_flags(text, timezone=None):
@@ -554,6 +565,13 @@ def assess_report(text, timezone, observed=None, eta_minutes=None):
 def send_hook(payload):
     """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
     command = (payload.get('tool_input') or {}).get('command', '')
+    if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
+        import agent_sends
+        sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
+        unnamed = next((flag for _, text in sent for flag in untagged_sender(text)), '')
+        if unnamed:
+            return unnamed
+        agent_sends.note(sent + [('', text) for text in others])
     try:
         tokens = shlex.split(command)
     except ValueError:
@@ -583,7 +601,7 @@ def send_hook(payload):
     if payload.get('hook_event_name') == 'PreToolUse':
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
-        return '\n'.join(untagged_sender(text) + report_flags(text))
+        return '\n'.join(report_flags(text))
     try:
         before = json.loads(path.read_text()).get('before')
         path.unlink()

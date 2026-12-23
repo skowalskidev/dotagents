@@ -4182,7 +4182,10 @@ STOP = set("the and for that this with you your are was but not have has had its
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
     s = re.sub(r"(?m)^\s*>[^\n]*$", "", NOT_SIMON.sub("", text or "")).strip()
-    return "" if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or ACK.match(s) else s
+    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or ACK.match(s):
+        return ""
+    import agent_sends  # an agent's send that lost its label is never his ask
+    return "" if agent_sends.noted(s) else s
 
 
 LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, a report), one row
