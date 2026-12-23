@@ -456,9 +456,7 @@ satisfied by accident in any long description. That was fixed by narrowing the C
 cries wolf gets switched off, so a false positive is a defect in the check, not something to work
 around with an exception.
 
-**Fix the batch, then confirm once.** Running the suite, fixing everything it surfaces, and running it
-once more is what converts a written rule into one that actually holds. Stop when the confirming pass
-is clean; a third full run needs a stated new cause.
+DO follow `references/testing-strategy.md` § Double tap.
 
 ## Step 7 · Land, activate and clean up
 

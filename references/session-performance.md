@@ -134,6 +134,15 @@ sessions this go learned from.
 TEST: every message Simon typed this session has a learning line or a `no change` / `one-off`
 verdict; the archive line follows the learning note.
 
+Start from `bin/kpi.py trend`: the SLO furthest from target is the first
+repair.
+
+Run `bin/outcome_verification.py scan`, `bin/kpi.py units` and `bin/kpi_verdict.py due` and `score` first (score each due data verdict against its real outcome; a contradicted one is a lesson for its skill);
+repair missed intended-outcome and recurrence SLOs before other findings.
+
+**DO read `KPIS.md` first and rank every finding by its KPI: ask coverage, then quality of results,
+then speed of delivery.**
+
 ## Register and record
 
 DO use `bin/session-performance.py` for local report storage. The default batch is `sessions` under
