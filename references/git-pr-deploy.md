@@ -1162,6 +1162,8 @@ raised for a never-released import feature).
 **DO record five facts per migration:**
 1. **Number.** Above every migration on the default branch and every open PR's
    (§ Git, PRs, integration, the open-PR numbering check), timestamps included.
+   In a repo with no merge queue, repeat that check against the current default branch right before the
+   merge: green CI only proves the number against the branch as it was when the run started.
 2. **Real apply order.** Read the deploy workflow and scripts, not a README, and state with file:line
    whether migrations apply before, after or independently of the code deploy.
 3. **Compatibility both ways.** Each schema or database-function change works with the code live today
@@ -1294,6 +1296,9 @@ column); with none, take the store's current live version. Record the table: ver
    today's behaviour.
 4. **Contract later.** Remove old support in a later release, once old versions fall below 5% of active
    installs or a minimum-supported-version gate (forced update) covers them; that step is a ticket.
+5. **Count who is already in the state.** Before a new client skips a server call for people in some state,
+   count the accounts an older build put there without it, and keep the call for them (the fix for a skip
+   rule that left accounts asked the same question twice, found only by a read after deploy).
 **DON'T reach for a new API version or a forced update first.** A version is for a break that cannot
 be made additive; a forced update blocks people mid-task and is the last resort.
 

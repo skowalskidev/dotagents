@@ -442,6 +442,9 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
   `agent_runtime.py subscriptions` on the box flags a missing one. Evidence (2026-12-03): hc-spawned server
   workers could not start codex; then a bare `codex` launcher skipped the hooks, so four Codex-prepped PRs had
   no stage receipts.
+- **DO put every tool the repo's git hooks call (e.g. `npm`, `deno`) on that same non-login PATH.** TEST:
+  `ssh <host> 'command -v <tool>'` prints a path for each (the fix for commits whose hooks failed on two
+  servers because only a login shell found the tools).
 - **DO sign both in on the subscription, never an API key:** prepare `dotfiles/remote-box-login.sh` in the setup terminal
   (`claude auth login` and `codex login --device-auth`, each skipped when already done). Keep each
   authentication store local; never copy `auth.json` or credential directories to avoid a login
