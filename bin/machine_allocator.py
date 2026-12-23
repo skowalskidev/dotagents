@@ -2212,14 +2212,23 @@ def set_worker_priority(rows, worker, machine, priority, now_ts, cwd=None, label
     return rows
 
 
-def merge_order_prs(root):
-    """PR numbers with a live merge order of Simon's in this repo's decision ledger (bin/decision_ledger.py), as
-    strings; empty when the ledger is missing or unreadable (a hint, never a gate)."""
+def merge_orders(root):
+    """PR numbers with a live merge order of Simon's in this repo's decision ledger (bin/decision_ledger.py), as strings.
+    None when the ledger is missing, unreadable or holds no line this machine can verify: that is not "no orders"."""
     try:
         import decision_ledger
-        return {str(d['pr']) for d in decision_ledger.ready(Path(root)) if d.get('pr')}
+        with (Path(root) / decision_ledger.STORE).open(encoding='utf-8') as ledger:
+            if not ledger.read(1):
+                return None
+        state = decision_ledger.replay(Path(root))
+        return {str(d['pr']) for d in decision_ledger.ready(Path(root), state=state) if d.get('pr')} if state else None
     except Exception:  # noqa: BLE001 - any ledger failure means no merge-order signal
-        return set()
+        return None
+
+
+def merge_order_prs(root):
+    """merge_orders, empty when unreadable: a hint that may raise a priority, never a gate and never a reason to lower one."""
+    return merge_orders(root) or set()
 
 
 def cap_reason(machine, load):

@@ -1401,13 +1401,7 @@ def worker_open_obligations(root: str, address: str, sessions: set) -> bool:
 
 def worker_owner_reason(info: dict) -> str:
     import session_park  # the one owner of the protected-role rule
-    labels = info.get("labels") or {}
-    if session_park.protected_reason(info, labels.get("where") or ""):
-        return "protected role or pinned terminal"
-    protected = set(filter(None, os.environ.get("AGENT_SESSION_REAPER_PROTECT", "").split(",")))
-    if info.get("address") in protected or info.get("address") == os.environ.get("HC_TERMINAL_ID"):
-        return "protected terminal"
-    return ""
+    return session_park.owner_reason(info)
 
 
 def process_birth(pid: int) -> str:

@@ -157,6 +157,15 @@ def protected_reason(info, where=''):
     return ''
 
 
+def owner_reason(info):
+    """Why this terminal is never ended or asked to give way: a role or pin (protected_reason), a protected address, or the
+    terminal that runs this. '' for any other worker."""
+    if protected_reason(info, (info.get('labels') or {}).get('where') or ''):
+        return 'protected role or pinned terminal'
+    protected = set(filter(None, os.environ.get('AGENT_SESSION_REAPER_PROTECT', '').split(',')))
+    return 'protected terminal' if info.get('address') in protected | {os.environ.get('HC_TERMINAL_ID') or None} else ''
+
+
 ENDED = 'cleanup.ended'    # labels an ended terminal keeps: parked|closed, why, its resume note, and told=no until its
 WHY = 'cleanup.why'        # parent has the one message (bin/session-reaper.py relay_ended)
 NOTE = 'cleanup.note'

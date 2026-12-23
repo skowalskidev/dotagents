@@ -225,24 +225,46 @@ class FinishPullsNext(unittest.TestCase):
         rows = [dict(row('merge-2399', 'low'), cwd='/r'), dict(row('merge-2777', 'low'), cwd='/other'),
                 dict(row('#2399 old', 'high'), cwd='/r', merge_lane=True), dict(row('ob ask-1', 'high'), cwd='/r', merge_lane=True, ask_id='1')]
         wq.merge_lane(rows, {'2399', '2777'}, '/r')
-        self.assertEqual([(r['priority'], r.get('merge_lane')) for r in rows], [('high', True)] * 4)
-        wq.merge_lane(rows, set(), '/r')
-        self.assertEqual([(r['priority'], r.get('merge_lane')) for r in rows],
-                         [('low', None), ('high', True), ('high', None), ('high', True)], 'another project and his own ask keep theirs')
+        lane = lambda: [(r['priority'], r.get('merge_lane')) for r in rows]
+        self.assertEqual(lane(), [('high', True)] * 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            import decision_ledger
+            ledger = Path(tmp) / decision_ledger.STORE
+            ledger.parent.mkdir()
+            for text in (None, '', '{"t": "decision", "id": "a", "sig": "another key"}\n'):  # missing, empty, unverifiable
+                if text is not None:
+                    ledger.write_text(text)
+                self.assertIsNone(wq.alloc.merge_orders(tmp), text)
+                self.assertEqual(wq.alloc.merge_order_prs(tmp), set())
+                wq.merge_lane(rows, wq.alloc.merge_orders(tmp), '/r')
+                self.assertEqual(lane(), [('high', True)] * 4, 'one failed read took ordered work out of the lane')
+            with patch.dict(os.environ, DECISION_LEDGER_HOME=tmp):
+                decision_ledger.append(Path(tmp), {'t': 'decision', 'id': 'h', 'session': 's', 'action': 'hold', 'kind': 'explicit',
+                                                   'target': '9', 'target_text': '', 'quote': 'hold 9', 'supersedes': []})
+                self.assertEqual(wq.alloc.merge_orders(tmp), set(), 'a readable ledger with no order')
+                wq.merge_lane(rows, wq.alloc.merge_orders(tmp), '/r')
+        self.assertEqual(lane(), [('low', None), ('high', True), ('high', None), ('high', True)],
+                         'another project and his own ask keep theirs')
 
     def test_ordered_work_that_waits_for_a_place_names_who_can_make_room(self):
-        terms = [{'address': 'box/t1', 'name': 'merge-2561', 'status': 'working'},
-                 {'address': 'box/t2', 'name': 'polish', 'status': 'working'}, {'address': 'box/t3', 'name': 'old', 'status': 'idle'}]
+        info = {'t1': dict(name='merge-2561', title='merge prep'), 't2': dict(name='polish', title='Tidy  the settings copy'),
+                't4': dict(labels={'role': 'Orchestrator'}), 't5': dict(labels={'where': 'pointsgpt / Reviewer'}),
+                't6': dict(name='pinned', labels={'herdr.pinned': '1'}), 't7': dict(name='walk-2706-web', title='paywall'),
+                't8': dict(name='shots', title='#2706 paywall walk and video'), 't9': dict(name='mine'), 't10': dict(name='kept'),
+                't11': None, 't12': dict(name='sidewalk-map', title='')}
+        terms = [{'address': a, 'status': 'working'} for a in info] + [{'address': 't3', 'name': 'old', 'status': 'idle'}]
+        read = lambda a: dict(info[a], address=a) if info[a] is not None else {}
         crowd = wq.alloc.crowd_reason(MACHINES['box'], {'active_workers': 99})  # the allocator's own words
         full = ['MERGE LANE: "merge-2072" held: merge-2072: box ' + crowd]
-        with patch.object(wq, 'pr_worker', side_effect=lambda n, *a: 'box/t1' if n == '2561' else None), \
-                patch.object(wq, 'other_repo', return_value=False):
-            got = wq.make_room(full, terms, {'2561', '2072'}, '/r')
+        with patch.object(wq, 'pr_worker', side_effect=lambda n, *a: 't1' if n == '2561' else None), \
+                patch.object(wq, 'other_repo', return_value=False), \
+                patch.dict(os.environ, HC_TERMINAL_ID='t9', AGENT_SESSION_REAPER_PROTECT='t10'):
+            got = wq.make_room(full, terms, {'2561', '2072'}, '/r', read)
             self.assertEqual(len(got), 1)
-            self.assertIn('box/t2 (polish)', got[0])
-            self.assertNotIn('box/t1', got[0])
-            self.assertNotIn('box/t3', got[0])
-            self.assertEqual(wq.make_room(['MERGE LANE: "merge-2072" held: quota'], terms, {'2072'}, '/r'), [])
+            self.assertIn('without a merge order: t12 (sidewalk-map, doing: unknown, read it first); '
+                          't2 (polish, doing: Tidy the settings copy). Pick one', got[0])
+            self.assertEqual(wq.make_room(full, terms[3:9], {'2072'}, '/r', read), [], 'nobody can safely give way')
+            self.assertEqual(wq.make_room(['MERGE LANE: "merge-2072" held: quota'], terms, {'2072'}, '/r', read), [])
 
     def test_priority_precedes_owner_affinity(self):
         rows = [row('#2040 other', 'high', at=1), row('#2036 fix round', 'normal', at=2, owner='box/t3')]
