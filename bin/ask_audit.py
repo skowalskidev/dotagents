@@ -476,7 +476,10 @@ def judge(every, proof, until, model, meter, memory):
         shown = {d["id"]: d for d in [*(d for d in made if d["made"] >= a["t"]), *found[a["id"]]]}
         why = str(v.get("why") or "")
         # What the reason names counts as named, and a row or worker brings the pull requests it is about.
-        ids = [*map(str, v.get("proof") or []), *(i for i in shown if re.search(re.escape(i) + r"\b", why)), *(f"PR#{n}" for n in re.findall(r"#(\d{3,})", why))]
+        bare = {}  # the model often drops the kind in front ("9f2c.6" for "REPLY 9f2c.6"); two that end alike stay unknown
+        for i in shown:
+            bare.setdefault(i.partition(" ")[2], []).append(i)
+        ids = [*(p if p in shown or len(bare.get(p, ())) != 1 else bare[p][0] for p in map(str, v.get("proof") or [])), *(i for i in shown if re.search(re.escape(i) + r"\b", why)), *(f"PR#{n}" for n in re.findall(r"#(\d{3,})", why))]
         named = [shown[p] for p in dict.fromkeys(ids + [f"PR#{n}" for n in a["prs"]]) if p in shown]
         about = [f"PR#{n}" for d in named if d["kind"] in ("row", "worker") for n in re.findall(r"(?:#|/pull/)(\d{3,})", d["text"])]
         named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and proof.docs[p] not in named]

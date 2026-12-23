@@ -235,6 +235,15 @@ class WaitingAndHoldRegressions(unittest.TestCase):
         self.assertEqual(got["state"], "waiting")
         self.assertIn(question["id"], got["proof"])
 
+    def test_proof_named_without_its_kind_is_found_and_an_unclear_one_is_not(self):
+        question, other = (doc("reply", text, t=T + 60, id=i) for i, text in (("REPLY 9f2c.6", "Keep it or drop it? Reply `keep` or `drop`."), ("REPLY 9f2c.7", "All quiet.")))
+        got = self.check([question, other], "waiting", ["9f2c.6"], "He has not chosen yet.")
+        self.assertEqual((got["state"], got["proof"]), ("waiting", ["REPLY 9f2c.6"]))
+        for docs, named in (([question, other], "9f2c.7"), ([question, other], "9f2c.8"), ([question, other], ""),
+                            ([question, doc("row", t=T + 60, id="ROW 9f2c.6")], "9f2c.6")):
+            with self.subTest(named=named, docs=[d["id"] for d in docs]):
+                self.assertEqual(self.check(docs, "waiting", [named], "He has not chosen yet.")["state"], "missing")
+
     def test_our_work_first_stays_running_with_a_future_question(self):
         question, = aa.reply_docs([{"t": T + 60, "sid": "other", "text":
                                   "#4242: I must fix the failing checks first; after that, reply `wording ok`."}])
