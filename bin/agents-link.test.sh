@@ -13,7 +13,7 @@ check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 export HOME="$T/home"
 # Host homes come from env when set (CODEX_HOME is set in Simon's shell): unset them, or the
 # sandbox run would repoint the real host files.
-unset CODEX_HOME COPILOT_HOME GEMINI_CLI_HOME AGENT_HOME AGENT_CLAUDE_HOME
+unset CODEX_HOME COPILOT_HOME GEMINI_CLI_HOME AGENT_HOME AGENT_CLAUDE_HOME AGENT_DELEGATED_WORKER
 A="$HOME/.agents"; C="$HOME/.claude"
 mkdir -p "$A/.git" "$A/rules" "$A/output-styles" "$A/dotfiles" "$A/skills/sk/.claude-plugin" "$A/skills/sk/skills/alpha" \
          "$A/work/sk-work/.claude-plugin" "$A/work/sk-work/skills/beta" "$C/skills/gstack" "$HOME/.codex" "$HOME/.copilot" "$HOME/.gemini"
