@@ -5037,20 +5037,85 @@ def check_asks_close_only_after_observed_outcomes():
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
+def kpi_rule_pointers(line: str) -> list[tuple[str, list[str]]]:
+    """A singular section may contain commas; only §§ introduces a section list."""
+    pointers = []
+    for part in re.split(r";\s*(?=`)", line):
+        hit = re.fullmatch(r"`([^`]+)`(?:\s+(§{1,2})\s+(.+))?", part.strip().rstrip("."))
+        if not hit:
+            pointers.append(("", []))
+            continue
+        path, mark, names = hit.groups()
+        pointers.append((path, [name.strip() for name in names.split(",")] if mark == "§§" else [names] if names else []))
+    return pointers
+
+
+def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None = None) -> list[str]:
+    """Each instruction has its declared full home on its own goal's pointer line."""
+    if homes is None:
+        sys.path.insert(0, str(ROOT / "contracts"))
+        from config_contracts import KPI_HOMES
+        homes = KPI_HOMES
+    if texts is None:
+        texts = {}
+
+    def canonical(path):
+        return "skills/sk/skills/" + path[4:] + "/SKILL.md" if path.startswith("/sk:") else path
+
+    def document(path):
+        path = canonical(path)
+        if path not in texts:
+            texts[path] = read(path) if (ROOT / path).is_file() else None
+        return texts[path]
+
+    lost, seen = [], set()
+    end = re.search(r"^## ", kpis, re.M)
+    goals = kpis[:end.start()] if end else kpis
+    blocks = list(re.finditer(r"^\d+\. \*\*(.+?)\.\*\*", goals, re.M))
+    for index, hit in enumerate(blocks):
+        goal = hit[1]
+        seen.add(goal)
+        block = goals[hit.end():blocks[index+1].start() if index+1 < len(blocks) else len(goals)]
+        full = re.findall(r"^\s+Full rules: (.+)$", block, re.M)
+        pointers = kpi_rule_pointers(full[0]) if len(full) == 1 else []
+        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:).+)$", block, re.M))
+        declared = homes.get(goal, {})
+        if len(full) != 1:
+            lost.append(f"{goal}: needs its own one Full rules line")
+        for words in sorted(actual):
+            entries = declared.get(words)
+            if not entries:
+                lost.append(f"{goal}: instruction has no home: {words}")
+                continue
+            for entry in entries:
+                if entry == "KPIS.md":
+                    continue
+                parsed = kpi_rule_pointers(entry)
+                path, names = parsed[0] if len(parsed) == 1 else ("", [])
+                if not path or len(names) != 1:
+                    lost.append(f"{goal}: home must name one section: {entry}")
+                    continue
+                headings = re.findall(r"^#+ (.+)$", document(path) or "", re.M)
+                if names[0] not in headings:
+                    lost.append(f"{goal}: home section does not exist: {entry}")
+                if not any(canonical(p) == canonical(path) and (not sections or any(names[0].startswith(name) for name in sections)) for p, sections in pointers):
+                    lost.append(f"{goal}: home absent from its Full rules: {entry}")
+        lost += [f"{goal}: stale home mapping: {words}" for words in declared if words not in actual]
+    lost += [f"stale KPI home: {goal}" for goal in homes if goal not in seen]
+    return lost
+
+
 def kpi_pointers_lost(kpis: str) -> list:
     """Each "Full rules" reference that leads nowhere: a file, a section heading in it, or one of my skills."""
     lines, goals = re.findall(r"^\s+Full rules: (.+)$", kpis, re.M), re.findall(r"^\d+\. \*\*", kpis, re.M)
     lost = [] if len(lines) == len(goals) else [f"{len(lines)} Full rules lines for {len(goals)} KPIs"]
-    for part in (p.strip().rstrip(".") for line in lines for p in line.split(";")):
-        target, _, names = part.partition("`")[2].partition("`")
-        if target.startswith("/sk:"):
-            if not (ROOT / "skills/sk/skills" / target[4:] / "SKILL.md").is_file():
-                lost.append(target)
-        elif not (ROOT / target).is_file():
-            lost.append(target or part)
+    for target, names in (pair for line in lines for pair in kpi_rule_pointers(line)):
+        path = "skills/sk/skills/" + target[4:] + "/SKILL.md" if target.startswith("/sk:") else target
+        if not path or not (ROOT / path).is_file():
+            lost.append(target)
         else:
-            heads = [h.strip() for h in re.findall(r"^#+ (.+)$", read(target), re.M)]
-            lost += [f"{target} § {name}" for name in (n.strip() for n in names.replace("§", "").split(",")) if name and not any(h.startswith(name) for h in heads)]
+            heads = [h.strip() for h in re.findall(r"^#+ (.+)$", read(path), re.M)]
+            lost += [f"{target} § {name}" for name in names if not any(h.startswith(name) for h in heads)]
     return lost
 
 
@@ -5060,6 +5125,10 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
                  "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
                  "9. **Written in the config's language.**", "judged against them too, so against all nine"):
         check(need in kpis, f"KPIS.md lost: {need}")
+    homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
+    check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
+    home_errors = kpi_home_problems(kpis)
+    check(not home_errors, "KPI rule home coverage: " + "; ".join(home_errors))
     lost = kpi_pointers_lost(kpis)
     check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
     check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))

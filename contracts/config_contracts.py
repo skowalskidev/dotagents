@@ -3903,6 +3903,7 @@ CONTRACTS: dict[str, dict] = {
             "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
+            "KPI_HOMES maps every DO, DON'T and TEST line to all full-rule homes, reachable from that KPI's own Full rules; missing mappings, missing pointers and missing sections fail (hooks/kpi-homes.test.py).",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
     },
@@ -4934,4 +4935,147 @@ CONTRACTS: dict[str, dict] = {
     },
     # --- The connector registry is local data outside this repo (connectorRoots); the tracked
     #     templates are connectors/*.json.example. No per-record contract entries. ---
+}
+
+
+# Exact KPI instruction text -> every full-rule home. Numbers and definitions may live in KPIS.md.
+KPI_HOMES = {
+    'Ask coverage': {
+        'DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.': (
+            '`rules/process.md` § Prove every point of the ask was built, before handing back',
+            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
+            '`references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built',
+        ),
+        "DON'T stop with a part missing, and don't wait for him to run the skill.": (
+            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
+        ),
+        'TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.': (
+            'KPIS.md',
+        ),
+    },
+    'Quality of results': {
+        'DO check features, quality, quantity and speed of the results against how they were before the change.': (
+            '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone',
+            '`references/testing-strategy.md` § Defects first',
+        ),
+        "DON'T let a change remove a feature, or make results worse, fewer or slower.": (
+            '`rules/engineering-standards.md` § Acceptance criteria and live verification',
+        ),
+        'TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.': (
+            'KPIS.md',
+        ),
+    },
+    'Speed of delivery': {
+        'DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.': (
+            '`references/testing-strategy.md` § Size the checks to the change',
+            '`references/testing-strategy.md` § Quick path',
+        ),
+        'DO run tests once at the end, fix everything, then run them again to confirm.': (
+            '`references/testing-strategy.md` § Verify once, at convergence',
+            '`references/testing-strategy.md` § Double tap',
+        ),
+        "DO work in parallel, on other machines too, whenever the parts don't depend on each other.": (
+            '`references/parallelization.md` § Place tasks across machines',
+            '`references/parallelization.md` § Parallelize across tasks AND stages',
+        ),
+        "DON'T judge speed by the clock alone, because a busy computer distorts it.": (
+            '`references/session-performance.md` § End-of-session learning',
+        ),
+        'TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.': (
+            '`references/session-performance.md` § End-of-session learning',
+        ),
+    },
+    'Observability and monitoring': {
+        'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
+            '`references/git-pr-deploy.md` § Prod check after every production deploy',
+            '`references/machine-monitoring.md` § Cadence and findings',
+            '`references/contracts-and-outcomes.md` § Evidence from plan through real use',
+        ),
+        'DO give everything we build logs and tests.': (
+            '`rules/engineering-standards.md` § Acceptance criteria and live verification',
+        ),
+        "DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.": (
+            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
+            '`references/planning-and-tracking.md` § Runtime asks',
+            '`references/git-pr-deploy.md` § Shipping is not done until the deploy is verified',
+        ),
+        'TEST: 100% of finished changes have their real-use checks read by the deadline.': (
+            '`references/contracts-and-outcomes.md` § Evidence from plan through real use',
+        ),
+    },
+    'Build on giants': {
+        'DO search first for a popular, maintained package, before building and before patching our own again.': (
+            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
+            '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools',
+        ),
+        "DO still take it when it lacks something small we don't need, and check again whether it really lacks it.": (
+            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
+        ),
+        'DO let it replace the whole part where it can, and leave to the model what the model can do.': (
+            '`references/code-best-practices.md` § Reuse table: one row per component, model-native first',
+        ),
+        'TEST: 100% of new capabilities have a recorded check for a maintained, popular package.': (
+            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
+        ),
+    },
+    'Accuracy': {
+        'DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.': (
+            '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice',
+            '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build',
+            '`references/testing-strategy.md` § Production source fidelity',
+        ),
+        "DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.": (
+            '`rules/process.md` § Prove every point of the ask was built, before handing back',
+        ),
+        "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.": (
+            '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice',
+            '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build',
+        ),
+    },
+    'Business result': {
+        'DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.': (
+            '`rules/process.md` § Claims about third parties must come from primary sources',
+            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § Corroborated data verdict: one deciding number in the KPI frame',
+        ),
+        "DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.": (
+            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise',
+        ),
+        "TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.": (
+            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise',
+        ),
+    },
+    "Don't water down the config": {
+        'DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.': (
+            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+        ),
+        "DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.": (
+            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+        ),
+        "DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.": (
+            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+        ),
+        'TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.': (
+            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+        ),
+    },
+    "Written in the config's language": {
+        'DO write every part of the config, these KPIs included, the way `references/config-writing-standard.md` says. That file owns the language.': (
+            '`references/config-writing-standard.md` § The shape of every instruction',
+            '`references/config-writing-standard.md` § The three things a rule must state',
+            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+        ),
+        'DO write specific examples and the general advice together.': (
+            '`references/config-writing-standard.md` § The shape of every instruction',
+            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+        ),
+        'DO keep the full rule in one place, and point to it from every other place that needs it.': (
+            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+        ),
+        "DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.": (
+            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+        ),
+        "TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.": (
+            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+        ),
+    },
 }
