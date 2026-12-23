@@ -12,6 +12,9 @@ check, records the result and keeps going until the queue is empty, so an agent 
             (branch, worktree, head, hash, finished and enqueued times) to <git-common-dir>/agent-config-land-queue/,
             marks the branch `queued` in bin/config_branches.py (so the owner's Stop gate lets it go) and starts
             the marshal, detached, when none runs. Prints the queue position and the marshal log.
+  withdraw --branch config-update/NAME --reason TEXT
+            refuses only while this branch has an active operation; otherwise records and removes its queued attempt;
+            preserves its branch/worktree. Never unlink an entry or edit its handed-off worktree to cancel it.
   marshal   the serial owner (one per machine: a non-blocking flock on agent-config-marshal.lock; a second start
             exits 0). Per entry: refuse a head that moved since review (blocked: re-run --diff, enqueue again),
             run the branch's own bin/config-land-check.py --reviewed with a long lock wait, then on exit 0 record
@@ -19,14 +22,17 @@ check, records the result and keeps going until the queue is empty, so an agent 
             queue up to MAX_ATTEMPTS; any other exit records `config_branches.py block` with the log path, and the
             marshal moves on. Every outcome appends to agent-config-land-history.jsonl.
             Post-merge is coalesced: each landing only records its sha as pending a full suite, and the marshal
-            runs ONE `config-land-check.py --post-merge-pending` for all of them when its queue empties, or before
-            the next landing once 5 landings or one 2 h old wait unverified (config-land-check.py post_merge_due).
+            runs ONE `config-land-check.py --post-merge-pending` for all of them: at once when nothing is queued and
+            no branch was committed in the last 30 min, else after 5 landings or 30 min (config-land-check.py
+            post_merge_due). A change to a guard, the landing step or the ask recorder shares no run (RUNS_ALONE).
             So a queue of N drains in about N affected-criteria runs instead of N full suites (2026-12-12: each of
             24 landings waited 14.1 min on average for the previous landing's full suite, 5.6 h in all).
   kick      start the marshal, detached, when entries or pending post-merge landings wait and none runs (after a
             reboot); prints its pid.
   status    the marshal pid, the queue in landing order, the landings pending a post-merge and the last landings.
   lag       the KPI (KPIS.md): finished (last commit) to landed, minutes, p50/p90 over --days, SLO p90 <= 30.
+  numbers   wait per landing, quick-check breaks, full-run breaks and full runs per landing over --days; the marshal
+            appends one row to agent-config-land-numbers.jsonl after each full run.
   waiting   unlanded config-update/* branches whose last commit is over --minutes old (default 60), with their
             queue state; hooks/config-status.sh prints them as a SessionStart warning.
 
@@ -34,6 +40,7 @@ AGENT_MARSHAL_LAND_CMD and AGENT_MARSHAL_POST_MERGE_CMD replace the land-check a
 AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of detached (tests).
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -43,6 +50,7 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +61,7 @@ import nightly_landing  # noqa: E402
 
 QUEUE = "agent-config-land-queue"
 HISTORY = "agent-config-land-history.jsonl"
+NUMBERS = "agent-config-land-numbers.jsonl"  # one row after each full run: what tunes the group size
 MARSHAL_LOCK = "agent-config-marshal.lock"
 MARSHAL_LOG = "agent-config-marshal.log"
 EXIT_RETRY = 75
@@ -63,6 +72,7 @@ POST_MERGE_TIMEOUT_S = 4 * 3600
 LOCK_WAIT_S = 4 * 3600
 LAG_SLO_MIN = 30
 WAIT_WARN_MIN = 60
+COMING_S = 30 * 60  # a fix committed this recently is still coming: the shared full run waits for it
 WAIT_POLL_S = 15  # wait's re-read of the local queue files; local and cheap, never a remote call
 
 
@@ -98,6 +108,23 @@ def qdir(root):
 
 def entry_path(root, branch):
     return qdir(root) / (branch.replace("/", "__") + ".json")
+
+
+@contextlib.contextmanager
+def entry_lock(root, branch, wait=False):
+    """Serialize an enqueue, landing or withdrawal of one branch, without waiting on an active lander."""
+    folder = qdir(root) / "locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (branch.replace("/", "__") + ".lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"{branch} has an active queue operation; nothing changed") from error
+        yield
+    finally:
+        os.close(fd)
 
 
 def now_iso(t=None):
@@ -259,6 +286,26 @@ def landing_lines_missing(root):
     return missing
 
 
+def unchecked(root):
+    """Why this branch has not passed its own checks yet, or ''. The land check's --check records the pass; a queue
+    wait is no place to learn that a test or a commit line is missing (23 Dec 2026: 15 of 43 blocks were the latter)."""
+    import importlib.util
+    script = Path(root) / "bin" / "config-land-check.py"
+    if not script.exists() or "def check_branch(" not in script.read_text():
+        return ""  # a branch drafted before --check existed: the landing runs everything, as before
+    spec = importlib.util.spec_from_file_location("config_land_check", script)
+    lc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lc)
+    base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
+    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
+    problems = lc.receipt_problems(bodies, str(root), lc.changed_files(str(root), base, "HEAD"), base, "HEAD")
+    if problems:
+        return "receipts missing: " + "; ".join(problems)
+    if not lc.affected_pass(str(root), lc.tree_of(str(root)), *lc.scope_of(str(root), base, "HEAD", bodies)):
+        return "no recorded pass of the criteria it affects on this exact head"
+    return ""
+
+
 def enqueue(root, reviewed, by=""):
     root = Path(root).resolve()
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -276,15 +323,20 @@ def enqueue(root, reviewed, by=""):
         raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
                          "Add them in a commit body (references/session-performance.md § Local evidence for a config "
                          "change), run --diff again, then enqueue")
+    why = unchecked(root)
+    if why:
+        raise ValueError(f"not queued: {why}. Run `python3 {root}/bin/config-land-check.py --root {root} --check` in the "
+                         "background, fix everything it names in one batch, then enqueue")
     now = time.time()
     head = git(root, "rev-parse", "HEAD")
-    write_json(entry_path(root, branch), {
-        "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
-        "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
-        "attempts": 0, "not_before": 0, "started_by": started_by, **derive_priority(root)})
-    data = cb.load(root, branch)
-    cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
-                               note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
+    with entry_lock(root, branch):
+        write_json(entry_path(root, branch), {
+            "branch": branch, "root": str(root), "head": head, "reviewed": reviewed, "by": by,
+            "finished_at": float(git(root, "log", "-1", "--format=%ct", "HEAD") or now), "enqueued_at": now,
+            "attempts": 0, "not_before": 0, "started_by": started_by, **derive_priority(root)})
+        data = cb.load(root, branch)
+        cb.save(root, branch, dict(data, session=data.get("session") or by, queued_by=by, heartbeat=now, status="queued",
+                                   note=f"in the land queue since {now_iso(now)} at {head[:12]}"))
     pid = start_marshal(root)
     order = [e["branch"] for e in entries(root)]
     pos = order.index(branch) + 1 if branch in order else 0
@@ -336,7 +388,52 @@ def block(repo, entry, reason, out_log):
     note(f"blocked {entry['branch']}: {reason}")
 
 
+def withdraw(root, branch, reason):
+    """Withdraw under the branch operation lock; keep the branch and worktree."""
+    if not branch.startswith(cb.PREFIX) or not reason.strip():
+        raise ValueError("withdraw needs a config-update branch and its reason")
+    if not git(root, "rev-parse", "--git-common-dir"):
+        raise ValueError("cannot identify this repository; nothing was withdrawn")
+    with entry_lock(root, branch):
+        path = entry_path(root, branch)
+        if not path.is_file():
+            raise ValueError(f"{branch} is not queued; nothing was withdrawn")
+        entry = json.loads(path.read_text())
+        if entry.get("branch") != branch:
+            raise ValueError("queue entry does not match the requested branch; nothing was withdrawn")
+        receipt = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
+        held = qdir(root) / "held" / (path.stem + "--" + receipt + ".json")
+        held.parent.mkdir(parents=True, exist_ok=True)
+        if held.exists():
+            raise ValueError("withdrawal receipt already exists; inspect it before changing the queue")
+        os.rename(path, held)
+        cb.block(root, branch, entry.get("by") or "marshal",
+                 f"withdrawn: {reason}; keep {entry['root']} and enqueue again after a fresh review")
+        append_history(root, dict(branch=branch, result="withdrawn", sha=entry["head"],
+                                  enqueued_at=entry["enqueued_at"], at=time.time(), reason=reason,
+                                  log=str(held)))
+        return entry
+
+
 def land_one(repo, entry):
+    # A queue snapshot is not ownership. Re-read under the same lock as enqueue/withdraw, so a
+    # removed or replaced attempt never starts, and re-enqueue cannot replace an active attempt. It waits: an enqueue
+    # or a withdrawal holds the lock for a moment only, and refusing here would end the marshal.
+    with entry_lock(repo, entry["branch"], wait=True):
+        path = entry_path(repo, entry["branch"])
+        try:
+            current = json.loads(path.read_text())
+        except FileNotFoundError:
+            note(f"skipped {entry['branch']}: its queued attempt was withdrawn")
+            return
+        identity = ("branch", "head", "reviewed", "enqueued_at")
+        if any(current.get(key) != entry.get(key) for key in identity):
+            note(f"skipped {entry['branch']}: its queued attempt changed")
+            return
+        return _land_one(repo, current)
+
+
+def _land_one(repo, entry):
     branch = entry["branch"]
     path = entry_path(repo, branch)
     logs = qdir(repo) / "logs"
@@ -399,6 +496,27 @@ def run_post_merge(repo, pending, why):
     return rc
 
 
+def coming(root, now=None):
+    """Branches whose newest commit is under COMING_S old and that still have to land: a full run started now would
+    be followed at once by another one for them. Bounded: post_merge_due stops waiting at POST_MAX_AGE_S."""
+    now = now or time.time()
+    return [b for b in cb.unlanded(root)
+            if now - float(git(root, "log", "-1", "--format=%ct", b) or 0) < COMING_S
+            and (cb.load(root, b).get("status") not in ("blocked", "superseded") or cb.load(root, b).get("by") == "marshal")]
+
+
+def full_run_due(repo, queue, pending):
+    """Why the shared full run starts now, or ''. A landing that shares no run gets one before it and one after it."""
+    if not pending:
+        return ""
+    lc = landcheck()
+    alone = lc.runs_alone(repo, pending[-1]["before"], pending[-1]["sha"])
+    if not alone and queue:
+        alone = lc.runs_alone(repo, git(repo, "merge-base", "refs/remotes/origin/main", queue[0]["head"]) or queue[0]["head"],
+                              queue[0]["head"])
+    return lc.post_merge_due(pending, len(queue), coming=() if queue else coming(repo), alone=alone)
+
+
 def marshal(root):
     repo = live_root(root)
     path = common(repo) / MARSHAL_LOCK
@@ -412,6 +530,7 @@ def marshal(root):
         os.ftruncate(fd, 0)
         os.write(fd, str(os.getpid()).encode())
         note(f"started, pid {os.getpid()}")
+        waiting_for = None
         tried = set()  # newest pending sha per post-merge run: a run that left them pending is not repeated
         script = live_script(repo)
         loaded = code_digest(script)
@@ -426,12 +545,19 @@ def marshal(root):
                 os.execv(sys.executable, [sys.executable, str(script), "--root", str(repo), "marshal"])
             queue = entries(repo)
             pending = landcheck().read_pending(repo)
-            why = landcheck().post_merge_due(pending, len(queue))
+            why = full_run_due(repo, queue, pending)
             if why and pending[-1]["sha"] not in tried:
                 tried.add(pending[-1]["sha"])
                 run_post_merge(repo, pending, why)
+                log_numbers(repo)
                 continue
             if not queue:
+                if pending and not why:
+                    if waiting_for != (now_for := coming(repo)):
+                        waiting_for = now_for
+                        note(f"{len(pending)} landing(s) wait for one shared full run; still coming: {', '.join(now_for)}")
+                    time.sleep(float(os.environ.get("AGENT_MARSHAL_POLL_S", WAIT_POLL_S)))
+                    continue
                 break
             wait = queue[0].get("not_before", 0) + float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S)) - time.time()
             if queue[0].get("attempts") and wait > 0:
@@ -459,6 +585,43 @@ def lag(root, days=7, now=None):
             "met": bool(lags) and pct(lags, 0.9) <= LAG_SLO_MIN}
 
 
+def numbers(root, days=1, now=None):
+    """The four numbers the group size is tuned by: wait per landing, share of tries the quick check breaks, breaks
+    the full run found, full runs per landing."""
+    now = now or time.time()
+    rows = [r for r in history(root) if now - float(r.get("landed_at") or r.get("at") or 0) <= days * 86400]
+    landed = [r for r in rows if r.get("result") == "landed"]
+    quick = [r for r in rows if r.get("result") == "blocked" and "criteria failed" in r.get("reason", "")]
+    try:
+        runs = [json.loads(x) for x in (common(root) / "agent-config-postmerge.jsonl").read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        runs = []
+    runs = [r for r in runs if not r.get("reused") and now - _epoch(r.get("at")) <= days * 86400]
+    full = {tuple(r.get("range") or [r.get("sha")]) for r in runs}  # two culprits of one run are two rows of one range
+    waits = [float(r["lag_min"]) for r in landed]
+    return {"days": days, "landed": len(landed), "tries": len(landed) + sum(r.get("result") == "blocked" for r in rows),
+            "wait_p50_min": round(pct(waits, 0.5), 1), "wait_p90_min": round(pct(waits, 0.9), 1),
+            "quick_check_breaks": len(quick), "full_run_breaks": sum(r.get("result") == "fail" for r in runs),
+            "full_runs": len(full), "full_runs_per_landing": round(len(full) / len(landed), 2) if landed else None,
+            "group_cap": int(os.environ.get("AGENT_LAND_POST_MERGE_MAX_PENDING") or landcheck().POST_MAX_PENDING)}
+
+
+def _epoch(stamp):
+    try:
+        return datetime.fromisoformat(str(stamp)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def log_numbers(repo):
+    """Side work: a failure to log never holds a landing."""
+    try:
+        with open(common(repo) / NUMBERS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(dict(numbers(repo), at=now_iso())) + "\n")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        note(f"the landing numbers were not logged ({type(error).__name__})")
+
+
 def wait(root, branch, timeout=LAND_TIMEOUT_S, interval=WAIT_POLL_S, sleep=time.sleep, clock=time.time):
     """Block until this attempt of `branch` lands (0) or is blocked (2), the one sanctioned way to be told,
     so no session hand-writes a status loop. 3: never queued; 4: queued with no marshal; 124: timed out.
@@ -478,6 +641,8 @@ def wait(root, branch, timeout=LAND_TIMEOUT_S, interval=WAIT_POLL_S, sleep=time.
             r = rows[-1]
             if r.get("result") == "landed":
                 return 0, f"landed {branch} as {r.get('sha', '')[:12]}"
+            if r.get("result") == "withdrawn":
+                return 2, f"withdrawn {branch}: {r.get('reason', '')} (receipt {r.get('log', '-')})"
             return 2, f"blocked {branch}: {r.get('reason', '')} (log {r.get('log', '-')})"
         if not queued and attempt is None:
             return 3, f"{branch} is not queued and has no landing record: enqueue it first"
@@ -515,9 +680,14 @@ def main(argv=None):
     p = sub.add_parser("enqueue")
     p.add_argument("--reviewed", required=True)
     p.add_argument("--session", default="")
+    p = sub.add_parser("withdraw")
+    p.add_argument("--branch", required=True)
+    p.add_argument("--reason", required=True)
     sub.add_parser("marshal")
     sub.add_parser("kick")
     sub.add_parser("status")
+    p = sub.add_parser("numbers")
+    p.add_argument("--days", type=float, default=1)
     p = sub.add_parser("lag")
     p.add_argument("--days", type=float, default=7)
     p = sub.add_parser("waiting")
@@ -533,6 +703,9 @@ def main(argv=None):
                   f"log {common(a.root) / MARSHAL_LOG}. Hand off and end the turn: the marshal lands it, removes "
                   f"the worktree, and records a blocker in config_branches.py if it cannot. To be told the outcome, "
                   f"run `config_land_queue.py wait --branch {branch}` in the background (0 landed, 2 blocked).")
+        elif a.cmd == "withdraw":
+            withdraw(a.root, a.branch, a.reason)
+            print(f"withdrawn {a.branch}; branch and worktree retained for a fresh review")
         elif a.cmd == "marshal":
             return marshal(a.root)
         elif a.cmd == "kick":
@@ -551,6 +724,8 @@ def main(argv=None):
             code, msg = wait(a.root, a.branch, a.timeout)
             print(msg)
             return code
+        elif a.cmd == "numbers":
+            print(json.dumps(numbers(a.root, a.days)))
         elif a.cmd == "lag":
             print(json.dumps(lag(a.root, a.days)))
         else:
