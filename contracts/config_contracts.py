@@ -372,6 +372,16 @@ CONTRACTS: dict[str, dict] = {
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
     },
+    "skills/sk/skills/work-worker/SKILL.md": {
+        "mission": "Every delegated worker gets one canonical role page before its task and returns proof to its parent.",
+        "purpose": "Task ownership, reporting, native permission safeguards, learning and cleanup for project and config workers.",
+        "criteria": [
+            "Claude and Codex SessionStart loads the role registry's worker skill as additional context outside task text at startup, resume and compaction; SubagentStart adds no worker page.",
+            "Moved worker rules have one source; the filesystem preflight survives without repeated brief injection, including extraction from active recovery briefs.",
+            "Keep all native trust, approval, billing, capacity and caller instruction settings; a worker edits no supervisor plan, dashboard or intent ledger.",
+            "Verify red/green launch tests and whole files in bin/agent_runtime.test.py, bin/claude-launch.test.py and bin/worker_launch.test.py; always-loaded instruction bytes do not grow.",
+        ],
+    },
     "bin/agent_setup.py": {
         "mission": "Simon's top models orchestrate and design while smaller provider-matched workers implement every approved change.",
         "purpose": "Validate saved setup, orchestrator, worker and reviewer model choices before dispatch.",

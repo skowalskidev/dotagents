@@ -23,6 +23,29 @@ import time
 #            design tier regardless of which provider is orchestrating.
 TIERS = ('top', 'design', 'mid', 'small')
 
+
+def worker_page(root=None):
+    """Read the role's canonical page at startup; routing remains owned by the role registry."""
+    root = Path(root or Path(__file__).resolve().parent.parent)
+    roles = json.loads((root / 'contracts/agent_roles.json').read_text())
+    skill = next(row['skill'] for row in roles['roles'] if row['role'] == 'worker')
+    if not isinstance(skill, str) or not re.fullmatch(r'[a-z][a-z0-9-]+', skill):
+        raise ValueError('worker role needs a canonical skill')
+    page = (root / 'skills/sk/skills' / skill / 'SKILL.md').read_text()
+    if page.startswith('---\n'):
+        page = page.split('---\n', 2)[2]
+    routing = 'DO follow `forwarding.worker` in `contracts/agent_roles.json`.'
+    if routing in page:
+        page = page.replace(routing, roles['forwarding']['worker'])
+    return page.strip()
+
+
+def worker_task_text(text):
+    """A recovery brief can still contain the pre-page safeguard. It is never task evidence."""
+    page = worker_page()
+    safeguard = page.split('## File operations\n', 1)[1].lstrip().split('\n\n', 1)[0]
+    return text.replace(safeguard, '').strip()
+
 # The ONLY model-ish names allowed in engine code: Claude's own CLI tier aliases, which Anthropic
 # keeps pointed at the recommended current model per tier. No version is pinned here. OpenAI has no
 # such alias, so its tiers resolve live from the ranked Codex model cache (see resolve_tier).

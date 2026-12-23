@@ -49,6 +49,3 @@ no agent-typed string passes a human-only gate.
 3. **The session reaches its end.** Once all task work is verified, learn unasked unless an item needs
    Simon (then on its clearing or his go); learn from
    every message Simon typed. Missing evidence is an explicit gap, not a fabricated lesson.
-
-DO use the bounded evidence already collected. A one-off without a durable config cause is a
-no-change result. Generalize per `rules/process.md` § Fix the CLASS of failure.

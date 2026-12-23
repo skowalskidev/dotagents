@@ -63,6 +63,7 @@ if __name__ == '__main__':
     ensure_native_python()
 
 import atomic_file
+import agent_setup
 from agent_setup import check_models, require_provider
 import boundaries
 import connector_registry
@@ -849,8 +850,7 @@ def context(cwd):
                                        if path else 'no project matched')]
     lines.append(policy_context(cwd))
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1). The supervisor owns the session '
-                     'plan, dashboard and intent ledger; do not create, edit or reconcile them. Return results.')
+        lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1).\n' + agent_setup.worker_page(ROOT))
     catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
     if catalog:
         lines.append(catalog)
@@ -1009,6 +1009,8 @@ def hook(event, payload):
                 if handler.get('type') != 'command':
                     raise ValueError('Only command hooks are supported by the shared Codex adapter')
                 command = handler['command']
+                if command == '$HOME/.agents/bin/agent_runtime.py policy-hook':
+                    continue  # Native context above already supplies policy and the worker page once.
                 # Claude's readiness cache and transcript analyzers describe Claude sessions only.
                 # Native context above replaces its connector precheck. SessionEnd analyzers are
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
@@ -1129,9 +1131,13 @@ def main():
         elif args.action == 'policy-hook':
             payload = json.load(sys.stdin)
             cwd = payload.get('cwd') or os.getcwd()
-            if project(cwd)[1].get('ignoreProjectInstructions', False):
-                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart',
-                    'additionalContext': policy_context(cwd)}}))
+            event = payload.get('hook_event_name', 'SessionStart')
+            contexts = [policy_context(cwd)] if project(cwd)[1].get('ignoreProjectInstructions', False) else []
+            if event == 'SessionStart' and os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+                contexts.append(agent_setup.worker_page(ROOT))
+            if contexts:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event,
+                    'additionalContext': '\n\n'.join(contexts)}}))
             else:
                 print('{}')
         elif args.action == 'doctor':

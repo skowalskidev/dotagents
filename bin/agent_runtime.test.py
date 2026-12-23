@@ -78,6 +78,12 @@ class RuntimeTests(unittest.TestCase):
         self.write('settings.json', {'hooks': {}})
         (self.root / 'CLAUDE.md').write_text('Canonical instructions v1')
         (self.root / 'rules/example.md').write_text('Canonical rule v1')
+        page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
+        page.parent.mkdir(parents=True)
+        page.write_text('# Worker\nFixture worker page')
+        roles = self.root / 'contracts/agent_roles.json'
+        roles.parent.mkdir()
+        roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
         (self.root / 'dotfiles/global-AGENTS.md').write_text('Shared native entrypoint')
         (self.root / 'dotfiles/codex').mkdir()
         (self.root / 'dotfiles/codex/config.toml').write_text((SOURCE.parent.parent / 'dotfiles/codex/config.toml').read_text())
@@ -1117,6 +1123,45 @@ class RuntimeTests(unittest.TestCase):
         output, code = runtime.hook('SessionStart', {'cwd': str(self.cwd)})
         self.assertEqual(code, 0)
         self.assertIn('Canonical rule v2', output['hookSpecificOutput']['additionalContext'])
+
+    def test_codex_worker_launch_carries_the_worker_page_outside_task_text(self):
+        page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n'
+                        '# Worker\nDO preserve the fixture safeguard.\n')
+        roles = self.root / 'contracts/agent_roles.json'
+        roles.parent.mkdir(exist_ok=True)
+        roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
+        self.save_auth({'auth_mode': 'chatgpt', 'tokens': {'access_token': 'fixture-only'}})
+        for ignored in (False, True):
+            self.manifest(ignoreProjectInstructions=ignored)
+            with patch.object(runtime.sys, 'argv', ['codex-launch.py', 'exec', 'literal task']), \
+                 patch.object(runtime.os, 'getcwd', return_value=str(self.cwd)), \
+                 patch.object(runtime.os, 'chdir'), patch.object(runtime.os, 'execve') as execute, \
+                 patch.object(runtime, 'executable', return_value='/fixture/codex'), \
+                 patch.object(runtime, 'check_models', return_value=[]), \
+                 patch.object(runtime, 'feature_overrides', return_value=[]), \
+                 patch.object(runtime, 'lower_worker_priority'), patch.object(runtime, 'close_idle_stdin'):
+                runtime.launch()
+            argv, env = execute.call_args.args[1:]
+            self.assertEqual(argv[-2:], ['exec', 'literal task'])
+            self.write('settings.json', {'hooks': {'SessionStart': [{'hooks': [{
+                'type': 'command', 'command': '$HOME/.agents/bin/agent_runtime.py policy-hook'}]}]}})
+            for source in ('startup', 'resume', 'compact'):
+                with patch.dict(os.environ, env, clear=True):
+                    output, code = runtime.hook('SessionStart', {'cwd': str(self.cwd), 'source': source})
+                self.assertEqual(code, 0)
+                text = output['hookSpecificOutput']['additionalContext']
+                self.assertEqual(text.count('DO preserve the fixture safeguard.'), 1, source)
+                self.assertNotIn('description: Worker role', text)
+            with patch.dict(os.environ, env, clear=True):
+                output, code = runtime.hook('SubagentStart', {'cwd': str(self.cwd), 'agent_id': 'search-child'})
+            self.assertEqual(code, 0)
+            self.assertNotIn('fixture safeguard', json.dumps(output))
+            page.write_text(page.read_text().replace('fixture safeguard.', 'fixture safeguard v2.'))
+            with patch.dict(os.environ, env, clear=True):
+                self.assertIn('fixture safeguard v2.', runtime.context(self.cwd))
+            page.write_text(page.read_text().replace('fixture safeguard v2.', 'fixture safeguard.'))
 
     def test_session_context_names_a_delegated_worker_only_when_marked(self):
         self.assertNotIn('delegated worker', runtime.context(self.cwd))

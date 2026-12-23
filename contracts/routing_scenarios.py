@@ -32,6 +32,7 @@ import json
 from datetime import date
 
 SCENARIOS: list[dict] = [
+    {"phrase": "hold the worker role", "expect": "work-worker"},
     {"phrase": "periodic machine health", "expect": "monitor-machines-health-periodic"},
     {"phrase": "check machine logs", "expect": "monitor-machines-health-periodic"},
     {"phrase": "server status table", "expect": "monitor-machine-status"},

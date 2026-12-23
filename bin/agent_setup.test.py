@@ -1183,5 +1183,48 @@ print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
         self.assertTrue(all(item['api_s'] == 1 for item in analysis['slices']))
 
 
+class WorkerPageTests(unittest.TestCase):
+    def test_each_moved_rule_has_one_owner(self):
+        root = SOURCE.parent
+        page = agent_setup.worker_page(root)
+        self.assertNotIn('description:', page)
+        for rule in ('DO own the one task', "DO leave the supervisor's session plan", 'Worker file operations:',
+                     'inspect exact task-owned targets', 'An unset or empty variable must abort.',
+                     'never approve a prompt, widen permissions or', 'never address Simon.',
+                     'DO reply through the native Herdr reverse channel', 'Never use `--force`', 'DO retain the pull fallback',
+                     'DO run end-of-session learning', 'DO write the report to', 'report `done, preserved:'):
+            # The original permission and report wording stays in its one declared source.
+            self.assertEqual(page.lower().count(rule.lower()), 1, rule)
+        for relative, old in (
+            ('bin/worker_launch.py', 'FILESYSTEM_BRIEF ='),
+            ('references/parallelization.md', 'DO reply through the native Herdr reverse channel'),
+            ('references/parallelization.md', 'recorded with `intent-ledger.sh note'),
+            ('rules/process.md', 'asks t1, never Simon;')):
+            self.assertNotIn(old, (root / relative).read_text(), relative)
+        self.assertIn('writes none of it and returns results.', (root/'rules/living-plan.md').read_text())
+        self.assertIn('a worker\nasks its parent, never Simon;', (root/'rules/process.md').read_text())
+        reference = (root/'references/parallelization.md').read_text()
+        self.assertIn('**The worker:** before its final report', reference)
+        self.assertIn('removes its own worktree', reference)
+        self.assertIn('never addresses Simon |', reference)
+        self.assertLessEqual(sum(p.stat().st_size for p in [root/'CLAUDE.md', *sorted((root/'rules').glob('*.md'))]), 84998)
+        settings = json.loads((root/'settings.json').read_text())['hooks']
+        for event in ('SessionStart',):
+            self.assertEqual(sum(h.get('command') == '$HOME/.agents/bin/agent_runtime.py policy-hook'
+                                 for group in settings[event] for h in group['hooks']), 1)
+        self.assertFalse(any(h.get('command') == '$HOME/.agents/bin/agent_runtime.py policy-hook'
+                             for group in settings['SubagentStart'] for h in group['hooks']))
+        self.assertIn('your supervisor owns the session plan', (root/'hooks/task-intake.sh').read_text())
+        self.assertIn('Every worker brief ends', (root/'skills/sk/skills/orchestrator-status/SKILL.md').read_text())
+
+    def test_recovery_preamble_is_removed_from_task_classification(self):
+        page = agent_setup.worker_page(SOURCE.parent)
+        safeguard = page.split('## File operations\n', 1)[1].lstrip().split('\n\n', 1)[0]
+        task = 'Run these Linux test shards.'
+        self.assertEqual(agent_setup.worker_task_text(safeguard+'\n\n'+task), task)
+        self.assertEqual(agent_setup.worker_task_text(task), task)
+        self.assertNotIn('Worker file operations:', agent_setup.worker_task_text(task))
+
+
 if __name__ == '__main__':
     unittest.main()

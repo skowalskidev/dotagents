@@ -50,18 +50,6 @@ LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
 
-FILESYSTEM_BRIEF = ('Worker file operations: inspect exact task-owned targets before cleanup. '
-                    'Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" '
-                    '(for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. '
-                    'Follow references/code-best-practices.md, Agent-written shell. '
-                    'Keep native permissions active; never approve a prompt, widen permissions or '
-                    'retry a denied write/delete through another tool.')
-
-
-def filesystem_brief(brief):
-    """Give every provider the existing deletion rule before it performs worker cleanup."""
-    return brief if FILESYSTEM_BRIEF in brief else FILESYSTEM_BRIEF + '\n\n' + brief
-
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
@@ -1043,7 +1031,7 @@ def worker_role(args, run):
     by the files of a PR the task names."""
     if getattr(args, 'role', None):
         return args.role, None
-    text = task_brief(args.brief).replace(FILESYSTEM_BRIEF, '')
+    text = agent_setup.worker_task_text(task_brief(args.brief))
     try:
         text += ''.join('\n' + body for _, body in brief_files(args.brief))
     except ValueError:
@@ -1070,7 +1058,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': str(exc)}
     if dark:
         return 2, {'name': args.name, 'error': dark}
-    args.brief = filesystem_brief(args.brief)
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())
     args.cwd = cwd
