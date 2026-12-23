@@ -66,6 +66,13 @@ from a review round passes; judged against the goal, it undoes it.
   scope cut): how it serves that goal. DON'T accept "criterion met" as that sentence.
 - **DO put a rule that reduces the goal in the question block, before it is built.** It does not wait
   for a reviewer to notice.
+- **DO tag every plan row with its source: `ask` (Simon's words), `report` (the reporter's own words) or
+  `proposal` (an agent's idea).** A proposal row that adds a prompt, threshold, state or guard needs its
+  own named yes with its realistic-use evidence; a bulk "go" on the plan never covers proposal rows, and
+  a `report` or `ask` row needs no extra yes. QA tables show the reporter's words beside each fix.
+  TEST: every built row has a tag; zero proposal rows built on a list-wide go (the fix for a research
+  agent's confirm prompt that rode a bulk go into the build, then was dropped a day later with the work
+  around it).
 - TEST: every decided rule carries a how-it-serves line, and a rule with no line, or a line that says
   it reduces the goal, has a question against it (the fix for a review-round rule that hid an upgrade
   prompt, built and judged met, when the ticket's purpose was to encourage upgrades).
@@ -213,6 +220,10 @@ Durability tiers, most durable first: the ticket/tracker outlives everything; th
 `.context/` survives a restart but dies with the worktree, so promote the decisions and human input to
 the ticket before teardown (§ Promotion before teardown below). The survives-a-restart guarantee and
 the no-`/tmp` rule are process.md's, above.
+
+DO record each recommended option Simon declines in the plan's Declined options table (option | cost of not
+doing it, from code or measurement | re-raise when), say that cost in the same reply, and re-raise it once
+when the signal fires.
 
 ### Delegated and deferred asks: owner, trigger, evidence
 
@@ -726,6 +737,15 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
   persistent process that needs his yes (`rules/process.md` § Clean up after yourself): default to a Claude
   Desktop local scheduled task (first-party, catch-up built in, needs the app open and the Mac awake; it
   starts a NEW session, not this conversation), launchd only for custom automation.
+- DO open every scheduled-task prompt you write (Desktop `create_scheduled_task`, CronCreate) with this
+  unattended-run preamble, once: "No one is watching. Prefer `git -C <abs path>` and absolute paths to
+  `cd <dir> && ...`; prefer read-only commands; check each path named here exists before using it; when a
+  step needs approval, record it as blocked in the task output and continue with the rest." It shapes
+  commands only and grants no permission. DO name only current paths and skills in the prompt (config is
+  `~/.agents`, skills `/sk:agent-config-update` and `/sk:agent-config-sync`; `~/.claude/rules` and
+  `/sk:claude-config-update` were renamed 2026-11-28). TEST: the prompt starts with the preamble and each
+  path in it exists (the fix for a Desktop task that sat 49 min on a `cd ~/.claude && git fetch` approval
+  prompt with nobody present, 2026-11-28).
 - DO schedule a recheck that reads an N-hour data window to fire after the window's end plus 30 min,
   computed in UTC from the window the ask names. TEST: the cron time is at or after the window end (the
   fix for a 24 h regression recheck that fired 3.5 h before its window closed).
