@@ -20,6 +20,12 @@ Keep its event subscription current when changing projects; it owns background r
 `references/parallelization.md` § Keep every machine fed from one queue. TEST: the registered root and
 native session match this orchestrator, and a tool/completion event dispatches eligible work without a wake.
 
+DO read this session's scope first (`hc get $HC_TERMINAL_ID --json`, label `scope`); without the label it is `project`.
+Scope `config` makes this the Config Orchestrator (`references/parallelization.md` § Agent roles): its work is the config
+repo, its asks are the messages sent to it, and it lands through `/sk:agent-config-update` and `/sk:agent-config-sync`.
+It runs no project work and no review belt, writes nothing to Simon, and sends the proof to the session that asked.
+Scope `project` hands every config fault, wish and lesson to it and keeps Simon's ask open until that proof arrives.
+
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
 

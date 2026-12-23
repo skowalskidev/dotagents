@@ -7,6 +7,8 @@ DO land verified units per `references/git-pr-deploy.md`; hold setup learnings p
 `references/remote-machine-setup.md`.
 DO route around a config defect blocking Simon's ask (another route); queue its repair in
 `.context/config-lessons.md` for session end, unless the ask is config, no route exists or he says fix now.
+DO send it, and each config wish or lesson, to the Config Orchestrator: it repairs and lands
+(`references/parallelization.md` § Agent roles).
 DO search for a maintained package, repo or tool feature before any bin/ or hooks/ code: agent-config-update § Search for reuse first.
 TEST: no repair runs while his ask waits.
 
@@ -49,6 +51,3 @@ no agent-typed string passes a human-only gate.
 3. **The session reaches its end.** Once all task work is verified, learn unasked unless an item needs
    Simon (then on its clearing or his go); learn from
    every message Simon typed. Missing evidence is an explicit gap, not a fabricated lesson.
-
-DO use the bounded evidence already collected. A one-off without a durable config cause is a
-no-change result. Generalize per `rules/process.md` § Fix the CLASS of failure.

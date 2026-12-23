@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What became of every ask Simon typed: the auditor's main job (contracts/agent_roles.json `auditor`).
+"""What became of every ask Simon typed: the Config Orchestrator's check on what is still open.
 
 Why: on 23 Dec 2026 he had to ask again for things he had asked before. The caller of the end check wrote down his words,
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.

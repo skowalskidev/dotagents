@@ -2185,7 +2185,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/auditor.py": {
         "mission": "A plan's wrong order or missing step is caught before the work starts, so Simon does not have to point it out.",
-        "purpose": "Runs the auditor role of contracts/agent_roles.json once on a plan: a strong model with a fresh context and no tools reads Simon's words, the plan, the evidence and KPIS.md, and prints findings and advice.",
+        "purpose": "Runs the plan check of contracts/agent_roles.json (`checks.plan`) once on a plan: a strong model with a fresh context and no tools reads Simon's words, the plan, the evidence and KPIS.md, and prints findings and advice.",
         "criteria": [
             "One definition: the instructions, the two moments and the four callers live in contracts/agent_roles.json only.",
             "Prints findings of five kinds (premature, missing, wrong-order, misses-ask, misses-kpi); a view that a part is not worth building is printed as advice and holds nothing.",
@@ -2195,6 +2195,18 @@ CONTRACTS: dict[str, dict] = {
             "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
         ],
     },
+    "bin/agent_door.py": {
+        "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
+        "purpose": "Judges each message between agents against the one table in contracts/agent_roles.json (`messages`), counts it, and in mode refuse turns a wrong one away with the right address.",
+        "criteria": [
+            "Every kind of message two weeks of real use needed passes: lead and own worker, Orchestrator and Reviewer, colleagues with one parent and scope, the Reviewer and the worker it reviews, anyone's lead to the Config Orchestrator. Everything else is a refusal (bin/agent_door.test.py test_the_table_lets_work_flow_and_keeps_one_boss).",
+            "With either side unknown the message goes and is counted as unknown, never refused (test_what_it_cannot_judge_goes_through).",
+            "Mode count turns nothing away. Mode refuse names the right address and keeps the text in a mode-600 file (test_counting_turns_nothing_away_and_refusing_loses_no_text).",
+            "The hook on a raw hc send asks the same check as agent_roles.py send (test_the_hook_turns_a_raw_send_away_only_in_refuse_mode).",
+            "report --fleet reads every machine in use and names one that did not answer (test_the_fleet_report_names_a_machine_that_did_not_answer).",
+            "Message texts stay in state/agent-door on the machine that sent them, readable by this account only, never in the repo.",
+        ],
+    },
     "bin/agent_roles.py": {
         "mission": "Simon can steer everything from the Orchestrator: every agent knows its own role and passes the rest up or down, so no message lands with the wrong agent.",
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
@@ -2202,6 +2214,7 @@ CONTRACTS: dict[str, dict] = {
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
             "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
+            "config-orchestrator is the orchestrator role with scope config: found from every profile, started in the config repo on the home machine only, and two sends at the same moment start exactly one. No agent holds both scopes, and both read the same role text (bin/agent_roles.test.py).",
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
             "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",

@@ -101,7 +101,7 @@ ready|served|finished|merged|held --priority <p>`; `KPIS.md` § Units reads the 
 priority inversions and lead time from these rows.
 
 DO run `bin/auditor.py ask --caller reviewer --moment before` on a batch whose stacks, builds or test accounts depend on
-each other, before the first one starts (`references/parallelization.md` § The auditor).
+each other, before the first one starts (`references/parallelization.md` § The plan check).
 
 ## Step 3 · Serve the highest-ranked ready item; stage the next one just in time
 

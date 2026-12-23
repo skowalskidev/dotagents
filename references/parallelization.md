@@ -977,6 +977,8 @@ There are two, each in its own Herdr space named exactly for the role, and each 
 reviewer as its own role ([Arize, orchestrator-worker agents](https://arize.com/blog/orchestrator-worker-agents-a-practical-comparison-of-common-agent-frameworks),
 [DataCamp, CrewAI vs LangGraph vs AutoGen](https://www.datacamp.com/tutorial/crewai-vs-langgraph-vs-autogen)).
 
+The Worker is the third role, with no space of its own. Each role is defined once, whatever its scope is.
+
 The roles live in ONE place, `contracts/agent_roles.json`: per role its Herdr space, skill, what it
 owns, which topics it routes down, and where everything else goes up. The skills, this section and the
 Herdr mods read it; `bin/agent_roles.py route <role> <topic>` answers handle, `up <role>` or
@@ -985,10 +987,34 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 
 | Agent role | Space name | Skill | Does |
 |---|---|---|---|
-| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config, load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
+| Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns config (scope `config` only), load balancing, machines, PR work, Herdr and every task no other role owns; dispatches, tracks, places; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Worker | none (a child terminal) | the brief | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
 
+- **DO send everything that changes or doubts the config to the Config Orchestrator,** from any session, profile or
+  nightly run: a fault, a wish, a lesson, a rule that contradicts another, "no rule fits my case".
+  `agent_roles.py send config-orchestrator "<message>"`, or `forward config-orchestrator --quote` for Simon's own words.
+  It is the Orchestrator role with scope `config`: the same text, skill and code, one on the home machine for all
+  profiles, started by the first message when none is live. It plans, reviews and lands; Config Workers build for it.
+  It answers and puts the answer into the files. The session Simon typed in answers him and keeps his ask open until
+  the Config Orchestrator sends proof. **DO read the config files yourself, as always; never ask it for a rule first:**
+  with it stopped, all other work goes on. **DON'T put work data in that message** (PR texts, member data, logs): the
+  config repo is public. An agent holds one scope, never both. TEST: `bin/agent_roles.test.py` one Config Orchestrator.
+- **DO write only to whom the table in `contracts/agent_roles.json` `messages` names** (`bin/agent_door.py`):
+  | Who | May write to |
+  |---|---|
+  | Orchestrator | its workers, the Reviewer, the Config Orchestrator |
+  | Reviewer | its workers, the Orchestrator, the Config Orchestrator, the worker that builds the item under review |
+  | Worker | its parent, its own helpers, a colleague with the same parent, the Reviewer |
+  | Config Orchestrator | its workers, every Orchestrator and Reviewer |
+  | Config Worker | its parent, its own helpers, a colleague with the same parent |
+
+  Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
+  colleague's order binds nobody. Simon may write to anyone. In mode `count` it only records what it would turn away;
+  in mode `refuse` it names the right address and keeps the text. **DO switch to `refuse` only after one full working day
+  on every machine, a live test with Simon in it, with `agent_door.py report --fleet` showing 0 wrong refusals.**
+  WHY: 4,647 messages of two weeks replayed on 23 Dec 2026; two leads had given one worker different orders.
+  TEST: `bin/agent_door.test.py`.
 - **DO give each profile its own Orchestrator and Reviewer, each a tab where its context is** (`bin/boundaries.py`,
   one profile per company or client plus Simon's own; `home` in `contracts/agent_roles.json`):
   `agent_roles.py start|send|find --cwd <repo>` resolves the repo's profile. The Orchestrator is a tab in the
@@ -1118,9 +1144,9 @@ TEST: at most one `Orchestrator` and one `Reviewer` space exist; the Orchestrato
 belt rows; every Reviewer message to Simon names a belt item or is a `Forwarded to the Orchestrator:`
 line.
 
-### The auditor: one look at a plan before it starts, one at the end
+### The plan check: one look at a plan before it starts, one at the end
 
-One role in `contracts/agent_roles.json`, run by `bin/auditor.py`: a strong model with a fresh context that sees only
+A check, not a role (`contracts/agent_roles.json` `checks.plan`), run by `bin/auditor.py`: a strong model with a fresh context that sees only
 Simon's words, the plan in order, the evidence and `KPIS.md`. It holds no chat, never talks to Simon and approves
 nothing. WHY: on 2026-12-22 the Orchestrator started a repair while the work it should learn from was still running, so
 an Orchestrator checking only its workers could not have caught it.
@@ -1134,7 +1160,7 @@ and `--moment end` once, with what was built and checked as the evidence.
 | `config` | a change with a new part or several units (`/sk:agent-config-update` step 5) |
 | `nightly` | the night's repairs, in landing order |
 **DO keep every judge** (`references/research.md` § Independent judges, both of them on a config design too), every approval
-and every guard: the auditor is an extra look and replaces none of them.
+and every guard: the plan check is an extra look and replaces none of them.
 **DO take each finding or write why not, then `mark` it right or wrong once known.** Its advice (a part is not worth
 building) holds nothing. **DO record what it failed to say with `miss`** when Simon or an agent finds it: the case is saved,
 and `cases` replays them after a change to its instructions. `report` gives runs, right, wrong, misses, time and tokens.

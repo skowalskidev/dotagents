@@ -1612,7 +1612,7 @@ def check_pr_status_covers_all_authored_open_prs() -> None:
 
 
 def check_asks_resurface_and_roles_route() -> None:
-    for test in ("obligations.test.py", "agent_roles.test.py", "auditor.test.py", "observed_progress.test.py", "ask_binding.test.py"):
+    for test in ("obligations.test.py", "agent_roles.test.py", "agent_door.test.py", "auditor.test.py", "observed_progress.test.py", "ask_binding.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
