@@ -465,9 +465,13 @@ video upload):
    (Codex config reference, `apps.<id>`: `auto | prompt | writes | approve`); a per-tool
    `apps.<id>.tools.<tool>.approval_mode` alone, and the `_<tool>` and `"<app>.<tool>"` spellings, did
    not clear the block. Never write `approve` to `~/.codex/config.toml`.
-2. Passes `-C <dir>` and absolute file paths (exec otherwise runs in the repo directory and relative
-   paths break), and `-s workspace-write -c sandbox_workspace_write.network_access=true` when the run
-   uploads bytes with `curl`.
+2. Passes `-C <absolute owning repository>` and absolute file paths. Resolve the route from that
+   same repository so its origin selects the intended work/personal boundary; a scratch directory
+   such as `/tmp` is not an action context. Apply this to read recipes too. Verify recipe cwd,
+   resolved boundary and connected workspace agree before the call. Keep drafts in scratch through
+   absolute paths, and use `-s workspace-write -c sandbox_workspace_write.network_access=true` only
+   when the existing authorized route uploads bytes with `curl`. TEST: a work Slack recipe resolves
+   from its work repository, and a personal scratch cwd never supplies its service identity.
 3. Measures the draft first: `python3 ~/.agents/bin/outbound_message.py check <draft-file>`;
    expect `ok`, and cut the draft on exit 1. The PreToolUse guard does not see a `codex exec` prompt.
    After a relayed send ask, also `python3 ~/.agents/bin/ask_binding.py cite --ask <id> --draft

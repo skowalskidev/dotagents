@@ -551,6 +551,58 @@ def test_one_set(tmp: Path):
     body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)
     engine("one-set", str(body), "--new", str(fresh))
     check(body.read_text() == top + evidence_set("ddd4444") + foot, f"one-set --new did not replace in place:\n{body.read_text()}")
+
+
+def test_live_body_safety():
+    """A missing/empty fetch or a concurrent edit cannot be used for a live replacement."""
+    from unittest import mock
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("pr_evidence_live_body", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = SimpleNamespace(body=None, repo="example/repo", pr="7", repin="a" * 40, apply=True)
+    endpoint = "repos/example/repo/pulls/7"
+    initial = {"body": "## TLDR\n\nKeep the original description.\n"}
+    for bad in ({}, {"body": None}, {"body": ""}, {"body": "  \n"}):
+        with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(bad))) as api:
+            try:
+                mod.cmd_evidence_base(args)
+            except SystemExit:
+                pass
+            else:
+                check(False, "evidence-base accepted an empty or missing live body")
+            check(len(api.call_args_list) == 1, "empty fetch reached a mutation or extra API call")
+    replies = [SimpleNamespace(stdout=json.dumps(initial)),
+               SimpleNamespace(stdout=json.dumps({"body": "A concurrent author edit."}))]
+    with mock.patch.object(mod.subprocess, "run", side_effect=replies) as api:
+        try:
+            mod.cmd_evidence_base(args)
+        except SystemExit:
+            pass
+        else:
+            check(False, "evidence-base overwrote a concurrent body edit")
+        check(all("PATCH" not in call.args[0] for call in api.call_args_list),
+              "concurrent edit reached PATCH")
+    with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(initial))) as api:
+        mod.cmd_evidence_base(args)
+        calls = [call.args[0] for call in api.call_args_list]
+        check(len(calls) == 3 and "PATCH" in calls[-1], "unchanged valid body did not reach one PATCH")
+        check(all(endpoint in call for call in calls), "live body operation omitted its repository")
+    one_args = SimpleNamespace(body=None, repo="example/repo", pr="7", new=None, head=None, apply=True)
+    fake_gate = mod.landing_gate()
+    with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps({"body": "", "head": {"sha": "b" * 40}}))) as api, \
+         mock.patch.object(mod, "landing_gate", return_value=fake_gate), \
+         mock.patch.object(fake_gate, "fetch_comments", return_value=("tester", [])), \
+         mock.patch.object(fake_gate, "viewer", return_value="tester"):
+        try:
+            mod.cmd_one_set(one_args)
+        except SystemExit:
+            pass
+        else:
+            check(False, "one-set accepted an empty live body")
+        check(len(api.call_args_list) == 1, "one-set empty fetch reached mutation/comment deletion")
+
+
 def test_evidence_base(tmp: Path):
     """BEFORE is the base the PR was opened on, recorded once and reused across iterations and merges of main
     (Simon, 15 Dec 2026: "BEFORE must mean before this PR came about, not the previous iteration")."""
@@ -630,6 +682,98 @@ def test_visible(tmp: Path):
           f"a clear change passes and names its callout box: {clear.stdout}{clear.stderr}")
 
 
+def test_run_uses_the_bounded_encoder(tmp: Path):
+    """The public run command cannot retain its former unbounded subprocess path."""
+    from unittest import mock
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("pr_evidence_run_encode", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = SimpleNamespace(clip="fixture.mp4", taps=None, no_taps="no touches in fixture", fps=30,
+                           title="Fixture", caption="Bounded render", out=str(tmp / "run.mp4"),
+                           preset="veryfast", still=2)
+    child = mock.Mock()
+    child.wait.return_value = 0
+    child.poll.return_value = 0
+    with mock.patch.object(mod, "need", side_effect=lambda tool: tool), \
+         mock.patch.object(mod, "probe", return_value=(200, 400, 1.0)), \
+         mock.patch.object(mod, "blank_gate"), mock.patch.object(mod, "stills", return_value=[]), \
+         mock.patch.object(mod, "band", return_value=Image.new("RGB", (780, 150))), \
+         mock.patch.object(mod.subprocess, "Popen", return_value=child) as start, \
+         mock.patch.object(mod.subprocess, "run", side_effect=AssertionError("unbounded render path")):
+        try:
+            mod.cmd_run(args)
+        except AssertionError as error:
+            check(False, str(error))
+        else:
+            check(start.call_count == 1, "public run did not start its one owned bounded encoder")
+
+def test_bounded_encode(tmp: Path):
+    """A stalled encoder is killed/reaped, progress cannot evade its deadline, and ffmpeg threads stay capped."""
+    from unittest import mock
+    spec = importlib.util.spec_from_file_location("pr_evidence_encode", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    target = tmp / "bounded.mp4"
+    command = ["ffmpeg", "-i", "input.mp4", "-c:v", "libx264", str(target)]
+    for mode in ("success", "stalled", "progress", "failed"):
+        if target.exists():
+            target.unlink()
+        clock = [0.0]
+        class Encoder:
+            def __init__(self, argv, **kwargs):
+                self.argv = argv
+                self.stderr = kwargs["stderr"]
+                self.returncode = None
+                self.killed = False
+                self.waited_after_kill = False
+            def wait(self, timeout):
+                if self.killed:
+                    self.waited_after_kill = True
+                    return self.returncode
+                if mode in ("success", "failed"):
+                    self.returncode = 0 if mode == "success" else 1
+                    if mode == "failed":
+                        self.stderr.write(b"fixture codec failed")
+                    return self.returncode
+                clock[0] += timeout
+                if mode == "progress":
+                    with target.open("ab") as out:
+                        out.write(b"growth")
+                raise subprocess.TimeoutExpired(self.argv, timeout)
+            def poll(self):
+                return self.returncode
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+        made = []
+        def start(argv, **kwargs):
+            child = Encoder(argv, **kwargs)
+            made.append(child)
+            return child
+        with mock.patch.object(mod.subprocess, "Popen", side_effect=start), \
+             mock.patch.object(mod.time, "monotonic", side_effect=lambda: clock[0]):
+            try:
+                mod.encode_media(command, 1, "fixture segment")
+            except SystemExit:
+                check(mode != "success", "healthy encoder was refused")
+            else:
+                check(mode == "success", "stalled/failed encoder was reported successful")
+        check(len(made) == 1, "encode retried or never started its single child")
+        if not made:
+            continue
+        child = made[0]
+        argv = child.argv
+        check("-filter_complex_threads" in argv and argv[argv.index("-filter_complex_threads") + 1] == "2",
+              "complex filter thread count was uncapped")
+        check(argv[-3:-1] == ["-threads", "2"], "output encoder threads were uncapped")
+        check(argv[argv.index("-i") - 2:argv.index("-i")] == ["-threads", "2"], "input decoder threads were uncapped")
+        if mode in ("stalled", "progress"):
+            check(child.killed and child.waited_after_kill, "timed-out child was not killed and reaped")
+            check(clock[0] <= 125, "output progress evaded the bounded wall time")
+        else:
+            check(not child.killed, "completed child was signalled unnecessarily")
+
 def main() -> int:
     for tool in ("ffmpeg", "ffprobe"):
         if subprocess.run(["which", tool], capture_output=True).returncode != 0:
@@ -641,8 +785,11 @@ def main() -> int:
         test_before_comes_from_the_base(tmp)
         test_run_band_look()
         test_size_images(tmp)
+        test_bounded_encode(tmp)
+        test_run_uses_the_bounded_encoder(tmp)
         test_one_set(tmp)
         test_evidence_base(tmp)
+        test_live_body_safety()
         test_fold_comment()
         test_fails_fast(tmp)
         test_visible(tmp)

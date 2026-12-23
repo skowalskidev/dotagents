@@ -671,6 +671,44 @@ class GateTests(unittest.TestCase):
         self.assertEqual(migrated["pid_start"], old["pid_start"])
         self.assertEqual(migrated["stages"], [])
 
+    @mock.patch.object(gate, "pid_start", return_value="offline-claim-owner")
+    def test_completed_simulator_run_drops_its_claim_on_success_and_failure(self, _identity):
+        for exit_code in (0, 7):
+            with self.subTest(exit_code=exit_code):
+                gate.secure_root(self.root)
+                gate.write_claims(self.root, {SIM: "mine"})
+                with mock.patch.object(gate, "shutdown_owned") as shutdown:
+                    code = gate.run_command(self.root, "mine", SIM,
+                                            [sys.executable, "-c", "raise SystemExit(%d)" % exit_code])
+                self.assertEqual(code, exit_code)
+                shutdown.assert_called_once_with(SIM)
+                self.assertIsNone(gate.read_state(self.root))
+                self.assertEqual(gate.read_claims(self.root), {})
+
+    @mock.patch.object(gate, "pid_start", return_value="offline-claim-owner")
+    def test_release_drops_only_the_exact_owned_simulator_claim(self, _identity):
+        token = gate.acquire(self.root, "mine", os.getpid(), SIM)
+        gate.write_claims(self.root, {SIM: "mine", SIM2: "someone-else"})
+        gate.release(self.root, token)
+        self.assertEqual(gate.read_claims(self.root), {SIM2: "someone-else"})
+
+    @mock.patch.object(gate, "pid_start", return_value="offline-claim-owner")
+    def test_release_keeps_claims_when_owned_simulator_is_still_booted(self, _identity):
+        token = gate.acquire(self.root, "mine", os.getpid(), SIM)
+        gate.write_claims(self.root, {SIM: "mine"})
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
+            with self.assertRaises(gate.Busy):
+                gate.release(self.root, token)
+        self.assertEqual(gate.read_claims(self.root), {SIM: "mine"})
+        self.assertEqual(gate.read_state(self.root)["token"], token)
+
+    @mock.patch.object(gate, "pid_start", return_value="offline-claim-owner")
+    def test_release_does_not_drop_a_changed_claim_owner(self, _identity):
+        token = gate.acquire(self.root, "mine", os.getpid(), SIM)
+        gate.write_claims(self.root, {SIM: "someone-else"})
+        gate.release(self.root, token)
+        self.assertEqual(gate.read_claims(self.root), {SIM: "someone-else"})
+
     def test_release_needs_shutdown(self):
         token = gate.acquire(self.root, "mine", os.getpid(), SIM)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
@@ -2962,7 +3000,8 @@ class StackTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve() / "capacity"
         self.host = {"stacks": [], "vm_gib": 7.75, "sessions": [], "activity": {}}
-        for name, value in (("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90)):
+        # vm_gib is a Docker VM of its own; on Linux Docker shares the host's memory, and the cap with it (test_cap_derives...).
+        for name, value in (("simulator_pressure", (0, 8)), ("cpu_idle_percent", 90), ("docker_shares_host", False)):
             patch = mock.patch.object(gate, name, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)

@@ -216,7 +216,12 @@ its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB 
 give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
 again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
-machine while a strong one is registered. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
+machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
+and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
+`job_size` keeps its conservative text rule; a suite counts only when the brief assigns it here. A small label never bypasses a heavy-step or stack lease.
+A headroom wait names elapsed seconds without changing admission. DO name the native operation or
+home-only login behind `--needs macos`; a web walk, browser recording, test or review uses ordinary
+fleet placement, with normal queueing or Mac spill when servers have no room. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
 `machine_allocator.test.py AgentCap` (the fix for 7 agents and 7 kernel OOM kills on the weakest box,
 2026-12-22).
 Sustained load backlog refuses new work even on a full-budget worker; the provider CPU allowance
@@ -421,11 +426,20 @@ regressions replay a worker at five times its core count beside a cool capable w
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
   `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
   otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
+  Native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
+  pods, signing or a connected device) retain macOS. Native execution words anywhere also retain macOS,
+  unless a separate earlier instruction assigns portable source work. The injected filesystem preamble is excluded. A later native step does not pin the source phase: remote workers receive a handoff naming
+  the exact source head, pending native command and `place --kind ios --stage native`. Retain that step
+  as unverified until its Mac result returns. Home-machine config still follows its own landing rule.
   An explicit `--on` must match the allocator's pick, or carry a matching platform `--needs` or a
   platform/credential-boundary `--reason`. Overrides are logged and still pass readiness, boundary,
   subscription, capacity and thrash filters. Setup verification uses `--setup --needs <platform>`.
   DO retain each provider's placement reason; any capacity-blocked provider returns BUSY, even when a
   later provider lacks the required login. REFUSED means every provider refused, never a hidden wait.
+  DO keep a capacity-blocked CLI job in the existing queue after its bounded wait; acceptance means queued,
+  not started. Retain its declared size, source project, boundary, role and native requirement across
+  process restarts. Repeated submissions preserve an existing owner or human hold; the ordinary fleet
+  event starts one worker when capacity returns. A journal failure retains BUSY rather than claiming acceptance.
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.

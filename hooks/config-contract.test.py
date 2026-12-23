@@ -3272,7 +3272,9 @@ def check_test_browser_tabs_stay_labelled_and_swept() -> None:
     browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
     for phrase in ("test-browser-tabs.py label --task", "pass it as `initScript` on EVERY `navigate_page`",
                    "DON'T set `document.title` once", "test-browser-tabs.py sweep --task",
-                   "before step 1 and before every later step message", "whichever session opened it"):
+                   "before step 1 and before every later step message", "whichever session opened it",
+                   "test-browser-tabs.py open --url", "step --task", "closes only earlier windows carrying your exact owner label",
+                   "notice never blocks a reply"):
         check(phrase in browser, f"browser-debugging.md § Tab labels and stale tabs lost: {phrase}")
 
 
@@ -4100,8 +4102,7 @@ def check_screenshot_report_preserves_evidence() -> None:
 
 def check_pr_evidence_template_stacks_bands_above_ui() -> None:
     # Homebrew python3 carries Pillow; /usr/bin/python3 does not. The engine's own deps are in the Brewfile.
-    result = subprocess.run(["python3", str(ROOT / "bin" / "pr-evidence.test.py")],
-                            capture_output=True, text=True, timeout=300)
+    result = run(["python3", str(ROOT / "bin" / "pr-evidence.test.py")], timeout=300)
     check(result.returncode == 0, "PR evidence template regression: " + result.stdout + result.stderr)
     skill = (ROOT / "skills/sk/skills/ship-screenshot-changes/SKILL.md").read_text()
     check("bin/pr-evidence.py" in skill and not (ROOT / "skills/sk/skills/ship-screenshot-changes-advanced").exists(),
@@ -4553,6 +4554,8 @@ def check_merge_word_runs_deploy_tldr() -> None:
 
 
 def check_lean_long_running_sessions() -> None:
+    gateway = run([sys.executable, str(ROOT / 'bin/herdr.test.py')])
+    check(gateway.returncode == 0, "bin/herdr.test.py failed: " + (gateway.stdout + gateway.stderr)[-1000:])
     out = run([sys.executable, str(ROOT / 'bin/session_rotate.test.py')])
     check(out.returncode == 0, "bin/session_rotate.test.py failed: " + (out.stdout + out.stderr)[-600:])
     alloc = (ROOT / "bin" / "machine_allocator.py").read_text()

@@ -245,6 +245,13 @@ progress or peer reply cannot cover a human question. PRs, worker assignments an
 keep their own evidence requirements. A substantive request with no tracked work receives an owned
 work item. No separate reconciliation note is needed merely to acknowledge the input.
 
+DO capture a final reply's explicit PR go-or-stop choice as a Simon-owned obligation when work is
+paused. The native Stop path records it; a busy store retries from the native final on the next
+prompt pass without another Stop block. A parked or ended worker does not release it. Only the exact native human reply releases a go choice; a stop choice keeps
+the work hold. A near reply names the unmatched choice to the parent, and a merged or closed PR
+ends the hold from its fresh source state. Existing spend, merge and production-write approvals still apply. TEST:
+`work_queue.test.py ProactiveReconciliation` replays a failing-check PR before any manual hold.
+
 A pasted terminal conversation supplies historical evidence. Intake retains the original paste and
 records the new commentary separately. Worker reports inside it do not reopen delivered work.
 A fresh matching-head queue entry or armed auto-merge request puts the existing merge order in
@@ -914,7 +921,9 @@ product's flow. The source's behaviour is the spec; the port reproduces it, neve
 1. **Inventory the source first:** before any port code, write `.context/<slug>-parity.md`, one row per
    state and path the source handles (happy path, empty, loading, error and retry, offline, signed
    out, already owns it, decline then back), each with the source's `file:line` and what the person
-   sees and can do there. Read the source's code; a ticket or a summary never replaces it.
+   sees and can do there. Read the source's code; a ticket or a summary never replaces it. For each
+   corresponding screen, compare the exact visible text and every price, currency, billing interval
+   and offer condition under the same locale and cohort. A successful purchase does not prove parity.
 2. **Accept the build on the parity table:** `| State | Source | Port | Test | Verdict |`, Source and
    Port each a `file:line`, one row per inventory row, Verdict `MATCH` or `CANT`, and a test per row
    that drives that state on the port. Post it in the PR body as `## Parity`; `bin/pr-landing-gate.py`

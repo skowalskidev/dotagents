@@ -123,16 +123,94 @@ def bare_linux_preference(args):
             and not LINUX_JOB.search(task_brief(args.brief) + ' ' + (getattr(args, 'reason', None) or '')))
 
 
-def requires_macos(brief):
+
+def macos_operation(text):
+    """One shared recognition of a real native operation, including Swift and device tooling."""
+    native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
+              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
+              # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
+              r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
+              r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
+              r'\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b|'
+              r'\b(?:build|archive|upload)\b[^.\n]{0,60}\b(?:iphone|ipad|ios|testflight|app store)\b|'
+              r'\b(?:iphone|ipad|ios)\b[^.\n]{0,30}\b(?:build|archive)\b|'
+              r'(?:^|\n)\W*(?:\d+[.)]\s*)?(?:create|boot|drive|run|use|test)\b[^.\n]{0,100}\bsimulators?\b')
+    return bool(re.search(native, text, re.I))
+
+
+def bare_macos_preference(args):
+    """A Mac-only request needs a native operation or an explicitly home-only credential, not fleet load."""
+    if getattr(args, 'needs', None) != 'macos' or getattr(args, 'setup', False):
+        return False
+    constraints = getattr(args, 'queue_constraints', None) or {}
+    if constraints.get('kind') == 'ios' or constraints.get('stage') == 'native':
+        return False
+    reason = getattr(args, 'reason', None) or ''
+    if re.search(r'\b(?:login|keychain|credentials?)\b', reason, re.I) and re.search(
+            r'\bonly (?:on|this|here)|\b(?:mac|home|local)[ -]only\b', reason, re.I):
+        return False
+    brief = getattr(args, 'brief', None) or ''
+    text = '\n'.join(native_parts(brief))
+    return not (macos_operation(reason) or MACOS_SOURCE.search(text) or
+                requires_macos(brief) and macos_operation(text))
+
+
+MACOS_SOURCE = re.compile(
+    r'\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|assets)\b|'
+    r"(?:^|[\s`'\"(/])ios/|\bpods?\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bsigning\b|"
+    r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
+    r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
+
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assigned native step remains pending: '
+            'preserve the source head and report its exact native command to your parent. '
+            'The parent places only that step with `machine_allocator.py place --kind ios --stage native`, '
+            'retaining native leases, credentials and existing approval gates. Do not call the whole job verified '
+            'until that native result comes back.')
+
+
+def native_parts(brief):
+    """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
     try:
-        files = ''.join('\n' + text for _, text in brief_files(brief))
+        files = [text for _, text in brief_files(brief)]
     except ValueError:
-        files = ''
-    return bool(MACOS_JOB.search(task_brief(brief) + files))
+        files = []
+    return [task_brief(brief or '').replace(FILESYSTEM_BRIEF, '').strip(), *files]
+
+
+def native_line(text):
+    return bool(MACOS_JOB.search(text)) or macos_operation(text)
+
+
+def requires_macos(brief):
+    """Native source always stays home. Only an earlier portable task can hand off a later native step."""
+    parts = native_parts(brief)
+    if any(CONFIG_JOB.search(text) or MACOS_SOURCE.search(text) for text in parts):
+        return True
+    portable = re.compile(r'(?:^|[.!?]\s+|\n)\s*(?:fix|build|write|refactor|edit|implement|repair|add|update)\b|'
+                          r'(?:^|\n)\s*run (?:the )?(?:web|server|unit|python|node) tests?\b', re.I)
+    for text in parts:
+        step = MACOS_JOB.search(text)
+        if step is None and not macos_operation(text):
+            continue
+        if step is None:
+            return True
+        prefix = text[:step.start()]
+        # A distinct source-work instruction must precede the native step, not a verb in its own clause.
+        clauses = re.split(r'(?<=[.!?])\s+|\n', prefix)
+        if not any(portable.search(clause) for clause in clauses[:-1]):
+            return True
+    return False
+
+
+def has_mac_step(brief):
+    return any(native_line(text) for text in native_parts(brief))
 
 
 def platform_need(args):
     """An explicit platform wins; otherwise native tools and home config require macOS."""
+    if bare_macos_preference(args):
+        return 'any'
     return (getattr(args, 'needs', None) or getattr(args, 'placement_needs', None)
             or ('macos' if requires_macos(args.brief) else 'any'))
 
@@ -162,7 +240,8 @@ def place_worker(args, boundary):
         result = place_worker_once(args, boundary, remote_wait=first)
         if result[0] != machine_allocator.BUSY or remaining <= 0:
             return result
-        print('waiting for headroom: ' + result[2], file=sys.stderr)
+        print('waiting for headroom (%ds elapsed): %s' % (max(0, int(time.monotonic() - started)), result[2]),
+              file=sys.stderr)
         time.sleep(min(machine_allocator.PLACE_RETRY_S, max(0, deadline - time.monotonic())))
 
 
@@ -182,7 +261,7 @@ def place_worker_once(args, boundary, remote_wait=False):
         machine_allocator.apply_reservations(data, loads, now_ts)
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
-        task = {'boundary': boundary, 'kind': 'general', 'size': machine_allocator.job_size(args.brief),
+        task = {'boundary': boundary, 'kind': 'general', 'size': getattr(args, 'job', None) or machine_allocator.job_size(args.brief),
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority, 'remote_wait': remote_wait,
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name, 'role': getattr(args, 'role', None)}
         replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
@@ -197,6 +276,8 @@ def place_worker_once(args, boundary, remote_wait=False):
                     task[key] = constraints[key]
             if isinstance(task.get('needs'),str):
                 task['needs'] = machine_allocator.parse_needs(task['needs'])
+        if getattr(args, 'job', None):
+            task['size'] = args.job
         unavailable = []
         for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
             task['agent'] = AGENT_KIND[provider]
@@ -229,6 +310,9 @@ def place_worker_once(args, boundary, remote_wait=False):
                 if getattr(args,'launch_id',None):
                     task['launch_id'] = args.launch_id
                     args.owns_reservation = True
+                args.placement_evidence = dict(task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
+                                               load_before=machine_allocator.load_snapshot(loads),
+                                               refused=result['refused'], busy=result['busy'])
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
                 why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
@@ -566,6 +650,9 @@ def remember_launch(args, provider, run):
                    needs=platform_need(args), placement_reason=getattr(args, 'reason', None),
                    session=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID'),
                    recovery_root=getattr(args, 'recovery_root', args.name))
+    if getattr(args, 'job', None):
+        receipt['job'] = args.job
+        receipt['queue_constraints'] = dict(receipt.get('queue_constraints') or {}, size=args.job)
     receipt['role'] = getattr(args, 'role', None) or agent_setup.infer_role(args.name, task_brief(args.brief))
     receipt['deep'] = getattr(args, 'deep', None)
     receipt['setting'] = agent_setup.model_policy()['roles'][receipt['role']] if provider == 'anthropic' else None
@@ -973,6 +1060,9 @@ def worker_role(args, run):
 
 def launch_worker(args, run, sleep, placement, before_start):
     args.role, args.deep = worker_role(args, run)
+    if bare_macos_preference(args):
+        args.needs = 'any'
+        print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)
     args.placement_needs = platform_need(args)
     try:
         dark = ship_off_problem(args.brief)
@@ -1024,7 +1114,16 @@ def launch_worker(args, run, sleep, placement, before_start):
 
     if rc:
         print(f'placement: none reason={reason}', file=sys.stderr)
-        return rc, {'name': args.name, 'error': reason}
+        result = {'name': args.name, 'error': reason}
+        if rc == machine_allocator.BUSY:
+            try:
+                source = (registered_checkout(expected_origin, None, run) if requested_repo or foreign_home else args.cwd)
+            except (OSError, ValueError):
+                result['queue_error'] = 'verified source checkout unavailable; capacity remains busy'
+            else:
+                if source:
+                    result['queue_context'] = dict(cwd=source, boundary=boundary, project_origin=expected_origin)
+        return rc, result
     args.on = None if pick['local'] else pick['name']
     print(f'placement: {pick["name"]} reason={reason}', file=sys.stderr)
     try:
@@ -1070,6 +1169,8 @@ def launch_worker(args, run, sleep, placement, before_start):
             args.brief = inline_brief_files(args.brief)
         except ValueError as exc:
             return 2, {'name': args.name, 'error': str(exc)}
+    if ssh_on and platform_need(args) == 'any' and has_mac_step(args.brief) and MAC_STEP not in args.brief:
+        args.brief += MAC_STEP
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
@@ -1175,7 +1276,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                     expected_throughput=pick.get('expected_throughput'), free_cores=pick.get('free_cores'),
                     boundary=boundary, provider=provider, launch_id=args.launch_id,
                     placement_needs=args.placement_needs, receipt_needs=receipt_needs,
-                    platform_receipt_matches=receipt_needs == args.placement_needs)])
+                    platform_receipt_matches=receipt_needs == args.placement_needs,
+                    **getattr(args, 'placement_evidence', {}))])
                 machine_allocator.schedule_outcome_scan()
             except Exception as exc:
                 print('worker_launch: worker is live; outcome recording needs repair: '+type(exc).__name__,file=sys.stderr)
@@ -1187,6 +1289,28 @@ def launch_worker(args, run, sleep, placement, before_start):
             'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')})
     return 1, {'name': args.name, 'provider': None, 'fallback_from': tried}
 
+
+
+def queue_when_full(args, result, brief, claimed=None):
+    """Accept BUSY as queued only after the launch verified its source identity. Refusals are never queued."""
+    if getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
+        return None
+    if claimed:
+        return dict(label=claimed, state='queued', created=False)
+    context = result.get('queue_context')
+    if not isinstance(context, dict) or not context.get('cwd') or not context.get('boundary'):
+        return None
+    import work_queue
+    provider = getattr(args, 'required_provider', None) or named_provider(brief) or agent_setup.current_provider()
+    return work_queue.enqueue_busy_launch(dict(
+        label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
+        boundary=context['boundary'], project_origin=context.get('project_origin'),
+        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(brief),
+        platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
+        priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
+        agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
+        task_tier=getattr(args, 'task_tier', None),
+        **({'machine': args.placement_on} if getattr(args, 'placement_on', None) not in (None, 'here') else {})))
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
@@ -1227,10 +1351,14 @@ def main(argv=None):
     p.add_argument('--label', help='the task label (classified when --priority is absent; merge orders count)')
     p.add_argument('--role', choices=sorted(agent_setup.model_policy()['roles']),
                    help='sets model and effort (contracts/model_policy.json); default inferred from name and brief')
+    p.add_argument('--job', choices=('small', 'big'), help='declared execution size; default: infer from brief')
     p.add_argument('--task-tier', choices=('hotfix', 'light', 'standard', 'deep'),
                    help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
+    if bare_macos_preference(args):
+        args.needs = 'any'
+        print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)
     if bare_linux_preference(args):
         args.needs = None
         print('worker_launch: --needs linux ignored: the brief names no Linux work, so any machine with room and quota '
@@ -1250,11 +1378,24 @@ def main(argv=None):
     if row:
         print(f'worker_launch: claimed queue row "{row}" for {args.name}', file=sys.stderr)
     rc, result = 1, {'name': args.name, 'error': 'launch interrupted'}
+    original_brief = args.brief
     try:
         rc, result = launch(args)
     finally:
         if token:
             work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None)
+    if rc == machine_allocator.BUSY:
+        try:
+            queued = queue_when_full(args, result, original_brief, row if token else None)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result['queue_error'] = str(exc)[:200]
+        else:
+            if queued:
+                result.update(queued=queued['label'], queue_state=queued['state'],
+                              next='accepted in the work queue; the existing fleet dispatcher starts it when capacity returns')
+                result.pop('queue_context', None)
+                result['capacity_reason'] = result.pop('error', 'capacity busy')
+                rc = 0
     print(json.dumps(result))
     return rc
 

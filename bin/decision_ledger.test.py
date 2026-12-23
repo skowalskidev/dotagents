@@ -368,6 +368,35 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     check("2116" not in g.strip_echoes(reply + "\n\nwhy?", reply.split("\n")),
           "(1) a short order line inside a pasted multi-line reply was kept as his order")
 
+    # (1b) 2026-12-23: he complained about missing links with the reply's own closing line behind his words; the hook
+    # logged four merge orders. Words quoted from a reply order nothing, and his real order beside them still does.
+    closing = "Still open with you: `merge 2760 2720 in time for midnight`, `merge 2727`, `merge 2745` and `picks yes`."
+    quoted = "Still open with you: merge 2760 2720 in time for midnight, merge 2727, merge 2745 and picks yes."
+    linked = "Reply `merge 2116 when ready` or see [#2121](https://github.com/o/r/pull/2121) now that the checks are green again."
+    hold = "I suggest you hold #2116 until the last checks are green."
+    for text, reply, want in (
+            ("you're still not providing links alywas " + quoted, closing, []),
+            (quoted + " where are the links", closing, []),
+            ('what is this? "' + quoted + '"', closing, []),
+            ("why no link? merge 2760 2720 in time for midnight, merge 2727, merge 2745", closing, []),
+            ("you're not providing links " + quoted + "\nmerge 2745", closing, ["2745"]),
+            ("merge 2727", closing, ["2727"]), ("ok merge 2727", closing, ["2727"]),
+            ("ok merge 2760 2720 in time for midnight", closing, ["2760", "2720"]),
+            ("yes merge 2760 2720 in time for midnight, merge 2727, merge 2745", closing, ["2760", "2720", "2727", "2745"]),
+            ("ok merge 2116 when ready", linked, ["2116"]),
+            ("merge these 2 \u00b7 #12 the sign-up consent box here \u00b7 #13 the steadier sign-in screen and make one of them",
+             "Ready: \u00b7 #12 the sign-up consent box here \u00b7 #13 the steadier sign-in screen", ["12", "13"]),
+            ("see #2121 now that the checks are green again. why? merge #2116", linked, ["2116"])):
+        got = [n for n, _, _ in dl.explicit_orders(g.strip_echoes(text, ["Earlier reply.", reply]))]
+        check(got == want, f"(1b) {text[:70]!r} ordered {got}, not {want}")
+    check(g.strip_echoes("ok merge it when the checks are green", ["Say merge it when the checks are green."]) != "ok", "(1b) an order without a number was cut")
+    check("hold #2116 until" in g.strip_echoes("ok then hold #2116 until the last checks are green.", [hold]), "(1b) a hold he took over was dropped")
+    tpath.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [
+        {"type": "text", "text": "All good.\n\n" + closing}]}}) + "\n")
+    before = len(dl.replay(project))
+    say("you're still not providing links alywas " + quoted, transcript=str(tpath))
+    check(len(dl.replay(project)) == before, f"(1b) the quoted closing line was logged: {list(dl.replay(project).values())[before:]}")
+
     # (a) every form he types logs one order per PR, with its condition.
     sk = ("<command-message>sk:ship-full-detailed-workflow</command-message>\n<command-name>/sk:ship-full-detailed-workflow"
           "</command-name>\n<command-args>merge when ready " + REPO + "2116</command-args>")
