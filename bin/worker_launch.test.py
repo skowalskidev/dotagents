@@ -1010,7 +1010,10 @@ class SmallJobStackLease(_capacity.StackTests):
         self.assertNotIn('/w/new', _capacity.gate.read_stack_leases(self.root))
 
 _result = unittest.TestResult()
-with mock.patch.object(_capacity.gate, 'machine_stack_leases', return_value={}), \
+# The borrowed class runs without its module's setup: the host's own free memory and paging never decide it.
+with mock.patch.object(_capacity.gate.host_platform, 'memory_capacity', return_value={}), \
+        mock.patch.object(_capacity.gate.host_platform, 'swap_pages', return_value=None), \
+        mock.patch.object(_capacity.gate, 'machine_stack_leases', return_value={}), \
         mock.patch.object(_capacity.gate, 'PARK', Path('/nonexistent/offline/session_park.py')):
     SmallJobStackLease().run(_result)
 check(_result.wasSuccessful(), 'a stated small job bypassed the existing saturated stack cap: ' + str(_result.errors + _result.failures))
