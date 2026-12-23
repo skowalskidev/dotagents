@@ -3598,11 +3598,16 @@ def bare_option_reason(said, payload):
         return ""
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
+    try:
+        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(said)
+    except Exception:  # noqa: BLE001 - a broken link check never holds a reply
+        pass
     if not found:
         return ""
     return ("Your last message refers to an ask without naming it (" + "; ".join(found)[:400] + "). Send one short line "
-            "per ask that names the thing itself and his exact reply words; write the question and its options out only if "
-            "he has not been shown them (references/tldr-report-formats.md § Human-facing messages).")
+            "per ask that names the thing itself and his exact reply words, with each PR or ticket number in them linked in that same "
+            "line (`merge 12`: what it does, [#12](its URL)); write the question and its options out only if "
+            "he has not been shown them (references/tldr-report-formats.md §§ Human-facing messages, Links).")
 
 
 def ship_off_offer_reason(said, payload):

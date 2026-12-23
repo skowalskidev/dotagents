@@ -151,6 +151,26 @@ class AdvisoryTests(unittest.TestCase):
                     self.assertEqual(guard.transform_references(linked, {'7': pr}), (linked, []))
                     self.assertEqual(guard.bare_references(linked.replace(run, pr)), ['#7'])
 
+    def test_reply_words_need_their_link_and_their_subject(self):
+        url = "https://github.com/org/repo/pull/"
+        # The closing line he quoted back on 2026-12-23: four numbers, no link, and an answer to nobody knows what.
+        closing = "Still open with you: `merge 2760 2720 in time for midnight`, `merge 2727`, `merge 2745` and `picks yes`."
+        found = guard.bare_reply_words(closing)
+        self.assertEqual(4, len(found), found)
+        for number in ("2760", "2720", "2727", "2745"):
+            self.assertIn("#" + number, " ".join(found))
+        self.assertIn("`picks yes` does not say what it is about", found)
+        for bad in ("Your part: reply `merge 2727` if you're happy with it.", "1. Say `close #1667`.",
+                    f"`merge 2760 2720` turns on both Pip tips, see [#2760]({url}2760).", f"- [#1966]({url}1966): `merge #1966`",
+                    "Still waiting on your word: `pause Pip`."):
+            self.assertTrue(guard.bare_reply_words(bad), bad)
+        for good in (f"`merge 2727`: the paywall shows seat alerts first ([#2727]({url}2727)).",
+                     f"Still open with you: `picks yes` keeps the three hotel picks on [the board](https://example.com/board).",
+                     f"[`merge 2727`]({url}2727) puts seat alerts first on the paywall.",
+                     "Run `kill 48213`, then `sleep 3000` and open port `8080`.", "It uses `git merge main` and `review --depth 100`.",
+                     "The suite printed `merged 1204 rows`.", "```\nmerge 2727\n```", "> `merge 2727`", "Reply `list ok` or say what to change."):
+            self.assertEqual([], guard.bare_reply_words(good), good)
+
     def test_exempt_regions(self):
         for text in (
             "Type `merge #1745`.", "Use ``merge #1745``.",
