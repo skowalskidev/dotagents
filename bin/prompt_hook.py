@@ -146,7 +146,7 @@ def take_ready(producer, payload):
         return ""
 
 
-def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=None):
+def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=None, *, coalesce=True):
     """Return ready context, start at most one refresh for this session/producer.
 
     Advisory maintenance may coalesce while a refresh runs. Durable human input must
@@ -158,7 +158,8 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
         ready = _take(directory)
         fd = _locked(directory / "worker.lock")
         if fd is None:
-            (directory / "dirty").touch(mode=0o600)
+            if coalesce:
+                (directory / "dirty").touch(mode=0o600)
             return ready
         # Backpressure belongs to this one-shot dispatcher, not a new machine
         # capacity policy. At most two maintenance passes start across sessions.

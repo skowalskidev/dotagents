@@ -333,7 +333,7 @@ def test_platform_placement_and_receipt():
             (None, 'any', 'Review the patch.', 'server', 'any'),
             (None, 'macos', 'Run Xcode checks.', 'here', 'macos'),
             (None, None, 'Run the iOS build with Xcode.', 'here', 'macos'),
-            (None, None, 'Fix home-machine config.', 'here', 'macos'),
+            (None, None, 'Fix home-machine config.', 'server', 'any'),
             (None, None, 'Review the patch.', 'server', 'any'),
             (None, None, 'Review the patch.' + catalog_separator + catalog_text, 'server', 'any'),
             (None, 'any', 'Review Xcode logs.', 'server', 'any'),
@@ -606,7 +606,7 @@ for absent in ([], [placement_machine('work-only', 'linux', boundary='work')]):
 # All provider outcomes survive, so a retryable capacity shortage is never reported as an auth refusal.
 request = args(None)
 request.needs = 'macos'
-request.brief = 'Fix home-machine config.'
+request.brief = 'Land home-machine config with /sk:agent-config-sync.'
 no_login = {'placements': [], 'refused': {'mac': 'no personal claude login here'}, 'busy': {}}
 no_capacity = {'placements': [], 'refused': {}, 'busy': {'mac': 'memory pressure; wait for headroom'}}
 for providers, results in ((['anthropic', 'openai', 'anthropic'], [no_login, no_capacity, no_login]),
@@ -1000,7 +1000,7 @@ for brief, reason, wanted in (
         ('Record browser films and screenshots.', 'browser needs this Mac: server throttled', 'any'),
         ('Review code and run touched unit tests.', None, 'any'),
         ('Read signed-in service data.', 'login only on this Mac', 'macos'),
-        ('Run /sk:agent-config-update.', None, 'macos')):
+        ('Run /sk:agent-config-update.', None, 'any')):
     request = args(None)
     request.needs, request.brief, request.reason = 'macos', brief, reason
     check(worker_launch.platform_need(request) == wanted, f'Mac eligibility misread: {brief} {reason}')
@@ -1102,6 +1102,44 @@ def test_destination_worker_page_fallback_is_classified_only_from_task():
 
 
 test_destination_worker_page_fallback_is_classified_only_from_task()
+
+# Remote config drafting keeps the normal fleet policy; landing remains native.
+check(worker_launch.platform_need(argparse.Namespace(brief='Draft and test /sk:agent-config-update.', needs=None)) == 'any',
+      'config drafting was pinned to the home machine')
+check(worker_launch.platform_need(argparse.Namespace(brief='Land the reviewed branch with /sk:agent-config-sync.', needs=None)) == 'macos',
+      'config landing escaped the home machine')
+state, run = fake_hc(True)
+request = args('server')
+request.brief = 'Draft and test /sk:agent-config-update.'
+with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement):
+    rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+sent = state['runs'][0][-1] if state['runs'] else ''
+check(rc == 0 and 'config_land_queue.py adopt' in sent and 'no_push' in sent,
+      'remote config draft lacks its home adoption handoff')
+
+for config_brief in ('Fix home-machine config.', 'Repair ~/.agents and run its affected tests.'):
+    state, run = fake_hc(True)
+    request = args('server')
+    request.brief = config_brief
+    with mock.patch.object(worker_launch, 'place_worker', side_effect=transport_placement), mock.patch.object(worker_launch,'config_draft',return_value=True):
+        rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
+    sent = state['runs'][0][-1] if state['runs'] else ''
+    check(rc == 0 and 'config_land_queue.py adopt' in sent and 'no_push' in sent,
+          'a plain config brief lacks the home adoption handoff: ' + config_brief)
+
+# A product task may name a shared config tool without becoming a config draft.
+state, run = fake_hc(True)
+request=args('server');request.brief='Fix the product form. Run python3 ~/.agents/bin/port-slot.sh before its tests.'
+with mock.patch.object(worker_launch,'place_worker',side_effect=transport_placement):
+    rc,result=worker_launch.launch(request,run=run,sleep=lambda _:None)
+sent=state['runs'][0][-1] if state['runs'] else ''
+check(rc==0 and worker_launch.CONFIG_STEP not in sent,'a product tool path became a config draft')
+check(worker_launch.platform_need(request)=='any','a product config-tool path became Mac-only')
+
+with mock.patch.object(worker_launch.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'https://github.com/example/config.git\n','')):
+    check(worker_launch.config_draft(args('server')),'verified config checkout did not receive handoff')
+with mock.patch.object(worker_launch.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'https://github.com/example/product.git\n',''),subprocess.CompletedProcess([],0,'https://github.com/example/config.git\n','')]):
+    check(not worker_launch.config_draft(args('server')),'product checkout became config')
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))

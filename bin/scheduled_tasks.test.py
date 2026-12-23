@@ -378,5 +378,40 @@ test_missing_capacity_breaks_continuous_idle_evidence()
 test_quiet_tick_only_wakes_verified_existing_dispatch()
 test_bound_sampler_entry_runs_without_owner_tool_events()
 
+
+def test_explicit_root_cli_does_not_mutate_another_project():
+    import importlib.util
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder:
+        a,b=Path(folder)/'explicit',Path(folder)/'chat'
+        for root in (a,b):
+            (root/'.context').mkdir(parents=True)
+            (root/'.context/scheduled-tasks.json').write_text(json.dumps({'tasks':[dict(id='one',job_id='one',status='pending',recurring=False)]}))
+        spec=importlib.util.spec_from_file_location('scheduled_scope',ENGINE)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        with patch.dict(os.environ,CLAUDE_PROJECT_DIR=str(b)):
+            check(module.root_of(str(a))==b,'ordinary cwd lost its native project fallback')
+            p=subprocess.run([sys.executable,str(ENGINE),'done','one','--root',str(a)],env=dict(os.environ),capture_output=True,text=True,timeout=30)
+        check(p.returncode==0,'explicit-root CLI failed: '+p.stderr[-200:])
+        check(json.loads((a/'.context/scheduled-tasks.json').read_text())['tasks'][0]['status']=='done','explicit project was not changed')
+        check(json.loads((b/'.context/scheduled-tasks.json').read_text())['tasks'][0]['status']=='pending','another project was changed by --root')
+
+test_explicit_root_cli_does_not_mutate_another_project()
+
+
+def test_unreadable_git_metadata_does_not_guess_an_explicit_journal():
+    import importlib.util
+    from unittest.mock import patch
+    spec=importlib.util.spec_from_file_location('scheduled_unreadable_scope',ENGINE)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    with patch.dict(os.environ,CLAUDE_PROJECT_DIR='/fixture/chat'),patch.object(module.subprocess,'run',side_effect=subprocess.TimeoutExpired('git',5)):
+        refused=False
+        try:module.root_of('/fixture/explicit',explicit=True)
+        except ValueError:refused=True
+        check(refused,'unreadable Git metadata guessed the explicit journal')
+        check(module.root_of('/fixture/explicit')==Path('/fixture/chat'),'ordinary native fallback changed on unreadable Git metadata')
+
+test_unreadable_git_metadata_does_not_guess_an_explicit_journal()
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)

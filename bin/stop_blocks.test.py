@@ -180,7 +180,8 @@ def test_controls_still_stop(tmp):
             'new-step-without-read': lambda: ' '.join(av.findings('Your part: rotate the production key.', go)),
             'vendor-step-without-docs': lambda: ' '.join(av.findings('Your part:\n' + step, go)),
             'part-missing': lambda: reply_shape.verdict(bare, {})[0],
-            'ask-not-named': lambda: obligations.bare_option_reason("Ready, waiting on your 'a/b/c' and spend answer.", here),
+            'ask-not-named': lambda: (obligations.bare_option_reason("Ready, waiting on your 'a/b/c' and spend answer.", here)
+                                      and obligations.bare_option_reason("Still open with you: `merge 2727` and `picks yes`.", here)),
             'status-without-run': lambda: obligations.status_reply_reason(table, here),
             'ask-without-question': lambda: obligations.status_reply_reason(
                 '| [#8 Paywall](u) | Needs your decision: What choice? | pass | Simon |\n\nYour call\n1. What choice?', here),

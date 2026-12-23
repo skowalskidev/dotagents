@@ -1522,6 +1522,7 @@ def ship_worker_block_gaps(text: str) -> list[str]:
         return ["the marked block"]
     block = m.group(1)
     need = {"the receipt command": "~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
+            "completed output": "PASS|SHIP|FIX|FAIL|BLOCKED <output path>",
             "the stages call": "intent-ledger.sh stages <tier> <final head sha>",
             "the final pushed head": "final pushed head"}
     return [name for name, line in need.items() if line not in re.sub(r"\s+", " ", block)]
@@ -1661,6 +1662,8 @@ def check_session_cleanup_learns_first() -> None:
     check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
     ended = run(["/usr/bin/python3", str(ROOT / "bin/ended_sessions.test.py")])
     check(ended.returncode == 0, "bin/ended_sessions.test.py failed:\n" + ended.stdout[-2000:] + ended.stderr[-1000:])
+    apps = run(["/usr/bin/python3", str(ROOT / "bin/app_leftovers.test.py")])
+    check(apps.returncode == 0, "bin/app_leftovers.test.py failed:\n" + apps.stdout[-2000:] + apps.stderr[-1000:])
     parking = run(["/usr/bin/python3", str(ROOT / "bin/session_park.test.py")])
     check(parking.returncode == 0, "bin/session_park.test.py failed:\n" + parking.stdout[-2000:] + parking.stderr[-1000:])
     settings = json.loads((ROOT / "settings.json").read_text())
@@ -2412,7 +2415,7 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
@@ -2559,6 +2562,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         def receipt(skill, cwd=repo):
             r = run("skill", {"tool_name": "Skill", "tool_input": {"skill": skill}}, cwd=cwd)
             check(r.returncode == 0 and r.stdout == "", "The stage-receipt recorder failed or spoke: " + r.stderr + r.stdout)
+            canonical = skill.lstrip('/')
+            allowed = run('stages', args=('deep',)).stdout.split() + ['security-review']
+            if canonical in allowed:
+                output = base / (canonical.replace(':','-') + '.result.txt')
+                output.write_text('PASS: completed fixture stage on ' + git(cwd,'rev-parse','HEAD'))
+                done = run('receipt', args=(canonical,str(cwd),'PASS',str(output)),cwd=cwd)
+                check(done.returncode == 0, 'Completed stage result was refused: '+done.stderr)
 
         def stages(*args):
             return run("stages", args=args)
@@ -2688,6 +2698,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/x", "HEAD", "PASS", "Light", light).returncode == 0,
               "A light PASS with a reason and every light receipt was not recorded.")
         # references/testing-strategy.md § Hotfix tier: its receipts are a subset, so no Standard stage blocks it.
+        receipt("security-review")  # the fixture changes db/, so the conditional security stage is due
         check(stages("hotfix", "HEAD").stdout.strip() == "All stages ran"
               and stages("hotfix").stdout.split() == ["sk:ship-resolve-pr-comments", "sk:ship-pr"],
               "`stages hotfix` did not list exactly the hotfix stages: " + stages("hotfix", "HEAD").stdout)
@@ -2821,15 +2832,19 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         run("submit", {"prompt": "/sk:ship-review look again /sk:ship-pr"})
         check(stages("light", fifth).stdout.strip() == "Not run: sk:ship-resolve-pr-comments, sk:ship-screenshot-changes, sk:ship-pr",
               "A typed command's arguments earned a receipt.")
-        check("Not run:" in stages("standard", fifth).stdout and "sk:ship-review" not in stages("standard", fifth).stdout,
-              "A typed /sk:ship-review command recorded no receipt.")
+        check('sk:ship-review' in stages('standard',fifth).stdout,
+              'A typed skill command incorrectly earned completed review credit.')
+        check(f'receipt: sk:ship-review feature/y {fifth} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'A typed skill command lost its opened head.')
         # A worker in its own worktree records receipts on THAT checkout's head with `receipt <stage> <dir>`.
         wt = base / "worker-wt"
         git(repo, "worktree", "add", "-q", "-b", "feature/w", str(wt))
         wsha = commit(wt, "w.txt")
         check(stages("light", wsha).stdout.strip().startswith("Not run:"), "Fixture: worker head had receipts.")
+        worker_output = base / 'worker stage result.txt'
+        worker_output.write_text('PASS: completed worker stage')
         for st in stages("light").stdout.split():
-            r = run("receipt", args=(st, str(wt)), cwd=wt)
+            r = run("receipt", args=(st, str(wt),'PASS',str(worker_output)), cwd=wt)
             check(r.returncode == 0 and wsha[:7] in r.stdout, "receipt from a worker worktree failed: " + r.stderr + r.stdout)
         check(stages("light", wsha).stdout.strip() == "All stages ran",
               "Receipts recorded from another worktree did not satisfy the gate on the PR head.")
@@ -2876,9 +2891,11 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # `git -C <dir>` names the checkout when the command never cd'd.
         agent_bash("git -C %s log -1 --oneline" % repo)
         agent_skill("sk:ship-check-merge-readiness")
-        check(receipted("standard", rsha, "sk:ship-check-merge-readiness")
+        check(not receipted("standard", rsha, "sk:ship-check-merge-readiness")
               and not receipted("standard", ssha, "sk:ship-check-merge-readiness"),
-              "A subagent's `git -C` checkout did not take its Skill receipt.")
+              "An opened subagent skill incorrectly earned completed readiness credit.")
+        check(f'receipt: sk:ship-check-merge-readiness feature/y {rsha} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'The subagent opened entry lost its git -C checkout.')
         r = run("receipt", args=("sk:ship-review", str(base / "not-a-repo")), cwd=wt)
         check(r.returncode == 2, "receipt accepted a directory that is not a checkout.")
         r = run("receipt", args=("sk:work-ralph-loop", str(wt)), cwd=wt)
@@ -2897,7 +2914,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         commit(repo, "shared", 10, "src/shared.ts")
         git(repo, "checkout", "-q", "-b", "feature/carry")
         k1 = commit(repo, "k1")
-        for st in stages("deep").stdout.split():
+        for st in [*stages("deep").stdout.split(), "security-review"]:
             receipt(st)
         k2 = commit(repo, "k2", 300, "tests/k2_test.ts")
         out = stages("standard", k2).stdout.strip()
@@ -2952,7 +2969,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
 
         git(repo, "checkout", "-q", "-b", "feature/other", k4)
         o1 = commit(repo, "other", 3, "src/other.ts")
-        for st in stages("standard").stdout.split():
+        for st in [*stages("standard").stdout.split(), "security-review"]:
             receipt(st)
         git(repo, "checkout", "-q", "-b", "feature/mine", o1)
         m1 = commit(repo, "mine", 2, "src/mine.ts")
@@ -3097,10 +3114,14 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 2 and 'no receipt' in result.stderr,
               'A delegated PASS skipped its missing stages: '+result.stdout+result.stderr)
-        required = run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split()
+        required = [*run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split(), 'security-review']
         for stage in required:
             result = run('skill',{'tool_name':'Skill','tool_input':{'skill':stage}},cwd=proofwt,extra=worker)
             check(result.returncode == 0,'Delegated stage receipt failed: '+result.stderr)
+            output = base / 'delegated stage result.txt'
+            output.write_text('PASS: completed delegated stage')
+            result = run('receipt', args=(stage,str(proofwt),'PASS',str(output)),cwd=proofwt,extra=worker)
+            check(result.returncode == 0,'Delegated completion receipt failed: '+result.stderr)
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 0,'Delegated exact-head gate was not recordable: '+result.stdout+result.stderr)
         proof = proofwt / '.context' / 'worker-ship-evidence.md'
@@ -4504,7 +4525,7 @@ def check_guarded_rollout_controls_before_rollback() -> None:
                      "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
                      "minimum error count", "failed conversion path corroborates", "p < 0.01",
                      "sequentially valid test", "minimum mature sample", "not enough data",
-                     "0% first", "With no switch", "this session actually merged or deployed",
+                     "0% first", "With no switch", "one of our sessions actually merged or deployed",
                      "agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
                      "SOFT signals never authorize an automatic rollback", "normal queue",
                      "morning summary", "rollback/recovery receipts"):

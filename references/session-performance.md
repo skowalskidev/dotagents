@@ -39,7 +39,8 @@ URL `no_push`), and give it a GitHub token scoped to the work repos only, never 
 ([GitHub, fine-grained personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-secure/managing-your-personal-access-tokens)).
 DO end a session on a non-home machine by recording its learning as queued and stopping: `note learning`
 holding `session learning: queued for the home machine`, then `session_learning.py record <sid> --verdict
-skipped --source "queued for the home machine"`. DON'T draft a config change there.
+skipped --source "queued for the home machine"`. An assigned config repair may draft, test and commit
+there through `/sk:agent-config-update`; its committed branch is adopted, reviewed and landed at home.
 DO pull every remote machine's evidence at the home machine's learning, before step 1: `python3
 ~/.agents/bin/config_home.py pull --host <ssh alias>` per machine in the allocator registry. It copies
 session-learning records, intent ledgers, state ledgers and transcripts newer than 7 days into

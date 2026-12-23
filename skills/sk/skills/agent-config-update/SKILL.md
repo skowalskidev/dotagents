@@ -85,7 +85,15 @@ behavioral → `rules/`; deep how-to → `references/`; executable enforcement �
 `references/project-instructions.md`); deterministic wiring → `settings.json`. **Top-level `~/.agents/CLAUDE.md` stays a
 thin index** (one line per rule/reference), never the detail.
 
-**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+**Place drafting and tests on any eligible machine; land only at home.** Check
+`python3 ~/.agents/bin/config_home.py is-home`. On a server, use the same owned
+`config-update/<slug>` worktree, native approvals, diff review, tests and secret scan, then commit the
+draft locally. Keep its existing `no_push` URL; never push, merge into live main or activate from there.
+Send the committed branch, exact head and source checkout to the Config Orchestrator. At home it runs
+`config_land_queue.py --root <home checkout> adopt --on <machine> --source <remote worktree> --branch config-update/<slug> --target <new home worktree>`.
+Adoption verifies origin and head, pulls only committed Git objects and preserves existing branches.
+Claim that adopted branch with `config_branches.py`, then use `/sk:agent-config-sync` for the normal
+review, affected checks and reviewed-hash queue. Drafting never grants a remote landing or service login.
 
 ## Step 1 · Resolve the target (INFER + PROPOSE — don't ask upfront)
 
