@@ -738,7 +738,7 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
-The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans, fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
+The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans other than his reply words (those hold the reply once), fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
 
 The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
 
@@ -871,6 +871,9 @@ the repository's checkouts and worktrees (an incremental `bin/transcript_index.p
 the signed decision ledger and the PR's comments. Give one bullet per question with its latest delivered answer
 (an answer is verified when it is in a delivered final reply). Mark corrections. Show an unverified answer when no
 source establishes it. TEST: a fixture transcript question about a PR yields its Q&A row (`bin/pr_status.test.py`).
+**DO answer "what are the questions and answers" for a PR with the questions he typed on it, in his words,** each with the
+answer he got and the later correction, as `pr_status.py` prints them. DON'T write generic questions of your own. TEST: every
+question in the reply is a `Q:` line of that run.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check, conflict or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
