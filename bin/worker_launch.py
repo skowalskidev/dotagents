@@ -955,11 +955,11 @@ def registered_checkout(origin, ssh_on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
-    args.brief = agent_setup.worker_brief_task(args.brief)
     import session_rotate
     if session_rotate.restart_running():  # every terminal keeps its own worker: a launch now is a duplicate
         return 75, {'name': args.name, 'error': 'session_rotate.py restart-all is restarting every terminal; retry '
                                                 'when state/quota/restart-all.json is gone'}
+    args.brief = agent_setup.worker_brief_task(args.brief)
     args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     args.parent_scope=parent_scope
