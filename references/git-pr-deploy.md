@@ -593,6 +593,21 @@ TEST: zero unique change in a verified destination closes the PR with evidence a
 Needs you. Unique work or unapproved new scope leaves it open. `bin/decision_ledger.test.py` exercises
 containment, scope, closure retries and native order transfer.
 
+**A merge closes what it replaced, by itself.** Simon's words, 14 Dec 2026: "did you superseeded the prior prs?
+which you merged? if not then fix the config"
+DO name every PR a new one replaces on one `Supersedes: #A, #B` line in its body. When GitHub reports it merged,
+`bin/decision_ledger.py close-replaced --pr <N>` starts in the background and runs the command above with `--to-main`
+for each named PR, and for each open PR of ours whose whole change the default branch already holds.
+A delegated worker's merge is recorded, and the next prompt or merge of a home session on that machine runs it.
+A merge made in another clone or on another machine starts it at the regular merge check of the home checkout.
+DO read its note when one stays open: it names the PR and the reason once, and the next merge tries it again.
+DON'T close a refused one by hand: another author's PR, unique work, a hold on closing and missing evidence stay refused.
+A reference to another repository (`owner/repo#50`) is ignored. A number that is no PR here gets one note and no retry.
+EXAMPLE: #201 merges with `Supersedes: #101, #102`. #101 closes with its evidence comment; #102 still has a file
+the default branch lacks, so it stays open and the note says so.
+TEST: `python3 ~/.agents/bin/decision_ledger.py close-replaced --pr <N> --root <repo>` prints no `closed` number for a
+merge that was already handled.
+
 ### Simon's merge order stands until the PR merges
 
 Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times
@@ -1323,6 +1338,25 @@ file with no such line, at every tier; an admin route outside those names carrie
 TEST: every PR adding such a route carries the line, and its first production run ends without a platform
 timeout (the fix for 10 Dec 2026: a backfill route hit the host's 150 s idle timeout on its first real run,
 hours before a deadline, and needed a hotfix PR adding windows and eight-at-a-time provider reads).
+
+### Merge before the key is there; the reminder follows it
+
+Simon's words, 2026-12-21: "maybe we should make it a general rule that we can merge stuff in, and then the [monitoring] bot
+will just keep reminding whoever needs the key" and "And we just merge those in now, and then wait for the keys to become
+available."
+
+**DO merge a finished PR whose only missing part is a key, token or account someone else must add.** It merges at its normal
+bar, never below it.
+**DO prove first that the code is quiet without the key:** the feature stays off, the old path works as before, one log line
+names the missing key. No key, no error for a user.
+**DO write one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what works once it is there>`,** and
+open a reply watch for that person (`references/planning-and-tracking.md` § Reply watches). A project whose monitoring bot reads
+that line lets the bot keep reminding until the key is there; until a project's bot does, the watch brings the row back.
+**DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
+WHY: the practice is a release toggle, unfinished parts shipped switched off ([Fowler, feature toggles](https://martinfowler.com/articles/feature-toggles.html)).
+EXAMPLE: a new data source needs a supplier's key. The PR merges on Monday, the page shows the old source, the owner of the
+key gets a reminder each day, and on Thursday the key is added and the source switches on.
+TEST: 0 finished PRs wait only for a key; every missing key has one open row with a name and a last reminder.
 
 ## Release preflight before building or uploading
 
