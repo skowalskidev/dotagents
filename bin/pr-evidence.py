@@ -48,6 +48,9 @@ app-caused wait is reported as a finding, never edited out. Method: references/s
 CHANGED then AFFECTED then UNCHANGED. Both sides stay real time; the faster side freezes at each
 step boundary. It emits MP4 chapters, a timestamp/verdict Markdown table and a provenance receipt.
 Raw `run` and `video` remain capture diagnostics, never extra PR embeds.
+Every encode uses at most 2 decoder/filter/encoder threads, stops after 120 seconds without output
+growth, and has a wall deadline of max(120 seconds, 5 times its output duration); failures kill/reap
+only that owned ffmpeg process and never publish a completed result.
 
 Every input is gated for blank frames of ANY colour before anything is composed: a screenshot, a
 stretch of at least 0.5 s or a clip's last frame whose ink share is below 0.05% (the visual hand-off
@@ -80,6 +83,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 try:
@@ -323,6 +327,54 @@ def probe(ffprobe: str, path: str) -> tuple[int, int, float]:
     return w, h, duration
 
 
+ENCODE_THREADS = 2
+ENCODE_STALL_S = 120.0
+ENCODE_MIN_S = 120.0
+ENCODE_DURATION_FACTOR = 5.0
+ENCODE_POLL_S = 5.0
+
+
+def encode_media(command: list[str], duration: float, label: str) -> None:
+    """Bound one owned ffmpeg encode by output progress and wall time; reap it on every failure."""
+    target = Path(command[-1])
+    bounded = [command[0], "-filter_threads", str(ENCODE_THREADS),
+               "-filter_complex_threads", str(ENCODE_THREADS)]
+    for argument in command[1:-1]:
+        if argument == "-i":
+            bounded += ["-threads", str(ENCODE_THREADS)]
+        bounded.append(argument)
+    bounded += ["-threads", str(ENCODE_THREADS), command[-1]]
+    budget = max(ENCODE_MIN_S, duration * ENCODE_DURATION_FACTOR)
+    with tempfile.TemporaryFile() as errors:
+        child = subprocess.Popen(bounded, stdout=subprocess.DEVNULL, stderr=errors)
+        started = last_growth = time.monotonic()
+        size = target.stat().st_size if target.exists() else 0
+        try:
+            while True:
+                now = time.monotonic()
+                remaining = budget - (now - started)
+                stalled = ENCODE_STALL_S - (now - last_growth)
+                if remaining <= 0 or stalled <= 0:
+                    cause = "no output growth" if stalled <= 0 else "wall-time budget exceeded"
+                    die(f"{label}: {cause} (limit {budget:g}s, progress timeout {ENCODE_STALL_S:g}s)")
+                try:
+                    code = child.wait(timeout=min(ENCODE_POLL_S, remaining, stalled))
+                    break
+                except subprocess.TimeoutExpired:
+                    current = target.stat().st_size if target.exists() else 0
+                    if current > size:
+                        last_growth = time.monotonic()
+                    size = current  # -y may truncate an existing output before growing it again
+            if code:
+                errors.seek(0, os.SEEK_END)
+                errors.seek(max(0, errors.tell() - 2000))
+                die(f"{label}: ffmpeg exited {code}: {errors.read().decode(errors='replace')}")
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+
 def even(v: float) -> int:
     return max(2, int(round(v / 2)) * 2)
 
@@ -389,9 +441,7 @@ def cmd_video(args) -> int:
         cmd = [ffmpeg, "-y", "-v", "error", *inputs, "-filter_complex", ";".join(parts),
                "-map", "[out]", "-an", "-c:v", "libx264", "-preset", args.preset, "-crf", "23",
                "-pix_fmt", "yuv420p", "-color_range", "tv", "-movflags", "+faststart", "-t", f"{total:.3f}", args.out]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            die(f"ffmpeg failed:\n{r.stderr.strip()}")
+        encode_media(cmd, total, "before/after video")
     print(f"{args.out} layout={layout} duration={total:.2f}s "
           f"speed before={speeds[0]:.2f}x after={speeds[1]:.2f}x hold={args.hold}s")
     return 0
@@ -533,9 +583,7 @@ def cmd_run(args) -> int:
                "-t", f"{duration:.3f}", "-i", str(band_png), *inputs, "-filter_complex", graph, "-map", "[out]",
                "-an", "-c:v", "libx264", "-preset", args.preset, "-crf", "23", "-pix_fmt", "yuv420p",
                "-color_range", "tv", "-movflags", "+faststart", "-t", f"{duration:.3f}", args.out]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            die(f"ffmpeg failed:\n{r.stderr.strip()}")
+        encode_media(cmd, duration, "verification run")
     waits = stills(ffmpeg, args.clip, args.still, duration)
     print(f"{args.out} layout={layout} duration={duration:.2f}s real-time, uncut, "
           + (f"{len(taps)} touch markers" if taps else f"no touches ({args.no_taps})"))
@@ -890,12 +938,10 @@ def cmd_compare(args) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     def encode(inputs, filters, target, duration):
-        r = subprocess.run([ffmpeg, "-y", "-v", "error", *inputs,
-                            "-filter_complex", filters, "-map", "[out]", "-an", "-t", f"{duration:.6f}",
-                            "-c:v", "libx264", "-preset", args.preset, "-crf", "23", "-pix_fmt", "yuv420p",
-                            "-movflags", "+faststart", str(target)], capture_output=True, text=True)
-        if r.returncode:
-            die(f"comparison ffmpeg failed: {r.stderr[-2000:]}")
+        encode_media([ffmpeg, "-y", "-v", "error", *inputs,
+                      "-filter_complex", filters, "-map", "[out]", "-an", "-t", f"{duration:.6f}",
+                      "-c:v", "libx264", "-preset", args.preset, "-crf", "23", "-pix_fmt", "yuv420p",
+                      "-movflags", "+faststart", str(target)], duration, "comparison segment")
     chapters, cursor = [], args.title_seconds
     with tempfile.TemporaryDirectory(prefix="pr-comparison-") as tmpdir:
         tmp = Path(tmpdir)
@@ -975,11 +1021,9 @@ def cmd_compare(args) -> int:
                          f"END={round(c['end']*1000)}\ntitle={escape(c['kind'] + ' ' + c['name'])}\n")
         meta.write_text(metadata)
         result = tmp / "comparison.mp4"
-        r = subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
-                            "-i", str(meta), "-map", "0:v:0", "-map_metadata", "1", "-map_chapters", "1",
-                            "-c", "copy", "-movflags", "+faststart", str(result)], capture_output=True, text=True)
-        if r.returncode:
-            die(f"comparison concat failed: {r.stderr[-1000:]}")
+        encode_media([ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+                      "-i", str(meta), "-map", "0:v:0", "-map_metadata", "1", "-map_chapters", "1",
+                      "-c", "copy", "-movflags", "+faststart", str(result)], total, "comparison concat")
         if result.stat().st_size > args.max_mb * 1_000_000:
             die("comparison exceeds --max-mb; keep coverage and lower --width or use the verified repository upload limit")
         shutil.copyfile(result, out)
