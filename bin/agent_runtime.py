@@ -400,6 +400,10 @@ def worker_environment(args, environment=None, provider='openai'):
             break
     if env.get('AGENT_WORKER_LAUNCH_ID') or (headless and env.get('AGENT_SESSION_RESUMED') != '1'):
         env['AGENT_DELEGATED_WORKER'] = '1'
+    if headless and env.get('AGENT_WORKER_LAUNCH_ID'):
+        # A worker's own helper run is no terminal worker: it has no parent to report to and often owes strict output.
+        # Emptied, not removed, because claude-launch.py updates os.environ with this result.
+        env.update(AGENT_WORKER_LAUNCH_ID='', AGENT_WORKER_BRIEF_SHA256='')
     if 'TMPDIR' not in env and memory_backed('/tmp'):
         env['TMPDIR'] = '/var/tmp'
     return env

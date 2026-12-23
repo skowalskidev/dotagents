@@ -1189,6 +1189,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('Fixture file rule.', text)
         self.assertNotIn('Fixture worker page', text)
 
+    def test_a_workers_own_helper_run_gets_no_worker_page(self):
+        worker = {'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'fixture-launch','AGENT_WORKER_BRIEF_SHA256':'x'}
+        for args, provider in ((['-p','judge this'],'anthropic'),(['--print','x'],'anthropic'),(['exec','x'],'openai')):
+            with patch.dict(os.environ, worker):
+                os.environ.update(runtime.worker_environment(args, provider=provider))
+                text = runtime.context(self.cwd)
+            self.assertIn('your supervisor owns the session plan', text)
+            self.assertNotIn('Fixture worker page', text)
+        for args, provider in ((['a brief'],'anthropic'),(['resume','id','go on'],'openai')):
+            self.assertEqual(runtime.worker_environment(args, worker, provider)['AGENT_WORKER_LAUNCH_ID'], 'fixture-launch')
+
     def test_session_context_names_a_delegated_worker_only_when_marked(self):
         self.assertNotIn('delegated worker', runtime.context(self.cwd))
         with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '1', 'AGENT_WORKER_LAUNCH_ID': 'fixture-launch'}):
