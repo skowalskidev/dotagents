@@ -4498,7 +4498,7 @@ def check_guarded_rollout_controls_before_rollback() -> None:
                      "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
                      "minimum error count", "failed conversion path corroborates", "p < 0.01",
                      "sequentially valid test", "minimum mature sample", "not enough data",
-                     "0% first", "With no switch", "this session actually merged or deployed",
+                     "0% first", "With no switch", "one of our sessions actually merged or deployed",
                      "agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
                      "SOFT signals never authorize an automatic rollback", "normal queue",
                      "morning summary", "rollback/recovery receipts"):

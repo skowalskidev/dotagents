@@ -2400,6 +2400,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             constraints.pop('brief', None)
         source = ('repair/' if repair else 'pr/') + number
         offer(source, label, brief, str(pr.get('headRefOid') or '') + '/' + why, constraints, owner)
+    # A merged PR's due watch check waits only for a terminal still working on it, never for its idle merge worker.
+    watched = {n for n, held in sources.items() if any(t.get('status') not in ('idle', 'done') for t in held)}
     for o in obligations_rows:
         owner = o.get('owner')
         own = o.get('kind') == 'self' or obligations.owner_kind(owner) == 'self'
@@ -2407,7 +2409,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             own and o.get('status') == 'waiting' and o.get('state') == 'open' and not o.get('when'))
         if (o.get('kind') == 'simon' or not actionable
                 or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
-                or (o.get('pr') and str(o['pr']) in set(sources) | human_prs)):
+                or (o.get('pr') and str(o['pr']) in (watched if o.get('watch_due') else set(sources)) | human_prs)):
             continue
         hold = (PR_UNREAD if unread and o.get('pr') else CHAT_HOLD if chat_reply(o) else
                 SENDER_HOLD if o.get('worker_request') and o.get('from')
