@@ -25,6 +25,7 @@ machine's wake refreshes (session-reaper.py SWEEP_PASS): a dated yes that names 
 gets it, so RELEASED = True that arrives there with the code, by its own git pull too, stops and deletes nothing.
 
   ended_sessions.py sweep [--dry-run]    print what goes, moves and stays, with memory, swap and temp use around it
+  ended_sessions.py put-back PATH        return a folder from HOLD to where it was; refuses when something stands there
   ended_sessions.py over                 the readings over LINE, one per line
 """
 import hashlib
@@ -423,6 +424,19 @@ def discard(path, hold) -> None:
     shutil.move(str(path), str(dest))
 
 
+def put_back(path) -> str:
+    """Return a held folder to its place, the newest copy when two passes held one. Nothing is overwritten."""
+    path = Path(path)
+    held_copies = [c for c in (b / str(path).strip("/") for b in sorted(HOLD.glob("[0-9]" * 14))) if os.path.lexists(c)]
+    if not held_copies:
+        raise SystemExit(f"nothing held for {path}")
+    if os.path.lexists(path):
+        raise SystemExit(f"{path} exists already; its held copy stays at {held_copies[-1]}")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.move(str(held_copies[-1]), str(path))
+    return f"back: {path}"
+
+
 def drop(path, dry: bool, hold=None) -> tuple:
     """(what, reason) for one folder whose owner is gone: 'removed', 'moved' or 'kept'."""
     path, moved = Path(path), []
@@ -661,8 +675,9 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
         named = named_here(reaper, now) | home_names()
     except OSError as why:
         return {**out, "skipped": f"a session, plan or report is unreadable ({type(why).__name__})"}
-    folders, claimed = {}, []
+    folders, claimed, session = {}, [], {}
     for d, sid in scratch_folders(live, paused, known):
+        session[str(d)] = sid
         if mention_of(d) in named:
             out["kept"][str(d)] = NAMED
         else:
@@ -682,11 +697,19 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     first = MENTIONS.with_name("ended-sessions-first-pass")
     hold = None if dry or first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
     out["held_in"] = str(hold or "")
+    young = {path for path, last in folders.items() if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
+        not pressed or not in_memory(path) or only_here(path))}
+    busy = {path for path in folders if path not in young and in_use(path, opened)}
+    # A session counts as one: while one of its folders stays, all of them stay (asked before any of them moves).
+    refused = {path for path in session if path in folders and path not in young | busy and drop(path, True)[0] == "kept"}
+    stays = {session[path] for path in {*out["kept"], *young, *busy, *refused} if path in session}
     for path, last in folders.items():
-        if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
-                not pressed or not in_memory(path) or only_here(path)):
+        if path in young:
             continue
-        if in_use(path, opened):
+        if path not in busy | refused and session.get(path) in stays:
+            out["kept"][path] = "another folder of this session stays"
+            continue
+        if path in busy:
             out["kept"][path] = "a program runs or has a file open in it"
             continue
         size = sum(os.lstat(os.path.join(b, f)).st_size for b, _, fs in os.walk(path) for f in fs
@@ -719,6 +742,9 @@ def main(argv=None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args[:1] == ["over"]:
         print("\n".join(f"{k} {v:.0%}" for k, v in over_line().items()))
+        return 0
+    if args[:1] == ["put-back"] and len(args) == 2:
+        print(put_back(args[1]))
         return 0
     if args[:1] != ["sweep"]:
         print(__doc__.strip())
