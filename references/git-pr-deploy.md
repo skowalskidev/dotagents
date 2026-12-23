@@ -1349,14 +1349,16 @@ available."
 bar, never below it.
 **DO prove first that the code is quiet without the key:** the feature stays off, the old path works as before, one log line
 names the missing key. No key, no error for a user.
-**DO write one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what works once it is there>`,** and
-open a reply watch for that person (`references/planning-and-tracking.md` § Reply watches). A project whose monitoring bot reads
-that line lets the bot keep reminding until the key is there; until a project's bot does, the watch brings the row back.
+**DO add the key to the project's own list of awaited keys when its docs name one (name, store, owner, what it turns on,
+since);** that list is what the project's monitoring bot reads: it looks every hour and reminds the owner once a day, later once a week.
+**Only a project without such a list writes one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what
+works once it is there>`,** and opens a reply watch for that person (`references/planning-and-tracking.md` § Reply watches).
 **DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
 WHY: the practice is a release toggle, unfinished parts shipped switched off ([Fowler, feature toggles](https://martinfowler.com/articles/feature-toggles.html)).
 EXAMPLE: a new data source needs a supplier's key. The PR merges on Monday, the page shows the old source, the owner of the
 key gets a reminder each day, and on Thursday the key is added and the source switches on.
-TEST: 0 finished PRs wait only for a key; every missing key has one open row with a name and a last reminder.
+TEST: 0 finished PRs wait only for a key; every missing key has one open row with a name and a last reminder, and in a project
+with a list of awaited keys that row is in the list.
 
 ## Release preflight before building or uploading
 
