@@ -703,6 +703,9 @@ DO never sweep a stack whose lease is held by a live owner or carries a keep-unt
 DO treat a failed session or ownership probe as every stack active: the sweep prints `idle stacks unknown (...); nothing stopped` and the asking command continues. TEST: a probe failure stops no stack and never fails `stack-acquire`.
 
 ### Size the run before taking the lease
+
+Simon's words, 2026-12-12: "also see if we're crashing processes on either server especially the smaller [server] due to
+memory etc and fix that in the config if need be".
 DO size every heavy step to the box before its lease admits it: the lease decides whether it starts,
 the worker cap decides how much memory it takes. Apply `references/testing-strategy.md` § Resource
 preflight (the tool's documented worker default, available memory, per-worker peak, a cap on the command

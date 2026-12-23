@@ -45,6 +45,8 @@ matching is unverified. A similar baseline or spike is corroboration, not exact 
 
 ## Cadence and findings
 
+Simon's words, 2026-12-12: "periodic logs checkings etc are crucial".
+
 DO use `bin/machine_health.py run --root <workspace> --owner <terminal>` for a read-only pass with
 local records, or `--cleanup` to delegate cleanup to the existing reaper. The orchestrator's existing
 `obligations.py heartbeat` calls `start_due` only for a driving session: its first event at least two
@@ -73,6 +75,9 @@ missing metadata, unknowns, OOM, errors and failed services still alert. This fo
 matcher [silences](https://prometheus.io/docs/alerting/latest/alertmanager/#silences), without installing Alertmanager.
 
 ## Periodic triage and cleanup
+
+Simon's words, 2026-12-12: "so you can keep both servers always cleaned out, fresh and at full capacity for current tasks
+instead of getting clogged up".
 
 DO compose the collector with the existing reaper's owner rules. A done label or age alone never grants
 cleanup. Current agents, pinned roles, live prompts, live task outputs and capacity leases remain

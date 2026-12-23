@@ -10,6 +10,8 @@ in the § PR evidence template bands.
 
 ## Refresh after the follow-up batch
 
+Simon's words, 2026-12-16: "i don't think you updated the pr media".
+
 DO refresh screenshot and walkthrough evidence by default when the current ticket's requested
 follow-ups, review fixes and required checks are finished, unless Simon explicitly waives it (his merge
 order is that waiver once he walked the change: `references/testing-strategy.md` § A merge order waives
@@ -62,6 +64,9 @@ reused; only the afters change").
 
 ### One current evidence set
 
+Simon's words, 2026-12-10: "there should be just the most up to date ones, so also fix the conflict so that it doesn't litter
+like that."
+
 DEFAULT: a PR holds exactly ONE evidence set, in its body, for the current head: one `## Verification
 runs` section with the ONE comparison video, then one `## Screenshots` section with one BEFORE/AFTER
 set per changed surface. A later push REPLACES that set in place; it never appends a second
@@ -95,6 +100,8 @@ TEST: every current AFTER point has final-source capture proof or explicit uncha
 zero points depict a superseded state as the current result.
 
 ### Reuse captures after revision drift
+
+Simon's words, 2026-12-08: "there is no requirement to um, rerecord the videos because, That just slows us down."
 
 DO label media with the actual capture SHA, even when the PR head or base has since moved. Keep the
 review target SHA separate. Compare each take's capture revision with that target over the full
@@ -352,6 +359,8 @@ never call a trace an executable replay. TEST: native scope and ownership remain
 process survives hand-back.
 
 ## Verification run videos
+
+Simon's words, 2026-12-15: "use the iPhone emulator to record videos of the before and afters."
 
 DO ship ONE side-by-side before/after review video on every PR with a visible change, at every tier.
 Left is the base build, right the final clean head. Use the same viewport, theme, persona, reset seed,
@@ -845,6 +854,8 @@ using the relevant skills".
 TEST: `bin/pr-landing-gate.test.py`: a bare full-width phone image fails; size-images output passes.
 
 ## Baseline for a restore ask
+
+Simon's words, 2026-12-08: "just compared to the original screenshot, not the prior change".
 
 DO compare against the earliest approved image of the screen when Simon says "original", "as it was",
 "as before" or "keep the design": the PR's first evidence screenshots, the approved mockup, or the

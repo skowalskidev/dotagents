@@ -72,6 +72,8 @@ from a review round passes; judged against the goal, it undoes it.
 
 ## A pre-existing ticket is a claim about the past — verify it against today's code
 
+Simon's words, 2026-12-21: "ensure that maybe it's not redundant because we moved on".
+
 An older ticket, spec or plan was written against the codebase as it stood then. Some of it has since
 been built, some has been made irrelevant by other work, and some was always wrong.
 
@@ -131,6 +133,8 @@ after its handoff.
 TEST: every URL in an ask has a read before the plan, or a named blocker in the first reply.
 
 ## Capture the inputs the code cannot show you — ask now, and make each ticket ask too
+
+Simon's words, 2026-12-11: "do you need me to run any sudo lines before i go in advance so you can do everything?"
 
 Why front-load (moved from `rules/process.md`): assume Simon may hand the session over and walk away.
 
@@ -703,6 +707,8 @@ stranded in a transcript or a workflow result.
 
 ## Make long work resumable after a quota/usage cut-off — commit stages, resume from them
 
+Simon's words, 2026-12-11: "be able to pick up gracefully after the reset".
+
 DO commit every finished-and-verified STAGE of a long multi-stage task as its own green,
 self-contained checkpoint (one logical unit per commit), and keep a durable STAGE-CHECKLIST in the
 worktree's `.context/` — the plan, the restore point, one line per stage marked done as it lands.
@@ -744,6 +750,8 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
   09:05 prompt surface it as OVERDUE with its prompt (the fix for a resume that vanished silently).
 
 ## The intent ledger — the record of what was asked, and whether it got built
+
+Simon's words, 2026-12-08: "so that tasks, everything I have asked for about anything is always done and not forgotten."
 
 WHY: a gate proves the code runs. A summary proves you can describe it. Neither proves point four of
 a five-point ask was built.
@@ -919,6 +927,8 @@ second kept its old final screens as a default and three hand-offs each failed a
 
 ## Port parity: mirror the source state by state
 
+Simon's words, 2026-12-15: "making [one platform] same as [the other] handling of the app and payments".
+
 DO apply this to every port, counterpart, clone or "same as X" build: a platform port ("port to
 Android", "the iPhone app's counterpart"), a redesign that keeps a flow's behaviour, a copy of another
 product's flow. The source's behaviour is the spec; the port reproduces it, never a new design.
@@ -949,6 +959,9 @@ only an error line in a state the iPhone app handles differently, and whose firs
 instead of mirroring the iPhone states, 10 Dec 2026).
 
 ## Runtime asks
+
+Simon's words, 2026-12-16: "after you actually observed the result and the real world. Performance of the result, then that's
+where you can verify and validate".
 
 Every change, including this config, names `outcome:` (the intended result and metric) and `observe:`
 (the next N real opportunities or a time bound, owner, and required consecutive clean observations)
@@ -1070,6 +1083,9 @@ forked skill (`context: fork`) edits outside the session's checkpoints, and noth
 checkpointed. For those, commit the good state or branch before starting.
 
 ## Fix the class of failure (moved from `rules/process.md`)
+
+Simon's words, 2026-12-18: "i think you need a root cause fix not a patch otherwise itll keep runining into new single
+cases".
 
 Register each reported symptom at intake in the existing obligation store. Run `obligations.py
 symptom "<exact report>" --surface "<the affected session, chat or production path>" --live-log

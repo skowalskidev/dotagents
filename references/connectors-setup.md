@@ -114,6 +114,8 @@ reader was live). TEST: every live-root change follows a `validate` PASS from th
 
 ## Resolve, try, record
 
+Simon's words, 2026-12-12: "fix the config so it always looks for connectors first".
+
 A route in the registry carries Simon's standing authorization to use it (the fix for asking him to
 reconnect a chat connector while a recorded fallback route for it worked; moved from `rules/connectors.md`).
 
@@ -358,6 +360,8 @@ TEST: each blocker names its host/profile, exact action, checked paths and evide
 tool listing or blank browser never becomes a service-wide auth diagnosis.
 
 ## Connector-first browser and login checks
+
+Simon's words, 2026-12-12: "doesn't try roundabout workarounds when connectors are accessible".
 
 DO apply this section alongside Capability diagnosis before reporting a route failed.
 

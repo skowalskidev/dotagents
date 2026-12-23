@@ -30,6 +30,9 @@ in the named setup window, no password was typed by an agent and no command-past
 
 ## Setup learnings
 
+Simon's words, 2026-12-14: "ensure to foldin all the learnings into config when you're all done and successfully setup
+everything but not before then".
+
 DO record config learnings from a multi-step setup as `open` in `.context/config-lessons.md`.
 This applies to remote machines, connectors and toolchains. Keep their repairs unlanded while any
 required setup verification is red, partial or missing, even when one finding's own check passes.
@@ -41,6 +44,9 @@ TEST: two individually fixed findings stay open while a final setup row fails; a
 table is green, one config update covers both. A separately requested config change keeps its own scope.
 
 ## Startup detection
+
+Simon's words, 2026-12-14: "can you setup [server] so that it comes online after restart and doesnt require a restart and
+update config to do that from the begining?"
 
 DO detect a pending reboot before handing over the one-time root step. If the setup changes boot
 configuration, coordinate the required reboot and post-boot checks as part of that setup, while the
@@ -153,6 +159,9 @@ types the password/login code or approves. A rerun of `remote-box-login.sh` on a
 `already logged in` three times and asks nothing.
 
 ### After setup: agents work without a password
+
+Simon's words, 2026-12-14: "you need to fix the config if anytime I have to use the [server] remote. I need to type in a
+password because that's just non-practical at all."
 
 DO keep SSH key-based, install root prerequisites in the one-time root script, and run every § 7
 verify row as the ordinary user. `remote-box-sudo.sh --check` only reads installed packages, launcher
@@ -388,6 +397,8 @@ stricter idle gate Simon requested. Managed worker admission is excluded during 
 unmanaged direct `hc run` calls remain outside this config's admission protocol.
 
 ## CPU budget on a burstable VPS
+
+Simon's words, 2026-12-15: "i think we need to use what we paid for and not be too conservative".
 
 Hostinger currently permits short full-CPU bursts and applies adaptive temporary limits after sustained
 high usage. Its CPU-use-limit article publishes no fixed sustained entitlement or recovery duration

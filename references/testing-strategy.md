@@ -162,6 +162,9 @@ median against 1.3 minutes without it, KPIS.md audit 2026-11-27).
 
 ## Verify once, at convergence
 
+Simon's words, 2026-12-23: "should we just merge all and do all the tests etc once to really speed things up and add this to
+the config to be the default?"
+
 The owner of the cadence for every heavy check (`rules/process.md` § Fan out verification). Skills, harnesses
 and receipts point here and restate none of it.
 
@@ -622,6 +625,8 @@ limitation the PR accepted while the tester's message promised the opposite, whi
 check failed on).
 
 ## Value safety: five answers before a money or access change is handed back
+
+Simon's words, 2026-12-07: "Will this not produce false positives, i.e. let people get in without paying".
 
 **DO answer all five questions below, unprompted and with evidence, on the final head of every PR
 whose diff can grant, move or revoke value:** money, a charge, credits, an entitlement, an auth or
@@ -1531,6 +1536,8 @@ names its failure or invalidated inputs. Every completion claim links the full r
 
 ## Edge-case hunt before every walkthrough
 
+Simon's words, 2026-12-14: "ensure there are no edge cases where a legitimate payment would be denied".
+
 **DO run a read-only edge-case hunt before every walk a human-facing change gets, at the Standard and
 Deep tiers:** the full matrix's real-client walk, `/sk:test-copilot`'s machine pass and charter, the
 ship-report journey tests, step 2 of § Pre-merge end-to-end on a local stack and the scenarios of
@@ -1691,6 +1698,8 @@ that passed while the paywall showed $99.99/year and the provider charged a $19.
 a manual read of the line item caught it).
 
 ## Old app builds against the new backend
+
+Simon's words, 2026-12-07: "when the new back end gets released, will the old app builds still work?"
 
 **DO run each in-use old app build against the PR head's backend before the PR is called ready, at
 every tier, whenever `references/git-pr-deploy.md` § Deploy safety check 4 applies, in five steps:**

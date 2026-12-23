@@ -32,6 +32,9 @@ Read those before building anything similar elsewhere.
 
 ## Evidence from plan through real use
 
+Simon's words, 2026-12-16: "Such that things are working as they were initially like as their acceptance criteria in the
+beginning required them to work."
+
 DO record criteria before the first implementation commit, with stable IDs. For each criterion name its
 assertion test, signal and expected result, the source that produces it, and an observation owner, cadence
 and deadline. Keep instrumentation under `references/code-best-practices.md` § Background side work.

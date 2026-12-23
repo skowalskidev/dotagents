@@ -25,6 +25,9 @@ support yet and tell me which and why.
 
 ## Mainstream first: check before you build, add or run
 
+Simon's words, 2026-12-17: "so using existing packages etc almost always wins and if a package cannot do a few things which
+we don't even care about then we still default."
+
 `rules/engineering-standards.md` § Choose mainstream sets the default. The adoption thresholds and
 decision record below apply at selection time through `hooks/mainstream-first-guard.py`.
 
@@ -113,6 +116,8 @@ TEST: each declared new capability has a valid maintained mainstream receipt; UR
 
 ### Reuse table: one row per component, model-native first
 
+Simon's words, 2026-12-17: "Also fix the config to lean to use exising things like this realtime model".
+
 A capability receipt covers the dependency; the hand-rolled logic hides one level down, in the
 components built on top of it. **DO write a `## Reuse` table in the plan before any code, one row per
 component the change implements**: a transport or session loop, turn-taking, interruption, retry, a
@@ -156,6 +161,8 @@ regex matching of spoken dates and amounts, each a bug in live use, over the ven
 model's own turn detection, interruption and function calling).
 
 ## Code quality
+
+Simon's words, 2026-12-08: "are all centralized, reused, DRY, and the SRP, and SSOT. So, refactor if you need to."
 
 - Keep everything DRY and SRP. Reuse existing components, utilities, types, and infrastructure before writing anything new; refactor to extract reusable components when warranted.
 - When consolidating several similar components into a shared base, extract ONLY their overlapping/shared behavior into the base; keep each component's unique features intact and lose no functionality in the refactor. DRY where it genuinely removes duplication — don't over-consolidate or force-merge components whose differences outweigh their overlap.
@@ -509,6 +516,8 @@ hand-off whose new artifacts carry a loose term while a standard one exists fail
 
 ### Single source of truth — derive, don't duplicate (DRY / SRP)
 
+Simon's words, 2026-12-17: "make sure it's dry and SSOT and SRP and centralize and refactor analogic that needs doing that".
+
 **An archived record is live data with an archived flag, not a legacy schema** (the soft-archive rule in
 `rules/engineering-standards.md`, read with its legacy policy of no dead code): the reading code keeps the
 one current shape and filters on `archived`. No read-time fallbacks, no second shape.
@@ -605,6 +614,9 @@ group.)
 
 ## Background side work
 
+Simon's words, 2026-12-16: "things should always happen in the background so that they never slow down any loading or block
+any progression to any steps or anything."
+
 `rules/engineering-standards.md` § Non-essential work runs in the background owns the default.
 
 **DO use the existing runtime's background facility or shared task owner.** Fire-and-forget means the
@@ -661,6 +673,9 @@ Sources: [Apple responsiveness](https://developer.apple.com/documentation/xcode/
   fix for an early register whose first saved request was kept when the visitor changed their answer).
 
 ## Payment paths
+
+Simon's words, 2026-12-16: "so will the [payment screen] retry gracefully anyway? then once it fails existing on live graceful retries
+only then will it show the retry as a last result".
 
 Owned by `rules/engineering-standards.md` § Payment paths let people pay and recover. The method:
 

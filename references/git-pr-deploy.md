@@ -402,6 +402,8 @@ touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR 
 
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
 
+Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
+
 ### Relayed merge orders: a verified token, never quoted text
 
 A worker on another session or machine never sees the message Simon typed to the Orchestrator, and a
@@ -573,6 +575,8 @@ gate result.
 
 ### Superseding PRs
 
+Simon's words, 2026-12-14: "did you superseeded the prior prs? which you merged? if not then fix the config".
+
 Close a superseded PR as soon as its verified replacement contains its entire change and stays within
 approved scope, or the repository’s default branch already contains the fix. This includes an original
 folded into a release bundle. Keep the source branch. Link the destination and record the compared
@@ -725,6 +729,8 @@ TEST: each monitoring-only merge traces to a gate PASS whose reason ends with th
 the hand-back reports it in one line; no hand-back asks Simon for a merge word his session already gave.
 
 ## Merging several PRs at once — one batch, one CI run, one deploy
+
+Simon's words, 2026-12-14: "so i can test at onceand just make 1 pr out of them".
 
 DO prepare dependent PRs before their parents land (§ Stacked PRs verify in parallel).
 
@@ -1092,9 +1098,15 @@ Sources: [Git update-ref](https://git-scm.com/docs/git-update-ref),
 
 ## Deployment tracking
 
+Simon's words, 2026-12-08: "make sure that the, um, PR has, All of the correct deploy, TLDR instructions for, All parties
+involved".
+
 - Keep a running list of everything that must be applied at deploy time — prod configs, indexes, rules, functions, env vars — so nothing is missed when shipping.
 
 ## Deploy safety — merge train, migration order, live-traffic cutover, installed app builds
+
+Simon's words, 2026-12-07: "Is this safe to merge before deploying the new app? So when the new back end gets released, will
+the old app builds still work?"
 
 Owned here; `/sk:ship-full-detailed-workflow` runs it on every PR before hand-back. Proves that
 merging and deploying the set, in the intended order, causes no regression and no outage. Each PR's
@@ -1439,6 +1451,9 @@ identifier collisions are prevented by live manual checks or documented automati
 
 ## Shipping is not done until the deploy is verified
 
+Simon's words, 2026-12-15: "deploy -> verify deploy and test it -> make followup fixes-> verify deploy and test it -> make
+followup fixes and loop till it works well so update the config".
+
 A merge is a request to deploy, not a deployment. After merging and pushing, **watch the autodeploy
 through to a running state and prove the thing works in the deployed environment**, then loop:
 Keep the same project-instruction policy active before consulting a deploy runbook in this loop.
@@ -1619,6 +1634,8 @@ and scoped rollback authority. They test the instructions, not a live watcher's 
 
 ### Prod check after every production deploy
 
+Simon's words, 2026-12-08: "smoke test prod ot ensure that nothing broke after it was deployed".
+
 **DO run these four steps after any merge whose push deploys and after any explicit deploy command,
 before reporting done.** "Merged" is not "live".
 1. **Deploy run.** Resolve the deploy run for the exact merge commit sha from its check runs and wait
@@ -1684,6 +1701,8 @@ asked whether it was all done).
 
 
 ### Guarded rollback authority
+
+Simon's words, 2026-12-15: "the [feature] pr i deployed for example causes a regression that you auto revert it".
 
 DO run `bin/guarded_rollback.py` from the home-side watcher after its signed broker observation.
 Simon's standing rollback order covers a confirmed HARD break or SRM on a PR the owning session

@@ -20,6 +20,8 @@ when switching. TEST: switching modes creates zero new plan files and preserves 
 
 ## Continuous request reconciliation
 
+Simon's words, 2026-12-22: "ensure we follow kpis and you don't drop tasks and i don't have to repeat myself".
+
 DO apply this lifecycle from the first task-bearing message through the last, whichever skill runs.
 At the start of every turn and when a message arrives mid-run, read the same plan and all new source
 messages. Read the hook's announced intent-ledger path, including any contention sidecar; without
@@ -729,6 +731,8 @@ capture from an earlier head fails the gate.
 
 ## Shareable design board: the default form for a visual mockup ask
 
+Simon's words, 2026-12-16: "maybe you can give me a mockup with like different variants of proposals."
+
 DO answer any ask for design mockups, variants, "different angles", an A/B test board or a
 "Figma-like" deliverable with ONE self-contained board built by `bin/design-board.py`: phone frames
 on a pan/zoom whiteboard, grouped in titled sections, each frame carrying a label, a title, a
@@ -907,6 +911,8 @@ worktree leaves no dashboard path, viewer PID or local branch ref.
 
 ## Handoff and resume (chainable, same machine)
 
+Simon's words, 2026-12-18: "let the sub crash out and pick up where it got cut off".
+
 DO treat the living plan as the whole handoff artifact: it already holds state, narrative and options,
 and the canonical dashboard is a self-contained render of it. A quota wall or an agent switch never
 loses context, because a fresh agent resumes from that one file. This is the SSOT for handoff; the
@@ -977,6 +983,9 @@ and unrelated changes; commits, pushes, external writes and deployment follow ex
 Never invoke upstream permission-bypass flags or silently install an upstream runner.
 
 ## Shared judge stage (over either engine)
+
+Simon's words, 2026-12-23: "ensure that the loops ie gauntlet etc and judges work as they're supposed to and are called
+everytime and not skipped".
 
 DO keep one owner for judgement: the outer supervisor in composed runs, or the direct entry
 supervisor in standalone runs. Use the frozen target from Reference setup as the named, retrievable

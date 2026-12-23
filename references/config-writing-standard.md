@@ -73,6 +73,8 @@ Checked at landing by `bin/config_text.py` (`quote_problems`): `privateNames` in
 
 ## Reference a config part; never re-explain it
 
+Simon's words, 2026-12-23: "refactor the parts which it repeats from the config, and then reference it".
+
 The config is abstraction: every skill, `references/*.md` catalog and hook states its own purpose ONCE,
 in its own file. A description of it written anywhere else is a copy that drifts when the original changes.
 
@@ -140,6 +142,9 @@ This is about text you are drafting, never about text already in the config: tha
 **DON'T let any single criterion run past 40 words.** Past that it is a paragraph wearing a bullet.
 
 ## Policing, so this cannot rot
+
+Simon's words, 2026-12-23: "or should we just merge all and do all the tests etc once to really speed things up and add this
+to the config to be the default?"
 
 **DO let `bin/config-land-check.py` run the full suite once, after the complete config edit batch and
 review fixes converge** (`skills/sk/skills/agent-config-update/SKILL.md` § Step 6b). Apply `testing-strategy.md` § Defects first to evidence reuse and

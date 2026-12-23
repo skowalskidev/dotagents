@@ -155,6 +155,8 @@ default, because only Opus 5.5 had an entry).
 
 ## Image generation
 
+Simon's words, 2026-12-15: "use codex for illustrations and make it match our other illustrations".
+
 DO generate images through the Codex ChatGPT subscription's built-in image tool, never a paid API:
 `~/.agents/bin/codex-launch.py exec -i <reference.png> --sandbox workspace-write "<prompt naming the
 absolute output path and size>"`, with `AGENT_ALLOW_CROSS_PROVIDER=1` when Simon named the host from
@@ -287,6 +289,9 @@ TEST: `bin/boundaries.test.py` and the profile cases in `bin/worker_launch.test.
 
 ## Lean long-running sessions
 
+Simon's words, 2026-12-21: "When the, um, the computer is under heavy load, then I am hardly able to even scroll the terminal
+for the orchestrator."
+
 A long-lived agent process slows its own terminal: the orchestrator's Claude Code process reached 15.7 days,
 1.8 GB and 40 compactions, and scrolling it stalled at load 79-106 on 8 cores (2026-12-21). Four levers, all
 automatic:
@@ -329,6 +334,8 @@ OpenAI's Codex guidance (openai/codex#11984), GitHub Copilot CLI, Cline and Amp 
 progress note.
 
 ## Restart the whole fleet
+
+Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessions because they don't have the new model".
 
 DO run `/sk:meta-restart-all-sessions` (`bin/session_rotate.py restart-all`) when a Claude update or a model change must
 reach running sessions: an installed update applies at the next start (https://code.claude.com/docs/en/setup), and a

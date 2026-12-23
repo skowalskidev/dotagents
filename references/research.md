@@ -7,6 +7,9 @@ never have to ask for it separately; asking is the signal it was already skipped
 
 ## What the opening pass answers
 
+Simon's words, 2026-12-19: "double check design decisions eg building from scratch versus using a library and even the
+library choice".
+
 1. **Has this already been solved, and by what?** A pattern, a library, a platform feature. The worst
    outcome is hand-building something the platform now ships.
 2. **What is the current shape of the thing being touched?** Versions, deprecations, breaking changes
@@ -68,6 +71,9 @@ vendor's docs and support refuted it, and the commit was reverted.)
 
 
 ## Verify before answering
+
+Simon's words, 2026-12-19: "so basically fix the conflict always doublecheck and verify or just verify from the beginning
+well such that you give accurate answers".
 
 `rules/communication.md` points here. The first answer Simon gets is the one he acts on, so it is
 verified before it is sent, the Chain-of-Verification pattern: draft, check each claim independently,
@@ -228,6 +234,9 @@ review model and the staged-build practice; the 2-delta cap is this config's own
 
 ## Attributing behaviour to an outsider
 
+Simon's words, 2026-12-10: "is it a code fault or an exploitative account or a test account or one of our devs testing or
+reviewing?"
+
 DO compare the evidence's own identifiers with our runtime before answering "is this ours?" or
 calling traffic, a failure or an account external: the address and network against the CI runner
 hosts printed in job logs, provider egress and teammates' machines; the user agent against our test
@@ -344,6 +353,9 @@ X only once the precondition holds. TEST: a no-verdict on another repo or surfac
 precondition read (the fix for measuring a sibling repo's CI that had no merge queue to optimise).
 
 ## Research before retrying — don't grind on a brick wall
+
+Simon's words, 2026-12-18: "instead of blindly fixing the config to od the research and see if we can stand on the shoulders
+of giants".
 When something fails and the cause isn't obvious, **search online (WebSearch/WebFetch, official docs,
 GitHub issues) BEFORE retrying the same class of fix.** Two failed attempts at the same wall is the
 trigger, and often the FIRST step for an unfamiliar library, an opaque error code (`ERR_REQUIRE_ESM`), a

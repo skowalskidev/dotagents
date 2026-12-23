@@ -222,6 +222,8 @@ a second Stop block would add the very wall of text this rule removes.
 
 ## App build line
 
+Simon's words, 2026-12-19: "will the fix not require a new build?"
+
 The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and
 TEST.
 
@@ -395,6 +397,8 @@ sessions in the 14 days to 27 Nov 2026, because answers outside the full workflo
 
 ## Data table
 
+Simon's words, 2026-12-14: "i've noticed that you're breaking md tables formatiing here and on prs so fix config".
+
 **DO keep terminal-chat tables outside list items:** rows start at column 0, and text following
 one starts at column 0 after a blank line. `outbound_message.py check-markdown <draft>` flags
 indented rows and text glued to a table as an indented continuation; it does not reject adjacent
@@ -468,6 +472,8 @@ API evidence and action links in one block and typed every id twice.
 
 ## The glance test — what every block must pass
 
+Simon's words, 2026-12-10: "What is this about? I don't know what you're talking about."
+
 Simon reads these while switching between several things at once, so a block that needs a run-up has
 failed. Each one has to answer, at a glance: what is this about, what is happening, what does it do.
 
@@ -482,6 +488,8 @@ failed. Each one has to answer, at a glance: what is this about, what is happeni
   named question, or request a specific change.
 
 ## Before/after unit
+
+Simon's words, 2026-12-10: "show me before after screenshots of proposed change".
 
 The one owner of how any BEFORE/AFTER is shown: a proposal or decision card
 (`/sk:work-ask-reply-in-full-before-after-artifact`, `bin/decision-artifact.py`), a mockup plan part
@@ -585,6 +593,8 @@ rebuild hand-back and PR body carries the table with a link in every Mainstream 
 judge cell; `bin/pr-landing-gate.py` fails a posted section missing its columns or a link.
 
 ## Block 1 · User journey
+
+Simon's words, 2026-12-15: "Give me more context of like a user journey for this so I can understand it."
 
 The short, human-readable walk of what the user actually does and sees, from the moment the feature
 becomes reachable to the moment they get the result. It goes ABOVE the technical detail, always, not
@@ -744,6 +754,8 @@ name. TEST: the reply naming the term precedes the first artifact.
 
 ## Links
 
+Simon's words, 2026-12-15: "links you always need to respond with links".
+
 Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
 The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans, fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
@@ -769,6 +781,8 @@ or open in the same turn (the fix for "where is the pdf i want to open in finder
 and "open the pdf for me").
 
 ## Needs you
+
+Simon's words, 2026-12-14: "ok what's waiting on me to merge".
 
 **DO answer “what is waiting on me” with one derived `Needs you`
 list.** Append the current list at the end of every orchestrator reply that changes it, including
@@ -998,6 +1012,9 @@ long session whose hand-backs mixed merged, queued and waiting PRs on one `Merge
 Simon asked "which prs are approved and to be merged and which ones need my ok").
 
 ## Pasted example (moved from `rules/communication.md`)
+
+Simon's words, 2026-12-22: "i caught this luckily but there are more probably which i didn't catch so this was just an
+example".
 
 **DO read a concrete prompt or example Simon pastes as an illustration of the intent, and act on the
 rule behind it — not the example's specifics.**
