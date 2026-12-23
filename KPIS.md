@@ -129,6 +129,9 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent regresssions. also i like the kpis as specific examples and the general advice not watered down statements." (23 Dec)
    - "so once again keep original verbatim and add to it" (23 Dec)
    - "this should be a kpi in itslef" (23 Dec)
+   - "to always include, like the original words, which I have spoken, such that the Config contains them" (24 Dec)
+   - "I want you to have it such that the config when it's self-improves, it includes the raw references." (24 Dec)
+   - "if any raw references are sensitive, then of course the security check should flag those and we should not expose any project sensitive data, which we're working on. Even if I say it myself. So those parts need to be made generic instead." (24 Dec)
 
    Added 23 Dec 2026:
    - DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.
@@ -136,8 +139,13 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
    - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
    - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
+   - DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.
+   - DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.
+   - EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.
+   - TEST: rules that came from him without his words beside them = 0; sensitive details in a quote = 0.
 
    Full rules: `/sk:agent-config-update`.
+   `references/config-writing-standard.md` § Simon's raw words stand beside the rule.
 
 9. **Written in the config's language.** (new, 23 Dec 2026)
 
