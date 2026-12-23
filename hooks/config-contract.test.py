@@ -2412,7 +2412,7 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
