@@ -740,6 +740,13 @@ Link **every mention** of a PR, issue, ticket, Slack thread, CI run, artifact, p
 
 The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans other than his reply words (those hold the reply once), fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
 
+Simon's words: "you're still not providing links alywas" (23 Dec 2026).
+
+**DO write the link yourself, every time.** `hooks/link-display.py` adds a forgotten one to the shown reply; it refuses nothing, costs no turn and can't know what the PR does.
+DON'T rely on it for a ticket of an unknown tracker or a PR of another repository: only you know where that lives.
+EXAMPLE: "#123 waits" is shown as "[#123](https://github.com/org/repo/pull/123) waits".
+TEST: a reply on his screen with a bare PR number of this repository = 0.
+
 The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
 
 TEST: forty bare PRs flag forty mentions. Forty linked PRs pass. A bare repeat after a link and both IDs in an unlinked group are flagged.

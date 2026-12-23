@@ -3315,6 +3315,10 @@ def check_bare_reference_guard_links_every_id() -> None:
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
     check(result.returncode == 0, f"Bare-reference guard regressions failed:\n{result.stdout}\n{result.stderr}")
+    shown = [h["command"] for group in settings().get("hooks", {}).get("MessageDisplay", []) for h in group["hooks"]]
+    check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
+    result = run(["python3", str(ROOT / "hooks/link-display.test.py")])
+    check(result.returncode == 0, f"Link display regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_orchestrator_priority_items_lead_every_reply() -> None:

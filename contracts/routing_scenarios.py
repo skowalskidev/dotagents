@@ -653,6 +653,8 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PostToolUse", "tool": "CronList", "expect": ["scheduled_tasks.py"]},
     {"event": "PostToolUse", "tool": "mcp__x__SkillSearch", "expect": []},
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "session-reaper.py"]},
+    # A forgotten link is added to the reply while it is shown; nothing is refused.
+    {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "ready-claim-guard.py",

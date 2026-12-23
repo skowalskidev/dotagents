@@ -3704,6 +3704,22 @@ CONTRACTS: dict[str, dict] = {
             "bin/reply_watch.test.py replays session e9268729 with mocked Slack responses only (no network, no send): in-options pick, off-menu reply, no delegation, CLI reply, no reply, bot and own follow-ups, send capture, inbox adoption, a mock reader's thread reply through poll and the spawned poll, a refused read, and a repeat sent.",
         ],
     },
+    "hooks/link-display.sh": {
+        "mission": "Showing a reply costs nothing extra unless there is a link to add.",
+        "purpose": "MessageDisplay entry point: reads one batch of shown lines and hands it to hooks/link-display.py when it holds a reference or a code fence.",
+        "criteria": [
+            "Only the shown text decides, never ids or paths beside it; a batch without a reference starts no Python and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+        ],
+    },
+    "hooks/link-display.py": {
+        "mission": "Every PR and ticket Simon reads in a reply opens with one click, also when the agent forgot the link.",
+        "purpose": "Completes the shown text of a reply (MessageDisplay displayContent); hooks/link-display.sh starts it only for a batch that holds a reference or a code fence.",
+        "criteria": [
+            "A bare #123, owner/repo#123 or ticket key gets its link, and reply words such as `merge 123` get it behind them; code, code blocks across batches, quotes, existing links, step and rank numbers stay as written (hooks/link-display.test.py).",
+            "The hook refuses nothing, adds no turn and changes only what is shown; an unknown repository or tracker, broken input or a failure shows the original text (hooks/link-display.test.py).",
+            "A batch without a reference starts no Python, and a delegated worker's reply is skipped (hooks/link-display.test.py).",
+        ],
+    },
     "hooks/bare-reference-guard.py": {
         "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
         "purpose": "Manual link check and shared reader for the final assistant payload text.",
