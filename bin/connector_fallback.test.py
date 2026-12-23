@@ -627,6 +627,23 @@ class LadderOutcomeTests(unittest.TestCase):
             answers = [fallback.blocked_problems(stop) for _ in range(3)]
         self.assertTrue(answers[-1], 'the check runs once the index has caught up')
 
+    def test_a_stop_reads_the_registry_once_however_many_results_it_replays(self):
+        # Recorded 2026-12-21/22: 83 Stops of one session killed at the 10 s limit. A result that is no connector call
+        # is never saved, so every Stop replayed all of them, each with its own git call and registry read.
+        path = self.base / 'many.jsonl'
+        rows = []
+        for n in range(30):
+            rows += [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 'no-route-%d' % n,
+                      'name': 'mcp__unlisted__thing', 'input': {}}]}},
+                     {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'no-route-%d' % n,
+                      'is_error': True, 'content': 'denied'}]}}]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        self.assertEqual(len(fallback.session_receipts(str(path))['toolEvents']), 30)
+        with patch.object(registry, 'origin', wraps=registry.origin) as origin:
+            fallback.blocked_problems(self.payload(hook_event_name='Stop', transcript_path=str(path),
+                                                   last_assistant_message='All done.'))
+        self.assertLess(origin.call_count, 5)
+
     def test_old_outcomes_are_not_replayed_as_fresh_route_failures(self):
         path = self.base / 'old.jsonl'
         rows = [{'type': 'assistant', 'timestamp': '2026-01-01T00:00:00Z', 'message': {'content': [{'type': 'tool_use',
