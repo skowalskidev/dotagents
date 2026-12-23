@@ -1324,6 +1324,25 @@ TEST: every PR adding such a route carries the line, and its first production ru
 timeout (the fix for 10 Dec 2026: a backfill route hit the host's 150 s idle timeout on its first real run,
 hours before a deadline, and needed a hotfix PR adding windows and eight-at-a-time provider reads).
 
+### Merge before the key is there; the reminder follows it
+
+Simon's words, 2026-12-21: "maybe we should make it a general rule that we can merge stuff in, and then the [monitoring] bot
+will just keep reminding whoever needs the key" and "And we just merge those in now, and then wait for the keys to become
+available."
+
+**DO merge a finished PR whose only missing part is a key, token or account someone else must add.** It merges at its normal
+bar, never below it.
+**DO prove first that the code is quiet without the key:** the feature stays off, the old path works as before, one log line
+names the missing key. No key, no error for a user.
+**DO write one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what works once it is there>`,** and
+open a reply watch for that person (`references/planning-and-tracking.md` § Reply watches). A project whose monitoring bot reads
+that line lets the bot keep reminding until the key is there; until a project's bot does, the watch brings the row back.
+**DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
+WHY: the practice is a release toggle, unfinished parts shipped switched off ([Fowler, feature toggles](https://martinfowler.com/articles/feature-toggles.html)).
+EXAMPLE: a new data source needs a supplier's key. The PR merges on Monday, the page shows the old source, the owner of the
+key gets a reminder each day, and on Thursday the key is added and the source switches on.
+TEST: 0 finished PRs wait only for a key; every missing key has one open row with a name and a last reminder.
+
 ## Release preflight before building or uploading
 
 **DO tag the exact commit of every store upload before it leaves the machine:** `git tag
