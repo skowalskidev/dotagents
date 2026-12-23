@@ -28,6 +28,17 @@ clause, or a bracketed `(the fix for X)` tag.
 **DO give a specific example beside the general rule, on its own `EXAMPLE:` line.** The rule says what always holds; the
 example shows what it looks like once.
 
+- **Keep ONE concrete example, framed as illustrative — and for a cross-project target (a skill or the
+  global CLAUDE.md) keep the EXAMPLE itself generic.** Retain a real instance so the rule is actionable,
+  marked as an example ("e.g. …", "the fix for X"), never as the whole scope — Simon's house style is a
+  generic rule plus a concrete "the fix for …" tag. The example must be a GENERIC category or mechanism,
+  NOT a specific one-off product, project, client, or brand name that anchors a universal rule to a single
+  case (e.g. write "right after connecting an external billing provider", NOT "right after connecting
+  RevenueCat"). If the only instance you have is brand/project-specific, abstract it up to its category so
+  the rule reads as applying to ANY scenario, project, or case. (A project `CLAUDE.md` is the exception —
+  per the TARGET-type rule below, concrete project nouns belong there.) Don't strip the example (too
+  abstract to act on) and don't let it overfit to one case.
+
 ## Keep the existing words and add to them
 
 Simon’s full words: `KPIS.md` § 8, Don’t water down the config.
@@ -78,6 +89,22 @@ the file — if it is already referenced, the addition is pure duplication (e.g.
 isolate-environment, superspeed and end-report when all three were already pointed to elsewhere in the file).
 TEST: every part a config file names appears WITHOUT a description of its behaviour, and appears once in
 that file.
+
+- **DO extract a mechanic a NEW skill shares with an existing part into ONE SSOT, and point both at it.**
+  When the new skill reuses a sibling's plumbing (a git ritual, a poll loop, a handoff shape), move that
+  mechanic into the `references/*.md` catalog that owns the domain, trim the sibling to a pointer, and have
+  the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
+
+This file used to carry its own copy of that rule, and by
+2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
+and "a new guard belongs on every path that needs it". Anyone reading the copy got a weaker rule than
+the one Simon wrote, which is precisely the failure the rule predicts.
+
+TEST: the new skill names no sibling's step by number, and any mechanic two parts share
+  appears in exactly one file.
+
+`hooks/config-contract.test.py`
+now fails on a paragraph that appears in two config files.
 
 ## The three things a rule must state
 

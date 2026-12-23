@@ -278,16 +278,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 - **Strip the task-specific nouns, keep the mechanism.** Remove the particular product, client, file, or
   domain; state the principle that holds across them. "On the coffee ad you invented a storefront for an
   online business" → "never fabricate physical premises for a business that has none."
-- **Keep ONE concrete example, framed as illustrative — and for a cross-project target (a skill or the
-  global CLAUDE.md) keep the EXAMPLE itself generic.** Retain a real instance so the rule is actionable,
-  marked as an example ("e.g. …", "the fix for X"), never as the whole scope — Simon's house style is a
-  generic rule plus a concrete "the fix for …" tag. The example must be a GENERIC category or mechanism,
-  NOT a specific one-off product, project, client, or brand name that anchors a universal rule to a single
-  case (e.g. write "right after connecting an external billing provider", NOT "right after connecting
-  RevenueCat"). If the only instance you have is brand/project-specific, abstract it up to its category so
-  the rule reads as applying to ANY scenario, project, or case. (A project `CLAUDE.md` is the exception —
-  per the TARGET-type rule below, concrete project nouns belong there.) Don't strip the example (too
-  abstract to act on) and don't let it overfit to one case.
+- DO follow `references/config-writing-standard.md` § The shape of every instruction.
 - **Phrase it as a positive, first-time instruction.** "Do X" beats "don't do Y" — a positive material
   instruction is followed more reliably than a prohibition. Write it so Claude does the right thing
   proactively on the next run, not so it recognizes the mistake after making it.
@@ -295,8 +286,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
   rules, references, skills and the contract registry: DO-led, a DON'T only where the wrong way is the
   default, the three things a rule must state, the banned hedge words, and the mission format. Read it
   before writing. `hooks/config-contract.test.py` fails what breaks its mechanical half.
-- **Write it as a checkable instruction, not a principle.** State, in this order: the DEFAULT to
-  apply, the NUMBER or threshold, and the TEST that catches a violation. If you cannot name the
+- DO follow `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
   test, you have not found the rule yet.
 
   These are rules:
@@ -380,10 +370,7 @@ change reaches sync in the same run instead of waiting for a generic approval qu
   leaving a one-line pointer.** DO follow `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
   home in the diff review. TEST: each line removed from `rules/` reappears in a reference the rule
   points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
-- **DO extract a mechanic a NEW skill shares with an existing part into ONE SSOT, and point both at it.**
-  When the new skill reuses a sibling's plumbing (a git ritual, a poll loop, a handoff shape), move that
-  mechanic into the `references/*.md` catalog that owns the domain, trim the sibling to a pointer, and have
-  the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
+- DO follow `references/config-writing-standard.md` § Reference a config part; never re-explain it.
   **DON'T leave a pointer that names a sibling's step by NUMBER** ("its Steps 1-4"): it drifts the moment
   the sibling is re-sectioned. (the fix for a new offshoot skill that first pointed at "hyperspeed's Steps
   1-4"; the shared START+paste-block+poll handoff moved to `references/parallelization.md` and both skills
@@ -472,7 +459,7 @@ DO follow `references/testing-strategy.md` § Double tap.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+  without any of the three. DO follow `references/planning-and-tracking.md` § KPI default.
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog
