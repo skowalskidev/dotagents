@@ -14,6 +14,7 @@ os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the te
 
 _T = tempfile.mkdtemp()
 os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
+os.environ["AGENT_SENDS_STORE"] = str(Path(_T) / "sends.jsonl")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
 os.environ["AGENT_PROMPT_STATE"] = str(Path(_T) / "prompt-state")
 os.environ["AGENT_ORCHESTRATOR_LOG"] = str(Path(_T) / "observations.jsonl")

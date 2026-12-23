@@ -197,12 +197,15 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(wl_mod := __import__("wo
 import worker_liveness as wl
 check(any('BARE_HOST_TIME' in f for f in wl.report_flags('Waiting on preview rebuild, due about 20:50')),
       'bare host ETA was not flagged')
+import tempfile as _tempfile
+os.environ['AGENT_SENDS_STORE'] = os.path.join(_tempfile.mkdtemp(), 'sends.jsonl')  # never the machine's own notes
 with patch.dict(os.environ):
     os.environ.pop('HC_TERMINAL_ID', None)
     check(wl.untagged_sender('w-1: #7 accepted')[0].startswith(wl.UNTAGGED), 'a send with no sender was let through')
     check(not wl.untagged_sender('[from w-1] #7 accepted') and not wl.untagged_sender('/compact'), 'a named sender was refused')
     os.environ['HC_TERMINAL_ID'] = 't1'
-    check(not wl.untagged_sender('#7 accepted'), 'a tagged send was refused')
+    check(not wl.untagged_sender('#7 accepted', get=lambda *_: {'reported': True}), 'a tagged send was refused')
+    check(wl.untagged_sender('#7 accepted', get=lambda *_: {'reported': False}), 'a session hc does not know sent with no name')
 check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
 check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
 check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')
@@ -231,7 +234,8 @@ with tempfile.TemporaryDirectory() as tmp:
                           '--timezone', 'Asia/Bangkok', '--asset', str(artifact), '--expect', 'head-new'],
                          capture_output=True, text=True)
     check(cli.returncode == 1 and json.loads(cli.stdout)['verdict'] == 'READY', 'CLI did not catch stale wait')
-    with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}):
+    with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}), \
+            patch.dict(os.environ, HC_TERMINAL_ID='t1'):  # a plain shell on a server has none
         alert = wl.send_hook({'hook_event_name':'PreToolUse', 'session_id':'s1',
                               'tool_input':{'command':"hc send t1 'Waiting on rebuild, due 20:50'"}})
         check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')

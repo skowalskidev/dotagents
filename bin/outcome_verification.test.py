@@ -463,6 +463,7 @@ class RecordedDependencies(unittest.TestCase):
     def test_hc_send_parsing(self):
         self.assertEqual(outcome.hc_sends('cd x && hc send --if idle --force t1 "a b" 2>&1 | tail -1; hc send m/t2 c'),
                          [('t1','a b'),('m/t2','c')])
+        self.assertEqual(outcome.hc_sends("hc send t5 -- 'a b' | tail -1; hc send t6 c"),[('t5','a b'),('t6','c')])
         self.assertEqual(outcome.hc_sends('echo "unbalanced'),[])
 
     def test_stop_hook_passes_the_transcript(self):

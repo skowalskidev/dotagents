@@ -250,7 +250,7 @@ def repoint(old, new, terminals=None, send=None, label=None):
     if send is None:
         from worker_liveness import dispatch
         send = lambda addr, text: dispatch(addr, text)['delivered']
-    text = (f"ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
+    text = (f"[from agent-roles] ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
             f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
     results = [(t["address"], bool(send(t["address"], text))) for t in repoint_targets(old, terminals)]
     move_labels(old, new, label=label)

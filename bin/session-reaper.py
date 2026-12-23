@@ -2264,7 +2264,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
 def handoff_message(addr: str, info: dict, wait_s: float, now: float) -> str:
     labels = info.get("labels") or {}
     idle_h = (now - float(info.get("status_ms") or now * 1000) / 1000) / 3600
-    return ("Cleanup check: worker %s (%s) is %s and idle %.0f h; its preview stack in %s has had no change for over "
+    return ("[from cleanup] Cleanup check: worker %s (%s) is %s and idle %.0f h; its preview stack in %s has had no change for over "
             "2 h. It is parked and the stack stopped after %s unless you keep it: hc label %s cleanup.keep=1"
             % (addr, info.get("name") or "unnamed", ((info.get("status") or {}).get("state")
                                                      if isinstance(info.get("status"), dict) else info.get("status")),

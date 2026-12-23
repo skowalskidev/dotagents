@@ -182,6 +182,16 @@ def outcomes(check):
         parts = h.scan(deep=True)["parts"]
         check("rows running for days are a missed outcome", "bin/work_queue.py rows" in parts, str(sorted(parts)))
         check("a part that never returns a reading is broken", "observation:deploys" in parts and "observation:queue" not in parts, str(sorted(parts)))
+        text_log = home / ".agents" / "state" / "agent-text.jsonl"
+        held = lambda: [f["why"] for f in h.outcome_findings() if f["part"] == "bin/agent_sends.py"]
+        refused = [{"at": now - 600 * i, "kind": "unproven", "id": str(i)} for i in range(3)]
+        text_log.write_text("".join(json.dumps(r) + "\n" for r in refused))
+        check("refused agent texts alone are no finding", not held(), str(held()))
+        text_log.write_text("".join(json.dumps(r) + "\n" for r in refused + [{"at": now - 8 * 86400, "kind": "his", "id": "o"}]))
+        check("a mistake older than a week is no finding", not held(), str(held()))
+        text_log.write_text("".join(json.dumps(r) + "\n" for r in refused + [{"at": now - 60, "kind": "his", "id": "1"}]))
+        check("a refused text that was his is named", len(held()) == 1 and "1 of 3 texts" in held()[0], str(held()))
+        text_log.unlink()
         log = home / ".agents" / "state" / "orchestrator-log.jsonl"
         fresh = log.read_text()
         silent = lambda: any("observer" in f["part"] for f in h.outcome_findings())
