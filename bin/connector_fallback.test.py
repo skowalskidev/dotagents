@@ -544,11 +544,14 @@ class LadderOutcomeTests(unittest.TestCase):
         doc['sourceHost'] = 'home-fixture'
         registry.write_json(registry.catalog_path('personal'), doc)
         (self.root / 'github.json').unlink()
-        # Actual resolver output remains metadata-only and record cannot write a nonexistent provider.
+        # Resolver output remains metadata-only: record keeps the outcome of the listed route, never of an unlisted one.
         routes, _, _ = registry.resolve('github.read', str(self.cwd))
         self.assertEqual(routes[0]['state'], 'catalog-only')
         with self.assertRaisesRegex(registry.RegistryError, 'no personal provider named github'):
-            registry.record('github', 'home-cli', 'fail', str(self.cwd))
+            registry.record('github', 'never-listed', 'fail', str(self.cwd))
+        registry.record('github', 'home-cli', 'fail', str(self.cwd), reason='home reader refused')
+        routes, _, _ = registry.resolve('github.read', str(self.cwd))
+        self.assertEqual((routes[0]['state'], routes[0]['lastFailure']['reason']), ('catalog-only', 'home reader refused'))
         stopped = self.lifecycle(self.payload(hook_event_name='Stop',
                                              last_assistant_message='GitHub read is blocked on this worker.'))
         self.assertEqual(stopped, {})
