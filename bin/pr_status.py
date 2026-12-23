@@ -1276,7 +1276,9 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
             verified.append(row)
     facts = dict(actions={r['pr']: r for r in verified if r['pr']},
                  other_actions=[r for r in verified if not r['pr']], owners=owners, orders=orders,
-                 unknown=unknown, history={}, ready={}, ledger_positions=positions,
+                 unknown=unknown, workers_missing=observations.get('workers') is None,
+                 unverified_prs=observations.get('unverified_prs', []),
+                 history={}, ready={}, ledger_positions=positions,
                  source_unavailable=any(position.get('error') for position in positions))
     if progress:
         progress(facts, 'actions')
@@ -1465,6 +1467,8 @@ def cached_projection(snapshot, saved, *, live, changed=()):
         refreshing.update(wanted)
     ready = {n: {tuple(row) for row in rows} for n, rows in old.get('ready', {}).items()}
     facts['unknown'] = old.get('unknown', True) if complete else True
+    facts['workers_missing'] = old.get('workers_missing', False)
+    facts['unverified_prs'] = old.get('unverified_prs', [])
     for pr in snapshot['prs']:
         n = str(pr['number'])
         action = old.get('actions', {}).get(n)
@@ -1551,7 +1555,7 @@ def local_changes_since_save(root, saved, snapshot):
                     refs = obligations.user_pr_refs(ask, source) & wanted
                     normalized = ask.casefold().strip()
                     table_question = bool(re.fullmatch(
-                        r'(?:(?:ok(?:ay)?|so|hey|please)[, ]+)*show my (?:q and as|q&as|questions and answers)[.!?]*',
+                        r'(?:(?:ok(?:ay)?|so|hey|please)[, ]+)*show my (?:q and as|q&as?|questions(?: and answers)?|answers|prs|status)[.!?]*',
                         normalized))
                     if (obligations.question_only(ask) or table_question) and normalized not in replies:
                         continue
@@ -1594,7 +1598,7 @@ def render_orchestrator(snapshot, facts):
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
-        reported = (not facts['unknown'] and not unfinished and n not in facts.get('refreshing', set()) and
+        reported = (not unfinished and n not in facts.get('refreshing', set()) and
                     live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry') or n in facts['orders']:
@@ -1639,7 +1643,9 @@ def render_orchestrator(snapshot, facts):
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
         questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
-        reply = 'not verified' if facts['unknown'] and not action else 'nothing'
+        unverified = (facts['unknown'] and not action and not pr['isDraft'] and ci == 'pass'
+                      and group != 'Merging' and (facts.get('workers_missing') or n in facts.get('unverified_prs', [])))
+        reply = 'not verified' if unverified else 'nothing'
         if n in facts.get('refreshing', set()):
             reply = 'being refreshed'
         elif group == 'Actionable':

@@ -1410,19 +1410,23 @@ class QuestionsGlance(unittest.TestCase):
 
     def test_show_my_is_only_a_local_table_question_and_header_work_stays_actionable(self):
         import obligations
-        self.assertFalse(obligations.question_only('show my name in the header'))
+        requests = ('show my name in the header', 'show my balance in the menu', 'show my avatar beside the title')
+        for request in requests:
+            self.assertFalse(obligations.question_only(request))
         self.assertFalse(obligations.question_only('ok show my q and as'))
         data, facts = self.data()
         with native_ledger_fixture() as (root, write_ask):
-            for question in ('ok show my q and as', 'show my questions and answers', 'please show my q&as?'):
+            for question in ('ok show my q and as', 'show my questions and answers', 'please show my q&as?',
+                             'show my questions', 'show my answers', 'show my prs', 'show my status'):
                 saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
                              phase='complete', refresh_end_at=time.time())
                 write_ask(question)
                 self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
-            saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
-                         phase='complete', refresh_end_at=time.time())
-            write_ask('show my name in the header for #3')
-            self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
+            for request in requests:
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(request+' for #3')
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), {'3'})
             facts['actions']['2']['replies'] = ['show my q and as']
             for order in ('show my q and as', 'ok show my q and as then merge all'):
                 saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
@@ -1450,13 +1454,52 @@ class QuestionsGlance(unittest.TestCase):
         ready, unknown = obligations.eligible_needs([row], [], cache, [], time.time(), include_head=True)
         self.assertEqual(ready, [])
         self.assertTrue(unknown)
-        fresh = dict(facts, actions={}, unknown=unknown, ready={'3': {('report', 'abc1234')}})
+        fresh = dict(facts, actions={}, unknown=unknown, workers_missing=cache['workers'] is None)
         saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
         table = self.table(data, ps.cached_projection(data, saved, live=True))
         output = next(line for line in table.splitlines() if line.startswith('| [PR #3 '))
         self.assertTrue(output.endswith('| not verified |'))
         self.assertNotIn('merge #3', output)
         listing.assert_called_once()
+
+    def test_one_unknown_handback_keeps_another_checked_ready_reply_and_unrelated_nothing(self):
+        import obligations, decision_ledger, tempfile
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        now = time.time()
+        row = dict(id='unverified-four', pr='4', owner='simon', session='fixture', root='/fixture',
+                   needs_you=dict(kind='merge', head='abc', ready_at=now-1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(obligations, 'context_directory', return_value=root/'context'), \
+                    patch.object(obligations, 'needs_candidates', return_value=([row], [])), \
+                    patch.object(obligations, 'needs_observations', return_value=dict(at=now, workers=[], prs={})), \
+                    patch.object(obligations, 'current_claims', return_value=set()), \
+                    patch.object(decision_ledger, 'status_decisions', return_value=[]), \
+                    patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(ps, 'ledger_positions', return_value=[]), \
+                    patch.object(ps, 'pr_context', return_value={}), \
+                    patch.object(ps, 'readiness_evidence', return_value={'3': {('report', 'abc1234')}}):
+                fresh = ps.orchestrator_facts(root, data)
+        self.assertEqual(fresh['actions'], {})
+        self.assertTrue(fresh['unknown'])
+        saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=now)
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        rows = {n: next(line for line in table.splitlines() if line.startswith('| [PR #'+n+' '))
+                for n in ('1', '3', '4', '6')}
+        self.assertIn('merge #3', rows['3'])
+        self.assertTrue(rows['4'].endswith('| not verified |'))
+        self.assertTrue(rows['1'].endswith('| nothing |'))
+        self.assertTrue(rows['6'].endswith('| nothing |'))
+        for mutate in (lambda pr: pr.update(isDraft=True),
+                       lambda pr: pr['commits']['nodes'][0]['commit']['statusCheckRollup'].update(state='FAILURE'),
+                       lambda pr: pr.update(autoMergeRequest={'enabledAt': 'fixture'})):
+            changed = json.loads(json.dumps(data))
+            mutate(changed['prs'][3])
+            table = self.table(changed, ps.cached_projection(changed, saved, live=True))
+            fourth = next(line for line in table.splitlines() if line.startswith('| [PR #4 '))
+            self.assertTrue(fourth.endswith('| nothing |'))
 
     def test_gone_worktree_keeps_policy_closed_and_prints_its_recovery_without_pruning(self):
         import tempfile, decision_ledger, obligations

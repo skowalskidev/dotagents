@@ -4993,10 +4993,11 @@ def worker_pr_numbers(worker):
     return numbers if len(numbers) == 1 else set()
 
 
-def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
+def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unverified=None):
     import pr_status
     from decision_ledger import order_at_head
     result, unknown = [], False
+    unverified = unverified if unverified is not None else set()
     for row in rows:
         p, n = row['needs_you'], str(row.get('pr') or '')
         kind = p['kind']
@@ -5017,6 +5018,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if (cache.get('at', 0) < p['ready_at'] or not 0 <= now - cache.get('at', 0) <= NEEDS_OBSERVATION_S
                 or cache.get('workers') is None):
             unknown = True
+            unverified.add(n)
             continue
         matching = [w for w in cache['workers']
                     if (n and n in worker_pr_numbers(w))
@@ -5025,16 +5027,19 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if matching:
             if not any(w.get('scope') == 'project' for w in matching):
                 unknown = True
+                unverified.add(n)
             continue
         if n:
             f = cache.get('prs', {}).get(n)
             if not f or f.get('policy_unknown') or f.get('feedback_generation_unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if f.get('state') in ('CLOSED', 'MERGED') or f.get('mergeQueueEntry') or f.get('autoMergeRequest') or f.get('standing'):
                 continue
             if not f.get('state') or pr_status.ci_state(f).startswith('unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != p.get('head') or
                     pr_status.ci_state(f) != 'pass'):
@@ -5053,6 +5058,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
                           if note.get('url') == source_url]
                 if not stamps or any(not ts or ts > p['ready_at'] for ts in stamps):
                     unknown = True
+                    unverified.add(n)
                     continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
@@ -5171,17 +5177,20 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
     if invalidated():
         cache = {}
     uncertain = set()
+    unverified = set()
     claims = set()
     for source in sources:
         source_claims = current_claims(source, uncertain)
         if source_claims is None:
-            return [], True, cache, set(), decisions
+            return [], True, dict(cache, unverified_prs=sorted({str(row.get('pr') or '') for row in rows})), set(), decisions
         claims.update(source_claims)
+    unverified.update(uncertain)
     safe_rows = []
     unknown = cache.get('workers') is None
     for row in rows:
         if str(row.get('pr') or '') in uncertain or 'ob/' + row['id'] in uncertain:
             unknown = True
+            unverified.add(str(row.get('pr') or ''))
             continue
         if str(row.get('pr') or '') in claims or 'ob/' + row['id'] in claims:
             continue
@@ -5189,11 +5198,13 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
         try:
             if source_marker.stat().st_mtime > cache.get('at', 0):
                 unknown = True
+                unverified.add(str(row.get('pr') or ''))
                 continue
         except FileNotFoundError:
             pass
         safe_rows.append(row)
-    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True)
+    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True, unverified=unverified)
+    cache = dict(cache, unverified_prs=sorted(unverified))
     return ready, unknown or incomplete or bool(cache.get('policy_unknown')), cache, claims, decisions
 
 
