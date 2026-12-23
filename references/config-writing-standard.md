@@ -30,9 +30,7 @@ example shows what it looks like once.
 
 ## Keep the existing words and add to them
 
-Simon, 2026-12-23: "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text
-to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent
-regresssions". And: "once again keep original verbatim and add to it".
+Simon’s full words: `KPIS.md` § 8, Don’t water down the config.
 
 **DO keep every existing line of a rule, reference, skill or goal word for word and add the new text to it.** That is the
 default for every change, a repair and a simplification included.
@@ -54,6 +52,12 @@ Simon, 2026-12-23, after the third time: "So keep the words. From before the cha
 EXAMPLE: a table headed "Yesterday's text, unchanged | Added below it (in short)" gave each goal's new lines as one phrase.
 The next one, "Before, word for word | Added, in full", showed them.
 TEST: every cell under "old" or "new" stands word for word in the old or the new file.
+
+DON'T delete or trim an existing instruction, example or TEST to fit:
+  that silently weakens a rule nobody asked to change.
+
+TEST: each line removed from `rules/` reappears in a reference the rule
+  points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
 
 ## Reference a config part; never re-explain it
 
