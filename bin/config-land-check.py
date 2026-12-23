@@ -522,11 +522,12 @@ def suite_host():
                             for m in registry.get('machines', []))
             # An unrecognized alias could name the quiet endpoint. Use a proven
             # nonquiet registry route until the order ends.
-            if (preferred and not machine_allocator.quiet_active(preferred.get('_quiet_order'))
+            if (preferred and not machine_allocator.is_ruled_out(preferred)
+                    and not machine_allocator.quiet_active(preferred.get('_quiet_order'))
                     or not preferred and not any_quiet):
                 return chosen
         for m in registry.get("machines", []):
-            if machine_allocator.quiet_active(m.get('_quiet_order')):
+            if machine_allocator.quiet_active(m.get('_quiet_order')) or machine_allocator.is_ruled_out(m):
                 continue
             if not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux":
                 return m["ssh"]

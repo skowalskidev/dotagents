@@ -335,6 +335,19 @@ try:
           review.exists() and (squashed / ".context" / "ev" / "walk.mp4").exists()
           and report.get("evidence", {}).get("bytes", 0) >= 21 * 1024 * 1024, report.get("evidence"))
 
+    # A machine Simon ruled out does no cleanup of its own: not from its timer, a session, a merge or by hand.
+    stop = home / ".config" / "agents" / "ruled-out"
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    stop.touch()
+    before = sh("git", "-C", str(repo), "worktree", "list", env=ENV).stdout
+    for how in (["tick"], ["run", "--event", "SessionEnd", "--repo", str(repo)], ["sweep", "--repo", str(repo)], ["ended"]):
+        sh(sys.executable, str(REAPER), *how, env={**ENV, "AGENT_SESSION_REAPER_REPOS": str(repo)})
+    said = (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()
+    check("a ruled-out machine removes nothing by any door and logs one line for each",
+          sh("git", "-C", str(repo), "worktree", "list", env=ENV).stdout == before and len(said) == 4
+          and all("skipped: ruled out" in l for l in said), said)
+    stop.unlink()
+
     run = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env={**ENV, "AGENT_CONFIG_REPO": str(repo)})
     check("sweep exits 0", run.returncode == 0, run.stderr[-400:])
     log = (home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1]

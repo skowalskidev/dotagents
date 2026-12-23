@@ -475,7 +475,7 @@ class Fleet(unittest.TestCase):
         self.assertEqual(sent[1][0][4], "-i")
         self.assertIn("027699948789\n", sent[1][1])
         with tempfile.TemporaryDirectory() as home:
-            subprocess.run(["sh", "-c", "true" + r.SWEEP_PASS], input=sent[1][1], text=True, check=True, env=dict(os.environ, HOME=home))
+            subprocess.run(["sh", "-c", "true" + r.SWEEP_PASS % {"now": 1}], input=sent[1][1], text=True, check=True, env=dict(os.environ, HOME=home))
             self.assertIn("/tmp/demo", (Path(home) / ".config/agents/ended-sessions-sweep.pass").read_text().split())
         self.assertNotIn("ended-sessions-sweep", sent[3][0][-1])
         self.assertEqual((sent[0][1], sent[3][1]), ("", ""))

@@ -625,7 +625,8 @@ def child_env() -> dict:
 
 
 def hc(*args, timeout=30):
-    return subprocess.run(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
+    import machine_allocator
+    return machine_allocator.run_hc(['hc', *args], capture_output=True, text=True, timeout=timeout, env=child_env())
 
 
 def live_terminal(row: dict):

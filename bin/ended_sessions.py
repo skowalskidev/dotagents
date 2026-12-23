@@ -21,7 +21,8 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
 
 It changes nothing on a machine Simon ruled out (`runs: ["none"]`, machine_allocator.ruled_out). A landing copies this
 code to every machine but the registry stays on the home machine, so a remote sweeps only with the pass the home
-machine's wake refreshes (session-reaper.py SWEEP_PASS); a ruled-out one never gets it.
+machine's wake refreshes (session-reaper.py SWEEP_PASS): a dated yes that names that one machine. A ruled-out one never
+gets it, so RELEASED = True that arrives there with the code, by its own git pull too, stops and deletes nothing.
 
   ended_sessions.py sweep [--dry-run]    print what goes, moves and stays, with memory, swap and temp use around it
   ended_sessions.py over                 the readings over LINE, one per line
@@ -32,6 +33,7 @@ import mmap
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -112,9 +114,21 @@ def held() -> str:
             registry = machine_allocator.read_registry()
             here = {n for m in registry["machines"] if m.get("local") for n in (m.get("name"), m.get("herdr"))}
             return "ruled out in the registry" if here & machine_allocator.ruled_out(registry) else ""
-        return "" if time.time() - PASS.stat().st_mtime < PASS_S else "its pass from the home machine expired"
+        return said_yes(PASS.read_text().partition("\n")[0])
     except (Exception, SystemExit) as why:  # noqa: BLE001 - no readable permission means none
         return f"no pass from the home machine ({type(why).__name__})"
+
+
+def said_yes(line: str) -> str:
+    """'' when the pass's first line is a yes from the home machine, given to this machine in the last PASS_S."""
+    word, when, whom = [*line.split(" ", 2), "", "", ""][:3]
+    try:
+        me = Path("/etc/machine-id").read_text().strip()
+    except OSError:
+        me = socket.gethostname()
+    if word != "yes" or whom != me:
+        return "no yes from the home machine for this machine"
+    return "" if -300 < time.time() - float(when) < PASS_S else "its pass from the home machine expired"
 
 
 def over_line() -> dict:
@@ -269,7 +283,7 @@ def home_names() -> set:
     import config_home
     if config_home.is_home()[0]:
         return set()
-    names = set(PASS.read_text().split())
+    names = set(PASS.read_text().partition("\n")[2].split())
     if not names:
         raise OSError("the pass lists no names")
     return names

@@ -145,6 +145,25 @@ finally:
 check(rows.get("box") == "abc1234 -> def5678" and rows.get("gone", "").startswith("not updated")
       and "mac" not in rows and all("--ff-only" in c[-1] for c in calls), f"remotes {rows} {calls}")
 
+# A landing never contacts a machine Simon ruled out, and the first one after he allows it catches it up by itself.
+def landing(runs):
+    calls = []
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "abc1234 -> def5678\nstopped\n" if "touch" in argv[-1] else "abc1234 -> def5678\n", "")
+    ma.read_registry = lambda: {"machines": [{"name": "out", "ssh": "out", "runs": runs}, {"name": "box", "ssh": "box"}]}
+    try:
+        with patch.object(connector_registry, 'export_catalogs', return_value=[]):
+            return dict(ss.remotes(run=run)), list(calls), ss.stop_cleanup("out", run=run)
+    finally:
+        ma.read_registry = real
+rows, sent, stop = landing(["none"])
+check(rows == {"out": "skipped: ruled out", "box": "abc1234 -> def5678"} and [c[-2] for c in sent] == ["box"], f"ruled out: {rows} {sent}")
+check(stop == "not told: skipped: ruled out", f"a ruled-out machine was contacted to tell it so: {stop}")
+rows, sent, stop = landing(None)
+check(rows["out"] == "abc1234 -> def5678" and "rm -f ~/.config/agents/ruled-out" in sent[0][-1] and stop.startswith("its cleanup is stopped"),
+      f"allowed again: {rows} {stop}")
+
 # Remote activation carries only a generated work metadata projection on stdin.
 from unittest.mock import patch
 import connector_registry
