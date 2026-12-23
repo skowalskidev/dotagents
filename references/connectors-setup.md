@@ -574,6 +574,18 @@ removed as theatre (`rules/security.md`), since a secret here is reachable by de
 never surfacing a secret VALUE into the chat: load a key into the firebase process or pass its path to
 a tool, never `cat`/`echo` it into the transcript, a message, or a commit.
 
+### One name for a key, the same everywhere
+
+Simon's words, 2026-12-09: "also make sure the naming is congruent for the tokens eg i have [project]-sre-agent for [provider]".
+
+**DO name every new key or token `<project>-<who uses it>`,** lowercase with hyphens, in every provider's own dashboard: the
+same user of the key has the same name at each provider. The environment variable keeps the provider's documented name
+(`APIFY_TOKEN`, `STRIPE_SECRET_KEY`), so the tools find it.
+**DO add the environment at the end when a provider keeps one list for all of them:** `<project>-<who uses it>-test`.
+**DON'T rename a key that is in use,** and DON'T name one after a person, a date, a machine or "test key 2".
+EXAMPLE: the monitoring bot of project "shop" reads three providers: each lists a key named `shop-sre-agent`.
+TEST: every step that asks for a new key names it in this form; two providers never show different names for the same user.
+
 **Rotate rather than relocate.** When a key turns up somewhere it shouldn't be, the fix is: tighten the
 mode, move it to the file its connector's `secret.path` names, and mint a fresh one from
 `auth.steps` because the old one was exposed. Do not propose importing it into a vault.

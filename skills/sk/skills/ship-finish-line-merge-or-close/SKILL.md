@@ -65,8 +65,7 @@ Simon's "cancel" means close.
 8. **Act. MERGE runs at once with no question to Simon;** his order is already logged.
    - MERGE: `gh pr merge <N> --match-head-commit <head sha>`, one command per PR with a bare number, alone
      in its own Bash call, never chained (`references/git-pr-deploy.md` § Merging to the default branch).
-     When Simon walked the PR himself, or it has no visible surface, this skill's invocation is his merge
-     order and waives the evidence-only rows: record that waiver unasked
+     This skill's invocation is his merge order and waives the evidence-only rows, walked by him or not: record that waiver unasked
      (`references/testing-strategy.md` § A merge order waives evidence-only rows). In a
      merge-queue repo the same command enqueues; never `--admin` or `--auto`. Then run its Deploy TLDR and
      prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR), then
