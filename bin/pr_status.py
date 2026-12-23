@@ -853,13 +853,19 @@ def repo_transcripts(roots, days=45):
     return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
-def transcript_turns(path, max_backlog=None):
+def transcript_turns(path, max_backlog=None, *, budget_s=None):
     """[(stamp, cwd, prompt, {pr: [first answer, newest later line]})] for one transcript, incremental after the first read."""
     ti = __import__('typed_messages')._transcript_index()
+    deadline = None if budget_s is None else time.monotonic()+budget_s
+    options = dict(budget_s=budget_s) if budget_s is not None else {}
     state, streams = ti.fold(str(path), PR_TURNS_FOLD, PR_TURNS_VERSION, _turn_init, _turn_step, streams=('turns',),
-                             max_bytes=max_backlog)
+                             max_bytes=max_backlog, **options)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ti.Deferred('question-history read is catching up')
     rows = []
     for line in streams.lines('turns'):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ti.Deferred('question-history read is catching up')
         try:
             rows.append(tuple(json.loads(line)))
         except ValueError:
@@ -959,7 +965,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             unread += 1
             continue
         try:
-            turns = transcript_turns(path, max_backlog)
+            options = dict(budget_s=max(0, deadline-time.monotonic())) if progress else {}
+            turns = transcript_turns(path, max_backlog, **options)
         except Exception:  # A busy or unreadable index leaves that transcript unread, never the inventory.
             unread += 1
             continue

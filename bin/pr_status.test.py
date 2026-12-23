@@ -886,7 +886,7 @@ class QuestionsGlance(unittest.TestCase):
             os.utime(old, (10, 10))
             os.utime(new, (20, 20))
             seen, checkpoints, clock = [], [], [0]
-            def turns(path, backlog):
+            def turns(path, backlog, **options):
                 seen.append(path.name)
                 clock[0] += 5.1
                 return [(NOW.isoformat(), str(root), 'Can #101 retain the choice?',
@@ -899,6 +899,41 @@ class QuestionsGlance(unittest.TestCase):
                     (list(seen), unread, rows['101'][0]['a'])))
             self.assertEqual(checkpoints[0], (['new.jsonl'], 1, 'Yes. The choice is retained.'))
             self.assertEqual(checkpoints[-1][1], 0)
+
+    def test_one_cold_chat_longer_than_budget_stays_unread_and_refresh_completes(self):
+        import tempfile, obligations, decision_ledger, transcript_index, typed_messages
+        data, facts = self.data()
+        clock, chunks = [100], []
+        streams = Mock()
+        streams.lines.return_value = []
+        def cold_chunk(*unused):
+            clock[0] += 6  # one cold index chunk exceeds the five seconds left for chats
+            chunks.append(clock[0])
+            return ps._turn_init(), streams, len(chunks) == 1
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chat = root/'cold.jsonl'
+            chat.touch()
+            with patch.object(ps, 'saved_facts', return_value=None), \
+                    patch.object(ps, 'facts_path', return_value=root/'view.json'), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(decision_ledger, 'policy_roots', return_value=[root]), \
+                    patch.object(obligations, 'needs_projection', return_value=([], False, {}, {}, [])), \
+                    patch.object(obligations, '_ledger_text', return_value=''), \
+                    patch.object(obligations, 'ledger_asks', return_value=[]), \
+                    patch.object(obligations, 'store_state', return_value=({}, {})), \
+                    patch.object(ps, 'decision_history', return_value={}), \
+                    patch.object(ps, 'readiness_evidence', return_value={}), \
+                    patch.object(ps, 'repo_transcripts', return_value=[chat]), \
+                    patch.object(typed_messages, '_transcript_index', return_value=transcript_index), \
+                    patch.object(transcript_index, '_fold_chunk', side_effect=cold_chunk), \
+                    patch.object(ps.time, 'monotonic', side_effect=lambda: clock[0]):
+                result = ps.full_orchestrator_facts(root, data, 120, deadline=115)
+            self.assertEqual(result['history']['1']['unread'], 1)
+            self.assertEqual(len(chunks), 1, 'a deferred fold must resume its saved chunk on a later refresh')
+            saved = json.loads((root/'view.json').read_text())
+            self.assertEqual(saved['phase'], 'complete')
+            self.assertIsNotNone(saved['refresh_end_at'])
 
     def test_named_table_is_exempt_but_other_long_reply_and_current_choice_still_fail(self):
         import reply_shape, obligations
