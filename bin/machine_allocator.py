@@ -1249,7 +1249,8 @@ def run_hc(argv, run=None, **kw):
             raise subprocess.CalledProcessError(125, argv, '', SKIPPED)
         if refused:
             return subprocess.CompletedProcess(argv, 125, '', SKIPPED)
-    return (run or subprocess.run)(argv, **kw)
+    import herdr
+    return herdr._execute(argv, run=run, **kw)
 
 
 def allowed_boundaries(machine):

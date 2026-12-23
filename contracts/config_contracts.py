@@ -268,6 +268,19 @@ CONTRACTS: dict[str, dict] = {
             "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
         ],
     },
+    "bin/herdr.py": {
+        "mission": "One transport owns Herdr execution, without changing a caller's permission or interpreting a lost reply as success.",
+        "purpose": "Shared hc gateway and test fake; real callers are machine_allocator.run_hc, quota_resume.hc and session_rotate.hc.",
+        "criteria": [
+            "Preserves exact caller argv, timeout, environment, stdin, CompletedProcess and exceptions through run_process; allocator retains its unchanged ruled-out-machine policy, exit 125 including check=True and unreadable registry cases.",
+            "Parsed replies distinguish refusal, timeout and missing binary. An unreadable list is None; a timed-out mutation is unknown and is never retried here (bin/herdr.test.py).",
+        ],
+    },
+    "bin/herdr_fake.py": {
+        "mission": "Herdr protocol tests share one stand-in.",
+        "purpose": "Test-only temporary hc executable and JSON state; imported only by tests and removed at context exit.",
+        "criteria": ["bin/herdr.test.py checks native JSON error/list shape read-only and fake refusal/timeout behavior."],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), pushes it, one lander at a time.",

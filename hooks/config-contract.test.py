@@ -4552,6 +4552,8 @@ def check_merge_word_runs_deploy_tldr() -> None:
 
 
 def check_lean_long_running_sessions() -> None:
+    gateway = run([sys.executable, str(ROOT / 'bin/herdr.test.py')])
+    check(gateway.returncode == 0, "bin/herdr.test.py failed: " + (gateway.stdout + gateway.stderr)[-1000:])
     out = run([sys.executable, str(ROOT / 'bin/session_rotate.test.py')])
     check(out.returncode == 0, "bin/session_rotate.test.py failed: " + (out.stdout + out.stderr)[-600:])
     alloc = (ROOT / "bin" / "machine_allocator.py").read_text()
