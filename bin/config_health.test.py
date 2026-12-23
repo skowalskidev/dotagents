@@ -271,6 +271,69 @@ def outcomes(check):
         check("an item that returns is marked and needs a new owner", back.get("recurred") == 1 and not h.owned(back), str(back))
 
 
+def startup(check):
+    """hooks/config-status.sh prints this report. Recorded 2026-12-23: killed at its 10 s cap in 35 starts, because its
+    branch and health reads ran one after another; each start then lost every line."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / ".agents"
+        (repo / "bin").mkdir(parents=True)
+        reads = repo / "state" / "session-start"
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("AGENT_", "GIT_"))}
+        env["HOME"] = tmp
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                           env=env, check=True, capture_output=True)
+
+        def stub(name, body):
+            (repo / "bin" / name).write_text("import sys, time\n" + body)
+
+        def start():
+            began = time.monotonic()
+            text = subprocess.run(["bash", str(TOOL.parent.parent / "hooks" / "config-status.sh")], env=env, text=True,
+                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=60).stdout
+            return text, time.monotonic() - began
+
+        def settle():
+            end = time.monotonic() + 30
+            while list(reads.glob("*.lock")) and time.monotonic() < end:
+                time.sleep(0.05)
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        for name in ("open", "landed"):
+            git("checkout", "-q", "-b", f"config-update/{name}", "main")
+            git("commit", "-q", "--allow-empty", "-m", name)
+        git("checkout", "-q", "main")
+        branches = "config-update/open\\tidle {0} min\\nconfig-update/landed\\tidle {0} min"
+        def stubs(age, wait):
+            stub("config_branches.py", f"time.sleep({wait})\nprint(sys.argv[-1] + '-read')\nprint('{branches.format(age)}')\n")
+            stub("config_land_queue.py", f"time.sleep({wait})\nprint('config-update/open\\twaiting {age} min\\tnot queued')\n")
+            stub("config_health.py", f"time.sleep({wait})\nprint('CONFIG BROKEN fixture {age}')\n")
+        stubs(11, 0)
+        text, _ = start()
+        check("a quick start shows each branch report and the health report", all(
+            x in text for x in ("LANDABLE (", "ADOPTABLE (", "LANDING LAG", "idle 11 min", "waiting 11 min", "CONFIG BROKEN fixture 11")), text)
+        check("alerts come before the branch lists, which can pass the host's 10,000 character cap",
+              0 < text.find("CONFIG BROKEN fixture") < text.find("NOT on main yet"), text)
+        check("a quick start marks nothing as old", "still running" not in text, text)
+        settle()
+        git("update-ref", "refs/remotes/origin/main", "config-update/landed")
+        stubs(22, 9)
+        text, took = start()
+        check("slow reads share one budget, under the 10 s cap", took < 8.5, f"{took:.1f} s")
+        check("a slow start shows the last finished reports, marked", all(
+            x in text for x in ("LANDABLE (", "waiting 11 min", "CONFIG BROKEN fixture 11", "this start's read is still running")), text)
+        check("a branch that landed since the read is dropped", "config-update/open\\tidle" in text
+              and "config-update/landed\\tidle" not in text, text)
+        settle()
+        stubs(33, 0)
+        check("a slow read still finishes for the next start", (reads / "health.txt").exists() and "fixture 22" in (reads / "health.txt").read_text())
+        check("a finished read leaves no lock", not list(reads.glob("*.lock")))
+        check("the next quick start is fresh again", "CONFIG BROKEN fixture 33" in start()[0])
+
+
 def main():
     failures, passes = [], 0
 
@@ -283,6 +346,7 @@ def main():
 
     replay(check)
     outcomes(check)
+    startup(check)
     with tempfile.TemporaryDirectory() as tmp:
         home = make_home(tmp)
         rc, out = run(home, "scan")
