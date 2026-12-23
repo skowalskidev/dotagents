@@ -23,6 +23,7 @@ PLAIN_PR = re.compile(r"\b(PRs?|pull request)\s+(\d{3,6})\b(?![\w/:.-]*\d)", re.
 COMMIT = re.compile(r"(?<![\w/.#=@-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-])")
 NEWEST_S = 6 * 3600   # how long the newest number of a repository is trusted
 AHEAD = 100           # numbers opened since that read
+GIT_S = 1.0           # all commit lookups of one batch together; later commits stay bare, the other links still show
 FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
@@ -79,10 +80,13 @@ def reached(slug, number):
     return not saved.isdigit() or int(number) <= int(saved) + AHEAD
 
 
-def commit_url(sha, slug, cwd):
+def commit_url(sha, slug, cwd, until):
     """The page of a commit this checkout knows and a remote branch holds, else ''."""
     def git(*args):
-        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=1).stdout.strip()
+        left = until - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(args, 0)
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=left).stdout.strip()
     try:
         full = git("rev-parse", "--verify", "--quiet", sha + "^{commit}")
         pushed = full and git("for-each-ref", "--count=1", "--format=x", "--contains", full, "refs/remotes/origin")
@@ -100,7 +104,7 @@ def outside(text, kept, change):
     return "".join(out) + change(text[end:])
 
 
-def linked(text, slug, trackers, guard, cwd="."):
+def linked(text, slug, trackers, guard, cwd, until):
     """One stretch of text outside code fences."""
     found = {t: url_of(t, slug, trackers) for t in guard.bare_references(text)
              if "#" not in t or not t.startswith("#") or reached(slug, t[1:])}
@@ -114,7 +118,7 @@ def linked(text, slug, trackers, guard, cwd="."):
                             if url_of("#" + m[2], slug, trackers) and reached(slug, m[2]) else m.group(), part)
         return outside(part, links, lambda rest: COMMIT.sub(commit, rest))
     def commit(m):
-        page = commit_url(m.group().strip("`"), slug, cwd)
+        page = commit_url(m.group().strip("`"), slug, cwd, until)
         return f"[{m.group()}]({page})" if page else m.group()
     in_code = re.compile("`" + COMMIT.pattern + "`")
     def line_of(line):
@@ -175,7 +179,8 @@ def check():
     text = sys.stdin.read()
     guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
     slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(os.getcwd())
-    new = outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, os.getcwd()))[0]
+    until = time.monotonic() + GIT_S
+    new = outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, os.getcwd(), until))[0]
     print("ok" if new == text else new)
 
 
@@ -187,7 +192,8 @@ def main():
     guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
     cwd = payload.get("cwd") or os.getcwd()
     slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(cwd)
-    new, fence = outside_code(text, fence, lambda part: linked(part, slug, tickets(), guard, cwd))
+    until = time.monotonic() + GIT_S
+    new, fence = outside_code(text, fence, lambda part: linked(part, slug, tickets(), guard, cwd, until))
     if fence and not payload.get("final"):
         for old in state.parent.iterdir():  # a message cut off inside a code block never closes its own file
             if time.time() - old.stat().st_mtime > 86400:
