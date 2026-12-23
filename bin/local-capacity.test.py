@@ -1040,6 +1040,19 @@ sys.exit(result.returncode)
         self.assertEqual(calls[0], calls[1])
         self.assertIsNone(gate.read_state(self.root))
 
+    def test_a_group_that_ends_a_moment_later_is_not_called_running(self):
+        real, seen = gate.group_alive, []
+
+        def lingering(pgid):
+            seen.append(pgid)
+            return len(seen) < 3 or real(pgid)
+        with mock.patch.object(gate, "group_alive", side_effect=lingering):
+            self.assertEqual(gate.run_command(self.root, "mine", None, [sys.executable, "-c", "pass"]), 0)
+        self.assertIsNone(gate.read_state(self.root))
+        with mock.patch.object(gate, "group_alive", return_value=True), mock.patch.object(gate, "GROUP_EXIT_SECONDS", 0.2):
+            self.assertEqual(gate.run_command(self.root, "mine", None, [sys.executable, "-c", "pass"]), gate.BUSY)
+        self.assertIsNotNone(gate.read_state(self.root))
+
     def test_cleanup_contention_has_a_deadline_and_keeps_the_receipt(self):
         token = gate.acquire(self.root, "mine", os.getpid(), None)
         now = [0]
@@ -2032,9 +2045,12 @@ class PriorityTests(unittest.TestCase):
                                     str(lock_path)], stdout=subprocess.PIPE, text=True)
         self.addCleanup(lambda: (lasting.kill(), lasting.wait(5), lasting.stdout.close()))
         self.assertEqual(lasting.stdout.readline().strip(), "held")
-        with mock.patch.object(gate, "LEGACY_LOCK_GRACE_SECONDS", 0.2):
+        # The suite runs on a loaded Mac, where lsof took over 5 s twice on 23 Dec 2026.
+        with mock.patch.object(gate, "LEGACY_LOCK_GRACE_SECONDS", 0.2), mock.patch.object(gate, "LSOF_SECONDS", 90):
             with self.assertRaisesRegex(gate.Busy, r"held for over 0.2s by pid %d \(" % lasting.pid):
                 gate.run_command(self.root, "other", None, ["unused"], wait_seconds=0)
+        with mock.patch.object(gate.subprocess, "run", side_effect=subprocess.TimeoutExpired("lsof", 5)):
+            self.assertIn("by a process not named yet (lsof gave no answer within 5 s)", gate.legacy_holder_text(str(lock_path)))
         self.assertIsNone(gate.read_state(self.root))
 
     def test_the_holders_own_second_run_never_passes_the_legacy_lock(self):
