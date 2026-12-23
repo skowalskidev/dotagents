@@ -2427,6 +2427,31 @@ def recorder_line_contract():
             typed_at = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(json.loads(young.read_text())["at"] - 470))
             check(re.search(re.escape(typed_at) + r":\d\dZ · ask · session fast\n+`+\n/typed while it worked", kept),
                   "a recovered prompt keeps the time it was typed")
+    late_ask_contract()
+
+
+def late_ask_contract():
+    """23 Dec 2026: 1,200 asks of eight days came back at once. Each waits for a verdict; none starts a worker."""
+    import work_queue
+    now = time.time()
+    head = lambda age, kind="ask", sid="s1": time.strftime("## %Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age)) + f" · {kind} · session {sid}\n\n```\n"
+    text = (head(7200) + "please build the export page for the team\n```\n\n" + head(3000) + "please rename the export button to Download\n```\n\n"
+            + head(5400) + "please recovered ask of this morning, fix the login\n```\n\n"
+            + head(60) + "[from session-rotate] Simon ordered every session restarted onto the current model\n```\n\n"
+            + head(50) + "post-merge suite on ba258d24d7e3 failed one criterion, no landing reverted\n```\n\n"
+            + head(45) + "[Image: source: /tmp/shot.png]\n```\n\n"
+            + head(42) + "[Image #88] move these options up to match the other screens\n```\n\n"
+            + head(40) + "please check from my phone that the login works\n```\n")
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_SENDS_STORE=str(Path(tmp) / "sends")):
+        rows, _ = ob.collect(tmp, text, now=now)
+        asks = {r["item"]: r for r in rows if r.get("source") == "ask"}
+        check(sorted(r[:21] for r in asks) == ["[Image #88] move thes", "please build the expo", "please check from my ", "please recovered ask ", "please rename the exp"],
+              "an ask that opens with a picture is his; a named agent message and a suite notice are not")
+        held = {item for item, r in asks.items() if work_queue.needs_triage(r, now)}
+        check(held == {"please recovered ask of this morning, fix the login"}, "only the ask written down late waits for a verdict")
+        ready = [dict(r, status="overdue") for r in asks.values()]
+        started = " ".join(brief for _, brief in work_queue.open_work(tmp, prs=[], obligation_rows=ready))
+        check("recovered ask" not in started and "rename the export" in started, "a recovered ask starts no worker, today's ask still does")
 
 
 recorder_line_contract()
