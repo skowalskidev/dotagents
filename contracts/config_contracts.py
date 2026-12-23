@@ -2194,7 +2194,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Reads contracts/agent_roles.json, the one roles source (space, skill, owns, routes_down, escalates_to, talks_to_simon), and routes a topic typed in a role's space.",
         "criteria": [
             "route reviewer <non-belt topic> answers up orchestrator; route orchestrator <review-belt topic> answers down reviewer; a worker escalates to its parent and never talks to Simon.",
-            "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
+            "route orchestrator sends a first-person test, verify, walk or try ask down to the Reviewer by intent (routes_down_intent: a self cue and an act stem, typos snapped per word), keeps a config ask that names no PR, and keeps agent-directed asks (\"run the tests\", \"do you need me to test?\") (bin/agent_roles.test.py, incl. the 2026-12-10 sentence).",
             "parallelization.md Agent roles table and each role skill match the JSON (bin/agent_roles.test.py).",
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (its role= label, its name, or a parentless agent in its space; never a shell, a child elsewhere or a remote row), or starts it parentless in its own tab of its role's space with its skill; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
@@ -3792,6 +3792,7 @@ CONTRACTS: dict[str, dict] = {
             "Reuses hooks/foreground-wait-guard.py is_orchestrator for the session mark; a delegated worker, an Agent-tool subagent and an unmarked session pass.",
             "The deny reason says \"send it to the Reviewer: agent_roles.py send reviewer\"; a brief stating the Reviewer asked for the setup passes, and so do build, fix and test-suite briefs and the agent_roles.py send call itself.",
             "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
+            "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
             "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
         ],
     },

@@ -32,7 +32,7 @@ a named terminal input request or full login link passes. Quoted examples stay l
 **DO write a decision ask in full once, in the end block only:** the question, each option with its
 one-line meaning, the recommendation and the reply words. A row or bullet above it names the item and
 stops. **DO make every later mention ONE short line naming the thing itself and his reply words** ("Still
-yours: uninstall Conductor? `yes` or `no`"), until he asks about it or it changed; then write it in full
+yours: renew the domain? `yes` or `no`"), until he asks about it or it changed; then write it in full
 again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
 "your a/b/c answer", "option 2", "the two decisions" or "see above". The `bin/obligations.py` Stop hook
 blocks once per turn on a final message that names options by letter or number, or waits on "your
