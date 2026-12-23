@@ -15,6 +15,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.
    - DON'T stop with a part missing, and don't wait for him to run the skill.
    - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
+   - TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.
 
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
    rework he has to request.
@@ -29,6 +30,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO check features, quality, quantity and speed of the results against how they were before the change.
    - DON'T let a change remove a feature, or make results worse, fewer or slower.
    - EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
+   - TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.
 
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
@@ -48,6 +50,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO work in parallel, on other machines too, whenever the parts don't depend on each other.
    - DON'T judge speed by the clock alone, because a busy computer distorts it.
    - EXAMPLE: a new text colour is one edit, one check, one commit.
+   - TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
@@ -62,6 +65,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO give everything we build logs and tests.
    - DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.
    - EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.
+   - TEST: 100% of finished changes have their real-use checks read by the deadline.
 
 5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
    facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
@@ -81,6 +85,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO still take it when it lacks something small we don't need, and check again whether it really lacks it.
    - DO let it replace the whole part where it can, and leave to the model what the model can do.
    - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
+   - TEST: 100% of new capabilities have a recorded check for a maintained, popular package.
 
 6. **Accuracy.** (new, 23 Dec 2026)
 
@@ -100,7 +105,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Added 23 Dec 2026:
    - DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.
-   - DON'T invent a number for something that isn't built. Say which number it should move and when we'll read it.
+   - DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.
    - EXAMPLE: turning off an A/B test arm.
    - TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
 

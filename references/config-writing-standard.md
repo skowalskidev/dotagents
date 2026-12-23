@@ -25,6 +25,8 @@ the edges.** [Anthropic's prompt-engineering guidance](https://claude.com/blog/b
 explaining why a constraint exists lets the model make better calls on adjacent cases.
 **DON'T write a paragraph of rationale, and don't repeat the incident that produced the rule.** One
 clause, or a bracketed `(the fix for X)` tag.
+**DO give a specific example beside the general rule, on its own `EXAMPLE:` line.** The rule says what always holds; the
+example shows what it looks like once.
 
 ## Keep the existing words and add to them
 
@@ -117,6 +119,8 @@ improvement.** Report it as a TRADE-OFF, labelled, for Simon to decide.
 
 **DO delete a whole section before shortening it.** Count the sections before and after; if the count
 did not drop, you compressed.
+This is about text you are drafting, never about text already in the config: that stays word for word
+(§ Keep the existing words and add to them; `KPIS.md` 8).
 **DON'T let any single criterion run past 40 words.** Past that it is a paragraph wearing a bullet.
 
 ## Policing, so this cannot rot
