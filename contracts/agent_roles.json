@@ -81,14 +81,60 @@
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
   "messages": {
-    "_doc": "Who may write to whom; whoever is not listed may not. 'own worker' is one it started, 'colleague' has the same parent and scope, 'worker under review' builds the item the Reviewer has in hand. Simon may write to anyone. mode count only records what refuse would turn away.",
+    "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. This is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door and the quiet-report audit read them.",
     "mode": "count",
-    "may_write_to": {
-      "orchestrator": ["own worker", "reviewer", "config sub-orchestrator"],
-      "reviewer": ["own worker", "orchestrator", "config sub-orchestrator", "worker under review"],
-      "worker": ["parent", "own worker", "colleague", "reviewer"],
-      "config sub-orchestrator": ["own worker", "orchestrator", "reviewer"],
-      "config worker": ["parent", "own worker", "colleague"]
+    "kinds": {
+      "done": {
+        "labels": [
+          "DONE",
+          "READY"
+        ],
+        "description": "Done with a proof link; the Top still opens and checks the proof.",
+        "priority": 50,
+        "routine": false
+      },
+      "blocked": {
+        "labels": [
+          "BLOCKED",
+          "BLOCKER"
+        ],
+        "description": "Work cannot continue without a named missing action or dependency.",
+        "priority": 80,
+        "routine": false
+      },
+      "question": {
+        "labels": [
+          "QUESTION FOR SIMON",
+          "NEEDS SIMON"
+        ],
+        "description": "A human choice or input is required; name what is missing.",
+        "priority": 70,
+        "routine": false
+      },
+      "risk": {
+        "labels": [
+          "RISK"
+        ],
+        "description": "A possible loss or harm that the Top must know about now.",
+        "priority": 90,
+        "routine": false
+      },
+      "conflict": {
+        "labels": [
+          "CONFLICT"
+        ],
+        "description": "Two areas or orders need the Top to resolve their conflict.",
+        "priority": 85,
+        "routine": false
+      },
+      "progress": {
+        "labels": [
+          "PROGRESS"
+        ],
+        "description": "Routine progress with no done proof, blocker, human question, risk or conflict.",
+        "priority": 10,
+        "routine": true
+      }
     }
   },
   "checks": {

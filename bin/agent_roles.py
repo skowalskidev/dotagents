@@ -427,10 +427,6 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
                    f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.")
     else:
-        import agent_door
-        refused = agent_door.check(t['address'], message)
-        if refused:
-            return 4, refused
         from worker_liveness import dispatch
         result = dispatch(t['address'], message)
         if not result['delivered'] and not result.get('pending'):

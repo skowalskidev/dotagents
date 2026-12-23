@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/agent_door.py on stand-in terminals: who may write to whom, the count, and a refusal that loses nothing."""
+"""bin/agent_door.py on stand-in terminals: facts flow to every role, shared kinds are counted, and no text is exported."""
 import json
 import os
 import sys
@@ -35,67 +35,107 @@ def get(address):
 
 class Door(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        env = patch.dict(os.environ, {"AGENT_DOOR_STATE": tmp.name + "/door"})
-        env.start()
-        self.addCleanup(env.stop)
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        env=patch.dict(os.environ,AGENT_DOOR_STATE=tmp.name+'/door',AGENT_ORCHESTRATOR_LOG=tmp.name+'/events.jsonl');env.start();self.addCleanup(env.stop)
 
-    def say(self, pairs):
-        return {f"{a}>{b}": door.verdict(door.who(a, get), door.who(b, get))[0] for a, b in (p.split(">") for p in pairs.split())}
+    def test_every_role_pair_passes_even_when_obsolete_refuse_mode_is_requested(self):
+        for mode in ('count','refuse'):
+            with patch.object(door,'table',return_value=dict(door.table(),mode=mode)):
+                for sender in FLEET:
+                    for target in FLEET:self.assertEqual(door.check(target,'a made-up fact',sender,get),'',(sender,target,mode))
 
-    def test_the_table_lets_work_flow_and_keeps_one_boss(self):
-        """The two weeks of messages replayed on 23 Dec 2026, by kind."""
-        ok = self.say("orc>w1 orc>rev rev>orc rev>fix w1>orc fix>rev box/w2>w1 w1>box/w2 w1>helper helper>w1 w1>rev rev>w1 orc>cfg "
-                      "rev>cfg cfg>orc cfg>rev cfg>other cfg>c1 c1>cfg c1>c2 chat>rev chat>cfg")
-        self.assertEqual({k for k, v in ok.items() if v != "ok"}, set())
-        no = self.say("orc>fix orc>c1 orc>client-w orc>other w1>fix w1>cfg w1>c1 c1>w1 c1>orc c1>rev rev>c1 rev>client-w "
-                      "client-w>rev client-w>w1 cfg>w1")
-        self.assertEqual({k for k, v in no.items() if v != "refuse"}, set())
+    def test_shared_kind_definition_is_used_by_classifier_and_message_check(self):
+        self.assertIsNotNone(getattr(door,'message_kind',None),'shared message classifier missing')
+        rules=door.table();rules['kinds']['progress']['labels']=['TICK']
+        with patch.object(door,'table',return_value=rules):
+            self.assertEqual(door.message_kind('TICK: fixture update'),'progress')
+            door.check('orc','TICK: fixture update','w1',get)
+        self.assertEqual(door.rows(1)[0].get('kind'),'progress')
+        for text,want in [('REPORT: done','done'),('BLOCKED: a dependency','blocked'),
+                          ('QUESTION FOR SIMON: a choice','question'),('RISK: loss','risk'),('CONFLICT: two areas','conflict'),
+                          ('PROGRESS: building\nRISK: loss','risk'),('[from worker] PROGRESS: building','progress'),
+                          ('> PROGRESS: quoted','unknown'),('```\nPROGRESS: quoted\n```','unknown'),('plain prose','unknown')]:
+            self.assertEqual(door.message_kind(text),want,text)
 
-    def test_what_it_cannot_judge_goes_through(self):
-        self.assertEqual(set(self.say("gone>orc orc>gone orphan>orc orc>shell").values()), {"unknown"})
+    def test_new_records_contain_no_text_and_count_worker_sends_to_top(self):
+        text='PROGRESS: private fixture text'
+        door.check('orc',text,'w1',get)
+        row,=door.rows(1)
+        self.assertNotIn(text,json.dumps(row));self.assertNotIn('text',row)
+        self.assertEqual((row.get('kind'),row.get('verdict')),('progress','counted'))
+        self.assertTrue(row.get('hashes'))
+        self.assertEqual((door.state_dir()/'messages.jsonl').stat().st_mode & 0o777,0o600)
+        data=door.report(1)
+        self.assertIsInstance(data,list,'the report exports aggregates, not raw rows or text')
+        self.assertEqual(data,[dict(kind='progress',count=1,worker_to_top=1,sub_to_top=0,unknown_identity=0)])
 
-    def test_a_refusal_names_the_owner(self):
-        for pair, owner in (("w1>fix", "your parent, orc"), ("orc>fix", "the one it works for, rev"),
-                            ("orc>c1", "agent_roles.py send sub-orchestrator --scope config"), ("c1>orc", "your parent, cfg")):
-            a, b = pair.split(">")
-            self.assertIn(owner, door.verdict(door.who(a, get), door.who(b, get))[1], pair)
+    def test_unknown_identity_or_a_failed_counter_write_never_refuses(self):
+        self.assertEqual(door.check('gone','plain fact','orphan',get),'')
+        row,=door.rows(1)
+        self.assertEqual(row.get('kind'),'unknown');self.assertFalse(row.get('identity_known'))
+        with patch.object(door,'state_dir',side_effect=OSError('fixture unwritable')):
+            self.assertEqual(door.check('orc','RISK: fixture','w1',get),'')
 
-    def test_counting_turns_nothing_away_and_refusing_loses_no_text(self):
-        rules = door.table()
-        with patch.object(door, "table", return_value=dict(rules, mode="count")):
-            self.assertEqual(door.check("fix", "do it my way", "orc", get), "")
-            self.assertEqual(door.check("w1", "go on", "orc", get), "")
-        self.assertEqual([(r["verdict"], r.get("text")) for r in door.rows(1)], [("refuse", "do it my way"), ("ok", None)])
-        self.assertIn("orc -> fix, belongs to the one it works for, rev: do it my way", door.report(1))
-        with patch.object(door, "table", return_value=dict(rules, mode="refuse")):
-            self.assertEqual(door.check("w1", "go on", "orc", get), "")
-            said = door.check("fix", "do it my way", "orc", get)
-        kept = Path(said.split("kept in ")[1].split(";")[0])
-        self.assertIn("NOT SENT", said)
-        self.assertIn("rev", said)
-        self.assertEqual((kept.read_text(), kept.stat().st_mode & 0o777), ("do it my way", 0o600))
+    def test_unreadable_or_missing_counter_source_is_unknown_not_zero_observed_sends(self):
+        self.assertIsNotNone(getattr(door,'counts',None),'aggregate-only exporter missing')
+        self.assertIn('unobserved-source',[r['kind'] for r in door.report(1)])
+        folder=door.state_dir();folder.mkdir(parents=True)
+        (folder/'messages.jsonl').write_text('malformed fixture\n')
+        self.assertIn('unobserved-source',[r['kind'] for r in door.report(1)])
 
-    def test_the_hook_turns_a_raw_send_away_only_in_refuse_mode(self):
-        payload = {"hook_event_name": "PreToolUse", "session_id": "s", "tool_input": {"command": "hc send fix '[from orc] do it my way'"}}
-        rules = door.table()
-        for mode, denied in (("count", False), ("refuse", True)):
-            with patch.dict(os.environ, {"HC_TERMINAL_ID": "orc", "WORKER_LIVENESS_STATE": os.environ["AGENT_DOOR_STATE"]}), \
-                    patch.object(door, "table", return_value=dict(rules, mode=mode)), patch("agent_sends.note"), \
-                    patch.object(wl, "hc_json", side_effect=lambda args, **_: get(args[1])), patch("builtins.print") as out, \
-                    patch.object(sys, "stdin", new=__import__("io").StringIO(json.dumps(payload))):
-                wl.main(["delivery-hook"])
-            self.assertEqual("deny" in str(out.call_args_list), denied, mode)
+    def test_raw_send_hook_counts_without_a_message_permission_refusal(self):
+        payload=dict(hook_event_name='PreToolUse',session_id='s',tool_input=dict(command="hc send fix '[from orc] PROGRESS: fixture'"))
+        for mode in ('count','refuse'):
+            with patch.dict(os.environ,HC_TERMINAL_ID='orc',WORKER_LIVENESS_STATE=os.environ['AGENT_DOOR_STATE']), \
+                 patch.object(door,'table',return_value=dict(door.table(),mode=mode)),patch('agent_sends.note'), \
+                 patch.object(wl,'hc_json',side_effect=lambda args,**kw:get(args[1])),patch('builtins.print') as out, \
+                 patch.object(sys,'stdin',new=__import__('io').StringIO(json.dumps(payload))):
+                wl.main(['delivery-hook'])
+            self.assertNotIn('deny',str(out.call_args_list),mode)
 
-    def test_the_fleet_report_names_a_machine_that_did_not_answer(self):
-        with patch("agent_sends._remotes", return_value=["box", "gone"]), \
-                patch.object(door.subprocess, "run", side_effect=[type("R", (), {"stdout": json.dumps([{"at": 1, "from": "a", "to": "b", "sender": "worker",
-                                                                  "recipient": "worker", "verdict": "ok"}])})(), OSError("down")]):
-            said = door.report(1, fleet=True)
-        self.assertIn("1 ok", said)
-        self.assertIn("NO ANSWER from gone", said)
+    def test_managed_dispatch_counts_once_and_pending_observation_is_not_a_new_send(self):
+        import contextlib,agent_roles,machine_allocator
+        text='[from w1] PROGRESS: fixture'
+        with patch.dict(os.environ,HC_TERMINAL_ID='w1',WORKER_LIVENESS_STATE=str(door.state_dir()/'dispatch')), \
+             patch.object(wl,'untagged_sender',return_value=[]),patch.object(wl,'hc_json',side_effect=lambda args,**kw:get(args[1])), \
+             patch.object(machine_allocator,'machine_alias',return_value=None),patch.object(machine_allocator,'read_registry',return_value={}), \
+             patch.object(machine_allocator,'start_order_guard',side_effect=lambda *a,**k:contextlib.nullcontext(True)), \
+             patch.object(wl,'confirm_send',side_effect=[dict(delivered=False,pending=True,before=1),dict(delivered=True),dict(delivered=True)]):
+            self.assertTrue(wl.dispatch('orc',text).get('pending'))
+            self.assertEqual(len(door.rows(1) or []),1,'managed sends bypassed the counter')
+            self.assertTrue(wl.dispatch('orc',text)['delivered'])
+            self.assertEqual(len(door.rows(1)),1,'pending observations are not new sends')
+            with patch.object(agent_roles,'profile_here',return_value=('work',False)),patch.object(agent_roles,'find',return_value=dict(address='orc',status='idle')):
+                self.assertEqual(agent_roles.send(agent_roles.load(),'orchestrator','/fixture',text),(0,'orc'))
+            self.assertEqual(len(door.rows(1)),2,'role helper and central dispatch must not count twice')
+            with patch.object(door,'check',side_effect=RuntimeError('fixture counter failed')),patch.object(wl,'confirm_send',return_value=dict(delivered=True)):
+                self.assertTrue(wl.dispatch('orc',text)['delivered'],'counter failure must not lose a delivered message')
+
+    def test_fleet_exports_aggregate_counts_only_and_marks_unavailable_peers(self):
+        self.assertIsNotNone(getattr(door,'counts',None),'aggregate-only exporter missing')
+        aggregate=dict(kind='done',count=3,worker_to_top=2,sub_to_top=1,unknown_identity=0)
+        result=type('Result',(),dict(returncode=0,stdout=json.dumps([aggregate])))()
+        with patch('agent_sends._remotes',return_value=['box','gone']),patch.object(door.subprocess,'run',side_effect=[result,OSError('unavailable')]) as run:
+            data=door.report(1,fleet=True)
+        self.assertIsInstance(data,list,'fleet output must be aggregates')
+        self.assertIn(aggregate,data)
+        self.assertIn(dict(kind='unavailable-machines',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=0),data)
+        self.assertTrue(all('--counts-only' in call.args[0][-1] for call in run.call_args_list),'no raw-row fallback to an old peer')
+        raw=type('Result',(),dict(returncode=0,stdout=json.dumps([dict(text='PRIVATE FIXTURE',at=1)])))()
+        with patch('agent_sends._remotes',return_value=['box']),patch.object(door.subprocess,'run',return_value=raw):
+            data=door.report(1,fleet=True)
+        self.assertNotIn('PRIVATE FIXTURE',json.dumps(data));self.assertEqual(data[0]['kind'],'unavailable-machines')
+
+    def test_cli_json_never_exports_historical_text(self):
+        import contextlib,io
+        folder=door.state_dir();folder.mkdir(parents=True)
+        (folder/'messages.jsonl').write_text(json.dumps(dict(at=__import__('time').time(),text='HISTORICAL PRIVATE FIXTURE',sender='worker',recipient='orchestrator'))+'\n')
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out),contextlib.redirect_stderr(io.StringIO()):
+            try:code=door.main(['report','--counts-only','--json'])
+            except SystemExit as error:self.fail('counts-only capability missing: '+str(error.code))
+        self.assertEqual(code,0);self.assertNotIn('HISTORICAL PRIVATE FIXTURE',out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())[0]['kind'],'unknown')
 
 
-if __name__ == "__main__":
-    unittest.main()
+if __name__=='__main__':unittest.main()

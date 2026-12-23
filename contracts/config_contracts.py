@@ -2270,14 +2270,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
-        "purpose": "Judges each message between agents against the one table in contracts/agent_roles.json (`messages`), counts it, and in mode refuse turns a wrong one away with the right address.",
+        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing and exporting only aggregates without message text.",
         "criteria": [
-            "Every kind of message two weeks of real use needed passes: lead and own worker, Orchestrator and Reviewer, colleagues with one parent and scope, the Reviewer and the worker it reviews, anyone's lead to the config Sub-orchestrator. Everything else is a refusal (bin/agent_door.test.py test_the_table_lets_work_flow_and_keeps_one_boss).",
-            "With either side unknown the message goes and is counted as unknown, never refused (test_what_it_cannot_judge_goes_through).",
-            "Mode count turns nothing away. Mode refuse names the right address and keeps the text in a mode-600 file (test_counting_turns_nothing_away_and_refusing_loses_no_text).",
-            "The hook on a raw hc send asks the same check as agent_roles.py send (test_the_hook_turns_a_raw_send_away_only_in_refuse_mode).",
-            "report --fleet reads every machine in use and names one that did not answer (test_the_fleet_report_names_a_machine_that_did_not_answer).",
-            "Message texts stay in state/agent-door on the machine that sent them, readable by this account only, never in the repo.",
+            "Facts, results and questions pass between every role, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
+            "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
+            "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
+            "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
+            "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
     "bin/agent_roles.py": {

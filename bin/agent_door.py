@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
-"""agent_door.py: the one check on who may write to whom (contracts/agent_roles.json `messages`).
-
-MISSION: work reaches the agent that owns it, orders come from one boss only, and nothing about the config or about the
-work crosses over by a side way.
-
-  agent_door.py check <terminal> [--from <terminal>]   may this terminal write to that one, and if not, to whom
-  agent_door.py report [--days 1] [--fleet]            messages per kind and each one refuse turns or would turn away
-
-bin/agent_roles.py send asks it before it types; bin/worker_liveness.py's hook asks it for each raw `hc send`. In mode
-`count` it only writes down what `refuse` would do. A refused text is kept and its path named, with the right address.
-It judges only what it knows: with either side unknown the message goes and is counted as unknown.
-
-Results, handovers and state may go between colleagues. Orders and merge words come from the parent alone; that a
-colleague's order binds nobody is the ledger's rule (only Simon's typed words count), not something read from a text.
+"""Count agent messages by the shared report kinds; never refuse one or save its text.
+Orders and merge words come from the native parent; only native human input is Simon's.
+report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
 """
 import argparse
 import json
@@ -21,24 +10,22 @@ import re
 import subprocess
 import sys
 import time
-import uuid
-from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-ROLES = HERE.parent / "contracts" / "agent_roles.json"
-LEADS = ("orchestrator", "reviewer", "sub-orchestrator")
-SHELLS = {"zsh", "bash", "sh", "fish", "dash", "", None}
-CLIMB = 6  # parents looked at to find the role agent a worker belongs to
+sys.path.insert(0,str(HERE))
+ROLES = HERE.parent/'contracts/agent_roles.json'
+LEADS = tuple(r['role'] for r in json.loads(ROLES.read_text())['roles'] if r['role'] != 'worker')
+SHELLS = {'zsh','bash','sh','fish','dash','',None}
+CLIMB = 6
 
 
-def state_dir() -> Path:
-    return Path(os.environ.get("AGENT_DOOR_STATE") or Path.home() / ".agents" / "state" / "agent-door")
+def state_dir():
+    return Path(os.environ.get('AGENT_DOOR_STATE') or Path.home()/'.agents/state/agent-door')
 
 
-def table() -> dict:
-    return json.loads(ROLES.read_text())["messages"]
+def table():
+    return json.loads(ROLES.read_text())['messages']
 
 
 def _get(address):
@@ -79,127 +66,105 @@ def name(agent) -> str:
     return ("config " if agent["scope"] == "config" else "") + agent["role"]
 
 
-def _tail(address) -> str:
-    return str(address).rsplit("/", 1)[-1]
-
-
-def verdict(me, to, rules=None):
-    """('ok' | 'refuse' | 'unknown', who the message is for instead)."""
-    if not me or not to:
-        return "unknown", ""
-    allowed = (rules or table())["may_write_to"].get(name(me), [])
-    kinds = {name(to)} if to["role"] in LEADS else set()
-    if _tail(to["parent"]) == _tail(me["address"]):
-        kinds.add("own worker")
-    if me["parent"] and _tail(to["address"]) == _tail(me["parent"]):
-        kinds.add("parent")
-    if to["role"] == "worker" and me["parent"] and _tail(to["parent"]) == _tail(me["parent"]) and to["scope"] == me["scope"]:
-        kinds.add("colleague")
-    if to["role"] == "worker" and to["scope"] == "project" and to["profile"] == me["profile"]:
-        kinds.add("worker under review")
-    if kinds & set(allowed) and not (me["role"] == "worker" and to["role"] == "reviewer" and to["profile"] != me["profile"]):
-        return "ok", ""
-    if me["role"] == "worker":
-        return "refuse", f"your parent, {me['parent']}"
-    if to["scope"] == "config":
-        return "refuse", "the config Sub-orchestrator: agent_roles.py send sub-orchestrator --scope config \"<message>\""
-    if to["role"] == "worker":
-        return "refuse", f"the one it works for, {to['parent']}"
-    return "refuse", f"the {'Orchestrator' if me['role'] == 'reviewer' else 'Reviewer'} of your own profile"
-
-
-def check(address, text, sender=None, get=_get, now=None):
-    """'' when the message may go, else the refusal. Every message is counted; one turned away is kept."""
-    rules, sender = table(), sender or os.environ.get("HC_TERMINAL_ID", "")
-    me, to = who(sender, get) if sender else {}, who(address, get)
-    said, owner = verdict(me, to, rules)
-    row = {"at": round(now or time.time()), "from": sender, "to": address, "sender": name(me) if me else "",
-           "recipient": name(to) if to else "", "verdict": said, "mode": rules["mode"]}
-    if said == "refuse":
-        row.update(owner=owner, text=text)
-    kept = _keep(row)
-    if said != "refuse" or rules["mode"] != "refuse":
-        return ""
-    return (f"NOT SENT: a {name(me)} does not write to {address} ({name(to)}). This is for {owner}. "
-            + (f"Your text is kept in {kept}; send it there." if kept else "Your text was not kept: send it there from here."))
-
-
-def _keep(row) -> str:
-    """One line per message in a log only this account reads; a refused text also gets a file of its own."""
-    folder = state_dir()
+def message_kind(text, definitions=None):
+    """Count explicit report labels; quotes/code do not create a kind, unknown never implies routine."""
+    from worker_liveness import NAMED
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = ""
-        if row["verdict"] == "refuse" and row["mode"] == "refuse":
-            path = str(folder / f"{row['at']}-{uuid.uuid4().hex[:8]}.txt")
-            with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as out:
-                out.write(row["text"])
-        with open(os.open(folder / "messages.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-        return path
-    except OSError:
-        return ""
+        kinds=(table() if definitions is None else definitions)['kinds'];found=set();fence=None
+        for line in str(text).splitlines():
+            line=line.strip()
+            if line.startswith(('```','~~~')):
+                fence=None if fence == line[:3] else line[:3];continue
+            if fence or line.startswith('>'):continue
+            if line.startswith('[from ') and (tag:=NAMED.match(line)):line=line[tag.end():].strip()
+            for kind,data in kinds.items():
+                labels='|'.join(re.escape(v) for v in [kind,*data['labels']])
+                if re.match(r'(?i)^(?:REPORT:\s*)?(?:'+labels+r')(?:\s*:|\s*\||$)',line):found.add(kind)
+        return max(found,key=lambda kind:kinds[kind]['priority']) if found else 'unknown'
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):return 'unknown'
 
 
-def rows(days, now=None) -> list:
-    since, out = (now or time.time()) - days * 86400, []
+def check(address,text,sender=None,get=_get,now=None):
+    """Count an observed outbound send. Identity/delivery uncertainty is not a refusal or a proved Top turn."""
+    import agent_sends
+    sender=sender or os.environ.get('HC_TERMINAL_ID','')
+    try:me,to=who(sender,get) if sender else {},who(address,get)
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):me,to={},{}
+    row=dict(at=round(time.time() if now is None else now),sender=name(me) if me else '',recipient=name(to) if to else '',
+             kind=message_kind(text),verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text))
     try:
-        for line in (state_dir() / "messages.jsonl").read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if row["at"] >= since:
-                out.append(row)
-    except (OSError, ValueError, KeyError):
-        pass
-    return out
+        folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:
+            out.write(json.dumps(row)+'\n')
+    except OSError:pass
+    return ''
 
 
-def _elsewhere(days) -> tuple:
-    """The same rows from every other machine in use, and the machines that did not answer."""
+def rows(days,now=None):
+    since=(time.time() if now is None else now)-days*86400
+    try:return [r for line in (state_dir()/'messages.jsonl').read_text().splitlines() if (r:=json.loads(line)).get('at',0)>=since]
+    except (OSError,ValueError,KeyError):return None
+
+
+def counts(days,now=None):
+    data=rows(days,now)
+    if data is None:return [dict(kind='unobserved-source',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=1)]
+    by={};known=set(table().get('kinds',{}))
+    for row in data:
+        kind=row.get('kind') or 'unknown'
+        if kind not in known:kind='unknown'
+        got=by.setdefault(kind,dict(kind=kind,count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))
+        got['count']+=1;top=row.get('recipient')=='orchestrator'
+        got['worker_to_top']+=int(top and row.get('sender') in ('worker','config worker'))
+        got['sub_to_top']+=int(top and row.get('sender') in ('sub-orchestrator','config sub-orchestrator'))
+        got['unknown_identity']+=int(not row.get('identity_known',False))
+    return list(by.values())
+
+
+def _elsewhere(days):
+    """Request aggregates only; an old peer rejects --counts-only before it can export raw rows."""
     from agent_sends import _remotes
-    out, silent = [], []
+    out=[];silent=0;known=set(table()['kinds'])|{'unknown','unavailable-machines','unobserved-source'}
     for machine in _remotes():
         try:
-            done = subprocess.run(["hc", "exec", "--on", machine, "--timeout", "20", "bash", "-lc",
-                                   f"python3 ~/.agents/bin/agent_door.py report --days {days:g} --json"],
-                                  capture_output=True, text=True, timeout=30)
-            out += [dict(row, machine=machine) for row in json.loads(done.stdout)]
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            silent.append(machine)
-    return out, silent
+            result=subprocess.run(['hc','exec','--on',machine,'--timeout','20','bash','-lc',
+                                   f'python3 ~/.agents/bin/agent_door.py report --days {days:g} --counts-only --json'],capture_output=True,text=True,timeout=30)
+            data=json.loads(result.stdout) if result.returncode==0 else None
+            if not isinstance(data,list) or any(set(r)!={'kind','count','worker_to_top','sub_to_top','unknown_identity'} or r['kind'] not in known or any(type(r[k]) is not int or r[k]<0 for k in r if k!='kind') for r in data):raise ValueError('unknown aggregate schema')
+            out+=data
+        except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired):silent+=1
+    return out,silent
 
 
-def report(days, fleet=False) -> str:
-    got, silent = rows(days), []
+def report(days,fleet=False):
+    data=counts(days);silent=0
     if fleet:
-        more, silent = _elsewhere(days)
-        got += more
-    lines = [f"{sum(r['verdict'] == v for r in got)} {v}" for v in ("ok", "refuse", "unknown")]
-    lines += [f"NO ANSWER from {m}: its messages are not in these numbers" for m in silent]
-    pairs = Counter((r["sender"] or "?", r["recipient"] or "?") for r in got if r["verdict"] == "refuse")
-    lines += [f"  {n} {a} -> {b}" for (a, b), n in pairs.most_common()]
-    lines += [f"  {time.strftime('%d %b %H:%M', time.localtime(r['at']))} {r['from']} -> {r['to']}, belongs to {r['owner']}: "
-              + re.sub(r"\s+", " ", r["text"])[:160] for r in got if r["verdict"] == "refuse"]
-    return "\n".join(lines)
+        more,silent=_elsewhere(days);data+=more
+    by={}
+    for row in data:
+        got=by.setdefault(row['kind'],dict(kind=row['kind'],count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))
+        for key in got:
+            if key!='kind':got[key]+=row[key]
+    if silent:by['unavailable-machines']=dict(kind='unavailable-machines',count=silent,worker_to_top=0,sub_to_top=0,unknown_identity=0)
+    return [by[k] for k in sorted(by)]
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check")
-    c.add_argument("terminal")
-    c.add_argument("--from", dest="sender", default=os.environ.get("HC_TERMINAL_ID", ""))
-    r = sub.add_parser("report")
-    r.add_argument("--days", type=float, default=1)
-    r.add_argument("--fleet", action="store_true")
-    r.add_argument("--json", action="store_true")
-    a = ap.parse_args(argv)
-    if a.cmd == "check":
-        said, owner = verdict(who(a.sender), who(a.terminal))
-        print(said + (f": it is for {owner}" if owner else ""))
-        return 1 if said == "refuse" else 0
-    print(json.dumps(rows(a.days)) if a.json else report(a.days, a.fleet))
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='cmd',required=True)
+    check_=sub.add_parser('check');check_.add_argument('terminal');check_.add_argument('--from',dest='sender')
+    report_=sub.add_parser('report');report_.add_argument('--days',type=float,default=1);report_.add_argument('--fleet',action='store_true')
+    report_.add_argument('--json',action='store_true');report_.add_argument('--counts-only',action='store_true')
+    args=parser.parse_args(argv)
+    if args.cmd=='check':print('counter only: no message is refused');return 0
+    data=report(args.days,args.fleet)
+    print(json.dumps(data) if args.json else '\n'.join(str(r) for r in data))
+    observed=sum(r['count'] for r in data if r['kind'] not in ('unavailable-machines','unobserved-source'))
+    if observed:
+        try:
+            import orchestrator_log
+            orchestrator_log._append([dict(t='message-counter-report',at=time.time(),text_free=True,observed_sends=observed)],orchestrator_log.log_path())
+        except OSError:pass
     return 0
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+if __name__=='__main__':sys.exit(main())

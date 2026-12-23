@@ -433,6 +433,16 @@ def dispatch(address, text, **kwargs):
         if not allowed:
             return {'delivered':False,'address':address,'next':'source quiet; route the task through fleet placement'}
         result = confirm_send(address, text, **kwargs)
+    if not pending and not kwargs.get('already_sent'):
+        try:
+            import agent_door
+            native = {}
+            def metadata(target):
+                if target not in native:native[target]=hc_json(['get',target],run=kwargs.get('run',subprocess.run))
+                return native[target]
+            agent_door.check(address,text,get=metadata)
+        except Exception:
+            pass  # Counter failure cannot lose a send or its pending receipt.
     if result.get('pending'):
         at = pending.get('at', time.time())
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
@@ -612,9 +622,7 @@ def send_hook(payload):
         if unnamed:
             return unnamed
         import agent_door
-        refused = next((why for to, text in sent for why in [agent_door.check(to, text)] if why), '')
-        if refused:
-            return refused
+        for to,text in sent:agent_door.check(to,text)
         agent_sends.note(sent + [('', text) for text in others])
     try:
         tokens = shlex.split(command)
