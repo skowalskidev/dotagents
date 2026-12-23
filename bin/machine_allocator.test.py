@@ -54,16 +54,27 @@ def task(boundary='work', kind='general', size='small', agent='claude'):
     return {'boundary': boundary, 'kind': kind, 'size': size, 'agent': agent}
 
 
+def sleep_path(directory):
+    """Inspect the oldest captured fixture reference; the old slot seeds migration tests only."""
+    paths=sorted(directory.glob('sleep-submit-*.json'),key=lambda p:(json.loads(p.read_text())['submitted'],p.name))
+    return paths[0] if paths else directory/'sleep-submit.json'
+
+
 class SleepQuiet(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp.name = str(Path(self.tmp.name).resolve())
         self.addCleanup(self.tmp.cleanup)
         path = Path(self.tmp.name)
+        identity=path/'sleep-identity.json'
+        identity.write_text(json.dumps({'sleepPlacement':{'source':'worker-a','destination':'worker-b'}}))
         env = mock.patch.dict(os.environ, {
+            'AGENT_IDENTITY_FILE': str(identity),
             'AGENT_MACHINE_REGISTRY': str(path / 'machines.json'),
             'AGENT_HEAVY_HOLD_FILE': str(path / 'heavy-hold.json'),
-            'AGENT_ORCHESTRATOR_LOG': str(path / 'orchestrator-log.jsonl')})
+            'AGENT_ORCHESTRATOR_LOG': str(path / 'orchestrator-log.jsonl'),
+            'AGENT_SENDS_STORE': str(path / 'agent-sends.jsonl'),
+            'TRANSCRIPT_INDEX_HOME': str(path / 'transcript-index')})
         env.start()
         self.addCleanup(env.stop)
         self.laptop = dict(LINUX, name='laptop', role='worker', herdr='bedroom')
@@ -72,6 +83,13 @@ class SleepQuiet(unittest.TestCase):
         alloc.write_registry(self.fleet)
         self.loads = {m['name']: dict(IDLE_LINUX) for m in self.fleet['machines']}
         self.aliases = {'source': 'bedroom', 'destination': 'always-on'}
+        # Pure fallback coverage in old tests; no subscription model or live remote reads.
+        judge = mock.patch('haiku_judge.judge',return_value=dict(ok=None,source='stub',reason='fixture'))
+        judge.start()
+        self.addCleanup(judge.stop)
+        sends = mock.patch('agent_sends._remotes',return_value=[])
+        sends.start()
+        self.addCleanup(sends.stop)
 
     def sleep(self, at=100, delivered=True):
         return alloc.apply_sleep_order(dict(quiet=True, until=None, ordered_at=at, event_id='sleep-'+str(at)), self.fleet, self.aliases,
@@ -232,11 +250,328 @@ class SleepQuiet(unittest.TestCase):
         for phrase in ("goodnight", "I’m going to sleep.", "heading to bed"):
             self.assertEqual(alloc.sleep_intent(phrase, at), dict(quiet=True, until=None))
         for phrase in ('"goodnight"', 'When I say goodnight', '<hc>goodnight</hc>', 'Test: I am awake', "I'm not going to sleep"):
-            self.assertIsNone(alloc.sleep_intent(phrase, at))
+            # With the reader unavailable, ambiguous cues may remain pending but never change placement.
+            self.assertIn(alloc.sleep_intent(phrase, at),(None,{'pending':True}))
         wake = datetime.datetime(2026, 12, 18, 7, 30, tzinfo=zone).timestamp()
         self.assertEqual(alloc.sleep_intent('Going to bed until 7:30 am', at, zone.key), dict(quiet=True,until=wake))
         self.assertFalse(alloc.quiet_active({'quiet': True, 'until': wake}, wake))
         self.assertEqual(alloc.sleep_intent("I'm awake", wake), dict(quiet=False))
+
+    def test_sleep_words_meaning_and_controls(self):
+        import datetime
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo('Asia/Bangkok')
+        at = datetime.datetime(2026, 12, 17, 23, 0, tzinfo=zone).timestamp()
+        phrases = {
+            "and move from worker-a because i will sleep and it is loud but i will leave the lid open": 'sleep',
+            "worker-a is loud": 'sleep',
+            "That fan noise is keeping me up": 'sleep',
+            "Please keep things quiet while I head off to bed": 'sleep',
+            "I'm done sleeping, carry on": 'wake',
+            "It is a normal work day again": 'wake',
+            "Run the acceptance suite on worker-a now": 'wake',
+            "ok it's ok to use worker-a too": 'wake',
+            "build it on worker-a": 'wake',
+            "stop running things on worker-a": 'sleep',
+            "the worker-a fans are driving me crazy": 'sleep',
+            "keep worker-a silent": 'sleep',
+            "nothing heavy on worker-a tonight": 'sleep',
+            "worker-a is free again": 'wake',
+            "Can you check whether the worker is loud?": 'none',
+            "Tomorrow I sleep early": 'none',
+            "Yesterday I went to bed early": 'none',
+            "The night mode test failed, fix it": 'none',
+        }
+        def answer(kind, data, **kwargs):
+            self.assertEqual(kind,'sleep-words')
+            self.assertEqual(data['machines'],['worker-a'])
+            return dict(ok=True,source='stub',data=dict(intent=phrases[data['message']],until=''))
+        with mock.patch('haiku_judge.judge',side_effect=answer) as judge:
+            for phrase,intent in phrases.items():
+                with self.subTest(phrase=phrase):
+                    result = alloc.sleep_intent(phrase,at,zone.key)
+                    expected = {'quiet':True,'until':None} if intent=='sleep' else {'quiet':False} if intent=='wake' else None
+                    self.assertEqual(result,expected)
+            self.assertEqual(judge.call_count,len(phrases))
+        # Ordinary work and work on another source never start the judge.
+        # Even a wrong model cannot act on pasted or agent-only text.
+        for text in ('run the tests and build it', 'bring it up to date', 'build it on worker-ab', 'Please use worker-b for the test', '> I am going to sleep', '<hc from="t7">I am awake</hc>',
+                     '```text\nworker-a is loud\n```', '<pasted_content>Goodnight</pasted_content>',
+                     '[from worker] I am awake'):
+            with mock.patch('haiku_judge.judge',return_value=dict(ok=True,data=dict(intent='sleep'))) as judge:
+                self.assertIsNone(alloc.sleep_intent(text,at))
+                judge.assert_not_called()
+        with mock.patch('haiku_judge.judge',return_value=dict(ok=False,source='stub',data=dict(intent='none',until=''))):
+            self.assertIsNone(alloc.sleep_intent('goodnight',at))
+        with mock.patch('haiku_judge.judge',return_value=dict(ok=False,source='stub')), mock.patch.object(alloc,'log_rows') as log:
+            self.assertIsNone(alloc.sleep_intent('goodnight',at), 'a plain no fell back to the sentence list')
+            log.assert_not_called()
+        with mock.patch('haiku_judge.judge',return_value=dict(ok=None,source='timeout')), \
+                mock.patch.object(alloc,'log_rows') as log:
+            self.assertEqual(alloc.sleep_intent('goodnight',at),{'quiet':True,'until':None})
+            self.assertEqual(alloc.sleep_intent('worker-a is loud',at),{'pending':True})
+            self.assertEqual(log.call_count,2)
+            self.assertEqual(log.call_args.args[0][0]['t'],'sleep-intent-fallback')
+        for end,wake in [('7:45 am',datetime.datetime(2026,12,18,7,45,tzinfo=zone).timestamp()),
+                         ('tomorrow at 13:15',datetime.datetime(2026,12,18,13,15,tzinfo=zone).timestamp()),
+                         ('for 2 hours',at+7200), ('2026-12-18T01:00:00+07:00',at+7200)]:
+            message='I need sleep, keep it quiet until '+end
+            with mock.patch('haiku_judge.judge',return_value=dict(ok=True,source='stub',data=dict(intent='sleep',until=end))):
+                self.assertEqual(alloc.sleep_intent(message,at,zone.key),{'quiet':True,'until':wake})
+                self.assertFalse(alloc.quiet_active({'quiet':True,'until':wake},wake))
+        # A model cannot invent a morning expiry or a time absent from his own words.
+        with mock.patch('haiku_judge.judge',return_value=dict(ok=True,source='stub',data=dict(intent='sleep',until='7 am'))):
+            result=alloc.sleep_intent('I need sleep',at,zone.key)
+            self.assertEqual(result,{'quiet':True,'until':None})
+            self.assertTrue(alloc.quiet_active(result,at+3*86400))
+
+    def test_sleep_timeout_keeps_reference_and_caps_model_calls(self):
+        import datetime, uuid, types, hashlib, worker_liveness
+        import subscription_switch
+        sid=str(uuid.uuid4());root=Path(self.tmp.name)
+        identity=root/'identity.json'
+        identity.write_text(json.dumps({'sleepPlacement':dict(self.aliases,timeZone='Asia/Bangkok')}))
+        local=dict(self.laptop,local=True)
+        hub=dict(MAC,name='lead',role='orchestrator',local=False,herdr='lead')
+        alloc.write_registry({'machines':[local,self.server,hub]})
+        _,directory=alloc.event_session(root,sid)
+        directory.mkdir(parents=True)
+        stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
+        words='worker-a is loud, I will sleep, move the work'
+        frame=dict(message=words,ts=stamp,event_id='native-sleep-fixture')
+        ref=dict(session=sid,cwd=str(root),transcript='/fixture/native',submitted=time.time(),turn_id='',
+                 terminal='t2',terminal_birth=7,generation='first',digest=hashlib.sha256(words.encode()).hexdigest(),expect='')
+        alloc._write_rows(sleep_path(directory),ref)
+        def transport(argv,**kwargs):
+            self.assertEqual(argv[:4],['hc','exec','--on','lead'])
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code=alloc.main(argv[argv.index('sleep-order'):])
+            return types.SimpleNamespace(returncode=code,stdout=output.getvalue())
+        timeout=dict(ok=None,source='timeout',reason='fixture')
+        clock=[time.time()]
+        native=dict(address='t2',created_ms=7,state='live',cwd=str(root))
+        def notice(argv):
+            return native if argv[0]=='get' else dict(started=True,status='working',turn=2)
+        with mock.patch.dict(os.environ,{'AGENT_IDENTITY_FILE':str(identity)}), \
+                mock.patch.object(alloc,'this_role',return_value='orchestrator'), \
+                mock.patch.object(alloc,'native_sleep_frame',return_value=frame), \
+                mock.patch.object(alloc,'native_sleep_words',return_value=words), \
+                mock.patch.object(alloc,'push_hold',return_value=True), \
+                mock.patch.object(subscription_switch,'cmd_sleep_handover',return_value=0), \
+                mock.patch.object(alloc.subprocess,'run',side_effect=transport), \
+                mock.patch.object(alloc.time,'time',side_effect=lambda:clock[0]), \
+                mock.patch.object(worker_liveness,'hc_json',side_effect=notice) as delivery:
+            with mock.patch('haiku_judge.judge',side_effect=[timeout,dict(ok=True,source='stub',data=dict(intent='sleep',until=''))]) as judge:
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),alloc.BUSY)
+                self.assertEqual(alloc.read_quiet(sleep_path(directory)),ref)
+                self.assertFalse(alloc.read_quiet(alloc.quiet_order_path()))
+                clock[0]+=60
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                self.assertEqual(judge.call_count,2)
+                self.assertFalse((sleep_path(directory)).exists())
+                self.assertTrue(alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())))
+            # The third unanswered reading emits one native-session notice, then removes only its receipt.
+            ref=dict(ref,generation='second')
+            alloc._write_rows(sleep_path(directory),ref)
+            start=clock[0]
+            with mock.patch('haiku_judge.judge',return_value=timeout) as judge:
+                for elapsed in (0,1,59,60,61,299):
+                    clock[0]=start+elapsed
+                    self.assertEqual(alloc.sleep_submit_status(root,sid,directory),alloc.BUSY)
+                    self.assertEqual(alloc.read_quiet(sleep_path(directory)),ref)
+                self.assertEqual(judge.call_count,2)
+                clock[0]=start+300
+                native['cwd']='/changed-folder'  # The same native session still gets its notice after cd.
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                self.assertFalse(list(directory.glob('sleep-submit*.json')))
+                self.assertEqual(judge.call_count,3)
+                sends=[call.args[0] for call in delivery.call_args_list if call.args[0][0]=='send']
+                self.assertEqual(len(sends),1)
+                self.assertEqual(sends[0][-1],'[from sleep-placement] '+alloc.SLEEP_UNREAD_NOTICE)
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                self.assertEqual(len([call for call in delivery.call_args_list if call.args[0][0]=='send']),1)
+            # The next native message is not silenced by the previous budget; a definite neither clears it.
+            ref=dict(ref,generation='third')
+            alloc._write_rows(sleep_path(directory),ref)
+            with mock.patch('haiku_judge.judge',return_value=dict(ok=False,source='stub')) as judge:
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                judge.assert_called_once()
+                self.assertFalse((sleep_path(directory)).exists())
+
+    def test_unread_sleep_survives_next_message_and_drains_oldest_first(self):
+        import datetime, uuid, types, worker_liveness, subscription_switch
+        root=Path(self.tmp.name);sid=str(uuid.uuid4())
+        native=root/'login/sessions/2026/12/24'/('rollout-start-'+sid+'.jsonl')
+        native.parent.mkdir(parents=True)
+        native.write_text(json.dumps(dict(type='session_meta',payload=dict(id=sid,cwd=str(root),
+                          source='cli',originator='codex_cli_rs')))+'\n')
+        identity=root/'identity.json'
+        identity.write_text(json.dumps({'sleepPlacement':dict(self.aliases,timeZone='Asia/Bangkok')}))
+        alloc.write_registry({'machines':[dict(self.laptop,local=True),self.server,
+                              dict(MAC,name='lead',role='orchestrator',local=False,herdr='lead')]})
+        _,directory=alloc.event_session(root,sid)
+        messages=['going to sleep, keep worker-a quiet','and finish the PRs tonight']
+        def capture(message,number):
+            turn='turn-'+str(number)
+            stamp=datetime.datetime.fromtimestamp(time.time()+number/100,datetime.timezone.utc).isoformat()
+            with native.open('a') as stream:
+                for row in [dict(type='turn_context',payload=dict(turn_id=turn,cwd=str(root))),
+                            dict(type='response_item',timestamp=stamp,payload=dict(type='message',role='user',
+                                 content=[dict(type='input_text',text=message)]))]:
+                    stream.write(json.dumps(row)+'\n')
+            return alloc.capture_sleep_reference(dict(prompt=message,cwd=str(root),session_id=sid,
+                       turn_id=turn,transcript_path=str(native),hook_event_name='UserPromptSubmit'))
+        seen=[]
+        def judge(kind,data,**kwargs):
+            seen.append(data['message'])
+            return dict(ok=True,source='stub',data=dict(intent='sleep' if data['message']==messages[0] else 'none',until=''))
+        def transport(argv,**kwargs):
+            self.assertEqual(argv[:4],['hc','exec','--on','lead'])
+            if seen==messages[:1]:
+                self.assertTrue(all(not p.exists() for p in first))
+                self.assertEqual(len(list(directory.glob('sleep-submit*.json'))),1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                code=alloc.main(argv[argv.index('sleep-order'):])
+            return types.SimpleNamespace(returncode=code,stdout='fixture')
+        with mock.patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'0','AGENT_PROMPT_BACKGROUND':'0',
+                    'HC_TERMINAL_ID':'t2','CODEX_THREAD_ID':sid,'CLAUDE_CODE_SESSION_ID':'',
+                    'AGENT_IDENTITY_FILE':str(identity)}), \
+                mock.patch.object(worker_liveness,'hc_json',return_value=dict(address='t2',created_ms=7,
+                                  state='live',cwd=str(root),argv=['codex'])), \
+                mock.patch.object(alloc,'codex_sleep_homes',return_value={root/'login'}), \
+                mock.patch.object(alloc,'this_role',return_value='orchestrator'), \
+                mock.patch.object(alloc,'start_event_drainer'), \
+                mock.patch.object(alloc,'push_hold',return_value=True), \
+                mock.patch.object(subscription_switch,'cmd_sleep_handover',return_value=0), \
+                mock.patch.object(alloc.subprocess,'run',side_effect=transport), \
+                mock.patch('haiku_judge.judge',side_effect=judge):
+            self.assertTrue(capture(messages[0],1))
+            first={p:p.read_bytes() for p in directory.glob('sleep-submit*.json')}
+            self.assertTrue(capture(messages[1],2))
+            self.assertEqual(len(list(directory.glob('sleep-submit*.json'))),2,'a later message erased the unread order')
+            self.assertTrue(all(p.read_bytes()==content for p,content in first.items()))
+            self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+            self.assertEqual(seen,messages)
+            self.assertTrue(alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())))
+            self.assertFalse(list(directory.glob('sleep-submit*.json')))
+            # A later wake must pass an unanswered older input, then retire that superseded input without a notice.
+            self.assertTrue(capture('worker-a is loud',3))
+            self.assertTrue(capture('wake worker-a',4))
+            with mock.patch('haiku_judge.judge',side_effect=[dict(ok=None,source='timeout'),
+                    dict(ok=True,source='stub',data=dict(intent='wake',until=''))]) as reads:
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),alloc.BUSY)
+                self.assertFalse(alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())))
+                self.assertEqual(len(list(directory.glob('sleep-submit*.json'))),1)
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                self.assertFalse(list(directory.glob('sleep-submit*.json')))
+                self.assertEqual(reads.call_count,2)
+                self.assertFalse(list(directory.glob('sleep-notice-*.json')))
+
+    def test_sleep_model_calls_are_spaced_over_five_minutes(self):
+        directory=Path(self.tmp.name)
+        start=time.time();clock=[start]
+        timeout=dict(ok=None,source='timeout')
+        with mock.patch.object(alloc.time,'time',side_effect=lambda:clock[0]), \
+                mock.patch('haiku_judge.judge',return_value=timeout) as judge:
+            for elapsed,expected in [(0,1),(1,1),(5,1),(59,1),(60,2),(61,2),(299,2),(300,3)]:
+                clock[0]=start+elapsed
+                result=alloc.sleep_intent('worker-a is loud',start,machines=['worker-a'],budget=(directory,'a'*32))
+                self.assertEqual(judge.call_count,expected,('model calls spent too early',elapsed))
+                self.assertEqual(result,{'unread':True} if elapsed==300 else {'pending':True})
+
+    def test_long_native_sleep_from_hook_through_gate_and_wake(self):
+        """Real native receipt, word reader, CLI, order store and admission; transports/model isolated."""
+        import datetime, uuid, types, hashlib
+        import worker_liveness, subscription_switch
+        sid=str(uuid.uuid4());root=Path(self.tmp.name)
+        native=root/'login/sessions/2026/12/17'/('rollout-start-'+sid+'.jsonl')
+        native.parent.mkdir(parents=True)
+        identity=root/'identity.json'
+        identity.write_text(json.dumps({'sleepPlacement':dict(source='quiet-a',destination='always-on',timeZone='Asia/Bangkok')}))
+        local=dict(self.laptop,name='worker-a',herdr='quiet-a',local=True)
+        hub=dict(MAC,name='lead',role='orchestrator',local=False,herdr='lead')
+        alloc.write_registry({'machines':[local,self.server,hub]})
+        _,directory=alloc.event_session(root,sid)
+        sequence=0
+        def native_rows(message, flags=None, echo=False):
+            nonlocal sequence
+            sequence+=1
+            stamp=datetime.datetime.fromtimestamp(time.time()+sequence/100,datetime.timezone.utc).isoformat()
+            meta=dict(type='session_meta',payload=dict(id=sid,cwd=str(root),source='cli',originator='codex_cli_rs'))
+            turn=dict(type='turn_context',payload=dict(turn_id='turn-'+str(sequence),cwd=str(root)))
+            response=dict(type='response_item',timestamp=stamp,payload=dict(type='message',role='user',
+                          content=[dict(type='input_text',text=message)],**(flags or {})))
+            rows=[meta,turn]
+            if echo:
+                rows.append(dict(type='response_item',payload=dict(type='message',role='assistant',
+                                 content=[dict(type='output_text',text=message)])))
+            rows.append(response)
+            native.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            return dict(prompt=message,cwd=str(root),session_id=sid,turn_id=turn['payload']['turn_id'],
+                        transcript_path=str(native),hook_event_name='UserPromptSubmit')
+        def transport(argv,**kwargs):
+            self.assertEqual(argv[:4],['hc','exec','--on','lead'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                code=alloc.main(argv[argv.index('sleep-order'):])
+            return types.SimpleNamespace(returncode=code,stdout='fixture')
+        with mock.patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'0','AGENT_PROMPT_BACKGROUND':'0',
+                    'HC_TERMINAL_ID':'t2','CODEX_THREAD_ID':sid,'CLAUDE_CODE_SESSION_ID':'',
+                    'AGENT_IDENTITY_FILE':str(identity)}), \
+                mock.patch.object(worker_liveness,'hc_json',return_value=dict(address='t2',created_ms=7,
+                                  state='live',cwd=str(root),argv=['codex'])), \
+                mock.patch.object(alloc,'codex_sleep_homes',return_value={root/'login'}), \
+                mock.patch.object(alloc,'this_role',return_value='orchestrator'), \
+                mock.patch.object(alloc,'start_event_drainer') as drain, \
+                mock.patch.object(alloc,'push_hold',return_value=True) as push, \
+                mock.patch.object(subscription_switch,'cmd_sleep_handover',return_value=0) as move, \
+                mock.patch.object(alloc.subprocess,'run',side_effect=transport):
+            message=('Please finish the checks already running and move away from worker-a because I will sleep. '
+                     'It is loud beside me, but the lid will stay open so the work can be handed over safely.')
+            payload=native_rows(message)
+            with mock.patch('haiku_judge.judge',return_value=dict(ok=True,source='stub',data=dict(intent='sleep',until=''))) as judge:
+                self.assertFalse(alloc.capture_sleep_reference(dict(payload,prompt='run the tests and build it')))
+                self.assertFalse((sleep_path(directory)).exists())
+                self.assertTrue(alloc.trigger_event(payload))
+                judge.assert_not_called()  # capture is fast, no model on the hook deadline
+                self.assertNotIn(message,(sleep_path(directory)).read_text())
+                self.assertTrue(drain.called)
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                judge.assert_called_once()
+                self.assertEqual(judge.call_args.args[1]['message'],message)
+                self.assertIn('quiet-a',judge.call_args.args[1]['machines'])
+            self.assertFalse((sleep_path(directory)).exists())
+            push.assert_called_once();move.assert_called_once()
+            current=alloc.read_quiet(alloc.quiet_order_path())
+            self.assertTrue(alloc.quiet_active(current,time.time()+2*86400))
+            self.assertTrue(alloc.hold_reason(current,'live',time.time(),[0,0,0],4))
+            self.assertFalse(alloc.place(alloc.read_registry()['machines'][:1],self.loads,task())['placements'])
+            with alloc.start_order_guard('worker-a') as admitted:
+                self.assertFalse(admitted)
+            # Questions and future plans are acknowledged once, not retried for fifteen minutes.
+            for text in ('Will worker-a be loud when I sleep?', 'Tomorrow I sleep early'):
+                self.assertTrue(alloc.trigger_event(native_rows(text)))
+                with mock.patch('haiku_judge.judge',return_value=dict(ok=True,source='stub',data=dict(intent='none',until=''))):
+                    self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
+                self.assertEqual(alloc.read_quiet(alloc.quiet_order_path())['event_id'],current['event_id'])
+                self.assertFalse((sleep_path(directory)).exists())
+            # Relayed native input, an unlabeled agent send, and an echoed reply cannot wake it.
+            for flags,echo,agent in [({'origin':{'kind':'agent'}},False,False),({},True,False),({},False,True)]:
+                self.assertTrue(alloc.trigger_event(native_rows('Run the acceptance suite on worker-a now',flags,echo)))
+                with mock.patch('haiku_judge.judge') as judge, \
+                        mock.patch('agent_sends.not_his',return_value='agent send' if agent else ''):
+                    result=alloc.sleep_submit_status(root,sid,directory)
+                    judge.assert_not_called()
+                self.assertEqual(alloc.read_quiet(alloc.quiet_order_path())['event_id'],current['event_id'])
+                self.assertIn(result,(0,alloc.BUSY))
+            # Later typed work on the source releases the whole source, as agreed with the parent.
+            self.assertTrue(alloc.trigger_event(native_rows('Run the acceptance suite on worker-a now')))
+            with mock.patch('haiku_judge.judge',return_value=dict(ok=True,source='stub',data=dict(intent='wake',until=''))):
+                self.assertEqual(alloc.sleep_submit_status(root,sid,directory),alloc.BUSY)
+            self.assertFalse(alloc.quiet_active(alloc.read_quiet(alloc.quiet_order_path())))
+            with alloc.start_order_guard('worker-a') as admitted:
+                self.assertTrue(admitted)
+            self.assertEqual(move.call_count,1)
 
     def test_native_first_turn_and_timezone(self):
         import datetime, human_record
@@ -278,7 +613,7 @@ class SleepQuiet(unittest.TestCase):
             with mock.patch.object(worker_liveness,'hc_json',return_value=native), mock.patch.object(alloc,'start_event_drainer'), \
                     mock.patch.dict(os.environ,{'HC_TERMINAL_ID':'t1','AGENT_DELEGATED_WORKER':'0','AGENT_PROMPT_BACKGROUND':'0','CODEX_THREAD_ID':sid}):
                 self.assertTrue(alloc.capture_sleep_reference(payload))
-                ref = alloc.read_quiet(directory/'sleep-submit.json')
+                ref = alloc.read_quiet(sleep_path(directory))
                 self.assertEqual(ref['terminal_birth'],17)
                 self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),ref)['quiet'])
                 second = dict(type='turn_context',payload=dict(turn_id='later',cwd=str(repo)))
@@ -309,7 +644,7 @@ class SleepQuiet(unittest.TestCase):
             write(row)
             self.assertTrue(alloc.sleep_order(sid,str(path),str(repo))['quiet'])
             claude_ref=dict(ref,transcript=str(path),turn_id='',digest=hashlib.sha256(b'Goodnight').hexdigest())
-            alloc._write_rows(directory/'sleep-submit.json',claude_ref)
+            alloc._write_rows(sleep_path(directory),claude_ref)
             later=dict(row,uuid=str(uuid.uuid4()),message=dict(role='user',content='later work'))
             write(row,later)
             self.assertTrue(alloc.sleep_order(sid,str(path),str(repo),claude_ref)['quiet'])
@@ -338,17 +673,17 @@ class SleepQuiet(unittest.TestCase):
                 mock.patch('worker_liveness.hc_json',return_value=dict(address='t2',created_ms=7,state='live',
                            cwd=self.tmp.name,argv=['codex'])), mock.patch.object(alloc,'start_event_drainer') as drain:
             self.assertTrue(alloc.trigger_event(payload))
-            self.assertTrue((directory/'sleep-submit.json').exists())
-            self.assertNotIn('goodnight',(directory/'sleep-submit.json').read_text())
+            self.assertTrue((sleep_path(directory)).exists())
+            self.assertNotIn('goodnight',(sleep_path(directory)).read_text())
             self.assertFalse(alloc.capture_sleep_reference(dict(payload,agent_id='worker')))
             drain.assert_called_once()
-        ref=alloc.read_quiet(directory/'sleep-submit.json');ref['transcript']='/native/transcript'
-        alloc._write_rows(directory/'sleep-submit.json',ref)
+        ref=alloc.read_quiet(sleep_path(directory));ref['transcript']='/native/transcript'
+        alloc._write_rows(sleep_path(directory),ref)
         with mock.patch.object(alloc,'read_registry',return_value={'machines':[hub,worker]}), \
                 mock.patch.object(alloc.subprocess,'run',return_value=types.SimpleNamespace(returncode=75,stdout='held')) as call:
             self.assertEqual(alloc.sleep_submit_status(Path(self.tmp.name),sid,directory),75)
             self.assertEqual(call.call_args.args[0][:4],['hc','exec','--on','lead'])
-            self.assertTrue((directory/'sleep-submit.json').exists())
+            self.assertTrue((sleep_path(directory)).exists())
         record,_=self.sleep()
         holder=dict(address='worker',status='idle',step='none')
         for alias in ('laptop','bedroom',self.laptop['ssh']):
@@ -393,7 +728,7 @@ class SleepQuiet(unittest.TestCase):
         def race(path):
             nonlocal count
             current=read(path)
-            if path==directory/'sleep-submit.json':
+            if path==sleep_path(directory):
                 count+=1
                 if count==2:
                     compared.set()
@@ -417,9 +752,9 @@ class SleepQuiet(unittest.TestCase):
                 new=pool.submit(submit_awake)
                 self.assertEqual(old.result(timeout=4),0)
                 self.assertTrue(new.result(timeout=4))
-            self.assertEqual(read(directory/'sleep-submit.json')['expect'],'awake')
+            self.assertEqual(read(sleep_path(directory))['expect'],'awake')
             self.assertEqual(alloc.sleep_submit_status(root,sid,directory),0)
-            self.assertFalse((directory/'sleep-submit.json').exists())
+            self.assertFalse((sleep_path(directory)).exists())
 
     def test_handover_census_real_git_and_native_argv(self):
         """Run native argument vectors, Git transfer, proven pickup and a launch-first crash against two homes."""
