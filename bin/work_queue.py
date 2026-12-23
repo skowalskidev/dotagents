@@ -889,11 +889,12 @@ def quota_hold():
         return False
 
 
-def merge_lane(rows, merge_prs):
+def merge_lane(rows, merge_prs, cwd=None):
     """Promote every waiting row that names a PR with Simon's live merge order (machine_allocator.merge_order_prs)
     to the merge lane: priority 'high' and merge_lane set, so it sorts ahead of normal queue work and findings
     dispatches each one on any machine with a slot. Returns the promoted rows (2026-12-21: three merge-ordered PRs
-    never started while unrelated queue items held the machines)."""
+    never started while unrelated queue items held the machines). This project's rows (cwd) leave the lane with their
+    old priority once the order is carried out: "#2399 Mac captures" still went first a day after #2399 merged."""
     lane = []
     for r in rows:
         if r.get('state', 'queued') not in alloc.FILLABLE:
@@ -901,11 +902,28 @@ def merge_lane(rows, merge_prs):
         text = '%s %s' % (r.get('label') or '', (r.get('brief') or '')[:400])
         named = set(PR_IN_NAME.findall(r.get('label') or ''))  # queue labels read "merge-2072"
         if (named & set(merge_prs or ())) or alloc.classify_priority(text, merge_prs or ())[1].startswith('live merge order'):
+            r.setdefault('lane_from', r.get('priority') or 'normal')
             if alloc.LEVEL_ORDER.get(r.get('priority'), 1) > alloc.LEVEL_ORDER['high']:
                 r['priority'] = 'high'
             r['merge_lane'] = True
             lane.append(r)
+        elif r.get('merge_lane') and not r.get('ask_id') and cwd and r.get('cwd') == cwd:  # bin/ask_watch.py owns its rows
+            r['priority'] = r.pop('lane_from', 'normal')
+            del r['merge_lane']
     return lane
+
+
+def make_room(lines, terms, merge_prs, root):
+    """One line when an ordered row waits only because every machine is at its agent cap: the running workers of this
+    project that hold no ordered PR, for the Orchestrator to pick from. Nothing is stopped here."""
+    if not any(line.startswith('MERGE LANE: ') and 'agent cap' in line for line in lines):
+        return []
+    ordered = {pr_worker(n, terms, root) for n in merge_prs or ()}
+    names_ = ['%s (%s)' % (t['address'], t.get('name') or 'no name') for t in terms or ()
+              if t.get('address') and t.get('status') == 'working' and t['address'] not in ordered
+              and not other_repo(str(root), t.get('cwd'))]
+    return ['MAKE ROOM: ordered work waits while these run without a merge order: %s. Tell one to push its work and stop at '
+            'its next commit, then park it' % ', '.join(sorted(names_))] if names_ else []
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
@@ -928,7 +946,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
                 for r in rows:
                     if r['label'] in added:
                         r['cwd'] = cwd
-    lane = merge_lane(rows, merge_prs)
+    lane = merge_lane(rows, merge_prs, cwd)
     slots = [(addr, w['machine']) for addr, w in sorted(workers.items())
              if ts - w.get('idle_since', ts) >= IDLE_MIN * 60]
     slots += [(None, name) for name, count in sorted((active or {}).items()) if count == 0
@@ -2662,6 +2680,7 @@ def cmd_check(args):
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=alloc.merge_order_prs(root), ours=project_rows(root))
+    queue_findings += make_room(queue_findings, terms, alloc.merge_order_prs(root), root)
     found = bound + found + queue_findings + [line for line in [held_line(rows)] if line]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).

@@ -221,6 +221,29 @@ class FinishPullsNext(unittest.TestCase):
         self.assertEqual(wq.merge_lane([row('#2600 unrelated')], {'2561'}), [])
         self.assertEqual(len(wq.merge_lane([row('merge-2607')], {'2607'})), 1)  # the live queue's label shape
 
+    def test_a_row_leaves_the_merge_lane_with_its_order(self):
+        rows = [dict(row('merge-2399', 'low'), cwd='/r'), dict(row('merge-2777', 'low'), cwd='/other'),
+                dict(row('#2399 old', 'high'), cwd='/r', merge_lane=True), dict(row('ob ask-1', 'high'), cwd='/r', merge_lane=True, ask_id='1')]
+        wq.merge_lane(rows, {'2399', '2777'}, '/r')
+        self.assertEqual([(r['priority'], r.get('merge_lane')) for r in rows], [('high', True)] * 4)
+        wq.merge_lane(rows, set(), '/r')
+        self.assertEqual([(r['priority'], r.get('merge_lane')) for r in rows],
+                         [('low', None), ('high', True), ('high', None), ('high', True)], 'another project and his own ask keep theirs')
+
+    def test_ordered_work_that_waits_for_a_place_names_who_can_make_room(self):
+        terms = [{'address': 'box/t1', 'name': 'merge-2561', 'status': 'working'},
+                 {'address': 'box/t2', 'name': 'polish', 'status': 'working'}, {'address': 'box/t3', 'name': 'old', 'status': 'idle'}]
+        crowd = wq.alloc.crowd_reason(MACHINES['box'], {'active_workers': 99})  # the allocator's own words
+        full = ['MERGE LANE: "merge-2072" held: merge-2072: box ' + crowd]
+        with patch.object(wq, 'pr_worker', side_effect=lambda n, *a: 'box/t1' if n == '2561' else None), \
+                patch.object(wq, 'other_repo', return_value=False):
+            got = wq.make_room(full, terms, {'2561', '2072'}, '/r')
+            self.assertEqual(len(got), 1)
+            self.assertIn('box/t2 (polish)', got[0])
+            self.assertNotIn('box/t1', got[0])
+            self.assertNotIn('box/t3', got[0])
+            self.assertEqual(wq.make_room(['MERGE LANE: "merge-2072" held: quota'], terms, {'2072'}, '/r'), [])
+
     def test_priority_precedes_owner_affinity(self):
         rows = [row('#2040 other', 'high', at=1), row('#2036 fix round', 'normal', at=2, owner='box/t3')]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t3', ts=10, machines=MACHINES)

@@ -439,6 +439,8 @@ was on its fourth push with CI restarting after every main merge, and three had 
 with a slot:** `work_queue.py check --apply` puts each queued row naming a live merge order
 (`machine_allocator.merge_order_prs`) in the merge lane (priority `high`) and dispatches each one that
 places (`MERGE LANE:` lines), idle slot or not; a `held:` reason names the machine refusal.
+A row leaves the lane once its order is carried out. **DO act on a `MAKE ROOM:` line:** every machine is full, so tell one
+of the workers it names (none has a merge order) to push and stop at its next commit, then park it.
 **DO right-size the post-order work.** The worker merges main once, runs the local gate list, the tests
 the merge touched and CI, then checks `python3 ~/.agents/bin/pr-landing-gate.py --repo <o/r> --pr <N>
 --rerun-plan <head of the last recorded PASS>`: `CARRY` re-runs no harness stage (evidence carries,
