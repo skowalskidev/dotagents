@@ -38,6 +38,8 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import hmac
+import hashlib
+from functools import lru_cache
 import json
 import mmap
 import pwd
@@ -185,12 +187,39 @@ def _all_terminals() -> list:
         return []
 
 
-def is_brief(text: str, terminal: str | None = None) -> bool:
+@lru_cache(maxsize=8)
+def _receipt_briefs(directory, changed):
+    """Read launch receipts once per directory revision, without a native fleet call."""
+    found = []
+    for path in Path(directory).glob('*.json'):
+        try:
+            row = json.loads(path.read_text())
+            if isinstance(row, dict) and isinstance(row.get('brief'), str):
+                found.append((row.get('address'), _flat(row['brief'])))
+        except (OSError, ValueError):
+            continue
+    return tuple(found)
+
+
+def is_brief(text: str, terminal: str | None = None, *, native=True) -> bool:
     """True when the text is a launch brief another agent passed as a terminal's first prompt (hc run ... "<brief>"),
     which a host records as a user message: never Simon's words (2026-12-11: a Codex worker's brief quoting Simon
     and naming "implement" logged an exit). With no terminal, every Herdr terminal's launch arguments are checked."""
     flat = _flat(text)
     if len(flat) < 20:
+        return False
+    if (terminal in (None, os.environ.get('HC_TERMINAL_ID'))
+            and os.environ.get('AGENT_WORKER_LAUNCH_ID') and os.environ.get('AGENT_WORKER_BRIEF_SHA256')
+            == hashlib.sha256(flat.encode()).hexdigest()):
+        return True
+    directory = Path.home() / '.agents/state/worker-launches'
+    try:
+        if any(flat == brief and (not terminal or address == terminal)
+               for address, brief in _receipt_briefs(str(directory), directory.stat().st_mtime_ns)):
+            return True
+    except OSError:
+        pass
+    if not native:
         return False
     for address in ([terminal] if terminal else _all_terminals()):
         if any(flat in a or a in flat for a in _launch_args(address)):

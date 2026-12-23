@@ -50,18 +50,6 @@ LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
 
-FILESYSTEM_BRIEF = ('Worker file operations: inspect exact task-owned targets before cleanup. '
-                    'Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" '
-                    '(for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. '
-                    'Follow references/code-best-practices.md, Agent-written shell. '
-                    'Keep native permissions active; never approve a prompt, widen permissions or '
-                    'retry a denied write/delete through another tool.')
-
-
-def filesystem_brief(brief):
-    """Give every provider the existing deletion rule before it performs worker cleanup."""
-    return brief if FILESYSTEM_BRIEF in brief else FILESYSTEM_BRIEF + '\n\n' + brief
-
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
@@ -175,7 +163,7 @@ def native_parts(brief):
         files = [text for _, text in brief_files(brief)]
     except ValueError:
         files = []
-    return [task_brief(brief or '').replace(FILESYSTEM_BRIEF, '').strip(), *files]
+    return [agent_setup.worker_task_text(task_brief(brief or '')), *files]
 
 
 def native_line(text):
@@ -495,7 +483,7 @@ def launcher_path(provider, on, run=subprocess.run):
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
 
 
-def provider_available(provider, launcher, machine, environment, run):
+def provider_available(provider, launcher, machine, environment, run, *, reasons=None):
     """Test the actual wrapper and its existing binary resolver in the native execution environment."""
     probe = """import os,runpy,stat,sys
 from pathlib import Path
@@ -516,7 +504,13 @@ else:
         except ValueError:
             print('missing')
         else:
-            print('available')"""
+            try:
+                import agent_setup
+                agent_setup.worker_context({'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'readiness'}, wrapper.parent.parent)
+            except (ImportError, AttributeError, ValueError, OSError) as error:
+                print('worker-page-unavailable: '+str(error))
+            else:
+                print('available')"""
     cmd = ['hc','exec'] + (['--on',machine] if machine else []) + [
         '--timeout','8','--','env',*environment,'python3','-B','-c',probe,launcher,provider]
     try:
@@ -524,6 +518,10 @@ else:
     except (OSError,subprocess.TimeoutExpired):
         return None
     status = result.stdout.strip() if result.returncode == 0 else ''
+    if status.startswith('worker-page-unavailable: '):
+        if reasons is not None:
+            reasons.append(status)
+        return False
     return {'available':True,'missing':False}.get(status)
 
 
@@ -1043,7 +1041,7 @@ def worker_role(args, run):
     by the files of a PR the task names."""
     if getattr(args, 'role', None):
         return args.role, None
-    text = task_brief(args.brief).replace(FILESYSTEM_BRIEF, '')
+    text = agent_setup.worker_task_text(task_brief(args.brief))
     try:
         text += ''.join('\n' + body for _, body in brief_files(args.brief))
     except ValueError:
@@ -1070,7 +1068,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': str(exc)}
     if dark:
         return 2, {'name': args.name, 'error': dark}
-    args.brief = filesystem_brief(args.brief)
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())
     args.cwd = cwd
@@ -1176,11 +1173,12 @@ def launch_worker(args, run, sleep, placement, before_start):
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
-        available = provider_available(provider, launcher, herdr_on, environment, run)
+        readiness_reasons = []
+        available = provider_available(provider, launcher, herdr_on, environment, run, reasons=readiness_reasons)
         if available is None:
             return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
-        problem = (login_problem(provider, boundary, ssh_on, ident, run, profile) if available
-                   else 'provider executable or launcher missing on selected machine')
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile) if available else (
+            readiness_reasons[0] if readiness_reasons else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
@@ -1205,6 +1203,8 @@ def launch_worker(args, run, sleep, placement, before_start):
         import agent_door
         scope = ['--label', 'scope=config'] if agent_door.who(os.environ.get('HC_TERMINAL_ID', '')).get('scope') == 'config' else []
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+                'AGENT_WORKER_LAUNCH_ID=' + args.launch_id,
+                'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:

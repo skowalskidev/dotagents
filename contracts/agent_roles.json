@@ -41,7 +41,7 @@
     {
       "role": "worker",
       "space": null,
-      "skill": null,
+      "skill": "work-worker",
       "scopes": ["project", "config"],
       "owns": ["the one task in its brief"],
       "routes_down": {},

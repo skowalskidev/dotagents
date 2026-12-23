@@ -136,6 +136,12 @@ def problems(text, prompt=""):
     return out
 
 
+def is_launch_brief(text):
+    """Reuse recorded launch provenance without fleet subprocesses during transcript replay."""
+    import human_record
+    return bool(BRIEF.match(text)) or human_record.is_brief(text, native=False)
+
+
 def _entry_prompt(entry):
     """(text, his) for a user prompt in a Claude or Codex transcript entry, else None."""
     import typed_messages as tm
@@ -146,7 +152,7 @@ def _entry_prompt(entry):
             return None
         parts = [str(c.get("text") or "") for c in payload.get("content") or [] if isinstance(c, dict)]
         text = "\n".join(t for t in parts if not CODEX_CONTEXT.match(t)).strip()
-        return (text, bool(tm.own_text(text).strip()) and not BRIEF.match(text)) if text else None
+        return (text, bool(tm.own_text(text).strip()) and not is_launch_brief(text)) if text else None
     if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
         return None
     content = (entry.get("message") or {}).get("content")
@@ -157,7 +163,7 @@ def _entry_prompt(entry):
         return None
     if str(entry.get("entrypoint") or "").startswith("sdk"):
         return text, False  # a headless run (`claude -p`): a judge or reviewer, its prompt is an agent's
-    return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not BRIEF.match(text)
+    return text, tm.typed_origin(entry) and bool(tm.own_text(text).strip()) and not is_launch_brief(text)
 
 
 def latest_prompt(path):

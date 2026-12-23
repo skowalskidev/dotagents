@@ -63,6 +63,7 @@ if __name__ == '__main__':
     ensure_native_python()
 
 import atomic_file
+import agent_setup
 from agent_setup import check_models, require_provider
 import boundaries
 import connector_registry
@@ -397,8 +398,12 @@ def worker_environment(args, environment=None, provider='openai'):
         else:
             headless = headless or arg in ('exec', 'review')
             break
-    if headless and env.get('AGENT_SESSION_RESUMED') != '1':
+    if env.get('AGENT_WORKER_LAUNCH_ID') or (headless and env.get('AGENT_SESSION_RESUMED') != '1'):
         env['AGENT_DELEGATED_WORKER'] = '1'
+    if headless and env.get('AGENT_WORKER_LAUNCH_ID'):
+        # A worker's own helper run is no terminal worker: it has no parent to report to and often owes strict output.
+        # Emptied, not removed, because claude-launch.py updates os.environ with this result.
+        env.update(AGENT_WORKER_LAUNCH_ID='', AGENT_WORKER_BRIEF_SHA256='')
     if 'TMPDIR' not in env and memory_backed('/tmp'):
         env['TMPDIR'] = '/var/tmp'
     return env
@@ -816,6 +821,8 @@ def launch():
             reject_project_doc_override(args)
         env = dict(worker_environment(args, subscription_environment()), AGENT_MODEL_PROVIDER='openai', AGENT_CODEX_LAUNCH_CWD=str(cwd),
                    AGENT_CODEX_MANIFEST=str(manifest_path or ''), AGENT_CODEX_BOUNDARY=boundary)
+        if codex_inference(args):
+            agent_setup.worker_context(env, ROOT)
         # Pass TOML as argv, never shell code. Caller overrides retain native precedence
         # except for the active project's instruction exclusion.
         binary = executable()
@@ -849,8 +856,7 @@ def context(cwd):
                                        if path else 'no project matched')]
     lines.append(policy_context(cwd))
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        lines.append('Session role: delegated worker (AGENT_DELEGATED_WORKER=1). The supervisor owns the session '
-                     'plan, dashboard and intent ledger; do not create, edit or reconcile them. Return results.')
+        lines.append(agent_setup.worker_context(os.environ, ROOT))
     catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
     if catalog:
         lines.append(catalog)
@@ -1009,6 +1015,8 @@ def hook(event, payload):
                 if handler.get('type') != 'command':
                     raise ValueError('Only command hooks are supported by the shared Codex adapter')
                 command = handler['command']
+                if command == '$HOME/.agents/bin/agent_runtime.py policy-hook':
+                    continue  # Native context above already supplies policy and the worker page once.
                 # Claude's readiness cache and transcript analyzers describe Claude sessions only.
                 # Native context above replaces its connector precheck. SessionEnd analyzers are
                 # skipped until they accept Codex transcripts; never fabricate cross-host metrics.
@@ -1129,9 +1137,13 @@ def main():
         elif args.action == 'policy-hook':
             payload = json.load(sys.stdin)
             cwd = payload.get('cwd') or os.getcwd()
-            if project(cwd)[1].get('ignoreProjectInstructions', False):
-                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart',
-                    'additionalContext': policy_context(cwd)}}))
+            event = payload.get('hook_event_name', 'SessionStart')
+            contexts = [policy_context(cwd)] if project(cwd)[1].get('ignoreProjectInstructions', False) else []
+            if event == 'SessionStart' and os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+                contexts.append(agent_setup.worker_context(os.environ, ROOT))
+            if contexts:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event,
+                    'additionalContext': '\n\n'.join(contexts)}}))
             else:
                 print('{}')
         elif args.action == 'doctor':

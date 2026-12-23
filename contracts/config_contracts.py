@@ -372,6 +372,17 @@ CONTRACTS: dict[str, dict] = {
             "When the selected Codex rejects a table-valued [features] key in ~/.codex/config.toml, pass a boolean -c features.<key>= override per launch (its `enabled` key, else any truthy flag); leave a Codex that reads the table untouched and never rewrite that file.",
         ],
     },
+    "skills/sk/skills/work-worker/SKILL.md": {
+        "mission": "Every managed terminal worker gets one canonical role page before its task and returns proof to its parent.",
+        "purpose": "Task ownership, reporting, native permission safeguards, learning and cleanup for project and config workers.",
+        "criteria": [
+            "Claude and Codex SessionStart loads the role registry's worker skill as additional context outside task text at startup, resume and compaction; SubagentStart adds no worker page.",
+            "Moved worker rules have one source; the filesystem preflight survives without repeated brief injection, including extraction from active recovery briefs.",
+            "Both launchers refuse a missing, empty or malformed page before native exec; the existing destination probe rejects older or broken worker context. Generic headless calls retain only their ownership notice and file rule. Launch receipts identify new briefs as delegated, frozen parser data preserves historical queue ownership, and quota resumes retain worker provenance (bin/agent_setup.test.py).",
+            "Keep all native trust, approval, billing, capacity and caller instruction settings; a worker edits no supervisor plan, dashboard or intent ledger.",
+            "Verify red/green launch tests and whole files in bin/agent_runtime.test.py, bin/claude-launch.test.py and bin/worker_launch.test.py; always-loaded instruction bytes do not grow.",
+        ],
+    },
     "bin/agent_setup.py": {
         "mission": "Simon's top models orchestrate and design while smaller provider-matched workers implement every approved change.",
         "purpose": "Validate saved setup, orchestrator, worker and reviewer model choices before dispatch.",
@@ -426,7 +437,7 @@ CONTRACTS: dict[str, dict] = {
             "Gives money, access and stored-data work the lead role with no flag: from the task's name, brief or brief file, from --task-tier deep, or from the changed files of a PR it names; an unreadable PR counts as deep, an explicit --role wins, and the receipt keeps the reason (bin/worker_launch.test.py).",
             "A waiting launch prefers a server for 30 seconds only, then takes any machine with room and quota on any provider in the order; a bare --needs linux with no Linux work in the brief or --reason is ignored and said so (bin/worker_launch.test.py).",
             "Refuses to launch a brief, or a brief file it names, that ships a new feature switched off without Simon's quoted ask (bin/ship_on.py), before placement.",
-            "Prepend the existing guarded-delete and task-ownership rule to every provider's brief exactly once, recovery included. Preserve native approval; test empty-variable aborts and peer-file retention in bin/worker_launch.test.py.",
+            "Deliver the canonical worker page through native startup context exactly once for both providers, recovery included; validate it before native exec and on the selected destination. Preserve native approval; test empty-variable aborts, peer-file retention and frozen recovery parsing in bin/agent_setup.test.py, and both provider launch paths in their whole test files.",
             "A remote placement appends the full text of each .md/.txt file under the dispatcher's $HOME that the brief names, once, marked as inlined; a local placement sends the brief unchanged; a file over 48 KiB refuses the launch before any start; platform inference reads those files' text too (bin/worker_launch.test.py).",
             "A queue claim supplies its freshly scored, constrained reservation through the internal launch call; CLI launches still place themselves. Preserve project/provider boundary checks, native liveness and original constraints in recovery receipts (queue and launcher tests).",
             "Portable repository launches use the requested project's connector receipts and verify the selected SSH and Herdr routes share core.id and effective UID. Confirm the native worker's machine, birth and launch ID; skip a proved missing provider before startup and retain ambiguous starts for reconciliation (worker_launch.test.py, connector_fallback.test.py).",
@@ -3953,6 +3964,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
+            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
