@@ -161,13 +161,55 @@ def strip_echoes(text: str, said: list, corpus: list = None) -> str:
     # the joined corpus is a match inside one text.
     corpus = corpus if isinstance(corpus, str) else "\n".join(corpus)
     keep = []
+    recent = LINK_LABEL_RE.sub(r"\1", "\n".join(corpus.rstrip("\n").rsplit("\n", QUOTED_FROM)[-QUOTED_FROM:]))
     alone = len([x for x in text.split("\n") if x.strip()]) == 1
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
         if len(core) >= ECHO_MIN_CHARS and core in corpus and not asked_order(line, core, corpus, alone):
             continue
-        keep.append(line)
+        keep.append(without_quote(line, recent))
     return "\n".join(keep).strip()
+
+
+QUOTED_FROM, QUOTED_WORDS = 20, 5  # a quote inside his own line is looked for in the newest replies, and from this many words
+LINK_LABEL_RE = re.compile(r"\[([^\]\n]*)\]\([^)\s]*\)")  # copied from the screen, a link is only its label
+QUOTE_MARK_RE = re.compile("[\"\u201c\u201d]")
+STOP_WORD_RE = re.compile(r"\b(?:hold|wait|stop|pause|cancel|not yet|don'?t|do not)\b", re.I)
+ASSENT = frozenset("yes yep yeah ok okay sure please go ahead do it now also and then so great perfect good".split())
+
+
+def without_quote(line: str, recent: str) -> str:
+    """His line without the words of a recent reply he quoted beside his own (2026-12-23: a complaint about missing links with
+    the reply's closing line behind it, "... Still open with you: merge 1 2 ..., merge 3", logged four merge orders). The
+    quote stays when his own order leads into it ("merge these 2", then the pasted rows), or when it is nothing but the reply words he was asked for: it opens with the order itself, and is short or
+    stands beside plain assent only ("ok merge #2116 when ready")."""
+    words = [(m.start(), m.end(), w) for m in re.finditer(r"\S+", line) for w in [_flat(QUOTE_MARK_RE.sub("", m.group()))] if w]
+    recent, quotes, i = "\n".join(f" {' '.join(QUOTE_MARK_RE.sub('', x).split())} " for x in recent.split("\n")), [], 0
+    said = lambda a, b: f" {' '.join(w for _, _, w in words[a:b])} " in recent  # noqa: E731
+    while i + QUOTED_WORDS <= len(words):
+        j = i + QUOTED_WORDS
+        if not said(i, j):
+            i += 1
+            continue
+        while j < len(words) and said(i, j + 1):
+            j += 1
+        if words[j - 1][1] - words[i][0] >= ECHO_MIN_CHARS:
+            quotes.append((i, j))
+        i = j
+    own = [w.strip(".,:;!") for k, (_, _, w) in enumerate(words) if not any(a <= k < b for a, b in quotes)]
+    if not own:
+        return line  # nothing of his own beside it: the whole-line rule above has decided
+    for a, b in reversed(quotes):
+        quote = line[words[a][0]:words[b - 1][1]].translate(APOSTROPHES)
+        order = (EXPLICIT_VERB_RE.match(quote.lstrip("`*\"'")) and
+                 (unnamed_order(quote) or any(explicit_order(quote, (x or y).lstrip("0")) for x, y in PR_NUMBERS_RE.findall(quote))))
+        stop = STOP_WORD_RE.search(quote) and not EXPLICIT_VERB_RE.search(quote)  # keeping a hold is the safe side
+        lead = line[:words[a][0]].translate(APOSTROPHES)  # "merge these 2" typed, the reply's "#12 ... #13 ..." pasted behind it
+        verb = any(_verb_orders(lead, m) and (ORDER_LEAD_RE.match(lead[:m.start()]) or CLAUSE_START_RE.search(lead[:m.start()]))
+                   for m in EXPLICIT_VERB_RE.finditer(lead))
+        if not stop and not verb and not (order and (b - a <= ORDER_LINE_MAX_WORDS or set(own) <= ASSENT)):
+            line = line[:words[a][0]] + "\n" + line[words[b - 1][1]:]
+    return line
 
 
 ORDER_LINE_MAX_WORDS = 10
