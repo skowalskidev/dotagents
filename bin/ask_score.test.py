@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""ask_score: a miss becomes a case nobody can remove, and a worse version of the check does not pass. The model is faked.
+
+Run: python3 bin/ask_score.test.py
+"""
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+_TMP = tempfile.TemporaryDirectory()
+os.environ["AGENT_AUDITOR_STATE"] = _TMP.name
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ask_audit  # noqa: E402
+import ask_score as sc  # noqa: E402
+
+T = 1_800_000_000.0
+ASK = {"key": "k1", "quote": "add the export button", "ask": "add the export button", "type": "do", "again": False, "config": False,
+       "words": ["export", "button"], "prs": [], "t": T, "sid": "chat", "originals": []}
+MERGED = {"id": "PR#1", "kind": "pr", "state": "merged", "t": T + 600, "made": T + 60, "text": "export button", "number": 1}
+
+
+def judge(state, proof=("PR#1",)):
+    return lambda system, text, tier: ({"verdicts": [{"id": "a1", "state": state, "proof": list(proof), "why": "because"}]}, {"tokens": 1})
+
+
+class Scores(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        p = patch.object(sc, "STATE", self.state)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def judged(self, state, docs=(MERGED,), at=T + 3600, until=T + 3600, proof=("PR#1",)):
+        row = {"at": at, "until": until, "docs": list(docs), "ask": {**ASK, "state": state, "proof": list(proof), "why": "x", "said": state}}
+        sc.keep(self.state / "shown.jsonl", json.dumps(row) + "\n")
+
+    def quiet(self, fn, *a, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = fn(*a, **kw)
+        return code, out.getvalue()
+
+    def mark(self, state):
+        return self.quiet(sc.mark, argparse.Namespace(key="ask-k1", state=state, by="orchestrator", note=""))
+
+    def cases(self, model):
+        return self.quiet(sc.cases, None, model)
+
+    def test_a_wrong_verdict_becomes_a_private_case_and_a_right_one_does_not(self):
+        self.judged("done")
+        self.assertIn("right", self.mark("done")[1])
+        self.assertEqual(sc.saved(), {})
+        self.assertIn("called done, was open", self.mark("missing")[1])
+        case, = sc.saved().values()
+        self.assertEqual((case["should"], "state" in case["ask"], case["docs"][0]["id"]), ("missing", False, "PR#1"))
+        path, = (self.state / "ask-cases").glob("*.json")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.mark("missing")
+        self.assertEqual(len(sc.saved()), 1, "the same case once")
+        self.assertEqual(self.quiet(sc.mark, argparse.Namespace(key="nope", state="done", by="", note=""))[0], 2)
+
+    def test_a_version_that_calls_an_open_ask_done_does_not_pass(self):
+        self.judged("done")
+        self.mark("missing")
+        code, out = self.cases(judge("done"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 open asks called done", out)
+        self.assertTrue(sc.problem(HERE.parent))
+        self.assertEqual(self.cases(judge("missing", ()))[0], 0)
+        self.assertEqual(sc.problem(HERE.parent), "")
+
+    def test_a_case_the_last_version_got_right_may_not_be_lost(self):
+        self.judged("missing")
+        self.mark("done")
+        self.assertEqual(self.cases(judge("done"))[0], 0)
+        code, out = self.cases(judge("missing", ()))
+        self.assertEqual((code, "1 lost" in out), (1, True), out)
+
+    def test_one_odd_answer_neither_passes_nor_fails_a_version(self):
+        self.judged("missing")
+        self.mark("done")
+        answers = iter(["missing", "done", "done"])
+        self.assertEqual(self.cases(lambda *a: judge(next(answers))(*a))[0], 0)
+
+    def test_no_answer_is_no_pass(self):
+        self.judged("missing")
+        self.mark("done")
+        with self.assertRaises(RuntimeError):
+            self.cases(lambda *a: (None, {"error": "TimeoutExpired"}))
+        self.assertTrue(sc.problem(HERE.parent))
+
+    def test_cases_can_be_added_but_not_changed_or_removed(self):
+        self.judged("missing")
+        self.mark("done")
+        self.cases(judge("done"))
+        path, = (self.state / "ask-cases").glob("*.json")
+        text = path.read_text()
+        path.write_text(text.replace('"should": "done"', '"should": "missing"'))
+        self.assertIn("changed or removed", self.cases(judge("done"))[1])
+        self.assertIn("changed or removed", sc.problem(HERE.parent))
+        path.unlink()
+        self.assertIn("changed or removed", sc.problem(HERE.parent))
+        path.write_text(text)
+        self.assertEqual(sc.problem(HERE.parent), "")
+        sc.save_case({"kind": "list", "text": "do x", "must_list": "do x"})
+        self.assertIn("newer than", sc.problem(HERE.parent))
+
+    def test_a_missed_ask_is_a_case_in_his_words_only(self):
+        words = self.state / "words.txt"
+        words.write_text("thanks. and add dark mode to the export page")
+        self.assertEqual(self.quiet(sc.miss, argparse.Namespace(words=str(words), quote="buy more ads"))[0], 2)
+        self.assertEqual(self.quiet(sc.miss, argparse.Namespace(words=str(words), quote="add dark mode"))[0], 0)
+        listed = lambda quote: lambda system, text, tier: ({"asks": [{"from": "m1", "quote": quote, "ask": quote}] if quote else [], "nothing": [] if quote else ["m1"]}, {})  # noqa: E731
+        self.assertEqual(self.cases(listed(""))[0], 0, "never right before, so nothing is lost; it stays WRONG in the list")
+        self.assertIn("0 of 1 right", self.cases(listed(""))[1])
+        self.assertIn("1 of 1 right", self.cases(listed("add dark mode to the export page"))[1])
+
+    def test_the_score_counts_per_day_and_finds_false_alarms_itself(self):
+        self.judged("missing", proof=())
+        self.judged("done", at=T + 7200, until=T + 7200)
+        self.assertEqual(sc.late_proof(), [(T + 3600, "k1")], "the merge was there before it was called missing")
+        self.mark("done")
+        out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)[1]
+        self.assertIn("50% right of 2 known", out)
+
+    def test_work_finished_later_is_no_false_alarm(self):
+        self.judged("missing", proof=())
+        self.judged("done", docs=[{**MERGED, "t": T + 5000}], at=T + 7200, until=T + 7200)
+        self.assertEqual(sc.late_proof(), [])
+
+
+class TheRunKeepsWhatItSaw(unittest.TestCase):
+    def test_a_verdict_leaves_its_evidence_behind_and_practice_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in (Path(tmp) / "asks.json", None):
+                ask_audit.judge([{**ASK, "id": "a1"}], ask_audit.Proof([MERGED]), T + 3600, judge("done"),
+                                dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory(path))
+            row, = map(json.loads, (Path(tmp) / "shown.jsonl").read_text().splitlines())
+            self.assertEqual((row["ask"]["state"], row["docs"][0]["id"], (Path(tmp) / "shown.jsonl").stat().st_mode & 0o777), ("done", "PR#1", 0o600))
+
+
+if __name__ == "__main__":
+    unittest.main()

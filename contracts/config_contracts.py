@@ -2195,6 +2195,17 @@ CONTRACTS: dict[str, dict] = {
             "No hook or landing refuses work for a missing audit, and every approval, guard and judge stays, both judges on a config design included.",
         ],
     },
+    "bin/ask_score.py": {
+        "mission": "The check on open asks gets better by number, never by feel: each verdict that turned out wrong becomes a case its next version must pass.",
+        "purpose": "Records what became of each verdict, saves misses as private cases, reruns them on a new version and shows the score per day.",
+        "criteria": [
+            "A wrong verdict or an ask the check never listed becomes one mode-600 case built from the evidence that verdict saw; a right one adds none (bin/ask_score.test.py test_a_wrong_verdict_becomes_a_private_case_and_a_right_one_does_not, test_a_missed_ask_is_a_case_in_his_words_only).",
+            "A version passes only when it calls no open ask done and loses no case the last passing version got right; no model answer is no pass; a failing case is decided by two of three runs (Scores).",
+            "Cases are added only: a changed or removed one stops the run and the landing (test_cases_can_be_added_but_not_changed_or_removed).",
+            "bin/config-land-check.py refuses a landing that touches bin/ask_audit.py without a passing run of exactly that file on every saved case; other changes are never held up (bin/config-land-check.test.py test_a_change_to_the_open_asks_check_needs_its_saved_cases).",
+            "score finds false alarms by itself when the proof was already there at the time of the verdict, and does not count work finished later (test_the_score_counts_per_day_and_finds_false_alarms_itself, test_work_finished_later_is_no_false_alarm).",
+        ],
+    },
     "bin/ask_audit.py": {
         "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",

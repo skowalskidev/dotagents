@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""How often the check on open asks is right, and the saved cases a new version of it must pass.
+
+  ask_score.py mark KEY STATE [--by WHO] [--note TEXT]   the true state of an ask the check judged; a wrong verdict becomes a case
+  ask_score.py miss --words FILE "HIS EXACT WORDS"       an ask the check did not list; becomes a case
+  ask_score.py cases                                     run every saved case on this version; exit 1 when it got worse
+  ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day
+
+KEY is the end of the row name ask-KEY. Cases are only ever added: a changed or removed one stops the run. A version passes when no
+open ask is called done and no case the last passing version got right is lost. bin/config-land-check.py refuses a changed
+bin/ask_audit.py without that pass (problem()). Everything stays in state/auditor: his words are private.
+"""
+# mainstream: {"capability":"ask-score","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ask_audit  # noqa: E402
+
+STATE = ask_audit.auditor.STATE
+OPEN = ("missing", "claimed", "unread")
+TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version
+
+
+def lines(name):
+    try:
+        return [json.loads(x) for x in (STATE / name).read_text(encoding="utf-8").splitlines() if x.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def keep(path, text, flags=os.O_APPEND):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600), "a" if flags == os.O_APPEND else "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def save_case(case):
+    text = json.dumps(case, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+    path = STATE / "ask-cases" / (hashlib.sha256(text.encode()).hexdigest()[:16] + ".json")
+    if not path.exists():
+        keep(path, text, os.O_EXCL)
+    return path
+
+
+def result(was, should):
+    if was == should or was in OPEN and should in OPEN:
+        return "right"
+    if should in OPEN and was in ("done", "answered", "dropped", "kept"):
+        return "called done, was open"
+    return "false alarm" if was in OPEN else "wrong"
+
+
+def mark(a):
+    found = [r for r in lines("shown.jsonl") if r["ask"]["key"] == a.key.removeprefix("ask-")]
+    if not found:
+        print(f"ask_score: no verdict on record for {a.key}", file=sys.stderr)
+        return 2
+    last = found[-1]
+    said = result(last["ask"]["state"], a.state)
+    keep(STATE / "ask-marks.jsonl", json.dumps({"at": time.time(), "judged": last["at"], "key": last["ask"]["key"], "was": last["ask"]["state"],
+                                               "should": a.state, "result": said, "by": a.by, "note": a.note}, ensure_ascii=False) + "\n")
+    if said != "right":
+        ask = {k: v for k, v in last["ask"].items() if k not in ("state", "why", "said", "proof")}
+        save_case({"kind": "verdict", "ask": ask, "docs": last["docs"], "until": last["until"], "should": a.state, "note": a.note})
+    print(f"{said}: {last['ask']['quote'][:80]}")
+    return 0
+
+
+def miss(a):
+    text = Path(a.words).read_text(encoding="utf-8")
+    if ask_audit.flat(a.quote) not in ask_audit.flat(text):
+        print("ask_score: those are not words of that message", file=sys.stderr)
+        return 2
+    save_case({"kind": "list", "text": text, "must_list": a.quote})
+    keep(STATE / "ask-marks.jsonl", json.dumps({"at": time.time(), "judged": time.time(), "result": "missed", "note": a.quote}, ensure_ascii=False) + "\n")
+    print("missed: saved as a case")
+    return 0
+
+
+def late_proof(rows=None):
+    """Called open, then settled by a proof that was already there: a false alarm nobody has to report. [(judged at, key)]"""
+    out, last = [], {}
+    for r in lines("shown.jsonl") if rows is None else rows:
+        ask, before = r["ask"], last.get(r["ask"]["key"])
+        named = [d["t"] for d in r["docs"] if d["id"] in ask["proof"]]
+        if before and before["ask"]["state"] in OPEN and ask["state"] in ("done", "answered") and named and max(named) < before["until"]:
+            out.append((before["at"], ask["key"]))
+        last[ask["key"]] = r
+    return out
+
+
+def run_case(case, model):
+    """(passed, an open ask was called done)"""
+    if case["kind"] == "list":
+        said = [{"id": "m1", "t": 1.0, "sid": "case", "text": case["text"]}]
+        asks, _ = ask_audit.list_asks(said, model, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory())
+        want = ask_audit.flat(case["must_list"])
+        return any(want in ask_audit.flat(a["quote"]) or ask_audit.flat(a["quote"]) in want for a in asks), False
+    ask, meter = {**case["ask"], "id": "a1"}, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0)
+    got = ask_audit.judge([ask], ask_audit.Proof(case["docs"]), case["until"], model, meter, ask_audit.Memory())[0]["state"]
+    if meter["failed"]:
+        raise RuntimeError("no usable answer from the model")
+    said = result(got, case["should"])
+    return said == "right", said == "called done, was open"
+
+
+def version(root=HERE.parent):
+    return hashlib.sha256((Path(root) / "bin" / "ask_audit.py").read_bytes()).hexdigest()[:16]
+
+
+def saved():
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((STATE / "ask-cases").glob("*.json"))}
+
+
+def tampered():
+    """Cases of an earlier run that are gone, and files whose content no longer fits their name."""
+    here = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest()[:16] for p in (STATE / "ask-cases").glob("*.json")}
+    known = {c for r in lines("ask-case-runs.jsonl") for c in r["right"] + r["wrong"]}
+    return sorted(known - set(here) | {n for n, now in here.items() if n != now})
+
+
+def cases(a, model=ask_audit.auditor.model):
+    if tampered():
+        print("ask_score: cases were changed or removed: " + ", ".join(tampered()), file=sys.stderr)
+        return 1
+    right, wrong, worst = [], [], []
+    for name, case in saved().items():
+        tries = [run_case(case, model)]
+        if not tries[0][0]:
+            tries += [run_case(case, model) for _ in range(TRIES - 1)]
+        ok = sum(t[0] for t in tries) * 2 > len(tries)
+        (right if ok else wrong).append(name)
+        if not ok and any(t[1] for t in tries):
+            worst.append(name)
+        print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
+    before = next((r["right"] for r in reversed(lines("ask-case-runs.jsonl")) if r["passed"]), [])
+    lost = sorted(set(before) & set(wrong))
+    passed = bool(right or wrong) and not lost and not worst
+    keep(STATE / "ask-case-runs.jsonl", json.dumps({"at": time.time(), "version": version(), "right": right, "wrong": wrong, "passed": passed}) + "\n")
+    print(f"{len(right)} of {len(right) + len(wrong)} right; {len(lost)} lost since the last passing version; {len(worst)} open asks called done: "
+          + ("PASSED" if passed else "NOT PASSED"))
+    return 0 if passed else 1
+
+
+def problem(root):
+    """'' when this version of the check may land, else why not."""
+    if tampered():
+        return "saved cases of the check on open asks were changed or removed"
+    runs = [r for r in lines("ask-case-runs.jsonl") if r["version"] == version(root)]
+    if not runs or not runs[-1]["passed"]:
+        return "bin/ask_audit.py changed and this version has no passing run of the saved cases: python3 bin/ask_score.py cases"
+    new = set(saved()) - set(runs[-1]["right"]) - set(runs[-1]["wrong"])
+    return f"{len(new)} saved cases are newer than this version's run: python3 bin/ask_score.py cases" if new else ""
+
+
+def score(a, now=None):
+    since, days = (now or time.time()) - a.days * 86400, {}
+    marks = [(m["judged"], m["result"]) for m in lines("ask-marks.jsonl")] + [(t, "false alarm") for t, _ in late_proof()]
+    for t, said in sorted(m for m in marks if m[0] >= since):
+        day = days.setdefault(time.strftime("%d %b", time.localtime(t)), {})
+        day[said] = day.get(said, 0) + 1
+    for day, got in days.items():
+        print(f"{day}: {round(100 * got.get('right', 0) / sum(got.values()))}% right of {sum(got.values())} known; " + ", ".join(f"{n} {s}" for s, n in got.items()))
+    if not days:
+        print("no verdict was checked against the truth yet")
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("mark")
+    m.add_argument("key")
+    m.add_argument("state", choices=ask_audit.STATES)
+    m.add_argument("--by", default="orchestrator")
+    m.add_argument("--note", default="")
+    n = sub.add_parser("miss")
+    n.add_argument("--words", required=True)
+    n.add_argument("quote")
+    sub.add_parser("cases")
+    s = sub.add_parser("score")
+    s.add_argument("--days", type=float, default=14)
+    a = p.parse_args(argv)
+    return {"mark": mark, "miss": miss, "cases": cases, "score": score}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1120,10 +1120,22 @@ def receipt_problems(bodies, root, files=()):
         problems.append("no " + reuse)
     if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
         problems.append("no `Outcome:` and bounded `Observe:` lines")
+    unproven = saved_cases_problem(root, files)
+    if unproven:
+        problems.append("saved cases: " + unproven)
     capabilities, _, errors = mainstream_errors(bodies)
     problems += ["mainstream: " + e for e in errors]
     problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root, capabilities)]
     return problems
+
+
+def saved_cases_problem(root, files):
+    """A change to the check on open asks lands only with a passing run of its saved cases (bin/ask_score.py)."""
+    if "bin/ask_audit.py" not in files:
+        return ""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ask_score
+    return ask_score.problem(root)
 
 
 def record_receipts(problems):
@@ -1220,6 +1232,9 @@ def validate(root, remote, reviewed, base):
         fail(f"no landing commit carries {reuse} (skills/sk/skills/agent-config-update § Search for reuse first)")
     for decision in reuse_decisions(bodies):
         note(f"Simon decision for the hand-back: {decision}")
+    unproven = saved_cases_problem(root, changed_files(root, base, head))
+    if unproven:
+        fail("saved cases: " + unproven)
     import outcome_verification
     if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
         fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')

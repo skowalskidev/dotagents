@@ -323,6 +323,14 @@ class Memory:
                 json.dump({"lists": self.lists, "verdicts": self.verdicts, "filed": self.filed, "told": self.told}, f, ensure_ascii=False)
             os.replace(new, self.path)
 
+    def show(self, ask, docs, until):
+        """Keep what a new verdict rested on, so a wrong one can become a saved case (bin/ask_score.py)."""
+        if self.path:
+            Path(self.path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            line = json.dumps({"at": round(time.time()), "until": until, "ask": ask, "docs": [{**d, "whole": short(d["whole"], 3000, 1000)} if "whole" in d else d for d in docs]}, ensure_ascii=False) + "\n"
+            with open(os.open(Path(self.path).with_name("shown.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+                f.write(line)
+
 
 def originals(text):
     """The files and design links he supplied, by the name they are found under elsewhere."""
@@ -454,6 +462,8 @@ def judge(every, proof, until, model, meter, memory):
         a.update(state=("claimed" if state in ("done", "answered") else "missing") if wrong else state, proof=[d["id"] for d in named],
                  why=str(v.get("why") or "no verdict came back") + (f" ({wrong})" if wrong else ""), said=state)
         if v:  # no answer is no verdict: the next run asks again
+            near = {d["id"]: d for d in [*found[a["id"]], *named]}
+            memory.show({k: x for k, x in a.items() if k != "id"}, list(near.values()), until)
             memory.verdicts[a["key"]] = {"seen": seen(found[a["id"]], until), **{k: a[k] for k in ("state", "proof", "why", "said")}}
     return every
 
