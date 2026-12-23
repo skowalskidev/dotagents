@@ -278,6 +278,15 @@ class EveryOpenAskHasAnOwner(unittest.TestCase):
         row, = aa.obligations.store_state(self.root)[0].values()
         self.assertEqual((row["state"], row["reason"]), ("closed", "done: PR#1"))
 
+    def test_source_pointer_is_not_proof_and_the_next_check_is_explicit(self):
+        aa.put_down(self.root,self.one('missing'),NOW)
+        row,=aa.obligations.store_state(self.root)[0].values()
+        self.assertEqual(row.get('source_message'),{'session':'chat','at':T+1})
+        self.assertEqual(row.get('evidence'),'')
+        self.assertEqual(row.get('next_check_at'),NOW+aa.obligations.OVERDUE_MIN*60)
+        self.assertEqual(row['state'],'open')
+        self.assertNotIn('text',row['source_message'])
+
     def test_a_closed_row_proves_an_ask_only_by_naming_its_proof(self):
         def closed(evidence, source="chat"):
             aa.obligations.store_add(self.root, {"t": "open", "id": "r1", "ts": T - 999, "source": source, "item": "calendar export button"})

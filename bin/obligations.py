@@ -253,6 +253,8 @@ def registered(path=None):
 # delegated age p90 at <= 8 h, while Speed holds Stop blocks at <= 0.3 per request, so a shorter window would block
 # turns still inside one CI run. Waits on a worker, a message or a queue use DEFAULT_WITHIN_H (4 h) instead.
 OVERDUE_MIN = 30
+ALERT_AGAIN_S = 24 * 3600
+ALERT_GAP_S = 2 * 3600  # rows fall due one by one all day: at most 12 summaries a day for one project
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
 SIMON = {"simon", "you"}
@@ -469,6 +471,8 @@ class store_lock:
 
 
 def store_add(root, row, blocking=True):
+    if row.get('t') == 'open':
+        row = {'evidence': '', 'next_check_at': row.get('ts', _now()) + OVERDUE_MIN * 60, **row}
     with store_lock(root, blocking):
         if row.get('report_key'):
             for old in store_rows(root):
@@ -1765,6 +1769,9 @@ def store_state(root):
                 item.setdefault('checks',[]).append(r)
                 item.setdefault('verified',{}).pop(r['criterion'],None)
                 item['state']='open'  # Seal only after checking the source prefix and outstanding evidence.
+        elif t == 'overdue-alert':
+            for ident,version in r.get('versions',{}).items():
+                if ident in items: items[ident]['last_overdue_alert'] = dict(version=version,at=r['ts'])
         elif t == 'answer':
             prefix = 'answer:' + r['session'] + ':'
             overrides[prefix + r['id']] = r
@@ -1788,11 +1795,15 @@ def store_state(root):
                 if t == "update":
                     o.update(r.get("changes", {}))
                     o["since"] = r["ts"]
+                    if o.get('next_check_at') is not None and 'next_check_at' not in r.get('changes', {}):
+                        o['next_check_at'] = r['ts'] + OVERDUE_MIN * 60
                     continue
                 if t == 'close' and o.get('state') != 'closed':
                     o['pre_close_since'] = o.get('since', 0)
                 o["state"] = "closed" if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
+                if t == 'close': o['evidence'] = r.get('evidence') or ''
+                elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
                 if t=='block':
                     o['next']=o['reason']
                 if r.get("owner"):
@@ -1806,6 +1817,9 @@ def store_state(root):
                 item['state']='not-observed'  # merged before this reading existed: no work, and never a pass
             elif delivered(item):
                 item['state']='closed'
+    for item in items.values():
+        item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
+        item.setdefault('next_check_at', None)
     return items, overrides
 
 
@@ -1944,6 +1958,51 @@ def live_terminals():
     return TerminalInventory(rows) if isinstance(rows, list) else None
 
 
+def alert_overdue(root, send, now=None):
+    """One project summary; every counted row is receipted in the same journal after confirmed delivery."""
+    from config_events import scrub
+    from shlex import quote
+    now = _now(now)
+    out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
+    selected = []
+    rows = list(store_state(root)[0].values())
+    last = max(((r.get('last_overdue_alert') or {}).get('at',0) for r in rows),default=0)
+    if 0 <= now-last < ALERT_GAP_S: return dict(out,held=1)  # the rows stay due and go into the next summary
+    for row in rows:
+        if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
+                or row.get('source') in ('product','symptom','reply-watch')): continue
+        check = row.get('next_check_at')
+        known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
+        if known and check > now: continue
+        version = hashlib.sha256(json.dumps([row['id'],row.get('since'),row.get('owner'),check,row.get('evidence')],sort_keys=True).encode()).hexdigest()
+        prior = row.get('last_overdue_alert') or {}
+        if prior.get('version') == version and 0 <= now-prior.get('at',0) < ALERT_AGAIN_S: continue
+        selected.append((row,version,known))
+    if not selected: return out
+    selected.sort(key=lambda item: (((item[0].get('source_message') or {}).get('at') or item[0].get('ts') or item[0].get('since') or 0),item[0]['id']))
+    out['due'] = len(selected); out['unknown'] = sum(not known for _,_,known in selected)
+    lines = [f"[from obligation safety net] {out['due']} rows due for alert; {out['unknown']} with unknown fields."]
+    for row,_,known in selected[:5]:
+        ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
+        missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
+        lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
+    lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
+    text = '\n'.join(lines)
+    reached = False; out['attempts'] = 1
+    try:
+        reached = bool(send(root,text))
+        if reached:
+            store_add(root,dict(t='overdue-alert',ts=now,versions={row['id']:version for row,version,_ in selected}))
+            out['sent'] = len(selected); out['messages'] = 1
+        else: out['waiting'] = len(selected)
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] = len(selected)
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=reached,due=out['due'],unknown=out['unknown'])],orchestrator_log.log_path())
+    except OSError: pass
+    return out
+
+
 def owner_alive(owner, terminals):
     """True when an agent still runs in the owner's terminal (address, its tail after the machine, or its space name),
     False when the terminal is gone or only a shell is left (the agent exited), None when unknown."""
@@ -2005,6 +2064,9 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                 status = "simon" if owner_kind(d["owner"]) == "simon" else (
                     "overdue" if now - o["ts"] > DEFAULT_WITHIN_H * 3600 else "blocked")
         d["age_min"] = int((now - d["since"]) / 60) if d.get("since") else 0
+        d.setdefault('evidence', None)
+        d.setdefault('next_check_at', None)
+        d['check_state'] = 'unknown' if d['evidence'] is None or d['next_check_at'] is None else 'no proof yet' if not d['evidence'] else 'proof linked'
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d

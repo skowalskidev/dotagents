@@ -577,6 +577,8 @@ def put_down(root, asks, now=None, filed=None):
             obligations.store_add(Path(root), {
                 "t": "open", "id": rid, "ts": now, "source": SOURCE, "session": a["sid"], "owner": "config-orchestrator" if a["config"] else "orchestrator",
                 "item": f"he asked, {local(a['t'])}: \"{a['quote']}\"",
+                "source_message": {"session": a["sid"], "at": a["t"]},
+                "evidence": "", "next_check_at": now + obligations.OVERDUE_MIN * 60,
                 "next": "read the message, list its asks and answer them" if a["state"] == "unread" else f"do it and close with the pull request or commit. Open: {a['why']}"})
             opened.append(a)
         elif a["state"] in SETTLED and live:
@@ -585,7 +587,7 @@ def put_down(root, asks, now=None, filed=None):
     return opened, closed
 
 
-TELL_AGAIN_S, TELL_MAX = 24 * 3600, 8
+TELL_AGAIN_S, TELL_MAX = obligations.ALERT_AGAIN_S, 8
 
 
 def role_send(root, scope, message):

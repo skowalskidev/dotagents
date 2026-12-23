@@ -34,16 +34,20 @@ TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200
 
 
 ASKS_PASS = sv.asks_pass
+OVERDUE_PASS = getattr(sv,'overdue_pass',None)
 
 
 class Base(unittest.TestCase):
     def setUp(self):
+        alerts = mock.patch.object(sv, "overdue_pass", return_value={"status":"isolated fixture"}, create=True)
+        alerts.start(); self.addCleanup(alerts.stop)
         asks = mock.patch.object(sv, "asks_pass", return_value="isolated fixture")
         asks.start()
         self.addCleanup(asks.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-"))
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
+            "AGENT_ORCHESTRATOR_LOG": str(self.tmp / "pass-events.jsonl"),
             "AGENT_QUIET_CONTEXT_STATE": str(self.tmp / "quiet"),
             "AGENT_DELEGATED_WORKER": "0",
             "AGENT_SUPERVISOR_TASKS_ROOT": str(self.tmp / "tasks"),
@@ -65,6 +69,130 @@ class Base(unittest.TestCase):
     def item(self, age_min=45, sid=SID, task="babc123"):
         t = time.time()
         return {"path": f"/x/{sid}/tasks/{task}.output", "sid": sid, "task": task, "changed": t - age_min * 60}
+
+
+
+class OverdueRowsAcrossRoots(Base):
+    def setUp(self):
+        super().setUp()
+        import obligations, config_home
+        self.ob, self.config_home = obligations, config_home
+        self.registry = self.tmp/'obligation-ledgers.txt'
+        patcher=mock.patch.object(obligations,'REGISTRY',self.registry);patcher.start();self.addCleanup(patcher.stop)
+        self.root=self.tmp/'shop';(self.root/obligations.STORE).parent.mkdir(parents=True)
+        self.registry.write_text(str(self.root/'.context/intent-ledger.md')+'\n')
+        self.sent=[]
+    def seed(self, **values):
+        row=dict(t='open',id='ask-demo',source='ask-audit',owner='worker-z',session='source-session',ts=10000,
+                 item='render the demo widget',next='open its report',source_message={'session':'source-session','at':9990},
+                 evidence='',next_check_at=10060)
+        self.ob.store_add(self.root,{**row,**values})
+    def passing(self, at, send=None):
+        self.assertIsNotNone(OVERDUE_PASS,'no cross-root safety pass exists')
+        sender=send or (lambda root,text: self.sent.append((root,text)) or True)
+        with mock.patch.object(self.config_home,'is_home',return_value=(True,'fixture home')), \
+             mock.patch.object(sv,'HOME',self.tmp/'host'),mock.patch.object(sv,'now',return_value=at), \
+             mock.patch.object(sv,'overdue_pass',side_effect=lambda t,cwd,dry:OVERDUE_PASS(t,cwd,dry,send=sender)), \
+             mock.patch.object(sv,'task_files',return_value=[]),mock.patch.object(sv,'ps_table',return_value={}), \
+             mock.patch.object(sv,'live_sessions',return_value={}),mock.patch.object(sv,'lease_guard',return_value=(set(),set())), \
+             mock.patch.object(sv,'stalled_workers',return_value=[]),mock.patch.object(sv,'landers',return_value=[]):
+            return sv.run_pass(cwd=str(self.tmp/'unrelated-project'),event='tick:fixture')
+    def test_silent_owner_alerts_from_an_unrelated_session_once_without_a_typed_prompt(self):
+        self.seed()
+        self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
+        self.assertEqual(self.passing(10200)['overdue_rows']['sent'],0)
+        self.assertEqual(len(self.sent),1)
+        self.assertTrue(all(word in self.sent[0][1] for word in ('ask-demo','worker-z','render the demo widget','no proof yet')))
+        self.assertEqual(self.ob.store_state(self.root)[0]['ask-demo']['state'],'open')
+    def test_fresh_next_check_does_not_alert_and_empty_evidence_never_finishes_it(self):
+        self.seed(next_check_at=11000)
+        self.assertEqual(self.passing(10100)['overdue_rows']['sent'],0)
+        self.assertEqual(self.sent,[])
+        row=self.ob.store_state(self.root)[0]['ask-demo']
+        self.assertEqual((row['state'],row['evidence']),('open',''))
+    def test_old_missing_metadata_is_unknown_not_a_quiet_pass(self):
+        row=dict(t='open',id='ask-old',source='ask-audit',owner='worker-z',session='source-session',ts=10000,item='render the demo widget',next='read proof')
+        (self.root/self.ob.STORE).write_text(json.dumps(row)+'\n')
+        got=self.passing(10001)['overdue_rows']
+        self.assertEqual((got['sent'],got['unknown']),(1,1))
+        self.assertIn('unknown evidence or next check',self.sent[0][1])
+        folded=self.ob.store_state(self.root)[0]['ask-old']
+        self.assertIsNone(folded['evidence']);self.assertIsNone(folded['next_check_at'])
+    def test_four_hundred_old_rows_send_one_summary_and_receipt_every_counted_row(self):
+        rows=[dict(t='open',id=f'old-{i:03}',source='ask-audit',owner='worker-z',ts=10000+i,
+                   item=f'finish fixture {i}',next='read proof') for i in reversed(range(400))]
+        (self.root/self.ob.STORE).write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        result=self.passing(11000)['overdue_rows']
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual((result['due'],result['unknown'],result['sent']),(400,400,400))
+        text=self.sent[0][1]
+        self.assertIn('400 rows due',text);self.assertIn('400 with unknown fields',text)
+        self.assertEqual([line.split(' |')[0] for line in text.splitlines() if line.startswith('- ')],
+                         [f'- old-{i:03}' for i in range(5)])
+        self.assertIn('obligations.py open --all --root',text)
+        state=self.ob.store_state(self.root)[0]
+        self.assertTrue(all(row.get('last_overdue_alert') for row in state.values()))
+        self.assertEqual(self.passing(11001)['overdue_rows']['sent'],0)
+
+    def test_silent_unchanged_row_is_reminded_after_twenty_four_hours(self):
+        self.seed()
+        self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
+        self.assertEqual(self.passing(10100+86400-1)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+86400)['overdue_rows']['sent'],1)
+        self.assertEqual(len(self.sent),2)
+
+    def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
+        self.seed()
+        self.passing(10100)
+        for i in range(6):
+            self.seed(id=f'ask-later-{i}',next_check_at=10200+i*600)
+            self.assertEqual(self.passing(10300+i*600)['overdue_rows']['sent'],0)
+        self.assertEqual(self.passing(10100+7200)['overdue_rows']['sent'],6)
+        self.assertEqual(len(self.sent),2)
+
+    def test_refused_send_marks_no_row_and_retries_the_next_pass(self):
+        self.seed()
+        self.assertEqual(self.passing(10100,send=lambda root,text:False)['overdue_rows']['sent'],0)
+        self.assertFalse(self.ob.store_state(self.root)[0]['ask-demo'].get('last_overdue_alert'))
+        self.assertEqual(self.passing(10101)['overdue_rows']['sent'],1)
+
+    def test_slow_sender_holds_neither_main_pass_lock_nor_row_journal(self):
+        self.seed()
+        entered,release=threading.Event(),threading.Event()
+        errors=[]
+        def slow(root,text):
+            entered.set()
+            if not release.wait(5): raise RuntimeError('fixture sender not released')
+            return True
+        def invoke():
+            try:self.passing(10100,send=slow)
+            except BaseException as error:errors.append(error)
+        thread=threading.Thread(target=invoke)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(3),'fake sender was never called')
+            with sv.pass_lock() as got:self.assertTrue(got,'network send holds the main pass lock')
+            self.seed(id='ask-independent')
+            self.assertIn('ask-independent',self.ob.store_state(self.root)[0])
+        finally:
+            release.set();thread.join(5)
+        self.assertFalse(thread.is_alive());self.assertEqual(errors,[])
+
+    def test_unknown_project_identity_never_relays_its_ask_to_a_default_profile(self):
+        import agent_roles
+        self.assertIsNotNone(getattr(sv,'overdue_send',None),'no profile-safe alert sender exists')
+        with mock.patch.object(sv,'run',return_value=(128,'')),mock.patch.object(agent_roles,'send') as send:
+            self.assertFalse(sv.overdue_send(self.root,'private fixture ask'))
+        send.assert_not_called()
+
+    def test_progress_moves_the_check_and_real_proof_is_retained(self):
+        self.seed()
+        self.ob.store_add(self.root,dict(t='update',id='ask-demo',ts=10050,changes={'next':'verify report'}))
+        row=self.ob.store_state(self.root)[0]['ask-demo']
+        self.assertEqual(row['next_check_at'],10050+self.ob.OVERDUE_MIN*60)
+        self.assertEqual(self.passing(10100)['overdue_rows']['sent'],0)
+        self.ob.store_add(self.root,dict(t='close',id='ask-demo',ts=10110,evidence='https://example.invalid/proof/7'))
+        self.assertEqual(self.ob.store_state(self.root)[0]['ask-demo']['evidence'],'https://example.invalid/proof/7')
 
 
 class AsksCadence(Base):

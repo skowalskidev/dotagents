@@ -762,9 +762,9 @@ def reaper_turn(cwd: str, sid: str):
 
 
 @contextlib.contextmanager
-def pass_lock():
+def pass_lock(name="pass.lock"):
     state_dir().mkdir(parents=True, exist_ok=True)
-    fh = open(state_dir() / "pass.lock", "w")
+    fh = open(state_dir() / name, "w")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -872,6 +872,39 @@ def queue_result(root):
     return row
 
 
+def overdue_send(root, text):
+    """Resolve the project's profile Orchestrator at send time; start nobody unattended."""
+    import agent_roles
+    rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
+    if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
+    roles = agent_roles.load()
+    profile, owner = agent_roles.profile_here(str(root))
+    if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): return False
+    return agent_roles.send(roles,'orchestrator',str(root),text)[0] == 0
+
+
+def overdue_pass(t, cwd='', dry=False, send=overdue_send):
+    """A separate empty mutex serializes notifications, never the main pass or a project's journal."""
+    import config_home, obligations
+    if dry or not config_home.is_home()[0]: return dict(status='not here')
+    with pass_lock('overdue.lock') as got:
+        if not got: return dict(status='alerts in flight')
+        roots = {Path(p).parent.parent for p in obligations.REGISTRY.read_text().splitlines()} if obligations.REGISTRY.is_file() else set()
+        roots.update(Path(p) for p in (read_json(state_dir()/'asks-pass.json') or {}))
+        roots.add(HOME/'.agents')
+        if cwd:
+            rc, common = run(['git','-C',cwd,'rev-parse','--path-format=absolute','--git-common-dir'])
+            if not rc and common.strip().endswith('/.git'): roots.add(Path(common.strip()).parent)
+        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
+        for root in sorted(roots):
+            if not (root/obligations.STORE).is_file(): continue
+            result['roots'] += 1
+            try:
+                for key,value in obligations.alert_overdue(root,send,t).items(): result[key] += value
+            except (OSError,ValueError): result['unknown'] += 1
+        return result
+
+
 def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = False, terminal: str = "") -> dict:
     """Observe, decide, and write proposals for `session` only. Never signals a process or ends a terminal."""
     t = now()
@@ -931,6 +964,13 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         (state_dir() / "kpi.json").write_text(json.dumps({"ts": t, "event": event, "stale_over_1h": len(over),
                                                           "items": over[:10]}))
         trim_log()
+    checked_at = now()
+    result["overdue_rows"] = overdue_pass(checked_at,cwd,dry)
+    try:
+        import orchestrator_log
+        orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
+    except OSError:
+        pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
     result["asks"] = asks_pass(t, cwd, dry)
     result["queue_check"] = asks_pass(t, cwd, dry, kind="queue")
     return result
