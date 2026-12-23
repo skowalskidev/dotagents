@@ -76,7 +76,8 @@ class Held(Exception):
 
 
 def call(argv, json_result=True):
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=25, env=quota_resume.child_env())
+    import machine_allocator
+    p = machine_allocator.run_hc(argv, capture_output=True, text=True, timeout=25, env=quota_resume.child_env())
     if p.returncode:
         raise Held('Native command failed: ' + ' '.join(argv[:2]))
     return json.loads(p.stdout) if json_result else p.stdout

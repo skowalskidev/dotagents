@@ -4523,6 +4523,9 @@ def index(remote=(), now=None):
     import subprocess
     for machine in remote:
         try:
+            import machine_allocator
+            if machine in machine_allocator.ruled_out():
+                continue
             p = subprocess.run(["hc", "exec", "--on", machine, "python3", "~/.agents/bin/obligations.py", "index",
                                 "--json"], capture_output=True, text=True, timeout=30)
             out += [{**r, "root": f"{machine}:{r.get('root', '')}"} for r in json.loads(p.stdout or "[]")]

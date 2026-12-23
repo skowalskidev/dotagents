@@ -1372,6 +1372,25 @@ class SSHTransport(unittest.TestCase):
             self.assertEqual(alloc.ssh_argv(one)[-1], 'user@one.invalid')
             self.assertEqual(alloc.ssh_argv(two)[-1], 'shared')
 
+    def test_nothing_connects_to_a_machine_simon_ruled_out(self):
+        out = dict(LINUX, name='box-1', herdr='box', ssh='user@box.invalid', runs=['none'])
+        used = dict(LINUX, name='two', herdr='two', ssh='user@two.invalid')
+        ran = mock.Mock(return_value=subprocess.CompletedProcess([], 0, 'ran', ''))
+        with mock.patch.object(alloc, 'read_registry', return_value={'machines': [out, used]}):
+            for target in (out, 'box-1', 'box', 'user@box.invalid'):
+                with self.assertRaisesRegex(alloc.RuledOut, 'skipped: ruled out'): alloc.ssh_argv(target)
+            self.assertEqual(alloc.ssh_argv('two')[-1], 'user@two.invalid')
+            with mock.patch.object(alloc.subprocess, 'run', ran):
+                self.assertIsNone(alloc._remote(out, '--load-json'))
+                self.assertIsNone(alloc.route_identity(out, 'box', ran, time.monotonic() + 5))
+                for argv in (['exec', '--on', 'box', 'true'], ['exec', '--timeout', '5', '--on=box-1', '--', 'true'],
+                             ['run', '--on', 'box', 'claude'], ['put', 'box/t1', 'a'], ['kill', 'box/t1']):
+                    got = alloc.run_hc(['hc', *argv])
+                    self.assertEqual((got.returncode, got.stderr), (125, 'skipped: ruled out'), argv)
+                ran.assert_not_called()
+                for argv in (['exec', '--on', 'two', '--', 'echo', '--on', 'box'], ['ls', '--json'], ['kill', 't1']):
+                    self.assertEqual(alloc.run_hc(['hc', *argv]).stdout, 'ran', argv)
+
     def test_stable_route_retains_strict_host_identity_and_no_interactive_auth(self):
         with tempfile.TemporaryDirectory() as directory:
             known = Path(directory) / 'known-hosts'

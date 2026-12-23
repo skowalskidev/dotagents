@@ -22,6 +22,7 @@ pattern).
                                                agents-link.sh repair; exit 1 with the reason if it can't
                                                (bin/config-land-check.py runs it after every landing)
   settings_split.py version [--repo R]         "config <sha> (N behind origin/main)" for this machine
+  settings_split.py stop-cleanup MACHINE      no cleanup there any more; run it before its registry row says runs none
   settings_split.py remotes                    fast-forward ~/.agents on every registered remote machine
                                                (bin/machine_allocator.py registry) over ssh and repair its
                                                links; one line per machine (the lander runs it)
@@ -186,7 +187,8 @@ def version(repo=REPO):
 
 
 def remotes(run=subprocess.run):
-    """Fast-forward ~/.agents on each registered remote machine and repair its links; [(name, line)]."""
+    """Fast-forward ~/.agents on each registered remote machine and repair its links; [(name, line)]. A machine Simon
+    ruled out is not contacted; the first landing after he allows it brings it up to date and lifts its cleanup stop."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import machine_allocator
@@ -195,11 +197,14 @@ def remotes(run=subprocess.run):
         return [("registry", f"unreadable: {error}")]
     import connector_registry
     catalogs = json.dumps(connector_registry.export_catalogs())
-    script = ("cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
+    script = ("rm -f ~/.config/agents/ruled-out; cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
               "bash bin/agents-link.sh repair >/dev/null 2>&1 && "
               "python3 bin/connector_registry.py catalog-import >/dev/null && echo \"$b -> $(git rev-parse --short HEAD)\"")
     out = []
     for m in machines:
+        if machine_allocator.is_ruled_out(m):
+            out.append((m["name"], machine_allocator.SKIPPED))
+            continue
         try:
             r = run(machine_allocator.ssh_argv(m, timeout=10) + [script],
                     capture_output=True, text=True, timeout=90, input=catalogs)
@@ -211,15 +216,34 @@ def remotes(run=subprocess.run):
     return out
 
 
+def stop_cleanup(name, run=subprocess.run):
+    """Tell a machine to do no cleanup of its own (bin/session-reaper.py ruled_out_here), before its registry row says
+    `runs: ["none"]`: after that nothing connects to it, this included."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import machine_allocator
+    try:
+        r = run(machine_allocator.ssh_argv(name, timeout=10) +
+                ["mkdir -p ~/.config/agents && touch ~/.config/agents/ruled-out && echo stopped"],
+                capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return f"not told: {error}"
+    return "its cleanup is stopped; now set its runs to none" if "stopped" in r.stdout else f"not told: {r.stderr.strip()[:160]}"
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes"))
+    ap.add_argument("action", choices=("session-start", "fetch", "activate", "version", "remotes", "stop-cleanup"))
+    ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
     a = ap.parse_args(argv)
     if a.action == "version":
         print(version(a.repo))
         return 0
+    if a.action == "stop-cleanup":
+        line = stop_cleanup(a.machine) if a.machine else "not told: name the machine"
+        print(line)
+        return int(line.startswith("not told"))
     if a.action == "remotes":
         rows = remotes()
         for name, line in rows:

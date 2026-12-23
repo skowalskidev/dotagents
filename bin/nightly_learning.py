@@ -144,7 +144,7 @@ def remote_hosts() -> list:
     except Exception:
         return []
     return [m["ssh"] for m in reg.get("machines", []) if not m.get("local") and not machine_allocator.quiet_active(m.get("_quiet_order"))
-            and isinstance(m.get("ssh"), str)]
+            and not machine_allocator.is_ruled_out(m) and isinstance(m.get("ssh"), str)]
 
 
 def _files(pattern: str) -> list:

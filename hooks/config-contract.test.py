@@ -3767,6 +3767,8 @@ def check_automatic_config_repair_lifecycle() -> None:
     """A clean start still queues repair; reporting never mutates owned or foreign work."""
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "settings_split.test.py")])
     check(result.returncode == 0, "bin/settings_split.test.py failed:\n" + result.stdout[-1500:] + result.stderr[-1500:])
+    routes = run(["/usr/bin/python3", str(ROOT / "bin" / "machine_allocator.test.py"), "SSHTransport"])
+    check(routes.returncode == 0, "bin/machine_allocator.test.py SSHTransport failed:\n" + routes.stdout[-1500:] + routes.stderr[-1500:])
     hook = ROOT / 'hooks/config-status.sh'
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)

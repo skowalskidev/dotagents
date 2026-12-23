@@ -583,8 +583,11 @@ def sync() -> list:
     for m in registry.get("machines", []):
         if m.get("local") or not m.get("ssh"):
             continue
+        import machine_allocator
+        if machine_allocator.is_ruled_out(m):
+            out.append(f"{m['name']}: {machine_allocator.SKIPPED}")
+            continue
         try:
-            import machine_allocator
             r = subprocess.run(machine_allocator.ssh_argv(m, timeout=10) +
                                ["python3 ~/.agents/bin/human_record.py receive"], input=lines.encode(),
                                capture_output=True, timeout=30)
