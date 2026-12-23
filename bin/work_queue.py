@@ -1465,9 +1465,11 @@ def prepare_launch(args):
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
-                                     priority=row['priority'], label=row['label'], reason=None, parent=parent,
+                                     priority=row['priority'], label=row['label'], reason=None, parent=parent, job=row.get('size'),
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
+                                          load_before=alloc.load_snapshot(loads), refused=result.get('refused', {}), busy=result.get('busy', {}))
     if parent:
         launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:
