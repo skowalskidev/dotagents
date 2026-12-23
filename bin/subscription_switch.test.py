@@ -105,6 +105,7 @@ def setup(acks=True):
 
 def run(tmp, *args, pickup='1'):
     env = dict(os.environ, AGENT_HOME=str(tmp / 'agents'), FAKE_STATE=str(tmp / 'state.json'), HC_TERMINAL_ID='t9',
+               AGENT_MACHINE_REGISTRY=str(tmp / 'machines.json'), AGENT_HEAVY_HOLD_FILE=str(tmp / 'heavy-hold.json'),
                SUBSCRIPTION_SWITCH_HC=str(tmp / 'hc'), SUBSCRIPTION_SWITCH_LAUNCH=str(tmp / 'launch.py'),
                FAKE_PICKUP=pickup)
     r = subprocess.run([sys.executable, str(ENGINE), 'migrate', '--to', 'openai', '--ack-wait', '1', '--pickup-wait', '1',
