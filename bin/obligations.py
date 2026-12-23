@@ -3500,6 +3500,10 @@ def capture_prior_pr_question(root, payload):
             row = json.loads(raw)
             if not isinstance(row, dict) or row.get('type') != 'assistant' or row.get('sessionId') != sid or row.get('isSidechain'):
                 continue
+            at = _local(row.get('timestamp', ''))
+            boundary = payload.get('question_input_at')
+            if boundary is not None and (at is None or at > boundary):
+                continue
             msg = row.get('message') or {}
             said = index.content_text(msg.get('content'))
             if msg.get('stop_reason') == 'end_turn' and pr_question(said, root):
@@ -3508,17 +3512,19 @@ def capture_prior_pr_question(root, payload):
         pass  # Keep the transcript as the retry source; contention never creates an extra Stop hold.
     return None
 
-def settle_pr_question(root, payload):
+def settle_pr_question(root, payload, items=None):
     """Release only the queue hold on an exact native human reply. Existing action/spend/merge gates remain.
     Agent relays, a quoted answer, unrelated messages and a bare yes never release this hold."""
     sid, prompt = payload.get('session_id'), str(payload.get('prompt') or '').strip()
     if not sid or not prompt:
         return []
-    items, _ = store_state(root)
+    if items is None:
+        items, _ = store_state(root)
     matching = [row for row in items.values() if row.get('source') == 'pr-question'
                 and row.get('state') in ('open', 'blocked')
                 and any(re.search(r'(?<!\w)' + re.escape(w) + r'(?!\w)', prompt, re.I) for w in row.get('reply_words', []))]
-    if len(matching) != 1 or not unanswered_input(payload, expected=prompt):
+    if len(matching) != 1 or not unanswered_input(payload, expected=prompt,
+                                                  at=payload.get('question_input_at', _now()), since=matching[0]['ts']):
         return []  # A reply shared by multiple questions must be scoped by the human, never guessed.
     row = matching[0]
     if prompt.casefold() not in {w.casefold() for w in row.get('reply_words', [])}:
@@ -3588,7 +3594,7 @@ def latest_final(path, sid):
     return None
 
 
-def unanswered_input(payload, expected=None):
+def unanswered_input(payload, expected=None, at=None, since=None):
     """Identify the latest native human input only when this turn lacks a final."""
     path = payload.get("transcript_path")
     sid = payload.get("session_id")
@@ -3599,6 +3605,15 @@ def unanswered_input(payload, expected=None):
         path = transcript_for(sid, "")
     if not path or not Path(path).is_file():
         return ""
+    native_session = None
+    if at is not None:
+        try:
+            with open(path, 'rb') as stream:
+                first = json.loads(stream.readline(4 * 1024 * 1024))
+            if first.get('type') == 'session_meta':
+                native_session = (first.get('payload') or {}).get('id')
+        except (OSError, ValueError, AttributeError):
+            return ""
     index = _transcript_index()
     for raw in native_tail(path):
         try:
@@ -3607,6 +3622,15 @@ def unanswered_input(payload, expected=None):
             continue
         if not isinstance(row, dict):
             continue
+        if at is not None:
+            stamp = _local(row.get('timestamp', ''))
+            if stamp is None or stamp > at or since is not None and stamp <= since:
+                continue  # Judge the native input at intake, independent of later messages and replies.
+        if at is not None and row.get('type') in ('event_msg','response_item'):
+            import typed_messages
+            if (native_session != sid or not typed_messages.typed_origin(row)
+                    or not typed_messages.typed_origin(row.get('payload') or {})):
+                return ""
         native = row.get("payload") or {}
         if row.get("type") == "event_msg":
             if native.get("type") == "task_complete" and (native.get("last_agent_message") or "").strip():
@@ -3655,6 +3679,8 @@ def unanswered_input(payload, expected=None):
             attachment.get("commandMode", attachment.get("mode")) not in (None, "prompt") or
             origin.get("kind") not in (None, "human") or row.get("turnOrigin") not in (None, "human") or
             row.get("promptSource") not in (None, "typed", "queued", "queued_command")):
+            if at is not None:
+                return ""  # This intake was a relay; never borrow an earlier human input with the same text.
             continue
         comment = chat_comment(content, path, before=_local(row.get("timestamp", ""))) if "<pasted_content" in content else None
         words = NOT_SIMON.sub("", content if comment is None else comment).strip()
@@ -3678,12 +3704,6 @@ def capture_prompt(payload):
         reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
-    try:
-        question_root = _root(payload.get('cwd'))
-        capture_prior_pr_question(question_root, payload)
-        settle_pr_question(question_root, payload)
-    except (OSError, StoreContention):
-        pass  # The hold remains binding; no failed write can release it.
     reports = handoffs(prompt)
     cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel else ""
@@ -3704,11 +3724,16 @@ def bare_option_reason(said, payload):
         return ""
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
+    try:
+        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(said)
+    except Exception:  # noqa: BLE001 - a broken link check never holds a reply
+        pass
     if not found:
         return ""
     return ("Your last message refers to an ask without naming it (" + "; ".join(found)[:400] + "). Send one short line "
-            "per ask that names the thing itself and his exact reply words; write the question and its options out only if "
-            "he has not been shown them (references/tldr-report-formats.md § Human-facing messages).")
+            "per ask that names the thing itself and his exact reply words, with each PR or ticket number in them linked in that same "
+            "line (`merge 12`: what it does, [#12](its URL)); write the question and its options out only if "
+            "he has not been shown them (references/tldr-report-formats.md §§ Human-facing messages, Links).")
 
 
 def ship_off_offer_reason(said, payload):
@@ -3856,6 +3881,8 @@ def stop_block(reason, shape='', payload=None):
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
+    if ev == 'UserPromptSubmit':
+        payload = dict(payload, question_input_at=_now())
     if ev == "PostToolUse":
         return needs_post_tool(payload)
     if ev == "Stop":
@@ -4050,6 +4077,11 @@ def prompt_context(payload):
     # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""),
                                   deadline=time.monotonic() + 23 if waking else None)
+    try:
+        if settle_pr_question(root, payload, {row['id']: row for row in snapshot.rows}):
+            snapshot.refresh()  # Only an actual answer changes the projection; ordinary intake folds once.
+    except (OSError, StoreContention):
+        pass  # The existing hold remains binding when its answer cannot be persisted.
     if waking:
         snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)

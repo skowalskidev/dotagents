@@ -215,10 +215,10 @@ DO keep every machine at or under its agent cap (`agent_cap`): a worker holds mi
 its reserve) / 2.5 GiB) agents, the orchestrator its slots; 2 cores and 7.1 GiB give 2, 4 cores and 15.6 GiB
 give 4. Launched agents count before they grow, and on a cap of 2 idle ones count too, because they start
 again on their own. The cap holds for every priority; the next job waits in the queue. A big job (a local
-stack, browser run, emulator or whole suite assigned here, read by `job_size`) never goes to the weak
+stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
 and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
-`job_size` keeps its conservative text rule. A small label never bypasses a heavy-step or stack lease.
+`job_size` keeps its conservative text rule; a suite counts only when the brief assigns it here. A small label never bypasses a heavy-step or stack lease.
 A headroom wait names elapsed seconds without changing admission. DO name the native operation or
 home-only login behind `--needs macos`; a web walk, browser recording, test or review uses ordinary
 fleet placement, with normal queueing or Mac spill when servers have no room. On Linux a stack counts 4.5 GiB of the host's memory. TEST:
@@ -425,7 +425,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
   `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
-  otherwise native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
+  otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
+  Native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
   pods, signing or a connected device) retain macOS. Native execution words anywhere also retain macOS,
   unless a separate earlier instruction assigns portable source work. The injected filesystem preamble is excluded. A later native step does not pin the source phase: remote workers receive a handoff naming
   the exact source head, pending native command and `place --kind ios --stage native`. Retain that step

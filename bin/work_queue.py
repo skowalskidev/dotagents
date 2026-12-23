@@ -240,9 +240,11 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             except ValueError as exc:
                 reason = str(exc)
         task['agent'] = agent
-        task['platform'] = worker_launch.platform_need(argparse.Namespace(
-            needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
-            brief=task.get('brief') or task['label']))
+        # The CLI validates a requested pin before parking it. A durable queue constraint remains binding
+        # during selection; do not reinterpret it as a new, unsupported CLI preference.
+        task['platform'] = (task.get('platform') or ('macos' if task.get('where') == 'mac' else None)
+                            or worker_launch.platform_need(argparse.Namespace(
+                                needs=None, brief=task.get('brief') or task['label'])))
         if obsolete_refresh(task) or cached_repair_hold(task):
             reason = 'generated assignment awaits current discovery'
         elif brief_hold(task, ts):

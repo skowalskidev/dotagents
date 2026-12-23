@@ -164,6 +164,43 @@ def bare_references(text: str) -> list[str]:
     return transform_references(text)[1]
 
 
+REPLY_ITEM = re.compile(r"^(?:merge|close|hold|ship|deploy|review|revert|cancel|land|flag|skip|keep|reopen|approve|test)\b(?:[\s,&]|and|when|if|ready|#)*?(?=#?\d{3,6}\b)", re.I)
+ITEM_NUMBER = re.compile(r"(?<![\w./:-])#?(\d{3,6})(?![\w/:-])")
+POINTS_BACK = re.compile(r"\b(?:still (?:open|waiting|with you|need(?:s|ed)?)|open with you|waits? on you|waiting on you|left with you|unanswered)\b", re.I)
+SAYS_NOTHING = frozenset("still open with you waiting on wait waits left unanswered need needs needed your reply replies say type answer word words or and the a "
+                         "to for in of it is are part call action from before same as above earlier also both all one two three four then now".split())
+
+
+def _says(line: str) -> int:
+    """Words of a line that tell him something: no reply words, item numbers, URLs or pointers back."""
+    line = BARE_URL.sub(" ", CODE_SPAN.sub(" ", re.sub(r"\]\([^)]*\)", "] ", line)))
+    return len([w for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]+", TICKET.sub(" ", line)) if w.lower() not in SAYS_NOTHING])
+
+
+def bare_reply_words(text: str) -> list[str]:
+    """Reply words he cannot act on from the line they stand in (references/tldr-report-formats.md § Links). An item number in
+    them needs its link and what it does in the same line; words with no number, on a line that points back to an older ask,
+    need their subject. WHY: "Still open with you: `merge 12`, `merge 34` and `picks yes`" passed as code (2026-12-23)."""
+    for pattern in (QUOTED_TOOL, FENCE, OPEN_FENCE, BLOCKQUOTE):
+        text = pattern.sub(" ", text or "")
+    found = []
+    for line in text.splitlines():
+        spans = [m.group().strip("` ") for m in CODE_SPAN.finditer(line)]
+        urls = re.findall(r"[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", line, re.I)
+        items = [x for x in spans if REPLY_ITEM.match(x)]
+        plain = [x for x in spans if x not in items and re.fullmatch(r"[A-Za-z][\w' -]{1,40}", x) and " " in x] if POINTS_BACK.search(line) else []
+        told = _says(line)
+        for span in items:
+            bare = [n for n in ITEM_NUMBER.findall(span) if not any(covers(u, "#" + n, False) for u in urls)]
+            if bare:
+                found.append(f"`{span}` has no link for " + ", ".join("#" + n for n in bare))
+            elif told < 3:
+                found.append(f"`{span}` does not say what it does")
+        if plain and told < 3:
+            found += [f"`{x}` does not say what it is about" for x in plain]
+    return found
+
+
 def final_message(payload: dict) -> str:
     """Advisory input only: never fall back to a transcript."""
     text = payload.get("last_assistant_message")
