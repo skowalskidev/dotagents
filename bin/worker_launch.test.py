@@ -901,6 +901,31 @@ with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='h
     rc,result=worker_launch.launch(args(None),run=missing_first)
 check(rc==0 and len(state['runs'])==1 and result['provider']=='anthropic' and not state['closed'],
       'missing first launcher did not fall back before native start')
+# Both terminal providers carry managed-role provenance independently of their task text.
+for provider in ('anthropic','openai'):
+    state,base=fake_hc(True)
+    request=args(None)
+    request.required_provider=provider
+    with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+        rc,result=worker_launch.launch(request,run=base)
+    command=state['runs'][0] if state['runs'] else []
+    check(rc==0 and len(state['runs'])==1 and any(value.startswith('AGENT_WORKER_LAUNCH_ID=') for value in command)
+          and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
+          and 'AGENT_DELEGATED_WORKER=1' in command,
+          provider+' terminal lost its role marker or launch-brief provenance')
+
+# A destination with a broken role page is refused before any native worker starts, with its reason.
+state,base=fake_hc(True)
+def missing_worker_page(cmd,**kw):
+    if cmd[:2]==['hc','exec'] and '-c' in cmd and 'wrapper.stat()' in cmd[cmd.index('-c')+1]:
+        return subprocess.CompletedProcess(cmd,0,'worker-page-unavailable: fixture page missing','')
+    return base(cmd,**kw)
+with mock.patch.object(worker_launch,'place_worker',return_value=(0,dict(name='here',local=True),'fixture')):
+    rc,result=worker_launch.launch(args(None),run=missing_worker_page)
+check(rc!=0 and not state['runs'] and result.get('fallback_from') and
+      all('fixture page missing' in row['reason'] for row in result['fallback_from']),
+      'broken destination page started an instructionless worker or lost its refusal reason')
+
 # An explicitly registered checkout may live outside the conventional development folders.
 with tempfile.TemporaryDirectory() as directory:
     folder=Path(directory)/'unusual-folder'

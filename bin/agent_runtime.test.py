@@ -80,7 +80,7 @@ class RuntimeTests(unittest.TestCase):
         (self.root / 'rules/example.md').write_text('Canonical rule v1')
         page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
         page.parent.mkdir(parents=True)
-        page.write_text('# Worker\nFixture worker page')
+        page.write_text('# Worker\nFixture worker page\n\n## File operations\n\nFixture file rule.')
         roles = self.root / 'contracts/agent_roles.json'
         roles.parent.mkdir()
         roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
@@ -1125,6 +1125,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('Canonical rule v2', output['hookSpecificOutput']['additionalContext'])
 
     def test_codex_worker_launch_carries_the_worker_page_outside_task_text(self):
+        patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID': 'fixture-launch'}).start()
         page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n'
@@ -1163,9 +1164,34 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn('fixture safeguard v2.', runtime.context(self.cwd))
             page.write_text(page.read_text().replace('fixture safeguard v2.', 'fixture safeguard.'))
 
+    def test_missing_worker_page_refuses_codex_before_exec(self):
+        self.save_auth({'auth_mode': 'chatgpt', 'tokens': {'access_token': 'fixture-only'}})
+        page = self.root / 'skills/sk/skills/work-worker/SKILL.md'
+        page.unlink()
+        with patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID':'fixture-launch'}), \
+             patch.object(runtime.sys, 'argv', ['codex-launch.py', 'exec', 'literal task']), \
+             patch.object(runtime.os, 'getcwd', return_value=str(self.cwd)), \
+             patch.object(runtime.os, 'execve') as execute, \
+             patch.object(runtime.os, 'chdir'), \
+             patch.object(runtime, 'executable', return_value='/fixture/codex'), \
+             patch.object(runtime, 'check_models', return_value=[]), \
+             patch.object(runtime, 'feature_overrides', return_value=[]), \
+             patch.object(runtime, 'lower_worker_priority'), patch.object(runtime, 'close_idle_stdin'), \
+             self.assertRaises(SystemExit) as caught:
+            runtime.launch()
+        self.assertEqual(caught.exception.code, 1)
+        execute.assert_not_called()
+
+    def test_generic_headless_context_has_only_ownership_and_file_rule(self):
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'1'}):
+            text = runtime.context(self.cwd)
+        self.assertIn('your supervisor owns the session plan', text)
+        self.assertIn('Fixture file rule.', text)
+        self.assertNotIn('Fixture worker page', text)
+
     def test_session_context_names_a_delegated_worker_only_when_marked(self):
         self.assertNotIn('delegated worker', runtime.context(self.cwd))
-        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '1'}):
+        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '1', 'AGENT_WORKER_LAUNCH_ID': 'fixture-launch'}):
             self.assertIn('Session role: delegated worker', runtime.context(self.cwd))
 
     def test_install_is_idempotent_and_keeps_auth_files(self):

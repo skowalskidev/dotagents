@@ -1226,5 +1226,180 @@ class WorkerPageTests(unittest.TestCase):
         self.assertNotIn('Worker file operations:', agent_setup.worker_task_text(task))
 
 
+class WorkerPageFailureTests(unittest.TestCase):
+    LEGACY = 'Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.'
+
+    def fixture(self, root):
+        role = root / 'contracts/agent_roles.json'
+        role.parent.mkdir(parents=True, exist_ok=True)
+        role.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
+        page = root / 'skills/sk/skills/work-worker/SKILL.md'
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text('---\nname: work-worker\ndescription: Worker role\n---\n# Worker\nFixture instructions.')
+        return role, page
+
+    def test_every_bad_page_is_a_clear_value_error(self):
+        cases = ('missing roles', 'bad roles JSON', 'no worker', 'bad worker skill', 'missing page',
+                 'empty page', 'unclosed front matter', 'metadata without body')
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                role, page = self.fixture(root)
+                self.assertIn('Fixture instructions.', agent_setup.worker_page(root))
+                if case == 'missing roles': role.unlink()
+                elif case == 'bad roles JSON': role.write_text('{')
+                elif case == 'no worker': role.write_text('{"roles": []}')
+                elif case == 'bad worker skill': role.write_text('{"roles": [{"role":"worker","skill":null}]}')
+                elif case == 'missing page': page.unlink()
+                elif case == 'empty page': page.write_text(' \n')
+                elif case == 'unclosed front matter': page.write_text('---\nname: work-worker\n# Broken')
+                elif case == 'metadata without body': page.write_text('---\nname: work-worker\n---\n')
+                with self.assertRaisesRegex(ValueError, 'worker'):
+                    agent_setup.worker_page(root)
+
+    def test_legacy_stripping_has_no_page_dependency(self):
+        with patch.object(agent_setup, 'worker_page', side_effect=FileNotFoundError('missing page')):
+            self.assertEqual(agent_setup.worker_task_text(self.LEGACY+'\n\nRun Linux tests.'), 'Run Linux tests.')
+
+    def test_legacy_stripping_survives_a_changed_current_page(self):
+        with patch.object(agent_setup, 'worker_page', return_value='# Worker\n## File operations\n\nChanged future wording.'):
+            self.assertEqual(agent_setup.worker_task_text(self.LEGACY+'\n\nRun Linux tests.'), 'Run Linux tests.')
+
+    def test_generic_delegate_and_terminal_worker_get_different_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, page = self.fixture(root)
+            page.write_text('# Worker\nReport to parent and finish learning.\n\n## File operations\n\n' + self.LEGACY)
+            generic = agent_setup.worker_context({'AGENT_DELEGATED_WORKER':'1'}, root)
+            self.assertIn('your supervisor owns the session plan', generic)
+            self.assertEqual(generic.count(self.LEGACY), 1)
+            self.assertNotIn('finish learning', generic)
+            full = agent_setup.worker_context({'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'launch'}, root)
+            self.assertEqual(full.count(self.LEGACY), 1)
+            self.assertIn('Report to parent and finish learning.', full)
+            self.assertEqual(agent_setup.worker_context({}, root), '')
+
+    def test_queue_key_and_platform_survive_missing_or_changed_page(self):
+        import work_queue
+        import worker_launch
+        brief = 'Run the portable Linux unit tests for queue ownership and report the complete results.'
+        for page in (FileNotFoundError('missing'), ValueError('broken')):
+            with patch.object(agent_setup, 'worker_page', side_effect=page):
+                self.assertEqual(work_queue.brief_key(self.LEGACY+'\n\n'+brief), work_queue.brief_key(brief))
+                self.assertFalse(worker_launch.requires_macos(self.LEGACY+'\n\n'+brief))
+                self.assertEqual(work_queue.owns_row({'label':'fixture-task','brief':self.LEGACY+'\n\n'+brief}, brief=brief), 'brief text')
+        with patch.object(agent_setup, 'worker_page', return_value='Changed future page with xcodebuild'):
+            self.assertEqual(work_queue.brief_key(self.LEGACY+'\n\n'+brief), work_queue.brief_key(brief))
+            self.assertFalse(worker_launch.requires_macos(self.LEGACY+'\n\n'+brief))
+
+    def test_new_briefs_are_provenance_not_human_words_on_both_hosts(self):
+        import human_record
+        import reply_shape
+        brief = 'Implement the portable queue ownership repair and report the proof.'
+        claude = {'type':'user','sessionId':'s','origin':{'kind':'human'},
+                  'message':{'role':'user','content':brief}}
+        codex = {'type':'response_item','payload':{'type':'message','role':'user',
+                  'content':[{'type':'input_text','text':brief}]}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)), \
+             patch.object(human_record, '_all_terminals', side_effect=AssertionError('no fleet scan')):
+            receipts = Path(directory)/'.agents/state/worker-launches'
+            receipts.mkdir(parents=True)
+            (receipts/'receipt.json').write_text(json.dumps({'address':'server/t1','brief':brief}))
+            for row in (claude,codex):
+                self.assertEqual(reply_shape._entry_prompt(row), (brief, False))
+            self.assertTrue(reply_shape._entry_prompt({**claude,'message':{'content':'Please show the result here.'}})[1])
+            rows = [claude, {'type':'assistant','timestamp':'2026-12-23T01:00:00Z',
+                    'message':{'stop_reason':'end_turn','content':'Completed the repair.'}}]
+            transcript = Path(directory)/'chat.jsonl'
+            transcript.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            self.assertEqual(reply_shape.finals(transcript, '2026-12-01'), [])
+            self.assertFalse(reply_shape.latest_prompt(transcript)[1])
+            spec = importlib.util.spec_from_file_location('worker_page_view_guard', SOURCE.parent/'hooks/view-focus-guard.py')
+            guard = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(guard)
+            import ask_binding
+            with patch.object(ask_binding, 'prompts', return_value=[{'text':'earlier human prompt','ts':1}, {'text':brief,'ts':2}]):
+                self.assertEqual(guard.last_typed(transcript, now=2), '')
+
+    def test_launch_digest_identifies_brief_before_receipt_exists(self):
+        import hashlib
+        import human_record
+        brief = 'Implement this fixture task and return its result to the parent.'
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)), \
+             patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID':'launch','AGENT_WORKER_BRIEF_SHA256':hashlib.sha256(' '.join(brief.lower().split()).encode()).hexdigest()}):
+            self.assertTrue(human_record.is_brief(brief, native=False))
+            self.assertFalse(human_record.is_brief('A different human request for the same task.', native=False))
+
+    def test_file_rule_empty_variable_aborts_and_keeps_peer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owned = root/'owned'
+            owned.mkdir()
+            target = owned/'target.png'
+            peer = root/'peer.png'
+            target.write_text('owned fixture')
+            peer.write_text('peer fixture')
+            command = 'rm -f "${OUT:?}"/*.png'
+            refused = subprocess.run(['/bin/sh','-c',command], env={**os.environ,'OUT':''}, capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertTrue(target.exists())
+            self.assertTrue(peer.exists())
+            accepted = subprocess.run(['/bin/sh','-c',command], env={**os.environ,'OUT':str(owned)}, capture_output=True)
+            self.assertEqual(accepted.returncode, 0)
+            self.assertFalse(target.exists())
+            self.assertEqual(peer.read_text(), 'peer fixture')
+
+    def test_quota_checkpoint_retains_worker_context_for_both_provider_resumes(self):
+        import quota_resume
+        for provider in ('claude','codex'):
+            with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'fixture-launch'}), \
+                 patch.object(quota_resume, 'git_facts', return_value={}), \
+                 patch.object(quota_resume, 'transcript_for', return_value=None):
+                row = quota_resume.make_checkpoint(session='fixture-session', runtime=provider, cwd='/fixture',
+                    resets_at=1, window='given', reason='soft-stop', next_step='continue', terminal='t1')
+            row['worker_environment']['OPENAI_API_KEY'] = 'must-not-forward'
+            argv = quota_resume.resume_command(row)
+            self.assertEqual(argv[:3], ['env','AGENT_DELEGATED_WORKER=1','AGENT_WORKER_LAUNCH_ID=fixture-launch'])
+            self.assertFalse(any('must-not-forward' in value for value in argv))
+            self.assertTrue(any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in argv))
+            self.assertEqual(quota_resume.resume_command({key:value for key,value in row.items() if key != 'worker_environment'})[0],
+                             str(quota_resume.home()/'bin'/('codex-launch.py' if provider=='codex' else 'claude-launch.py')))
+
+    def test_destination_readiness_rejects_old_or_broken_config_in_same_probe(self):
+        import worker_launch
+        calls = []
+        def native_fixture(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.run(cmd[cmd.index('--')+1:], **kwargs)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            role, page = self.fixture(root)
+            binary_dir = root/'bin'
+            binary_dir.mkdir()
+            module = binary_dir/'agent_setup.py'
+            module.write_text((SOURCE/'agent_setup.py').read_text())
+            resolver = 'def executable():\n    return "/fixture/native-provider"\n'
+            (binary_dir/'agent_runtime.py').write_text(resolver)
+            for provider, name in (('anthropic','claude-launch.py'),('openai','codex-launch.py')):
+                wrapper = binary_dir/name
+                wrapper.write_text(resolver)
+                wrapper.chmod(0o700)
+                reasons = []
+                self.assertTrue(worker_launch.provider_available(provider,str(wrapper),'fixture-server',[],native_fixture))
+                self.assertEqual(reasons, [])
+                original = module.read_text()
+                module.write_text('# older config without worker support\n')
+                reasons = []
+                self.assertFalse(worker_launch.provider_available(provider,str(wrapper),'fixture-server',[],native_fixture))
+                module.write_text(original)
+                old_page = page.read_text()
+                page.write_text('')
+                reasons = []
+                self.assertFalse(worker_launch.provider_available(provider,str(wrapper),'fixture-server',[],native_fixture))
+                page.write_text(old_page)
+            self.assertEqual(len(calls), 6)
+            self.assertTrue(all(cmd[:2] == ['hc','exec'] and cmd[cmd.index('--timeout')+1] == '8' for cmd in calls))
+
+
 if __name__ == '__main__':
     unittest.main()

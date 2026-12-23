@@ -203,6 +203,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(execute.call_args.args[2].get('AGENT_DELEGATED_WORKER') == '1', marked, argv)
 
     def test_claude_worker_launch_carries_the_worker_page_outside_task_text(self):
+        patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID': 'fixture-launch'}).start()
         import agent_runtime
         shared = self.base / 'shared'
         page = shared / 'skills/sk/skills/work-worker/SKILL.md'
@@ -214,7 +215,8 @@ class LauncherTests(unittest.TestCase):
         roles.write_text(json.dumps({'roles': [{'role': 'worker', 'skill': 'work-worker'}]}))
         for ignored in (False, True):
             os.environ.pop('AGENT_DELEGATED_WORKER', None)
-            with patch.object(launcher, 'project', return_value=(None, {'ignoreProjectInstructions': ignored}, 'personal')), \
+            with patch.object(launcher, 'ROOT', shared), \
+                 patch.object(launcher, 'project', return_value=(None, {'ignoreProjectInstructions': ignored}, 'personal')), \
                  patch.object(launcher, 'executable', return_value='/fixture/claude'), \
                  patch.object(launcher, 'lower_worker_priority'), patch.object(launcher.os, 'chdir'), \
                  patch.object(launcher.os, 'execve'), patch.object(launcher, 'run_with_settings', return_value=0), \
@@ -238,6 +240,22 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(result['hookEventName'], event)
                 self.assertEqual(result.get('additionalContext','').count('DO preserve the fixture safeguard.'), expected,
                                  (event, source))
+
+    def test_missing_worker_page_refuses_claude_before_exec_or_settings_run(self):
+        with patch.dict(os.environ, {'AGENT_WORKER_LAUNCH_ID':'fixture-launch'}), \
+             patch.object(launcher, 'ROOT', self.base / 'missing-config'), \
+             patch.object(launcher, 'project', return_value=(None, {}, 'personal')), \
+             patch.object(launcher, 'executable', return_value='/fixture/claude'), \
+             patch.object(launcher, 'lower_worker_priority'), \
+             patch.object(launcher.sys, 'argv', ['claude-launch.py', '-p', 'literal task']), \
+             patch.object(launcher.os, 'execve') as execute, \
+             patch.object(launcher, 'run_with_settings') as settings, \
+             patch.object(launcher.os, 'chdir'), \
+             self.assertRaises(SystemExit) as caught:
+            launcher.launch()
+        self.assertEqual(caught.exception.code, 1)
+        execute.assert_not_called()
+        settings.assert_not_called()
 
     def test_first_task_with_worker_onboarding_disabled(self):
         # The same launch entry that receives a remote worker's brief, with an empty home.
