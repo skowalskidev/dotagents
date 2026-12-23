@@ -14,6 +14,9 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   6. ROWS: with --file each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
+  7. ORIGINALS: a finished ask that came with a mockup, picture, page or document says whether its proof names that original. A
+     summary of it does not count. This is shown and counted, it opens no row yet.
+
   ask_audit.py run --root DIR [--since ISO] [--until ISO] [--words FILE --at ISO] [--json OUT] [--file]    without --file read-only
   ask_audit.py tick --root DIR [--every HOURS] [--file]    one run at a time, only when the last is older than that; else nothing
   ask_audit.py report [--days N]                           runs, failures, what each found, time and tokens, the last good run
@@ -57,6 +60,8 @@ STALE_S = 24 * 3600         # work with no sign of life for a day is not running
 LONG = 500                  # a message this long is read twice: the second time only for what the first list left out
 SETTLED = ("done", "answered", "dropped")
 SOURCE = "ask-audit"
+ORIGINAL = re.compile(r"[^\s\"'()<>`]+?\.(?:png|jpe?g|webp|gif|svg|heic|pdf|html?|fig|mp4|mov|docx?|pptx?|xlsx?|csv)\b"
+                      r"|https?://(?:[\w-]+\.)*(?:figma\.com|claude\.ai)/[^\s\"')>]+", re.I)
 NOISE = re.compile(r"<(task-notification|system-reminder|system_instruction|local-command-std(?:out|err)|local-command-caveat|"
                    r"bash-std(?:out|err))\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 COMMAND = re.compile(r"<command-(?:message|name)>[\s\S]*?</command-(?:message|name)>|</?command-args>", re.I)
@@ -194,7 +199,8 @@ def pull_requests(root, until):
             continue
         state, t = ("merged", merged) if merged and merged <= until else ("closed, not merged", closed) if closed and closed <= until else ("open", until)
         out.append({"id": f"PR#{p['number']}", "kind": "pr", "state": state, "t": t, "made": made,
-                    "text": f"{p['title']}\n{(p.get('body') or '')[:1500]}", "number": p["number"]})
+                    "text": f"{p['title']}\n{(p.get('body') or '')[:1500]}", "number": p["number"],
+                    "names": originals(p.get("body") or "")})
     return out
 
 
@@ -312,6 +318,11 @@ class Memory:
             os.replace(new, self.path)
 
 
+def originals(text):
+    """The files and design links he supplied, by the name they are found under elsewhere."""
+    return list(dict.fromkeys(m.rstrip("/.,").rsplit("/", 1)[-1].split("?")[0].lower() for m in ORIGINAL.findall(text)))
+
+
 def flat(text):
     return " ".join(re.sub(r"[^\w\s]", "", str(text)).split()).lower()
 
@@ -357,7 +368,8 @@ def list_asks(said, model, meter, memory):
     for i, kept in listed.items():
         if not kept["version"] and len(by_id[i]["text"]) <= LONG:
             kept["version"] = version
-    asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"]))}
+    asks = [{**a, "t": m["t"], "sid": m["sid"], "from": m["id"], "key": digest(key[m["id"]], flat(a["quote"])),
+             "originals": originals(m["text"])}
             for m in said if m["id"] in listed for a in listed[m["id"]]["asks"]]
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
@@ -438,6 +450,12 @@ def audit(said, docs, until, model=auditor.model, memory=None):
     his = [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "text": short(m["text"], 1200, 300)} for m in said]
     judge(asks, Proof(docs + his), until, model, meter, memory)
     memory.save()
+    docs_by_id = {d["id"]: d for d in docs}
+    for a in asks:
+        named = [docs_by_id[i] for i in a["proof"] if i in docs_by_id and docs_by_id[i]["kind"] != "reply"]
+        a["not compared"] = [o for o in a["originals"] if a["state"] == "done" and a["type"] == "do"
+                             and not any(o in d.get("names", ()) or o in d["text"].lower() for d in named)]
+    meter["not compared"] = sum(bool(a["not compared"]) for a in asks)
     by_id = {m["id"]: m for m in said}
     asks += [{"id": f"u{i}", "key": digest(round(by_id[i]["t"]), by_id[i]["text"]), "config": False, "t": by_id[i]["t"], "sid": by_id[i]["sid"], "from": i, "quote": by_id[i]["text"][:200], "ask": "a message no check could read",
               "type": "do", "again": False, "state": "unread", "proof": [], "why": "no usable answer for this message", "said": ""} for i in unread]
@@ -467,11 +485,13 @@ def table(asks, meter):
     for a in asks:
         counts[a["state"]] = counts.get(a["state"], 0) + 1
     out = [f"{len(asks)} asks in {meter['messages']} messages: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda kv: -kv[1])),
-           f"{meter['seconds']} s, {meter['calls']} calls, {meter['tokens']} tokens, {meter['failed']} failed, {meter['not his words']} refused as not his words", "",
+           f"{meter['seconds']} s, {meter['calls']} calls, {meter['tokens']} tokens, {meter['failed']} failed, {meter['not his words']} refused as not his words, "
+           f"{meter['not compared']} done but never shown compared with the original he supplied", "",
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
     order = sorted(asks, key=lambda a: (a["state"] not in OPEN_STATES, -a["t"]))
-    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''} | {', '.join(a['proof'][:4])} | {cell(a['why'])} |" for a in order])
+    return "\n".join(out + [f"| {local(a['t'])} | {cell(a['quote'])[:160]} | {a['state']}{', asked again' if a['again'] else ''} | {', '.join(a['proof'][:4])} | {cell(a['why'])}"
+                            + (f" (not compared with {', '.join(a['not compared'])})" if a.get("not compared") else "") + " |" for a in order])
 
 
 def put_down(root, asks, now=None):

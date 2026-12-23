@@ -190,6 +190,26 @@ class OneListPerMessage(unittest.TestCase):
             self.run_it(fake([ask()], {}), "add the calendar export button")
 
 
+class ComparedWithTheOriginal(unittest.TestCase):
+    """23 Dec 2026, Simon: the end result is accurate with the mockups and materials he provided."""
+
+    def one(self, text, docs, state="done", kind="do"):
+        asks, meter = aa.audit(said(text), docs, NOW, fake([ask(kind=kind)], {1: (state, [d["id"] for d in docs])}))
+        return asks[0]["not compared"], meter["not compared"]
+
+    def test_done_without_naming_his_mockup_is_shown(self):
+        words = "add the calendar export button like /Users/me/Desktop/Export-v2.png"
+        self.assertEqual(self.one(words, [pr(1, "merged")]), (["export-v2.png"], 1))
+        self.assertEqual(self.one(words, [pr(1, "merged", "calendar export button, laid over export-v2.png: match")]), ([], 0))
+        self.assertEqual(self.one(words, [{**pr(1, "merged"), "names": ["export-v2.png"]}]), ([], 0))
+
+    def test_an_agents_sentence_is_no_comparison_and_no_original_needs_none(self):
+        words = "add the calendar export button like https://www.figma.com/design/abc123?node=4"
+        self.assertEqual(self.one(words, [pr(1, "merged"), doc("reply", "calendar export button matches abc123")]), (["abc123"], 1))
+        self.assertEqual(self.one("add the calendar export button, version 2.5", [pr(1, "merged")]), ([], 0))
+        self.assertEqual(self.one(words, [], state="missing"), ([], 0))
+
+
 class EveryOpenAskHasAnOwner(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
