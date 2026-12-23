@@ -1647,10 +1647,9 @@ def _collapse(text):
 
 def brief_key(brief):
     """The row brief's leading text, as a worker's launch brief carries it, or '' when too short to identify."""
+    import agent_setup
     import worker_launch
-    text = worker_launch.task_brief(brief or '')
-    if text.startswith(worker_launch.FILESYSTEM_BRIEF):
-        text = text[len(worker_launch.FILESYSTEM_BRIEF):]
+    text = agent_setup.worker_task_text(worker_launch.task_brief(brief or ''))
     text = re.sub(r'^\s*Provider: \w+\s*\n', '', text)
     key = _collapse(text)[:BRIEF_KEY_CHARS]
     return key if len(key) >= BRIEF_KEY_MIN else ''

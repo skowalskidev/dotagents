@@ -163,7 +163,7 @@ def native_parts(brief):
         files = [text for _, text in brief_files(brief)]
     except ValueError:
         files = []
-    return [task_brief(brief or '').replace(FILESYSTEM_BRIEF, '').strip(), *files]
+    return [agent_setup.worker_task_text(task_brief(brief or '')), *files]
 
 
 def native_line(text):

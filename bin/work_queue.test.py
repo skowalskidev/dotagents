@@ -2337,6 +2337,13 @@ class NoDuplicateLaunch(unittest.TestCase):
         events = [json.loads(line) for line in (self.root / 'events.jsonl').read_text().splitlines()]
         self.assertTrue(any(e.get('t') == 'queue-started' and e.get('worker') == 'asus/t64' for e in events))
 
+    def test_a_brief_from_before_the_worker_page_keeps_its_key(self):
+        import agent_setup
+        old = agent_setup.worker_page().split('## File operations\n', 1)[1].lstrip().split('\n\n', 1)[0]
+        key = wq.brief_key(self.BRIEF)
+        self.assertTrue(key)
+        self.assertEqual(wq.brief_key(old + '\n\n' + self.BRIEF), key)
+
     def test_check_binds_a_queued_row_to_a_live_terminal_by_name_label_or_brief(self):
         cases = [(self.term('asus/t64', 'team-testers-split'), 'name team-testers-split'),
                  (self.term('asus/t70', 'testers', labels={'queue.label': 'team-testers-split'}), 'label'),
