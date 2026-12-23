@@ -485,10 +485,13 @@ in order:
 TEST: `bin/public_repo_scan.test.py` flags a home path, private IP or failing test file.
 DO use `python3 ~/.agents/bin/public_repo_scan.py merge --repo <owner/name> --pr <N> --clone <checkout>`
 to perform steps 3 and 4 together. It requires an exact private policy entry, an own open non-draft PR
-with no fork head or native hold, the existing passing local gate on this exact head, current landing
-checks and a fresh scan, then pins the squash merge and deletes its head branch. A missing, empty or
+whose head belongs to that same repo, with no hold in this native session or its journal and no hold
+label or changes-requested review, the existing passing local gate on this exact head, current landing
+checks and a fresh scan, then pins the squash merge. A listed repository may itself be a fork.
+With `-R`, head-branch deletion covers GitHub only; remove the local branch and worktree through the
+usual task-owned cleanup. A missing, empty or
 malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned
-merge. A repo without CI keeps the existing exact-head local-gatelist path. Ordinary merges elsewhere
+merge. A repo without CI requires the PASS record to name its passed exact-head local gate list. Ordinary merges elsewhere
 are unchanged; plain `gh pr merge` is not intercepted by this command.
 Do not push or force-push that repo's main.
 DON'T use it for another owner's PR or one under a teammate's hold (e.g. a teammate holding pay-page

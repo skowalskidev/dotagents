@@ -1132,15 +1132,23 @@ def start_verifier(receipt, cwd, repo, original, branch, pr, reason):
     return "guarded rollback: revert #" + str(pr["number"]) + " verification dispatched to " + str(result.get("address") or name)
 
 
-def rollback_hold(payload, where, slug, number, pr, record):
-    """Read the owning session and current native vetoes for both sides of a rollback."""
-    scope = scope_of(record)
-    original = str(scope.get("original_pr"))
+def hold_label_reason(pr):
+    """The shared label-only part of rollback_hold; native history stays with its caller."""
     labels = pr.get("labels") if isinstance(pr, dict) else None
     if not isinstance(labels, list) or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels):
         return "the PR's hold labels could not be read"
     if any(re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked|wip)\b", re.I).search(label["name"]) for label in labels):
         return "the PR carries a hold label"
+    return ""
+
+
+def rollback_hold(payload, where, slug, number, pr, record):
+    """Read the owning session and current native vetoes for both sides of a rollback."""
+    scope = scope_of(record)
+    original = str(scope.get("original_pr"))
+    label_reason = hold_label_reason(pr)
+    if label_reason:
+        return label_reason
     root = dl.policy_checkout(where, slug)
     if root is None:
         return "the repository's policy checkout is unknown"

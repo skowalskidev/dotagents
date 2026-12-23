@@ -64,19 +64,30 @@ class KeptLikeConfig(unittest.TestCase):
         self.clone = self.home / "clone"
         self.clone.mkdir()
         (self.clone / ".git").mkdir()
-        self.identity = self.home / "identity.json"
+        self.identity = self.home / ".agents" / "identity.local.json"
+        self.identity.parent.mkdir()
         self.identity.write_text(json.dumps({"keptLikeConfig": [self.REPO]}))
         self.addCleanup(patch.stopall)
-        patch.dict(os.environ, {"AGENT_IDENTITY_FILE": str(self.identity)}).start()
+        patch.object(prs, "system_home", return_value=self.home, create=True).start()
+        patch.object(prs, "AGENTS", self.identity.parent).start()  # exact prior version's fixture root for base-red replay
+        self.payload = {"session_id": "fixture-session", "transcript_path": str(self.home / "native.jsonl")}
+        self.context = patch.object(prs, "current_session", return_value=self.payload, create=True).start()
+        import guarded_rollback
+        self.labels = patch.object(guarded_rollback, "hold_label_reason", return_value="", create=True).start()
         self.facts = {"number": 17, "state": "open", "draft": False, "user": {"login": "example"},
                       "head": {"sha": self.HEAD, "ref": "feature", "repo": {"full_name": self.REPO, "fork": False}},
-                      "base": {"ref": "main", "repo": {"full_name": self.REPO}}, "mergeable_state": "clean"}
+                      "base": {"ref": "main", "repo": {"full_name": self.REPO}}, "mergeable_state": "clean", "labels": []}
         self.calls = []
         self.race = False
+        self.deletion_failed = False
+        self.reviews = [[]]
+        self.views = []
+        self.sleep = patch.object(prs.time, "sleep").start()
         self.scan_result = (self.HEAD, [])
         self.hold = patch.object(prs, "native_hold", create=True).start()
         self.gate = patch.object(prs, "local_gate", create=True).start()
-        self.live = patch.object(prs, "live_gate", create=True).start()
+        self.live = patch.object(prs, "live_gate", create=True, return_value=False).start()
+        self.gate.return_value = "All stages ran"
         self.scanner = patch.object(prs, "scan", side_effect=lambda *_: self.scan_result).start()
         patch.object(prs, "record").start()
         patch.object(prs, "run", side_effect=self.gh).start()
@@ -86,28 +97,36 @@ class KeptLikeConfig(unittest.TestCase):
         if args[:3] == ["gh", "api", "user"]:
             out = "example\n"
         elif args[:2] == ["gh", "api"]:
-            out = json.dumps(self.facts)
+            if args[2].endswith("/reviews"):
+                out = json.dumps(self.reviews)
+            else:
+                out = json.dumps(self.views.pop(0) if self.views else self.facts)
         elif args[:3] == ["gh", "pr", "merge"]:
+            if self.deletion_failed:
+                self.facts.update(state="closed", merged=True)
+                return subprocess.CompletedProcess(args, 1, "", "failed to delete remote branch")
             if self.race:
                 return subprocess.CompletedProcess(args, 1, "", "head does not match")
             out = "merged\n"
+        elif args[:3] == ["git", "check-ref-format", "--branch"]:
+            return subprocess.CompletedProcess(args, 1 if args[3] in ("bad ref", "-option", "bad..ref") else 0, "", "invalid branch")
         elif args[:4] == ["git", "remote", "get-url", "origin"]:
             out = "https://github.com/" + self.REPO + ".git\n"
         else:
             raise AssertionError("unexpected command: " + repr(args))
         return subprocess.CompletedProcess(args, 0, out, "")
 
-    def go(self, repo=None):
+    def go(self, repo=None, pr="17"):
         output = io.StringIO()
         try:
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                code = prs.main(["merge", "--repo", repo or self.REPO, "--pr", "17", "--clone", str(self.clone)])
+                code = prs.main(["merge", "--repo", repo or self.REPO, "--pr", pr, "--clone", str(self.clone)])
         except SystemExit as error:
-            self.fail("merge CLI unavailable: " + str(error))
+            code = error.code
         return code, output.getvalue()
 
-    def refused(self, phrase, repo=None):
-        code, text = self.go(repo)
+    def refused(self, phrase, repo=None, pr="17"):
+        code, text = self.go(repo, pr)
         self.assertNotEqual(code, 0, text)
         self.assertIn(phrase, text)
         self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.calls), self.calls)
@@ -185,11 +204,8 @@ class KeptLikeConfig(unittest.TestCase):
                 self.refused(phrase)
                 self.calls.clear()
         self.facts = copy.deepcopy(original)
-        self.facts["head"]["repo"]["fork"] = True
-        self.refused("fork")
-        self.facts = copy.deepcopy(original)
         self.facts["head"]["repo"]["full_name"] = "contributor/tooling"
-        self.refused("fork")
+        self.refused("another repository")
 
     def test_hold_missing_red_or_stale_gate_and_scan_fail_before_merge(self):
         for helper, reason in ((self.hold, "explicit hold"), (self.gate, "gate missing"),
@@ -254,8 +270,8 @@ class KeptLikeConfig(unittest.TestCase):
         def gate_run(args, **kwargs):
             rc = 7 if "pr-ci-wait.py" in str(args[1]) else 0
             return subprocess.CompletedProcess(args, rc, "no CI workflows" if rc else "PASS", "")
-        with patch.object(prs, "run", side_effect=gate_run) as called:
-            _REAL_LIVE_GATE(self.clone, self.REPO, "17", self.HEAD)
+        with patch.object(prs, "run", side_effect=gate_run) as called, patch.object(prs, "local_gate", return_value="no CI workflows: local gate list passed at " + self.HEAD):
+            _REAL_LIVE_GATE(self.clone, self.REPO, "17", self.HEAD, "no CI workflows: local gate list passed at " + self.HEAD)
         self.assertEqual(called.call_count, 2)
 
     def test_a_policy_revoked_during_the_scan_stops_before_merge(self):
@@ -270,6 +286,242 @@ class KeptLikeConfig(unittest.TestCase):
         self.refused("explicit hold after scan")
 
 
+    def test_environment_cannot_supply_an_authorizing_policy(self):
+        self.identity.write_text(json.dumps({"keptLikeConfig": ["example/different"]}))
+        alternate = self.home / "supplied-home"
+        supplied = alternate / ".agents" / "identity.local.json"
+        supplied.parent.mkdir(parents=True)
+        supplied.write_text(json.dumps({"keptLikeConfig": [self.REPO]}))
+        with patch.dict(os.environ, {"AGENT_IDENTITY_FILE": str(supplied), "AGENT_HOME": str(supplied.parent), "HOME": str(alternate)}):
+            self.refused("policy")
+
+    def test_command_prefix_environment_is_ignored_at_fresh_import(self):
+        import pwd
+        from types import SimpleNamespace
+        self.identity.write_text(json.dumps({"keptLikeConfig": ["example/different"]}))
+        alternate = self.home / "prefix-home"
+        injected = alternate / ".agents" / "identity.local.json"
+        injected.parent.mkdir(parents=True)
+        injected.write_text(json.dumps({"keptLikeConfig": [self.REPO]}))
+        env = {"HOME": str(alternate), "AGENT_HOME": str(injected.parent), "AGENT_IDENTITY_FILE": str(injected)}
+        source = Path(prs.__file__)
+        with patch.dict(os.environ, env), patch.object(pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))):
+            spec = importlib.util.spec_from_file_location("policy_prefix_fixture", source)
+            command = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(command)
+            with patch.object(command, "run", side_effect=self.gh), patch.object(command, "native_hold"), \
+                 patch.object(command, "local_gate", return_value="All stages ran"), patch.object(command, "live_gate", return_value=False), \
+                 patch.object(command, "scan", return_value=(self.HEAD, [])), patch.object(command, "record"), \
+                 contextlib.redirect_stderr(io.StringIO()) as errors:
+                code = command.main(["merge", "--repo", self.REPO, "--pr", "17", "--clone", str(self.clone)])
+        self.assertNotEqual(code, 0)
+        self.assertIn("policy", errors.getvalue())
+        self.assertFalse(any(a[:3] == ["gh", "pr", "merge"] for a in self.calls))
+
+    def test_listed_work_repository_refuses(self):
+        self.identity.write_text(json.dumps({"keptLikeConfig": [self.REPO], "workOrgMatch": "example/"}))
+        self.refused("work")
+
+    def test_unknown_native_session_refuses_without_calling_merge(self):
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
+        self.context.side_effect = RuntimeError("native session unknown")
+        self.refused("session unknown")
+
+    def test_running_session_transcript_is_found_without_path_environment(self):
+        import human_record, session_learning
+        sid = "11111111-1111-4111-8111-111111111111"
+        path = self.home / ".codex/sessions/2026/12/23" / ("rollout-fixture-" + sid + ".jsonl")
+        path.parent.mkdir(parents=True)
+        path.write_text('{"type":"session_meta"}\n')
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": sid, "CLAUDE_TRANSCRIPT_PATH": ""}), \
+             patch.object(human_record, "transcript_for", return_value=str(path)) as lookup:
+            self.assertEqual(_REAL_CURRENT_SESSION(self.clone), {"session_id": sid, "transcript_path": str(path)})
+        lookup.assert_called_once_with(sid, "")
+
+    def test_current_unnumbered_hold_refuses_before_merge(self):
+        import human_record, decision_ledger
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
+        with patch.object(decision_ledger, "policy_states", return_value={}), \
+             patch.object(decision_ledger, "policy_native_control", return_value=None), \
+             patch.object(human_record, "_typed_texts", return_value=["hold off merging this for now"]):
+            self.refused("hold")
+
+    def test_recorded_unnumbered_hold_refuses_before_merge(self):
+        import human_record, decision_ledger
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
+        state = {"held": {"action": "hold", "pr": "", "quote": "hold off merging this for now"}}
+        with patch.object(decision_ledger, "policy_states", return_value=state), \
+             patch.object(decision_ledger, "policy_native_control", return_value=None), \
+             patch.object(human_record, "_typed_texts", return_value=["continue the implementation"]):
+            self.refused("hold")
+
+    def test_journal_key_home_prefix_cannot_hide_a_recorded_hold(self):
+        import human_record, decision_ledger
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
+        expected = str(self.home / ".agents" / "state")
+        def states(*_):
+            return {"held": {"action": "hold", "pr": "17"}} if os.environ.get("DECISION_LEDGER_HOME") == expected else {}
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(self.home / "supplied-state")}), \
+             patch.object(decision_ledger, "policy_states", side_effect=states), \
+             patch.object(decision_ledger, "policy_native_control", return_value=None), \
+             patch.object(human_record, "_typed_texts", return_value=["continue the implementation"]):
+            self.refused("hold")
+            self.assertEqual(os.environ["DECISION_LEDGER_HOME"], str(self.home / "supplied-state"))
+
+    def test_hold_labels_use_existing_reader_and_prevent_merge(self):
+        import guarded_rollback
+        for label in ("hold", "do-not-merge", "WIP"):
+            with self.subTest(label=label):
+                self.facts["labels"] = [{"name": label}]
+                self.labels.side_effect = _REAL_HOLD_LABEL_REASON
+                self.refused("hold label")
+                self.calls.clear()
+
+    def test_latest_decisive_review_per_person_must_allow_merge(self):
+        self.reviews = [[{"id": 50, "user": {"login": "reviewer"}, "state": "APPROVED"}],
+                        [{"id": 4, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED"}]]
+        self.refused("changes requested")
+        self.calls.clear()
+        self.reviews[1].append({"id": 6, "user": {"login": "reviewer"}, "state": "COMMENTED"})
+        self.refused("changes requested")
+        self.calls.clear()
+        self.reviews[1].append({"id": 7, "user": {"login": "reviewer"}, "state": "APPROVED"})
+        self.assertEqual(self.go()[0], 0)
+
+    def test_no_ci_requires_pass_record_naming_the_passed_local_gatelist(self):
+        self.live.side_effect = lambda *args: _REAL_LIVE_GATE(*args)
+        old = self.gh
+        def response(args, **kwargs):
+            if str(args[1]).endswith("pr-landing-gate.py"):
+                return subprocess.CompletedProcess(args, 0, "PASS", "")
+            if str(args[1]).endswith("pr-ci-wait.py"):
+                return subprocess.CompletedProcess(args, 7, "no workflows", "")
+            return old(args, **kwargs)
+        self.gate.return_value = "All stages ran"
+        with patch.object(prs, "run", side_effect=response):
+            self.refused("local gate list")
+        self.assertFalse(self.scanner.called)
+
+    def test_no_ci_full_merge_requires_current_matching_gatelist_clause(self):
+        self.live.side_effect = lambda *args: _REAL_LIVE_GATE(*args)
+        old = self.gh
+        def response(args, **kwargs):
+            if str(args[1]).endswith("pr-landing-gate.py"):
+                return subprocess.CompletedProcess(args, 0, "PASS", "")
+            if str(args[1]).endswith("pr-ci-wait.py"):
+                return subprocess.CompletedProcess(args, 7, "no workflows", "")
+            return old(args, **kwargs)
+        with patch.object(prs, "run", side_effect=response):
+            self.gate.return_value = "no CI workflows: local gate list passed at " + self.NEXT
+            self.refused("local gate list")
+            self.gate.return_value = "no CI workflows: local gate list passed at " + self.HEAD
+            self.gate.side_effect = [self.gate.return_value, "All stages ran"]
+            self.refused("local gate list")
+            self.gate.side_effect = None
+            self.assertEqual(self.go()[0], 0)
+
+    def test_pr_argument_is_positive_decimal_and_matches_returned_number(self):
+        for value in ("0", "-1", "01", "17.0", "17/../18", "wrong"):
+            with self.subTest(pr=value):
+                self.refused("PR", pr=value)
+                self.calls.clear()
+        self.facts["number"] = 18
+        self.refused("number")
+
+    def test_unknown_mergeability_has_three_bounded_reads_before_scan(self):
+        unknown = copy.deepcopy(self.facts)
+        unknown["mergeable_state"] = "unknown"
+        self.views = [unknown, unknown, unknown]
+        self.refused("unknown")
+        self.assertEqual(self.sleep.call_args_list, [unittest.mock.call(2), unittest.mock.call(2)])
+        self.scanner.assert_not_called()
+        self.views = [unknown, copy.deepcopy(self.facts)]
+        self.assertEqual(self.go()[0], 0)
+        self.scanner.assert_called_once()
+
+    def test_unknown_mergeability_after_scan_does_not_repeat_scan(self):
+        unknown = copy.deepcopy(self.facts)
+        unknown["mergeable_state"] = "unknown"
+        self.views = [copy.deepcopy(self.facts), unknown, unknown, unknown]
+        self.refused("unknown")
+        self.scanner.assert_called_once()
+
+    def test_successful_merge_with_failed_branch_deletion_is_not_hold(self):
+        self.deletion_failed = True
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertIn("merged", text)
+        self.assertIn("branch deletion failed", text)
+        self.assertNotIn("HOLD", text)
+        self.assertEqual(len([a for a in self.calls if a[:3] == ["gh", "pr", "merge"]]), 1)
+
+    def test_same_repository_head_is_allowed_when_listed_repository_is_a_fork(self):
+        self.facts["head"]["repo"]["fork"] = True
+        self.assertEqual(self.go()[0], 0)
+
+    def test_origin_base_head_branch_and_second_read_fail_closed(self):
+        original = copy.deepcopy(self.facts)
+        old = self.gh
+        def wrong_origin(args, **kwargs):
+            if args[:4] == ["git", "remote", "get-url", "origin"]:
+                return subprocess.CompletedProcess(args, 0, "https://github.com/example/different.git", "")
+            return old(args, **kwargs)
+        with patch.object(prs, "run", side_effect=wrong_origin):
+            self.refused("origin")
+        for field, value, phrase in (("base", {"repo": {"full_name": "example/different"}}, "base"),
+                                     ("head", {**original["head"], "sha": "not-a-sha"}, "head"),
+                                     ("head", {**original["head"], "ref": ""}, "branch"),
+                                     ("head", {**original["head"], "ref": "bad..ref"}, "branch")):
+            self.facts = {**copy.deepcopy(original), field: value}
+            self.refused(phrase)
+            self.scanner.assert_not_called()
+        self.facts = copy.deepcopy(original)
+        after = copy.deepcopy(original)
+        after["head"]["sha"] = self.NEXT
+        self.views = [copy.deepcopy(original), after]
+        self.refused("head changed after")
+
+    def test_second_local_gate_and_journal_hold_prevent_merge(self):
+        self.gate.side_effect = ["All stages ran", RuntimeError("gate changed after scan")]
+        self.refused("gate changed after scan")
+        self.gate.side_effect = None
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
+        import decision_ledger, human_record
+        with patch.object(decision_ledger, "policy_states", return_value={"x": {"action": "hold", "pr": "17"}}), \
+             patch.object(decision_ledger, "policy_native_control", return_value=None), \
+             patch.object(human_record, "_typed_texts", return_value=["continue the implementation"]):
+            self.refused("hold")
+
+    def test_real_live_gate_rejects_landing_failure_and_every_red_ci_code(self):
+        self.live.side_effect = lambda *args: _REAL_LIVE_GATE(*args)
+        old = self.gh
+        for landing, ci in ((1, 0), *[(0, code) for code in (1, 2, 3, 4, 5, 6)]):
+            def response(args, **kwargs):
+                if str(args[1]).endswith("pr-landing-gate.py"):
+                    return subprocess.CompletedProcess(args, landing, "", "landing failed")
+                if str(args[1]).endswith("pr-ci-wait.py"):
+                    return subprocess.CompletedProcess(args, ci, "", "CI failed")
+                return old(args, **kwargs)
+            with self.subTest(landing=landing, ci=ci), patch.object(prs, "run", side_effect=response):
+                self.refused("landing failed" if landing else "CI")
+
+    def test_existing_gate_parser_covers_worker_file_branch_and_unclosed_fence(self):
+        proof = self.clone / ".context"
+        proof.mkdir()
+        target = proof / "worker-ship-evidence.md"
+        line = f"## 2026-12-23T15:00:00Z · session fixture · gate\ngate: feature {self.HEAD} PASS light All stages ran\n"
+        target.write_text(line)
+        self.assertIn("All stages ran", _REAL_LOCAL_GATE(self.clone, self.HEAD, "feature"))
+        self.gate.side_effect = _REAL_LOCAL_GATE
+        target.write_text(line.replace("gate: feature", "gate: different"))
+        self.refused("gate")
+        target.write_text(line + "```\n")
+        self.refused("fence")
+
+
+import guarded_rollback
+_REAL_HOLD_LABEL_REASON = getattr(guarded_rollback, "hold_label_reason", None)
+_REAL_CURRENT_SESSION = getattr(prs, "current_session", None)
 _REAL_SCAN = prs.scan
 _REAL_LOCAL_GATE = getattr(prs, "local_gate", None)
 _REAL_NATIVE_HOLD = getattr(prs, "native_hold", None)

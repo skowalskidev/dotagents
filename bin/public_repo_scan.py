@@ -24,15 +24,22 @@ import argparse
 import importlib.util
 import json
 import os
+import pwd
 import re
 import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
+def system_home():
+    """The OS account home, unaffected by command-prefix environment variables."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 CODE = Path(__file__).resolve().parent.parent  # this config checkout: the secret scan
-AGENTS = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents"))  # the live home: the overlay and the record
+AGENTS = system_home() / ".agents"
 RECORD = AGENTS / "state" / "public-repo-scan.jsonl"
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 PRIVATE_IP = re.compile(rb"\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\.\d{1,3}\.\d{1,3}\b"
@@ -43,9 +50,9 @@ def run(args, cwd=None, **kw):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, **kw)
 
 
-def kept_repos():
+def kept_repos(repo=None):
     """The private, literal owner/repo allowlist. Missing or invalid data grants nothing."""
-    path = Path(os.environ.get("AGENT_IDENTITY_FILE") or AGENTS / "identity.local.json")
+    path = system_home() / ".agents" / "identity.local.json"
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError as error:
@@ -66,11 +73,16 @@ def kept_repos():
             raise ValueError("keptLikeConfig policy entries must be strings")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", value) or value.endswith(".git"):
             raise ValueError("keptLikeConfig policy entries must be exact owner/repo names, without .git")
+    work = data.get("workOrgMatch", "")
+    if not isinstance(work, str):
+        raise ValueError("keptLikeConfig policy malformed: workOrgMatch must be a string")
+    if repo and work and work.casefold() in ("https://github.com/" + repo).casefold():
+        raise ValueError("keptLikeConfig policy cannot authorize a work repository")
     return values
 
 
 def require_repo(repo):
-    if repo not in kept_repos():
+    if repo not in kept_repos(repo):
         raise ValueError("repository not exactly in keptLikeConfig policy")
 
 
@@ -81,15 +93,64 @@ def checked(args, cwd=None):
     return result.stdout.strip()
 
 
+def current_session(clone):
+    """Find this session through the native transcript readers, never a supplied transcript path."""
+    import human_record
+    import session_learning
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or ""
+    try:
+        if str(uuid.UUID(sid)) != sid:
+            raise ValueError("invalid session id")
+    except ValueError as error:
+        raise RuntimeError("native session unknown; run from the active agent session") from error
+    path = human_record.transcript_for(sid, "")
+    if not path:
+        matches = session_learning.transcripts(sid)
+        if len(matches) != 1:
+            raise RuntimeError("native session transcript unknown or ambiguous")
+        path = str(matches[0][1])
+    target = Path(path)
+    codex = system_home() / ".codex" / "sessions"
+    if (codex in target.parents and target.name.startswith("rollout-") and target.name.endswith(sid + ".jsonl")
+            and target.is_file() and target.resolve(strict=True) == target):
+        return {"session_id": sid, "transcript_path": str(target)}
+    try:
+        human_record._standing_path(path, sid, clone)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise RuntimeError("native session transcript is not in its verified store") from error
+    return {"session_id": sid, "transcript_path": path}
+
+
 def native_hold(clone, repo, pr):
+    """Use the real account's journal key home, not a command-prefix override."""
+    before = os.environ.get("DECISION_LEDGER_HOME")
+    os.environ["DECISION_LEDGER_HOME"] = str(system_home() / ".agents" / "state")
+    try:
+        _native_hold(clone, repo, pr)
+    finally:
+        if before is None:
+            os.environ.pop("DECISION_LEDGER_HOME", None)
+        else:
+            os.environ["DECISION_LEDGER_HOME"] = before
+
+
+def _native_hold(clone, repo, pr):
     """Read existing verified native controls; never create a merge order."""
     import decision_ledger
+    import human_record
+    payload = current_session(clone)
     state = decision_ledger.policy_states(clone, repo)
-    payload = {"session_id": os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "",
-               "transcript_path": os.environ.get("CLAUDE_TRANSCRIPT_PATH") or ""}
     control = decision_ledger.policy_native_control(payload, clone, repo, pr, state)
-    if (control and not control[1]) or (not control and any(d.get("pr") == pr and d.get("action") in ("hold", "cancel") for d in state.values())):
+    typed = decision_ledger._typed()
+    if (control and not control[1]) or (not control and any(
+            d.get("action") in ("hold", "cancel") and (d.get("pr") == pr or
+            not d.get("pr") and typed.holds(str(d.get("quote") or ""), pr)) for d in state.values())):
         raise RuntimeError("explicit hold on this PR in the native ledger")
+    for text in reversed(human_record._typed_texts(payload["transcript_path"])):
+        if typed.explicit_order(text, pr):
+            break
+        if typed.holds(text, pr) and typed._hold_scope_covers(text, set(), pr):
+            raise RuntimeError("explicit hold in this native session")
 
 
 def local_gate(clone, head, branch):
@@ -110,23 +171,63 @@ def local_gate(clone, head, branch):
     spec = importlib.util.spec_from_file_location("_public_scan_readiness", CODE / "hooks" / "ready-claim-guard.py")
     reader = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(reader)
-    ok, reason = reader.verdict(sorted(records, key=lambda r: r[5]), head, ship_evidence.TIER_RANK)
+    records.sort(key=lambda r: r[5])
+    ok, reason = reader.verdict(records, head, ship_evidence.TIER_RANK)
     if not ok:
         raise RuntimeError("local gate refused: " + reason)
+    return next(r[4] for r in reversed(records) if r[1] == head)
 
 
-def live_gate(clone, repo, pr, head):
+def no_ci_gate(reason, head):
+    match = re.search(r"\bno CI workflows: local gate list passed at ([0-9a-f]{7,40})\b", reason or "")
+    if not match or not head.startswith(match[1]):
+        raise RuntimeError("no CI: the PASS record does not name the passed local gate list; run "
+                           "~/.agents/hooks/intent-ledger.sh note gatelist <results-file>, then "
+                           "~/.agents/hooks/intent-ledger.sh gate <branch> " + head + " PASS <tier> 'All stages ran'")
+
+
+def live_gate(clone, repo, pr, head, gate_reason=None):
     checked([sys.executable, str(CODE / "bin" / "pr-landing-gate.py"), "--repo", repo, "--pr", pr], cwd=clone)
     result = run([sys.executable, str(CODE / "bin" / "pr-ci-wait.py"), "--repo", repo, "--pr", pr,
                   "--sha", head, "--once"], cwd=clone)
-    # Exit 7 is the existing no-workflow path. The exact-head PASS above was recorded by
-    # intent-ledger.sh only after its local gatelist passed; no new CI waiver or record is created.
+    # A PASS can predate an open PR, so it alone does not prove that the local gatelist ran.
+    # Exit 7 requires the writer's explicit passed-gatelist clause on this exact-head record.
     if result.returncode not in (0, 7):
         raise RuntimeError("live CI refused: " + (result.stderr or result.stdout or "checks did not pass").strip())
+    if result.returncode == 7:
+        no_ci_gate(gate_reason, head)
+    return result.returncode == 7
+
+
+def pr_number(value):
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("PR must be a positive decimal number without leading zeroes")
+    return value
+
+
+def review_hold(clone, repo, pr):
+    pages = json.loads(checked(["gh", "api", f"repos/{repo}/pulls/{pr}/reviews", "--paginate", "--slurp"], cwd=clone))
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise RuntimeError("PR reviews are unreadable")
+    latest = {}
+    for review in (review for page in pages for review in page):
+        if not isinstance(review, dict) or type(review.get("id")) is not int or not isinstance(review.get("user"), dict):
+            raise RuntimeError("PR review identity is unreadable")
+        who, state = review["user"].get("login"), review.get("state")
+        if not isinstance(who, str) or not who or state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED", "PENDING"):
+            raise RuntimeError("PR review state is unreadable")
+        # A comment or an unfinished review does not dismiss requested changes.
+        if state in ("COMMENTED", "PENDING"):
+            continue
+        # GitHub returns reviews in chronological order across these paginated responses.
+        latest[who] = state
+    if "CHANGES_REQUESTED" in latest.values():
+        raise RuntimeError("PR has changes requested in a reviewer's latest decision")
 
 
 def merge(repo, pr, clone):
     require_repo(repo)
+    pr = pr_number(pr)
     import monitoring_only
     origin = checked(["git", "remote", "get-url", "origin"], cwd=clone)
     if monitoring_only.repo_slug(origin) != repo:
@@ -134,29 +235,47 @@ def merge(repo, pr, clone):
     viewer = checked(["gh", "api", "user", "--jq", ".login"], cwd=clone)
 
     def view():
-        facts = json.loads(checked(["gh", "api", f"repos/{repo}/pulls/{pr}"], cwd=clone))
+        for attempt in range(3):
+            facts = json.loads(checked(["gh", "api", f"repos/{repo}/pulls/{pr}"], cwd=clone))
+            if facts.get("mergeable_state") != "unknown":
+                break
+            if attempt < 2:
+                time.sleep(2)
+        if type(facts.get("number")) is not int or str(facts["number"]) != pr:
+            raise ValueError("returned PR number does not match the requested PR")
         if facts.get("state") != "open":
             raise ValueError("PR is not open")
         if facts.get("draft") is not False:
             raise ValueError("PR is a draft or its draft status is unavailable")
         source = (facts.get("head") or {}).get("repo") or {}
-        if source.get("fork") is not False or source.get("full_name") != repo:
-            raise ValueError("PR head is from a fork or another repository")
+        if source.get("full_name") != repo:
+            raise ValueError("PR head is from another repository")
         if (facts.get("base") or {}).get("repo", {}).get("full_name") != repo:
             raise ValueError("PR base does not match the policy repository")
         if not viewer or (facts.get("user") or {}).get("login") != viewer:
             raise ValueError("PR author is not the signed-in account")
+        if facts.get("mergeable_state") == "unknown":
+            raise ValueError("PR mergeability is unknown after 3 reads, 2 seconds apart")
         if facts.get("mergeable_state") != "clean":
             raise ValueError("PR mergeability is not clean")
+        read_head, read_branch = facts["head"].get("sha"), facts["head"].get("ref")
+        if not isinstance(read_head, str) or not re.fullmatch(r"[0-9a-f]{40}", read_head):
+            raise ValueError("PR head is unavailable or malformed")
+        if not isinstance(read_branch, str) or not read_branch:
+            raise ValueError("PR branch is unavailable or malformed")
+        checked(["git", "check-ref-format", "--branch", read_branch], cwd=clone)
+        import guarded_rollback
+        label_reason = guarded_rollback.hold_label_reason(facts)
+        if label_reason:
+            raise RuntimeError(label_reason)
+        review_hold(clone, repo, pr)
         return facts
 
     facts = view()
     head, branch = facts["head"].get("sha"), facts["head"].get("ref")
-    if not re.fullmatch(r"[0-9a-f]{40}", head or "") or not branch:
-        raise ValueError("PR head or branch is unavailable")
     native_hold(clone, repo, pr)
-    local_gate(clone, head, branch)
-    live_gate(clone, repo, pr, head)
+    gate_reason = local_gate(clone, head, branch)
+    no_ci = live_gate(clone, repo, pr, head, gate_reason)
     scanned, problems = scan(repo, pr, clone)
     if scanned != head:
         raise RuntimeError("PR head changed during the scan")
@@ -167,15 +286,26 @@ def merge(repo, pr, clone):
         raise RuntimeError("PR head changed after the scan")
     require_repo(repo)
     native_hold(clone, repo, pr)
-    local_gate(clone, head, branch)
-    checked(["gh", "pr", "merge", pr, "-R", repo, "--match-head-commit", head, "--squash", "--delete-branch"], cwd=clone)
+    gate_reason = local_gate(clone, head, branch)
+    if no_ci:
+        no_ci_gate(gate_reason, head)
+    result = run(["gh", "pr", "merge", pr, "-R", repo, "--match-head-commit", head, "--squash", "--delete-branch"], cwd=clone)
+    if result.returncode:
+        # gh can finish the merge and fail its subsequent branch deletion. Never retry a completed merge.
+        status = json.loads(checked(["gh", "api", f"repos/{repo}/pulls/{pr}"], cwd=clone))
+        if (type(status.get("number")) is int and str(status["number"]) == pr and status.get("merged") is True
+                and (status.get("head") or {}).get("sha") == head):
+            print(f"public-repo-scan: PR {repo}#{pr} merged; branch deletion failed: "
+                  + (result.stderr or result.stdout or "cleanup was not confirmed").strip())
+            return
+        raise RuntimeError((result.stderr or result.stdout or "merge command failed").strip())
 
 
 def private_strings():
     """Strings that must never reach a public repo beyond the identity overlay's own list."""
-    found = {str(Path.home()), socket.gethostname().split(".")[0]}
+    found = {str(system_home()), socket.gethostname().split(".")[0]}
     try:
-        registry = json.loads((Path.home() / ".config" / "agents" / "machines.json").read_text())
+        registry = json.loads((system_home() / ".config" / "agents" / "machines.json").read_text())
         for m in registry.get("machines", []):
             found |= {str(m.get(k)) for k in ("name", "ssh", "herdr") if m.get(k)}
     except (OSError, ValueError):
@@ -213,7 +343,7 @@ def scan(repo: str, pr: str, clone: Path) -> tuple:
         return head, [f"could not find the merge base of {head[:12]} and origin/{base_ref}"]
     problems = []
     secret = run(["bash", str(CODE / "dotfiles" / "secret-scan.sh"), "--range", f"{base}..{head}"], cwd=clone,
-                 env={**os.environ, "AGENT_IDENTITY_FILE": str(Path.home() / ".agents" / "identity.local.json")})
+                 env={**os.environ, "AGENT_IDENTITY_FILE": str(system_home() / ".agents" / "identity.local.json")})
     if secret.returncode:
         problems.append("secret scan: " + (secret.stderr.strip().splitlines() or ["blocked"])[0])
     strings = private_strings()
@@ -294,7 +424,7 @@ def main(argv):
     p.add_argument("--head", required=True)
     p = sub.add_parser("merge")
     p.add_argument("--repo", required=True)
-    p.add_argument("--pr", required=True)
+    p.add_argument("--pr", required=True, type=pr_number)
     p.add_argument("--clone", required=True)
     ap.add_argument("--repo")
     ap.add_argument("--pr")
@@ -306,7 +436,7 @@ def main(argv):
             merge(a.repo, a.pr, Path(a.clone).expanduser())
             print(f"public-repo-scan: merge command completed for {a.repo}#{a.pr}")
             return 0
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, argparse.ArgumentTypeError, subprocess.SubprocessError) as error:
         print(f"public-repo-scan: HOLD: {error}", file=sys.stderr)
         return 1
     if a.cmd == "passed":
