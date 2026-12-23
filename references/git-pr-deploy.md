@@ -485,9 +485,13 @@ in order:
 TEST: `bin/public_repo_scan.test.py` flags a home path, private IP or failing test file.
 DO use `python3 ~/.agents/bin/public_repo_scan.py merge --repo <owner/name> --pr <N> --clone <checkout>`
 to perform steps 3 and 4 together. It requires an exact private policy entry, an own open non-draft PR
-whose head belongs to that same repo, with no hold in this native session or its journal and no hold
-label or changes-requested review, the existing passing local gate on this exact head, current landing
+whose head belongs to that same repo, with no hold in either native session or any registered worktree's
+signed journal, including unnumbered holds, and no hold label or changes-requested review, the existing passing local gate on this exact head, current landing
 checks and a fresh scan, then pins the squash merge. A listed repository may itself be a fork.
+When both native session IDs differ, read both; an unreadable session refuses. An unnumbered hold has
+no expiry. Only Simon's later native typed reply in that repository, in any session, releases it:
+`merge #N`, `merge it`, `go on` or `continue`. Apply that same rule to session and journal holds.
+The refusal quotes his words and date and names the exact release reply; an agent's journal entry grants none.
 With `-R`, head-branch deletion covers GitHub only; remove the local branch and worktree through the
 usual task-owned cleanup. A missing, empty or
 malformed policy refuses this route even with an old scan receipt; never fall back to an unscanned

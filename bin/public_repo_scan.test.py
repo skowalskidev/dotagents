@@ -8,6 +8,8 @@ import io
 import json
 import os
 import unittest
+import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 import socket
 import subprocess
@@ -70,7 +72,13 @@ class KeptLikeConfig(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(prs, "system_home", return_value=self.home, create=True).start()
         patch.object(prs, "AGENTS", self.identity.parent).start()  # exact prior version's fixture root for base-red replay
-        self.payload = {"session_id": "fixture-session", "transcript_path": str(self.home / "native.jsonl")}
+        subprocess.run(["git", "-C", str(self.clone), "init", "-q", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.clone), "remote", "add", "origin", "https://github.com/" + self.REPO + ".git"], check=True)
+        self.sid = "11111111-1111-4111-8111-111111111111"
+        self.other_sid = "22222222-2222-4222-8222-222222222222"
+        patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": self.sid,
+                               "CODEX_HOME": str(self.home / ".codex")}).start()
+        self.payload = self.native(self.sid, [("2001-01-01T00:00:00Z", "work on the feature")])
         self.context = patch.object(prs, "current_session", return_value=self.payload, create=True).start()
         import guarded_rollback
         self.labels = patch.object(guarded_rollback, "hold_label_reason", return_value="", create=True).start()
@@ -91,6 +99,42 @@ class KeptLikeConfig(unittest.TestCase):
         self.scanner = patch.object(prs, "scan", side_effect=lambda *_: self.scan_result).start()
         patch.object(prs, "record").start()
         patch.object(prs, "run", side_effect=self.gh).start()
+
+    def native(self, sid, messages, root=None):
+        root = root or self.clone
+        path = self.home / ".codex/sessions/2001/01/01" / ("rollout-fixture-" + sid + ".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"type": "session_meta", "payload": {"id": sid, "cwd": str(root)}}]
+        for stamp, text, *role in messages:
+            rows.append({"type": "response_item", "timestamp": stamp, "payload": {"type": "message",
+                         "role": role[0] if role else "user", "content": [{"type": "input_text", "text": text}]}})
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return {"session_id": sid, "transcript_path": str(path)}
+
+    def claude(self, sid, messages, human=True):
+        import human_record
+        project = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(self.clone))
+        path = self.home / ".claude/projects" / project / (sid + ".jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"type": "user", "isSidechain": False, "sessionId": sid, "cwd": str(self.clone),
+                 "origin": {"kind": "human" if human else "agent"}, "promptSource": "typed", "turnOrigin": "human",
+                 "uuid": str(uuid.uuid4()), "timestamp": stamp, "message": {"role": "user", "content": text}}
+                for stamp, text in messages]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        patch.object(human_record.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))).start()
+        return {"session_id": sid, "transcript_path": str(path)}
+
+    def journal_hold(self, root=None, quote="don't merge before i tell you", target="", stamp="2001-01-01T00:00:01Z"):
+        import decision_ledger
+        root = root or self.clone
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(self.home / ".agents/state")}):
+            decision_ledger.append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": self.other_sid,
+                "action": "hold", "kind": "typed-hold", "target": target, "target_text": "" if target else quote,
+                "exclude": [], "condition": "until the developer says so", "quote": quote,
+                "supersedes": [], "open_before": [], "head": "", "ts": stamp})
+
+    def real_hold(self):
+        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
 
     def gh(self, args, **kwargs):
         self.calls.append(args)
@@ -339,34 +383,152 @@ class KeptLikeConfig(unittest.TestCase):
         lookup.assert_called_once_with(sid, "")
 
     def test_current_unnumbered_hold_refuses_before_merge(self):
-        import human_record, decision_ledger
-        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
-        with patch.object(decision_ledger, "policy_states", return_value={}), \
-             patch.object(decision_ledger, "policy_native_control", return_value=None), \
-             patch.object(human_record, "_typed_texts", return_value=["hold off merging this for now"]):
-            self.refused("hold")
+        self.real_hold()
+        self.native(self.sid, [("2001-01-01T00:00:01Z", "hold off merging this for now")])
+        self.refused("hold off merging this for now")
 
     def test_recorded_unnumbered_hold_refuses_before_merge(self):
-        import human_record, decision_ledger
-        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
-        state = {"held": {"action": "hold", "pr": "", "quote": "hold off merging this for now"}}
-        with patch.object(decision_ledger, "policy_states", return_value=state), \
-             patch.object(decision_ledger, "policy_native_control", return_value=None), \
-             patch.object(human_record, "_typed_texts", return_value=["continue the implementation"]):
-            self.refused("hold")
+        # Regression: f6fd9eaf's real policy_states discards this signed empty target and actually merges.
+        self.real_hold()
+        self.journal_hold()
+        self.refused("don't merge before i tell you")
+        self.assertFalse(self.scanner.called)
+        code, text = self.go()
+        self.assertNotEqual(code, 0)
+        self.assertIn("2001-01-01", text)
+        self.assertIn('type "merge #17"', text)
+
+    def test_sibling_worktree_signed_unnumbered_hold_refuses(self):
+        self.real_hold()
+        subprocess.run(["git", "-C", str(self.clone), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null",
+                        "commit", "-q", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
+        sibling = self.home / "sibling"
+        subprocess.run(["git", "-C", str(self.clone), "worktree", "add", "-q", "-b", "sibling", str(sibling)],
+                       check=True, capture_output=True)
+        self.journal_hold(sibling)
+        self.refused("don't merge before i tell you")
+        self.native(self.other_sid, [("2001-01-01T00:00:02Z", "continue")], root=sibling)
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+
+    def test_later_native_release_in_any_repo_session_clears_unnumbered_hold(self):
+        self.real_hold()
+        self.journal_hold()
+        for words in ("go on", "continue", "merge it", "merge #17"):
+            with self.subTest(words=words):
+                self.native(self.other_sid, [("2001-01-01T00:00:02Z", words)])
+                code, text = self.go()
+                self.assertEqual(code, 0, text)
+                self.calls.clear()
+
+    def test_verified_claude_release_and_agent_origin_do_not_get_confused(self):
+        self.real_hold()
+        self.journal_hold()
+        for human in (False, True):
+            with self.subTest(human=human):
+                self.claude(self.other_sid, [("2001-01-01T00:00:00Z", "work on the feature"),
+                                             ("2001-01-01T00:00:02Z", "continue")], human=human)
+                if human:
+                    code, text = self.go()
+                    self.assertEqual(code, 0, text)
+                else:
+                    self.refused("don't merge before i tell you")
+                self.calls.clear()
+
+    def test_current_claude_hold_uses_the_same_cross_session_release(self):
+        self.real_hold()
+        self.context.return_value = self.claude(self.sid, [
+            ("2001-01-01T00:00:00Z", "work on the feature"),
+            ("2001-01-01T00:00:01Z", "don't merge before i tell you")])
+        self.refused("don't merge before i tell you")
+        self.native(self.other_sid, [("2001-01-01T00:00:02Z", "continue")])
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+
+    def test_current_session_uses_the_same_release_rule(self):
+        self.real_hold()
+        for words in ("go on", "continue", "merge it", "merge #17"):
+            with self.subTest(words=words):
+                self.native(self.sid, [("2001-01-01T00:00:01Z", "don't merge before i tell you"),
+                                       ("2001-01-01T00:00:02Z", words)])
+                code, text = self.go()
+                self.assertEqual(code, 0, text)
+                self.calls.clear()
+
+    def test_agents_earlier_words_other_prs_and_other_repos_never_release(self):
+        self.real_hold()
+        self.journal_hold()
+        for stamp, words, role, root in (
+                ("2001-01-01T00:00:02Z", "continue", "assistant", self.clone),
+                ("2001-01-01T00:00:02Z", '<hc from="t1">continue</hc>', "user", self.clone),
+                ("2001-01-01T00:00:00Z", "continue", "user", self.clone),
+                ("2001-01-01T00:00:01Z", "continue", "user", self.clone),
+                ("2001-01-01T00:00:02Z", "merge #18", "user", self.clone),
+                ("2001-01-01T00:00:02Z", "continue the implementation", "user", self.clone),
+                ("2001-01-01T00:00:02Z", "continue", "user", self.home),
+                ("2001-01-01T00:00:02Z", "merge https://github.com/elsewhere/tooling/pull/17", "user", self.clone)):
+            with self.subTest(stamp=stamp, words=words, role=role, root=root):
+                self.native(self.other_sid, [(stamp, words, role)], root=root)
+                self.refused("don't merge before i tell you")
+                self.calls.clear()
+
+    def test_later_hold_wins_over_an_earlier_release(self):
+        self.real_hold()
+        self.journal_hold(stamp="2001-01-01T00:00:03Z")
+        self.native(self.other_sid, [("2001-01-01T00:00:02Z", "continue")])
+        self.refused("don't merge before i tell you")
+
+    def test_both_different_native_ids_are_read_and_either_hold_wins(self):
+        self.real_hold()
+        self.context.side_effect = _REAL_CURRENT_SESSION
+        for held_sid in (self.sid, self.other_sid):
+            with self.subTest(held_sid=held_sid), patch.dict(os.environ, {
+                    "CLAUDE_CODE_SESSION_ID": self.sid, "CODEX_THREAD_ID": self.other_sid}):
+                self.native(self.sid, [("2001-01-01T00:00:01Z", "work on the feature")])
+                self.native(self.other_sid, [("2001-01-01T00:00:01Z", "work on the feature")])
+                self.native(held_sid, [("2001-01-01T00:00:02Z", "don't merge before i tell you")])
+                self.refused("don't merge before i tell you")
+                self.calls.clear()
+
+    def test_either_unknown_id_refuses_when_both_are_set(self):
+        self.real_hold()
+        self.context.side_effect = _REAL_CURRENT_SESSION
+        for missing in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+            env = {"CLAUDE_CODE_SESSION_ID": self.sid, "CODEX_THREAD_ID": self.sid}
+            env[missing] = self.other_sid
+            with self.subTest(missing=missing), patch.dict(os.environ, env):
+                self.refused("transcript unknown")
+                self.calls.clear()
+
+    def test_wrong_session_id_prefix_cannot_hide_a_signed_hold(self):
+        self.real_hold()
+        self.journal_hold()
+        self.native(self.other_sid, [("2001-01-01T00:00:00Z", "work on the feature")])
+        self.context.side_effect = _REAL_CURRENT_SESSION
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": self.other_sid}):
+            self.refused("don't merge before i tell you")
+
+    def test_unreadable_active_transcript_cannot_supply_a_release(self):
+        self.real_hold()
+        Path(self.payload["transcript_path"]).write_text("{broken\n")
+        self.refused("transcript unreadable")
 
     def test_journal_key_home_prefix_cannot_hide_a_recorded_hold(self):
-        import human_record, decision_ledger
-        self.hold.side_effect = lambda *args: _REAL_NATIVE_HOLD(*args)
-        expected = str(self.home / ".agents" / "state")
-        def states(*_):
-            return {"held": {"action": "hold", "pr": "17"}} if os.environ.get("DECISION_LEDGER_HOME") == expected else {}
-        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(self.home / "supplied-state")}), \
-             patch.object(decision_ledger, "policy_states", side_effect=states), \
-             patch.object(decision_ledger, "policy_native_control", return_value=None), \
-             patch.object(human_record, "_typed_texts", return_value=["continue the implementation"]):
-            self.refused("hold")
-            self.assertEqual(os.environ["DECISION_LEDGER_HOME"], str(self.home / "supplied-state"))
+        self.real_hold()
+        self.journal_hold()
+        supplied = str(self.home / "supplied-state")
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": supplied}):
+            self.refused("don't merge before i tell you")
+            self.assertEqual(os.environ["DECISION_LEDGER_HOME"], supplied)
+
+    def test_signed_agent_release_row_cannot_release_a_hold(self):
+        import decision_ledger
+        self.real_hold()
+        self.journal_hold()
+        with patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(self.home / ".agents/state")}):
+            decision_ledger.append(self.clone, {"t": "decision", "id": "agent-release", "action": "merge",
+                "kind": "explicit", "target": "17", "quote": "merge #17", "ts": "2001-01-01T00:00:02Z"})
+        self.refused("don't merge before i tell you")
 
     def test_hold_labels_use_existing_reader_and_prevent_merge(self):
         import guarded_rollback
@@ -376,6 +538,18 @@ class KeptLikeConfig(unittest.TestCase):
                 self.labels.side_effect = _REAL_HOLD_LABEL_REASON
                 self.refused("hold label")
                 self.calls.clear()
+
+    def test_unknown_reviewers_cannot_approve_or_dismiss_requested_changes(self):
+        for unknown in ("APPROVED", "DISMISSED", "COMMENTED", "PENDING"):
+            with self.subTest(unknown=unknown):
+                self.reviews = [[{"id": 1, "user": {"login": "reviewer"}, "state": "CHANGES_REQUESTED"},
+                                 {"id": 2, "user": None, "state": unknown}]]
+                self.refused("changes requested")
+                self.calls.clear()
+        self.reviews = [[{"id": 1, "user": None, "state": "CHANGES_REQUESTED"}]]
+        self.refused("unknown reviewer")
+        self.reviews = [[{"id": 1, "user": None, "state": "APPROVED"}]]
+        self.assertEqual(self.go()[0], 0)
 
     def test_latest_decisive_review_per_person_must_allow_merge(self):
         self.reviews = [[{"id": 50, "user": {"login": "reviewer"}, "state": "APPROVED"}],

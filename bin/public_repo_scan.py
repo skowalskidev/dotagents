@@ -93,11 +93,11 @@ def checked(args, cwd=None):
     return result.stdout.strip()
 
 
-def current_session(clone):
+def current_session(clone, sid=None):
     """Find this session through the native transcript readers, never a supplied transcript path."""
     import human_record
     import session_learning
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or ""
+    sid = sid if sid is not None else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or ""
     try:
         if str(uuid.UUID(sid)) != sid:
             raise ValueError("invalid session id")
@@ -134,23 +134,151 @@ def native_hold(clone, repo, pr):
             os.environ["DECISION_LEDGER_HOME"] = before
 
 
-def _native_hold(clone, repo, pr):
-    """Read existing verified native controls; never create a merge order."""
-    import decision_ledger
+def session_messages(payload, clone, roots):
+    """Read native user words with their repository and original time, never assistant/tool text."""
     import human_record
-    payload = current_session(clone)
-    state = decision_ledger.policy_states(clone, repo)
-    control = decision_ledger.policy_native_control(payload, clone, repo, pr, state)
+    path, sid = Path(payload["transcript_path"]), payload["session_id"]
+    try:
+        # Validate complete input as well: the native Claude reader skips malformed frames.
+        with path.open(encoding="utf-8") as stream:
+            rows = [json.loads(line) for line in stream if line.strip()]
+        if not rows or not all(isinstance(row, dict) for row in rows):
+            raise ValueError("empty or malformed native transcript")
+        if rows[0].get("type") == "session_meta":
+            meta = rows[0].get("payload") or {}
+            if meta.get("id") != sid:
+                raise ValueError("native transcript session identity differs")
+            cwd = meta.get("cwd")
+            scopes = {}
+            for row in rows[1:]:
+                body = row.get("payload") or {}
+                if row.get("type") == "turn_context":
+                    cwd = body.get("cwd")
+                if row.get("type") == "response_item" and body.get("type") == "message" and body.get("role") == "user":
+                    stamp = str(row.get("timestamp") or "")
+                    scopes[stamp] = scopes.get(stamp, True) and bool(cwd and Path(cwd).resolve() in roots)
+            return [{"quote": text, "ts": stamp} for text, stamp in human_record._typed_stamped(str(path))
+                    if scopes.get(stamp)]
+        if rows[0].get("type") == "response_item":
+            raise ValueError("native Codex session metadata is missing")
+        events = human_record.standing_events(str(path), sid, clone, native_text=True)
+        return [{"quote": event["message"], "ts": event["ts"], "release_eligible": event.get("eligible_for_grant", False)}
+                for event in events
+                if human_record.verify_standing_event(event, clone, allow_first=True, native_text=True)]
+    except (OSError, ValueError, TypeError, AttributeError) as error:
+        raise RuntimeError("native session transcript unreadable: " + sid) from error
+
+
+def repo_sessions(roots):
+    """Discover other native sessions from fixed account stores, independent of session-id prefixes."""
+    import boundaries
+    home = system_home()
+    homes = {home / ".claude"}
+    identity = boundaries.identity(home / ".agents" / "identity.local.json")
+    for profile in boundaries.profiles(identity).values():
+        value = profile["logins"].get("claude")
+        if isinstance(value, str):
+            candidate = home / value[2:] if value.startswith("~/") else Path(value)
+            if candidate.parent == home and re.fullmatch(r"\.claude-[a-zA-Z0-9_-]+", candidate.name):
+                homes.add(candidate)
+    for native in homes:
+        for root in roots:
+            project = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+            for path in (native / "projects" / project).glob("*.jsonl"):
+                if path.resolve() == path and path.is_file():
+                    yield {"session_id": path.stem, "transcript_path": str(path)}
+    for path in (home / ".codex" / "sessions").glob("*/*/*/rollout-*.jsonl"):
+        if path.resolve() != path or not path.is_file():
+            continue
+        try:
+            with path.open(encoding="utf-8") as stream:
+                first = json.loads(stream.readline())
+            meta = first.get("payload") or {}
+            # The per-turn reader scopes words even if this session later changes its cwd.
+            if (first.get("type") == "session_meta" and str(uuid.UUID(meta.get("id", ""))) == meta.get("id")
+                    and path.name.endswith(meta["id"] + ".jsonl")):
+                yield {"session_id": meta["id"], "transcript_path": str(path)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue  # An unrelated unreadable session grants no release.
+
+
+def hold_release(text, repo, pr, numbered=False):
+    """One release predicate for journal and current-session holds. Call only on native user words."""
+    import decision_ledger
     typed = decision_ledger._typed()
-    if (control and not control[1]) or (not control and any(
-            d.get("action") in ("hold", "cancel") and (d.get("pr") == pr or
-            not d.get("pr") and typed.holds(str(d.get("quote") or ""), pr)) for d in state.values())):
-        raise RuntimeError("explicit hold on this PR in the native ledger")
-    for text in reversed(human_record._typed_texts(payload["transcript_path"])):
-        if typed.explicit_order(text, pr):
-            break
-        if typed.holds(text, pr) and typed._hold_scope_covers(text, set(), pr):
-            raise RuntimeError("explicit hold in this native session")
+    text = typed.own_text(text)
+    refs = re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+|([\w.-]+/[\w.-]+)#\d+|"
+                      r"(?:--repo|-R|\brepository|\brepo|\bin)\s+([\w.-]+/[\w.-]+)(?![\w./*-])", text, re.I)
+    if any(ref.casefold().removesuffix(".git") != repo.casefold() for group in refs for ref in group if ref):
+        return False
+    if typed.holds(text, pr):
+        return False
+    return bool(typed.explicit_order(text, pr) or not numbered and (
+        typed.unnamed_order(text) or re.fullmatch(r"\s*(?:please\s+)?(?:go on|continue)[.!\s]*", text, re.I)))
+
+
+def unreleased_hold(holds, messages, repo, pr):
+    """No age limit: only a strictly later native user release clears an applicable hold."""
+    import decision_ledger
+    typed = decision_ledger._typed()
+    for hold in holds:
+        quote = str(hold.get("quote") or "")
+        target = str(hold.get("target") or "")
+        if (target and target != pr or not typed.holds(quote, pr)
+                or not typed._hold_scope_covers(quote, set(), pr)):
+            continue
+        at = decision_ledger._instant(hold.get("ts"))
+        if not at or not any((later := decision_ledger._instant(message.get("ts"))) and later > at
+                             and message.get("release_eligible", True)
+                             and hold_release(message["quote"], repo, pr, numbered=bool(target)) for message in messages):
+            return hold
+    return None
+
+
+def _native_hold(clone, repo, pr):
+    """Read existing signed vetoes and native user controls; never create a merge order or a release."""
+    import decision_ledger
+    ids = list(dict.fromkeys(os.environ.get(name) for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+                             if os.environ.get(name)))
+    payloads = [current_session(clone, sid) for sid in ids] if len(ids) > 1 else [current_session(clone)]
+    state = decision_ledger.policy_states(clone, repo)
+    roots = {Path(root).resolve() for root in decision_ledger.policy_roots(clone, repo)}
+    holds = []
+    for root in roots:
+        holds.extend(row for row in decision_ledger.signed_rows(root, ("decision",))
+                     if row.get("kind") == "typed-hold" and row.get("action") == "hold" and not row.get("target"))
+    typed = decision_ledger._typed()
+    messages = []
+    for payload in payloads:
+        control = decision_ledger.policy_native_control(payload, clone, repo, pr, state)
+        if control and not control[1]:
+            event = control[2]
+            quote = str(event.get("matched_clause") or event.get("message") or "")
+            if (not quote or typed.PR_REF_RE.search(quote) or decision_ledger.standing_clause(quote)
+                    or not typed.holds(quote, pr)):
+                raise RuntimeError("explicit hold on this PR in the native ledger")
+            holds.append({"quote": quote, "ts": event.get("ts")})
+        elif not control and any(d.get("action") in ("hold", "cancel") and (d.get("pr") == pr or
+                not d.get("pr") and typed.holds(str(d.get("quote") or ""), pr)) for d in state.values()):
+            raise RuntimeError("explicit hold on this PR in the native ledger")
+        messages.extend(session_messages(payload, clone, roots))
+    holds.extend({**message, "target": pr if typed.PR_REF_RE.search(message["quote"]) else ""}
+                 for message in messages if typed.holds(message["quote"], pr))
+    if not holds:
+        return
+    seen = {payload["transcript_path"] for payload in payloads}
+    for payload in repo_sessions(roots):
+        if payload["transcript_path"] in seen:
+            continue
+        try:
+            messages.extend(session_messages(payload, clone, roots))
+        except RuntimeError:
+            pass  # Cannot clear a signed hold using an unreadable source.
+    held = unreleased_hold(holds, messages, repo, pr)
+    if held:
+        words = " ".join(str(held.get("quote") or "").split())[:300]
+        raise RuntimeError(f'explicit hold: "{words}" ({held.get("ts") or "date unknown"}); '
+                           f'type "merge #{pr}" in this repository to release it')
 
 
 def local_gate(clone, head, branch):
@@ -211,9 +339,14 @@ def review_hold(clone, repo, pr):
         raise RuntimeError("PR reviews are unreadable")
     latest = {}
     for review in (review for page in pages for review in page):
-        if not isinstance(review, dict) or type(review.get("id")) is not int or not isinstance(review.get("user"), dict):
+        if not isinstance(review, dict) or type(review.get("id")) is not int or review.get("user") is not None and not isinstance(review.get("user"), dict):
             raise RuntimeError("PR review identity is unreadable")
-        who, state = review["user"].get("login"), review.get("state")
+        who, state = (review.get("user") or {}).get("login"), review.get("state")
+        if review.get("user") is None:
+            if state == "CHANGES_REQUESTED":
+                raise RuntimeError("PR has changes requested by an unknown reviewer")
+            if state in ("APPROVED", "DISMISSED", "COMMENTED", "PENDING"):
+                continue
         if not isinstance(who, str) or not who or state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED", "PENDING"):
             raise RuntimeError("PR review state is unreadable")
         # A comment or an unfinished review does not dismiss requested changes.
