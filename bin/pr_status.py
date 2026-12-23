@@ -719,7 +719,7 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
 # This fold reads every Claude transcript of the repository's checkouts once through the incremental
 # transcript index (bin/transcript_index.py) and keeps only turns whose typed prompt names a PR.
 PR_TURNS_FOLD = 'pr-turns'
-PR_TURNS_VERSION = '1'  # bump when _turn_step changes what it keeps; a bump rebuilds every index
+PR_TURNS_VERSION = '2'  # bump when _turn_step changes what it keeps; a bump rebuilds every index
 PR_MENTION = re.compile(r'(?<![\w/.-])#?\d{3,6}\b|/pull/\d+|\bPR\s+\d+', re.I)
 
 
@@ -731,28 +731,60 @@ BRIEF_MARKERS = re.compile(r"\bMy reading:|Report to your parent|REPORT TO ORCHE
 BRIEF_MIN_CHARS = 2000  # a typed question is short; a pasted brief or plan is not a question about one PR
 
 
+ANSWER_OPEN_S = 86400  # a status line days later answers no question
+SAID_KEPT = 20         # newest replies kept, to drop what he pasted back from them
+
+
 def _turn_init():
-    return {'q': None, 'a': ''}
+    return {'open': [], 'said': []}
 
 
-def _turn_flush(state, streams):
-    q = state.get('q')
-    if q:
-        streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], state.get('a') or '']) + '\n')
-    state['q'], state['a'] = None, ''
+def _numbers(text):
+    return list(dict.fromkeys(re.findall(r'(?:/pull/|(?<![\w/.-])#?)(\d{3,6})\b', text)))
+
+
+def _turn_flush(state, streams, numbers=None):
+    """Write the open questions down: all of them, or those about one of `numbers`."""
+    keep = []
+    for q in state['open']:
+        if numbers is None or set(q['answers']) & set(numbers):
+            streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], q['answers']]) + '\n')
+        else:
+            keep.append(q)
+    state['open'] = keep
+
+
+def _topic(text):
+    return {w for w in re.findall(r"[a-z][a-z'-]{3,}", text.lower().replace('’', "'"))
+            if w not in ('this', 'that', 'with', 'from', 'have', 'then', 'they', 'when', 'merge', 'merged', 'ready', 'checks', 'your')}
+
+
+def _turn_reply(state, text, at):
+    """A reply answers each open question whose PR it names, however many messages came between (2026-12-23: asked 09:44,
+    answered 09:57 after 14 colleague messages, and shown as unanswered). The next reply may answer a one-PR question without
+    the number. The first answer stays; the newest later line about that PR alone and the same topic (the correction) is kept
+    beside it, a queue or status line is not."""
+    for q in state['open']:
+        for n, lines in q['answers'].items():
+            line = answer_for(text, n, len(q['answers']) == 1 and not q['passed'])
+            if line and line not in lines and (not lines or obligations_stamp(at) - obligations_stamp(q['at']) <= ANSWER_OPEN_S
+                                               and not set(_numbers(line)) - {n} and len(_topic(line) & _topic(q['text'] + ' ' + lines[0])) >= 2):
+                q['answers'][n] = lines[:1] + [line]
+        q['passed'] = True
 
 
 def _turn_step(state, e, streams):
-    """One transcript entry: a typed prompt opens a turn, the latest end_turn text is its delivered answer."""
+    """One transcript entry: a typed prompt naming a PR opens a question, which stays open until he writes about that PR again."""
     import typed_messages
     kind, message = e.get('type'), e.get('message') or {}
     if e.get('isSidechain'):
         return state
     if kind == 'assistant':
-        if state.get('q') and message.get('stop_reason') == 'end_turn':
+        if message.get('stop_reason') == 'end_turn':
             text = typed_messages.part_text(message.get('content'))
             if text.strip():
-                state['a'] = text
+                _turn_reply(state, text, str(e.get('timestamp') or ''))
+                state['said'] = [*state['said'], typed_messages._flat(text)][-SAID_KEPT:]
         return state
     text = None
     if kind == 'attachment':
@@ -770,11 +802,12 @@ def _turn_step(state, e, streams):
     if text is None:
         return state
     own = typed_messages.own_text(text)
-    if not own:
-        return state
-    _turn_flush(state, streams)
+    own = typed_messages.strip_echoes(own, state['said']) if PR_MENTION.search(own) else ''
     if PR_MENTION.search(own):
-        state['q'] = {'at': str(e.get('timestamp') or ''), 'cwd': str(e.get('cwd') or ''), 'text': own[:4000]}
+        numbers = _numbers(own)
+        _turn_flush(state, streams, numbers)
+        state['open'].append({'at': str(e.get('timestamp') or ''), 'cwd': str(e.get('cwd') or ''), 'text': own[:4000],
+                              'answers': {n: [] for n in numbers}, 'passed': False})
     return state
 
 
@@ -807,7 +840,7 @@ def repo_transcripts(roots, days=45):
 
 
 def transcript_turns(path, max_backlog=None):
-    """[(stamp, cwd, prompt, delivered answer)] for one transcript, incremental after the first read."""
+    """[(stamp, cwd, prompt, {pr: [first answer, newest later line]})] for one transcript, incremental after the first read."""
     ti = __import__('typed_messages')._transcript_index()
     state, streams = ti.fold(str(path), PR_TURNS_FOLD, PR_TURNS_VERSION, _turn_init, _turn_step, streams=('turns',),
                              max_bytes=max_backlog)
@@ -817,15 +850,13 @@ def transcript_turns(path, max_backlog=None):
             rows.append(tuple(json.loads(line)))
         except ValueError:
             continue
-    if state.get('q'):
-        q = state['q']
-        rows.append((q['at'], q['cwd'], q['text'], state.get('a') or ''))
-    return rows
+    return rows + [(q['at'], q['cwd'], q['text'], q['answers']) for q in state['open']]
 
 
 def prompt_prs(text, root, wanted):
     """PR numbers a typed prompt names: #N, PR N, this repo's PR URL, or a bare number that is an inventory PR."""
     import obligations
+    text = re.sub(r'(?i)\bhttp://(?=github\.com/)', 'https://', text)  # as he pasted it on 2026-12-23
     refs = obligations.user_pr_refs(text, root) & wanted
     stripped = obligations._strip_quoted(text)
     bare = {n for n in re.findall(r'(?<![\w/#.-])(\d{3,6})(?![\w/.-])', re.sub(r'https?://\S+', ' ', stripped))}
@@ -849,12 +880,18 @@ def plain_line(text, limit=240):
     return text if len(text) <= limit else text[:limit - 3].rsplit(' ', 1)[0] + '…'
 
 
-ANSWER_SKIP = re.compile(r'^\s*(?:#{1,6}\s|\||<|>|```|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
+ANSWER_SKIP = re.compile(r'^\s*(?:\*\*)?(?:#{1,6}\s|\||<|>|```|Still open|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
                          r'You can archive|PR status|Coverage:)', re.I)
+
+
+# He dictates, so a question often has no question mark: "so does this not interfere with that". An order or a remark is none.
+QUESTION = re.compile(r"\?|\b(?:does|do|did|is|are|was|were|has|have|should|can|could|would|will|isn'?t|aren'?t|doesn'?t|don'?t)\s+"
+                      r"(?:this|that|these|those|it|we|i|you|they|there|he|she|the)\b|(?:^|[.,;\n]\s*)(?:what|which|why|how|when|where|who)\b", re.I)
 
 
 def question_for(prompt, n):
     """The prompt's own words about PR n: its question sentences naming n, else its sentence naming n."""
+    prompt = re.sub(r'(?<!\S)/[a-z][\w-]*(?::[\w-]+)?(?!\S)', '', prompt)  # a skill he named: its long name read as a secret
     parts = [p.strip() for p in re.split(r'(?<=[?.!])\s+|\n+', prompt) if p.strip()]
     named = [p for p in parts if _mentions(p, n)]
     questions = [p for p in parts if '?' in p]
@@ -870,7 +907,7 @@ def question_for(prompt, n):
 
 def answer_for(reply, n, only):
     """The delivered reply's answer about PR n: its first prose line naming n, else (one-PR prompt) its first prose line."""
-    body = re.split(r'(?m)^(?:#{1,4}\s+)?(?:Needs you|Questions|Your call)\b', reply or '', maxsplit=1)[0]
+    body = re.split(r'(?m)^(?:#{1,4}\s+|\*\*)?(?:Needs you|Questions|Your call|Still open)\b', reply or '', maxsplit=1)[0]
     lines = [l for l in body.splitlines() if l.strip() and not ANSWER_SKIP.match(l)]
     reply_only = re.compile(r'^[\s>*_-]*(?:reply|say)\b', re.I)
     named = [l for l in lines if _mentions(l, n)]
@@ -901,8 +938,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None)
         except Exception:  # A busy or unreadable index leaves that transcript unread, never the inventory.
             unread += 1
             continue
-        for stamp, cwd, prompt, reply in turns:
-            if len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt):
+        for stamp, cwd, prompt, answers in turns:
+            if len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt) or not QUESTION.search(prompt):
                 continue
             try:
                 here = Path(cwd).resolve() if cwd else None
@@ -915,8 +952,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None)
                 q = question_for(prompt, n)
                 if not q:
                     continue
-                a = answer_for(reply, n, len(named) == 1)
-                found[n].append(dict(q=q, a=a, at=obligations_stamp(stamp), corrected=bool(
+                a, later = [*answers.get(n, []), '', ''][:2]
+                found[n].append(dict(q=q, a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
     return found, unread
 
@@ -970,7 +1007,9 @@ def comment_history(pr):
 
 def merge_history(context, sessions, decisions, comments):
     """Fold every source into one context; questions dedupe by text and keep the latest answer."""
-    questions = {' '.join(q['q'].casefold().split()): dict(q, verified=bool(q.get('a'))) for q in context.get('questions', [])}
+    answered = [s['at'] for s in sessions if s.get('a')]
+    questions = {' '.join(q['q'].casefold().split()): dict(q, verified=bool(q.get('a'))) for q in context.get('questions', [])
+                 if q.get('a') or not any(abs(q.get('at', 0) - at) <= 5 for at in answered)}  # one message: its answered row covers it
     for q in sessions + comments:
         key = ' '.join(q['q'].casefold().split())
         old = questions.get(key)
@@ -992,7 +1031,7 @@ def conclusion(context):
     if decided and (not latest or decided['at'] >= latest.get('at', 0)):
         return f"Conclusion: your {decided['action']} order ({decided['status']}): “{decided['quote']}”"
     if latest:
-        return 'Conclusion: ' + latest['a']
+        return 'Conclusion: ' + (latest.get('later') or latest['a'])
     return ''
 
 
@@ -1099,7 +1138,7 @@ def context_lines(context, ready, reason, head=None):
     if len(questions) > QA_SHOWN:
         lines.append(f'Q&A: {len(questions) - QA_SHOWN} earlier questions not shown')
     lines += ['Q: '+item['q']+' · '+('Corrected answer: ' if item.get('corrected') else 'A: ')+
-              (item['a'] or 'Answer unverified')+(' ('+item['source']+')' if item.get('source') == 'PR comment' else '')+
+              (item['a'] or 'Answer unverified')+(' · Later: '+item['later'] if item.get('later') else '')+(' ('+item['source']+')' if item.get('source') == 'PR comment' else '')+
               (' · Latest repeat awaits an attributable reply' if item.get('pending') else '')
               for item in questions[-QA_SHOWN:]]
     lines += [f"Decision: {d['action']} ({d['status']}) · “{d['quote']}”" for d in context.get('decisions', [])[-3:]]
