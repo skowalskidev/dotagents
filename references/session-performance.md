@@ -106,6 +106,13 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    (`references/parallelization.md` § Role settings), reverts first. Then publish the session's performance report
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
+   DON'T judge speed by the clock alone, because a busy computer distorts it.
+   TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
+
+   Session wall-clock time swings with machine load (other sessions' builds and simulators share the CPU) and is
+   mostly model latency, so it is reported and never decides the session effort score. Counts decide: turns, tool calls, output
+   tokens, repeated checks.
+
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
    line per gated candidate with its class and deciding words (the classifier's own line), so Simon can
    overrule a class; then the landed sha. Record `intent-ledger.sh note learning <scratch.md>` holding `session learning: done
