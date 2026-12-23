@@ -1754,8 +1754,10 @@ DO say that the script does not revert by itself yet: a failed watch is confirme
    `rollout-audit-capture`, which the one checkpoint template requires.
 2. **Error counts.** No registered template returns the `hard_errors` counts with `min_errors` and
    `min_rate_excess`. The six registered templates all belong to one feature; no other PR has one.
-3. **Ownership.** None of the 170 merge receipts holds a `merged` or `queued` transition, and the pre-merge receipts
-   end on 15 Dec, so `owned_merge` confirms no merge made since then.
+3. **Ownership.** Proven for each merge since `gh pr merge` success is read from the native transcript: exit code 0 and
+   no output, since `gh` prints its merge line only to a terminal and `was already merged` always. The PostToolUse
+   hook signs session, PR and head at the merge. Each machine keeps its own records and answers `product-hold`,
+   with the holds typed there. DO merge with the one pinned command: another form leaves no record.
 4. **Manual mode.** `mitigation_mode` stays `manual` while 1 is open, and the watch hands out its scope that way.
    A signed result with that scope also holds the agent for that PR.
 

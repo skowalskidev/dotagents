@@ -2455,12 +2455,13 @@ def deploy_watch_contract():
                 raise held[number]
             return held.get(number,'')
         owns=lambda data,where,gh: data['scope']['session_id'] in ('session-a','session-b')  # noqa: E731
-        invented=set()
+        invented,elsewhere=set(),{}
         def read(number,result,evidence,at,who='m/t5 s5',source='edge log, status by route',kind='',window=None):
             address,sid=who.split() if who else ('','')
             with patch.dict(os.environ,HC_TERMINAL_ID=address,CLAUDE_CODE_SESSION_ID=sid,CODEX_THREAD_ID=''), \
                  patch.object(guarded_rollback,'github',return_value=route),patch.object(guarded_rollback,'rollback_hold',side_effect=hold), \
                  patch.object(ob,'read_in_transcript',side_effect=lambda r,n: r['reader'] not in invented),patch.object(ob.time,'sleep'), \
+                 patch.object(guarded_rollback,'owner_elsewhere',side_effect=lambda where,q: elsewhere.get(q['pr'],{})), \
                  patch.object(guarded_rollback,'owned_merge',side_effect=owns):
                 return record(root,number,result,evidence,source,f'{at-900}/{at}' if window is None else window,kind,now=at)
         def refused(*args,**kw):
@@ -2540,6 +2541,7 @@ def deploy_watch_contract():
         def ask(number,at):
             with patch.object(guarded_rollback,'github',return_value=route),patch.object(guarded_rollback,'rollback_hold',side_effect=hold), \
                  patch.object(ob,'read_in_transcript',side_effect=lambda r,n: r['reader'] not in invented), \
+                 patch.object(guarded_rollback,'owner_elsewhere',side_effect=lambda where,q: elsewhere.get(q['pr'],{})), \
                  patch.object(guarded_rollback,'owned_merge',side_effect=owns):
                 return ob.product_hold(root,number,at)
         check(ask(15,live+80*60)=='' and 'CONFIRMED' in view(15,live+81*60)['next'],'a lifted hold still held')
@@ -2547,6 +2549,13 @@ def deploy_watch_contract():
               'a merge record of another head named an actor')
         check(ask(16,live+80*60)=='' and 'its native proof is missing, so only the Orchestrator' in view(16,live+81*60)['next'],
               'a merge without native proof was given to its session')
+        # A worker on another machine merged it: that machine answers, with the holds typed there.
+        elsewhere['16']=dict(session='session-far',machine='box-b',hold='')
+        check(ask(16,live+81.1*60)=='' and 'Session session-far on box-b, which merged the PR by its native record, or the Orchestrator' in view(16,live+81.2*60)['next'],
+              'a merge made on another machine was not credited to its session')
+        elsewhere['16']['hold']='a native hold supersedes guarded rollback'
+        check('native hold' in ask(16,live+81.3*60) and 'revert PR' not in view(16,live+81.4*60)['next'],'a hold typed on the other machine did not stop the revert')
+        elsewhere.clear()
         # One worker can set another terminal and session in its shell. A read its own transcript does not show confirms nothing.
         invented.add('m/t6 s6')
         faked=ask(16,live+81.5*60)

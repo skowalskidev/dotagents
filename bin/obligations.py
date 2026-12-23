@@ -1370,8 +1370,9 @@ def watch_failed_text(item):
         return text+f'Two readers agree. Change nothing on production before the hold check has answered: {hold_cmd}. '
     if why:
         return text+f'Two readers agree, but it is on hold: {why}. Change nothing on production. Report the failure and what holds it. Ask again with: {hold_cmd}. '
-    session=(delivery.get('watch') or {}).get('session')
-    actor=(f'Session {session}, which merged the PR by its native record, or the Orchestrator' if session and delivery['hold'].get('owned') else
+    hold=delivery['hold']
+    session=hold.get('session') or (delivery.get('watch') or {}).get('session')
+    actor=(f"Session {session}{' on '+hold['machine'] if hold.get('machine') else ''}, which merged the PR by its native record, or the Orchestrator" if session and delivery['hold'].get('owned') else
            (f'A merge record names session {session}, but its native proof is missing' if session else 'No merge record names a session')+
            ', so only the Orchestrator, and only after '
            f'`gh api repos/{item["repo"]}/pulls/{number} --jq .merged_by.login` names our own account,')
@@ -1496,7 +1497,7 @@ def product_hold(root,number,now=None):
     common=product_root(root)
     now=time.time() if now is None else now
     item=watched_item(common,number)
-    owned=False
+    owned,who=False,{}
     try:
         route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+30)
         path=f"repos/{item['repo']}/pulls/{number}"
@@ -1516,12 +1517,18 @@ def product_hold(root,number,now=None):
         elif untraced:
             why='no native transcript shows this read, written out without shell variables, by '+', '.join(untraced)
         else:
+            scope['session_id']=scope['session_id'] or guarded_rollback.merge_owner(item['repo'],number,pull,item.get('merge_sha')) or None
             owned=guarded_rollback.owned_merge(dict(scope=scope),common,route)
+            who=dict(session=scope['session_id'] or '')
             why=guarded_rollback.rollback_hold({},common,item['repo'],str(number),pull,dict(scope=scope))
+            if not owned and not why:   # a worker on another machine may have merged it: its record and its holds are there
+                there=guarded_rollback.owner_elsewhere(common,dict(repo=item['repo'],pr=str(number),merge_sha=item.get('merge_sha'),pull=pull))
+                if there:
+                    owned,who,why=True,dict(session=there['session'],machine=there['machine']),there['hold']
     except Exception as exc:  # noqa: BLE001 - any unread hold state is a hold
         why=f'the hold state could not be read ({type(exc).__name__})'
     with store_lock(common):
-        append_locked(common,dict(t='product-hold',id=item['id'],why=why,owned=owned,at=now))
+        append_locked(common,dict(t='product-hold',id=item['id'],why=why,owned=owned,at=now,**who))
     return why
 
 
@@ -2063,7 +2070,7 @@ def store_state(root):
                 if not any(same_read(r,old) for old in watched):
                     watched.append({k:r.get(k,'') for k in ('result','kind','reader','source','window','evidence','at')})
             elif t=='product-hold':
-                item.setdefault('delivery',{})['hold']=dict(why=r['why'],owned=bool(r.get('owned')),at=r['at'])
+                item.setdefault('delivery',{})['hold']=dict(why=r['why'],owned=bool(r.get('owned')),at=r['at'],session=r.get('session') or '',machine=r.get('machine') or '')
             else:
                 item.setdefault('delivery',{})['smoke']=dict(result=r['result'],evidence=r['evidence'],at=r['at'])
         elif t in ('product-arm','product-check','product-recovery','product-landed','product-scan'):
