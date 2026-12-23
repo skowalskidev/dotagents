@@ -3362,6 +3362,8 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
     for required in ('native Herdr reverse channel', 'reach=', 'fully qualified', 'native receipt',
                      'pull fallback', 'background status wait', 'Never use `--force`'):
         check(required in worker, 'Remote report delivery lost: ' + required)
+    check('stop and ask the parent when a safety check says STOP' in worker and 'before the next step' in worker,
+          'the worker page lost its stop after a safety check')
     check('refuses a cross-machine send' not in reporting + worker,
           'Remote Control absence cannot invalidate the proven native reverse channel')
     for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",

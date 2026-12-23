@@ -390,6 +390,7 @@ CONTRACTS: dict[str, dict] = {
             "Moved worker rules have one source; the filesystem preflight survives without repeated brief injection, including extraction from active recovery briefs.",
             "Both launchers refuse a missing, empty or malformed page before native exec; the existing destination probe rejects older or broken worker context. Generic headless calls retain only their ownership notice and file rule. Launch receipts identify new briefs as delegated, frozen parser data preserves historical queue ownership, and quota resumes retain worker provenance (bin/agent_setup.test.py).",
             "Keep all native trust, approval, billing, capacity and caller instruction settings; a worker edits no supervisor plan, dashboard or intent ledger.",
+            "A worker stops and asks its parent when a safety check refuses a value, before its next step, and never carries that value past the check another way.",
             "Verify red/green launch tests and whole files in bin/agent_runtime.test.py, bin/claude-launch.test.py and bin/worker_launch.test.py; always-loaded instruction bytes do not grow.",
         ],
     },
