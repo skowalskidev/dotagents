@@ -1306,6 +1306,8 @@ call site while every automated suite passed; a human found it on a walk).
 Prove on the refreshed head that people see
    only the same or better: no lost path, no slower load, no fewer or worse results.
 
+EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
+
 ## Prove each test fails without the change
 
 **DO show every COVERED row's test failing without the change, on every Standard and Deep PR, on the
