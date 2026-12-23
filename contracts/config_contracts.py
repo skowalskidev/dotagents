@@ -3649,7 +3649,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Agents continue through available connector routes after failures and keep blocked claims honest without disrupting previews.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
-            "Record connector outcomes by session and capability, including hosted 404, auth, quiet-window and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
+            "Record connector outcomes by session and capability, including hosted 404, auth and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
+            "A quiet-window refusal that sent nothing remains a wait on the same route with --wait guidance, no failed health outcome and no route fallback; a later actual success or failure retires that wait (bin/connector_fallback.test.py).",
             "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
             "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
             "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
