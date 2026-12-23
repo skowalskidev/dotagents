@@ -1337,6 +1337,12 @@ is BLOCKED. TEST: every build number in the store's live and phased versions has
 package or export in each release attempt.** Apply `rules/connectors.md` to resolve the provisioned
 read path and account. Match the remote app/package and environment to the intended artifact, then
 check version eligibility, release-channel state and the build/release identifier strategy.
+For Android, compare the certificate fingerprint of the selected keystore and alias with the
+registered upload certificate before the release build. With Play App Signing, compare the upload
+key rather than Google's app-signing key; a direct APK distribution checks its registered signing
+certificate. Use the existing signing tool without exposing key or password values. A mismatch or
+unknown target blocks release packaging. TEST: the preflight names both matching fingerprints and
+the package; a mismatched-key control starts no release build. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
 Ordinary development builds and tests do not need this publication check.
 
 **DO record one timestamped preflight result in the living plan:** source command or console URL,

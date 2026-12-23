@@ -4100,8 +4100,7 @@ def check_screenshot_report_preserves_evidence() -> None:
 
 def check_pr_evidence_template_stacks_bands_above_ui() -> None:
     # Homebrew python3 carries Pillow; /usr/bin/python3 does not. The engine's own deps are in the Brewfile.
-    result = subprocess.run(["python3", str(ROOT / "bin" / "pr-evidence.test.py")],
-                            capture_output=True, text=True, timeout=300)
+    result = run(["python3", str(ROOT / "bin" / "pr-evidence.test.py")], timeout=300)
     check(result.returncode == 0, "PR evidence template regression: " + result.stdout + result.stderr)
     skill = (ROOT / "skills/sk/skills/ship-screenshot-changes/SKILL.md").read_text()
     check("bin/pr-evidence.py" in skill and not (ROOT / "skills/sk/skills/ship-screenshot-changes-advanced").exists(),

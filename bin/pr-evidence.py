@@ -658,6 +658,32 @@ def one_set(body: str, new: str | None = None, head: str = "") -> tuple[str, int
     return "\n".join(final) + ("\n" if body.endswith("\n") else ""), len(drop)
 
 
+def read_live_body(repo: str, pr: str) -> tuple[dict, str]:
+    """An incomplete or empty fetch never becomes the source of a live body replacement."""
+    pull = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}"], capture_output=True,
+                                     text=True, check=True).stdout)
+    body = pull.get("body") if isinstance(pull, dict) else None
+    if not isinstance(body, str) or not body.strip():
+        die("PR body fetch is missing or empty; no body or comment was changed")
+    return pull, body.replace("\r\n", "\n")
+
+
+def patch_live_body(repo: str, pr: str, before: str, after: str) -> None:
+    """Check the same repository's current body immediately before its single replacement."""
+    if not after.strip():
+        die("PR body replacement is empty; nothing was changed")
+    _, current = read_live_body(repo, pr)
+    if current != before:
+        die("PR body changed while this ran; no body or comment was changed")
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        f.write(after)
+    try:
+        subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/pulls/{pr}", "-F", f"body=@{f.name}"],
+                       check=True, capture_output=True)
+    finally:
+        os.unlink(f.name)
+
+
 def cmd_one_set(args) -> int:
     gate = landing_gate()
     new = Path(args.new).read_text() if args.new else None
@@ -671,9 +697,7 @@ def cmd_one_set(args) -> int:
         return 0
     if not (args.repo and args.pr):
         die("one-set: give BODY.md, or --repo owner/name --pr N")
-    pull = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
-                                     text=True, check=True).stdout)
-    body = (pull.get("body") or "").replace("\r\n", "\n")
+    pull, body = read_live_body(args.repo, args.pr)
     text, dropped = one_set(body, new, args.head or pull["head"]["sha"])
     author, comments = gate.fetch_comments(args.repo, args.pr)
     stale = gate.evidence_comments(comments, gate.viewer() or author)
@@ -688,15 +712,7 @@ def cmd_one_set(args) -> int:
     if not args.apply:
         return 0
     if dropped or folded:
-        again = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
-                                          text=True, check=True).stdout)
-        if (again.get("body") or "").replace("\r\n", "\n") != body:
-            die("one-set: the body changed while this ran; run it again")
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write(text)
-        subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-F", f"body=@{f.name}"],
-                       check=True, capture_output=True)
-        os.unlink(f.name)
+        patch_live_body(args.repo, args.pr, body, text)
     for c in stale:  # the body holds the evidence now; a comment copy only goes stale
         subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{args.repo}/issues/comments/{c['databaseId']}"],
                        check=True, capture_output=True)
@@ -752,19 +768,13 @@ def cmd_evidence_base(args) -> int:
         return 0
     if not (args.repo and args.pr):
         die("evidence-base: give BODY.md, or --repo owner/name --pr N")
-    pull = json.loads(subprocess.run(["gh", "api", f"repos/{args.repo}/pulls/{args.pr}"], capture_output=True,
-                                     text=True, check=True).stdout)
-    body = (pull.get("body") or "").replace("\r\n", "\n")
+    pull, body = read_live_body(args.repo, args.pr)
     have = landing_gate().EVIDENCE_BASE.search(body)
     sha = args.repin or (have.group(1) if have else first_parent_base(args.repo, args.pr))
     text, sha = pin_base(body, sha, bool(args.repin))
     print(sha)
     if args.apply and text != body:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write(text)
-        subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{args.repo}/pulls/{args.pr}", "-F", f"body=@{f.name}"],
-                       check=True, capture_output=True)
-        os.unlink(f.name)
+        patch_live_body(args.repo, args.pr, body, text)
     return 0
 
 

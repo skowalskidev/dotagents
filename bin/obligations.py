@@ -2165,12 +2165,13 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
              "since": when.timestamp() if when else now}
         push(d, "overdue" if kind == "overdue" else "waiting")
     # Include unanswered inputs in the same durable work view as their eventual reply receipts.
+    late = late_asks(ledger_text)
     for ask in ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now,overrides):
         if ask["verdict"] != "none":
             continue
         ident = ask["id"]
         pr = PR_RE.search(ask["ask"])
-        push({"id": ident, "source": "ask", "session": ask["session"],
+        push({"id": ident, "source": "ask", "session": ask["session"], "late": (ask["ts"], ask["session"]) in late,
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
               "next": "give the ask a verdict and its next actor", "pr": pr[1] if pr else "",
               "since": ask["ts"]}, "waiting")
@@ -4276,14 +4277,15 @@ ASK_SLA_H = DEFAULT_WITHIN_H  # an ask open this long with no stated blocker bre
 ASK_WINDOW_D = 14             # KPIS.md window
 CLOSING = ("done", "dropped", "superseded")
 VERDICT_RE = re.compile(r"->\s*(open|blocked|done|dropped|superseded)\s*:", re.I)
+NOTE_HEAD = re.compile(r"^## (\d{4}-\S+) · ")
 ASK_HEAD = re.compile(r"^## (\d{4}-\S+) · ask · session (\S+)")
 NOT_SIMON = re.compile(r"<(hc|task-notification|system-reminder|system_instruction|agent-message|cross-session-message|"
                        r"command-name|command-message|command-args|local-command-std(?:out|err)|bash-input|"
                        r"bash-std(?:out|err)|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 PEER_OPENER = re.compile(r"\A\W*(another claude session|(from|relayed from|forwarded from|message from)\s+(the\s+)?"
                          r"[A-Za-z0-9._-]+\s+session\b|\[?(peer|agent) message\b|stop hook feedback|"
-                         r"\[(request interrupted|image)|this session is being continued|caveat: the messages below|"
-                         r"<artifact-content-authored-by-others|post-merge suite (passed|failed))", re.I)
+                         r"\[(request interrupted|image(?!\s*#?\d+\]))|\[from [\w.:/ -]+\]|this session is being continued|caveat: the messages below|"
+                         r"<artifact-content-authored-by-others|post-merge suite (passed|failed|on \w{7,}))", re.I)
 ACK = re.compile(r"\A\W*(ok(ay)?|yes|yep|yeah|y|k|thanks?( you)?|ty|cool|great|nice|sure|good|perfect|done|go|"
                  r"continue|proceed|test|just fyi|fyi|which is fine|got it)\W*\Z", re.I)
 LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+)$", re.M)
@@ -4300,6 +4302,26 @@ def own_words(text):
         return ""
     import agent_sends  # an agent's send that lost its label is never his ask
     return "" if agent_sends.noted(s) else s
+
+
+LATE_S = 600  # a prompt is written down within seconds; one this much later comes from a recovered line
+
+
+def late_asks(ledger_text):
+    """{(epoch, session)} of asks written down long after they were typed: something newer already stood above them.
+    WHY (23 Dec 2026): 1,200 recovered messages came in at once, most of them long done or answered. They wait for a
+    verdict; none may start a worker by itself."""
+    out, newest = set(), 0
+    for line in ledger_text.splitlines():
+        head = NOTE_HEAD.match(line)
+        at = _stamp(head.group(1)) if head else None
+        if not at:
+            continue
+        ask = ASK_HEAD.match(line)
+        if ask and at < newest - LATE_S:
+            out.add((at, ask.group(2)))
+        newest = max(newest, at)
+    return out
 
 
 LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, a report), one row
