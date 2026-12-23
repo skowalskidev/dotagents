@@ -2230,6 +2230,9 @@ def product_gate_without_ci_contract():
         check(na(root, 'o/r', git('rev-parse', 'HEAD'), 'TLDR body') is None, 'a PR adding CI skipped the row')
         git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'))
         check(na(root, 'o/r', head, 'TLDR body') is None, 'a head that drops CI on a CI repo skipped the row')
+        (root / 'docs/evidence').mkdir(parents=True)
+        check(na(root / 'docs/evidence', 'o/r', git('rev-parse', 'HEAD'), 'TLDR body') is None,
+              'a run from a subfolder saw no CI and skipped the row')
 
 
 product_gate_without_ci_contract()

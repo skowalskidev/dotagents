@@ -919,7 +919,8 @@ def product_ci_receipts(route,repo,head,criteria):
 def product_gate_not_applicable(root, repo, head, body):
     """The reason the acceptance row does not apply, or None. Only a repo whose default branch AND PR head
     hold no GitHub Actions workflow, with no plan cited, qualifies: its proof is the PR's local suite results.
-    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed)."""
+    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed).
+    --full-tree: a plain ls-tree path counts from the folder the gate runs in, so a subfolder showed no workflow."""
     import feature_criteria as fc
     import monitoring_only
     if re.search(r'^Acceptance plan:',body,re.M) or not re.fullmatch('[0-9a-f]{40}',head or ''):
@@ -929,7 +930,7 @@ def product_gate_not_applicable(root, repo, head, body):
             return None
         main=product_main(root)
         for ref in (main,head):
-            names=fc.git(root,'ls-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
+            names=fc.git(root,'ls-tree','--full-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
             if any(n.endswith(('.yml','.yaml')) for n in names):
                 return None
     except (subprocess.SubprocessError, OSError, ValueError):
