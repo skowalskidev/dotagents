@@ -244,9 +244,15 @@ def gate(text: str, task: str, terminal: str, path: str = LOG, known=registry_kn
     return out
 
 
+def _hc(argv, run=None, **kw):
+    """hc through the one gate that sends nothing to a machine Simon ruled out."""
+    import machine_allocator
+    return machine_allocator.run_hc(argv, run, **kw)
+
+
 def reply(task: str, terminal: str, body: str, path: str = LOG, send=None, projected=False, timeout=20) -> str:
     text = "[from data-broker] DATA RESULT (from the home machine; secrets and personal data redacted):\n" + (body if projected else redact(body))
-    (send or (lambda t, m: subprocess.run(["hc", "send", t, m], check=True, timeout=timeout)))(terminal, text)
+    (send or (lambda t, m: _hc(["hc", "send", t, m], check=True, timeout=timeout)))(terminal, text)
     _log([{"t": "reply", "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"), "task": task, "terminal": terminal}], path)
     return text
 
@@ -802,7 +808,7 @@ class TaskBroker:
 def start_service(path, parent=None, run=subprocess.run):
     """Dispatch one bounded home-side reader beside a worker, not an always-on service."""
     config = load_service_config(path)
-    meta = run(["hc", "get", config["terminal"]], capture_output=True, text=True, timeout=20, check=True)
+    meta = _hc(["hc", "get", config["terminal"]], run, capture_output=True, text=True, timeout=20, check=True)
     terminal = json.loads(meta.stdout)
     if terminal.get("state") != "live" or terminal.get("created_ms") != config["terminal_birth"]:
         raise ValueError("worker is not the live terminal bound to the task")
@@ -825,12 +831,12 @@ def serve(path, max_seconds=36000):
                    (dt.datetime.fromisoformat(config["expires"].replace("Z", "+00:00")) - _now()).total_seconds())
     terminal = config["terminal"]
     def hc_json(verb):
-        run = subprocess.run(["hc", verb, terminal, "--json"], capture_output=True, text=True, timeout=20, check=True)
+        run = _hc(["hc", verb, terminal, "--json"], capture_output=True, text=True, timeout=20, check=True)
         return json.loads(run.stdout)
     def audit(line):
         target = config.get("audit_terminal")
         if target:
-            subprocess.run(["hc", "label", target, "broker.audit=" + line], capture_output=True, text=True, timeout=20, check=True)
+            _hc(["hc", "label", target, "broker.audit=" + line], capture_output=True, text=True, timeout=20, check=True)
         print(line, flush=True)
     broker = TaskBroker(config, audit=audit)
     # Subscribe before the initial snapshot so no transition is lost between read and subscribe.

@@ -698,7 +698,7 @@ def terminal_labels(terminal, deadline=None, strict=False):
     if remaining <= 0:
         return unknown
     try:
-        out = subprocess.run(['hc', 'get', terminal['address'], '--json'], capture_output=True, text=True,
+        out = alloc.run_hc(['hc', 'get', terminal['address'], '--json'], capture_output=True, text=True,
                              timeout=remaining)
         detail = json.loads(out.stdout) if out.returncode == 0 else {}
         if not isinstance(detail, dict) or (strict and (
@@ -940,7 +940,7 @@ def make_room(lines, terms, merge_prs, root, read=None):
 def terminal_detail(address):
     """`hc get` of one terminal, {} when it cannot be read."""
     try:
-        out = subprocess.run(['hc', 'get', address, '--json'], capture_output=True, text=True, timeout=5)
+        out = alloc.run_hc(['hc', 'get', address, '--json'], capture_output=True, text=True, timeout=5)
         info = json.loads(out.stdout) if out.returncode == 0 else {}
         return info if isinstance(info, dict) else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):

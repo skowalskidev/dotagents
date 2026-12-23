@@ -1415,7 +1415,8 @@ def report(root, row, text):
     print(text)
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
-        subprocess.run(["hc", "send", terminal, "[from config-land] " + text], capture_output=True, text=True, timeout=30)
+        import machine_allocator
+        machine_allocator.run_hc(["hc", "send", terminal, "[from config-land] " + text], capture_output=True, text=True, timeout=30)
 
 
 def failed_criteria(suite, root=None):

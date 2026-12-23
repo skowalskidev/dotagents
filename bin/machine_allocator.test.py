@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import select
@@ -1384,12 +1385,33 @@ class SSHTransport(unittest.TestCase):
                 self.assertIsNone(alloc._remote(out, '--load-json'))
                 self.assertIsNone(alloc.route_identity(out, 'box', ran, time.monotonic() + 5))
                 for argv in (['exec', '--on', 'box', 'true'], ['exec', '--timeout', '5', '--on=box-1', '--', 'true'],
-                             ['run', '--on', 'box', 'claude'], ['put', 'box/t1', 'a'], ['kill', 'box/t1']):
+                             ['run', '--on', 'box', 'claude'], ['put', 'box/t1', 'a'], ['kill', 'box/t1'],
+                             ['get', 'box/t1', '--json'], ['read', 'box/t1b', '--lines', '0'], ['label', 'box/t1', 'a=b'],
+                             ['send', '--wait', 'box/t1', 'hello'], ['wait', 'box/t1'], ['keys', 'box/t1', 'enter']):
                     got = alloc.run_hc(['hc', *argv])
                     self.assertEqual((got.returncode, got.stderr), (125, 'skipped: ruled out'), argv)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    alloc.run_hc(['hc', 'get', 'box/t1'], check=True)
                 ran.assert_not_called()
-                for argv in (['exec', '--on', 'two', '--', 'echo', '--on', 'box'], ['ls', '--json'], ['kill', 't1']):
+                for argv in (['exec', '--on', 'two', '--', 'echo', '--on', 'box'], ['ls', '--json'], ['kill', 't1'],
+                             ['send', 't1', 'box/t1 is still there'], ['get', 'two/t1'], ['label', 't1', 'told=box/t1']):
                     self.assertEqual(alloc.run_hc(['hc', *argv]).stdout, 'ran', argv)
+        with mock.patch.object(alloc, 'read_registry', side_effect=ValueError), mock.patch.object(alloc.subprocess, 'run', ran):
+            self.assertEqual((alloc.run_hc(['hc', 'get', 'two/t1']).returncode, alloc.run_hc(['hc', 'get', 't1']).stdout), (125, 'ran'))
+
+    def test_every_script_talks_to_a_terminal_through_the_gate(self):
+        """A raw call here is how a ruled-out machine still got reads and messages (23 Dec 2026)."""
+        verbs = 'get|read|label|send|wait|keys|interrupt|keep|rm|kill|put|attach|file'
+        raw = re.compile(r"""(?<!run_hc\()(?<!_hc\()\[\s*(?:hc_bin\(\)|['"]hc['"])\s*,\s*['"](?:%s)['"]""" % verbs)
+        # Each hands its list to a function that goes through run_hc: _run, call, snapshot.read; a session's own label.
+        through = {'agent_roles.py': 2, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1, 'worker_liveness.py': 1}
+        found = {}
+        for path in sorted(Path(alloc.__file__).parent.glob('*.py')):
+            if not path.name.endswith('.test.py'):
+                hits = len(raw.findall(path.read_text()))
+                if hits:
+                    found[path.name] = hits
+        self.assertEqual(found, through, 'a new raw hc call: use machine_allocator.run_hc')
 
     def test_stable_route_retains_strict_host_identity_and_no_interactive_auth(self):
         with tempfile.TemporaryDirectory() as directory:

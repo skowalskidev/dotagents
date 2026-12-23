@@ -132,7 +132,8 @@ SHELLS = {"zsh", "bash", "sh", "fish", "dash", None, ""}
 
 
 def _run(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    import machine_allocator
+    return machine_allocator.run_hc(cmd, capture_output=True, text=True, timeout=60)
 
 
 def _terminals(*label):

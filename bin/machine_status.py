@@ -515,6 +515,9 @@ def snapshot(since):
         terms = []
     details = {}
     def detail(t):
+        import machine_allocator
+        if t["address"].rpartition("/")[0] in machine_allocator.ruled_out():
+            return t["address"], {}
         code, raw = run(["hc", "get", t["address"], "--json"], 3)
         try:
             return t["address"], json.loads(raw) if code == 0 else {}

@@ -382,7 +382,9 @@ def stop_group(g: dict, grace_s: float = None, observe=ps_table, kill=os.killpg,
 
 # ------------------------------------------------------------------------------------------ (d) queue workers
 def hc(*args, timeout=20):
-    rc, text = run(["hc", *args], timeout)
+    import machine_allocator
+    done = machine_allocator.run_hc(["hc", *args], lambda argv: run(argv, timeout))
+    rc, text = done if isinstance(done, tuple) else (done.returncode, "")
     try:
         return rc, json.loads(text)
     except ValueError:

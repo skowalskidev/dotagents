@@ -72,7 +72,8 @@ def held_prs(worker, saved, prs, reports=None) -> list:
 
 def tell(address: str, text: str) -> bool:
     try:
-        return subprocess.run(['hc', 'send', address, text], capture_output=True, timeout=15).returncode == 0
+        import machine_allocator
+        return machine_allocator.run_hc(['hc', 'send', address, text], capture_output=True, timeout=15).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 

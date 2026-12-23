@@ -723,7 +723,7 @@ def recover_dispatch(address, message, run=subprocess.run):
         return {'relaunched': False, 'next': 'worker is busy now; observe its turn before another dispatch'}
     counter.parent.mkdir(parents=True, exist_ok=True)
     atomic_file.write_text(counter, json.dumps(attempts + [at]), mode=0o600)
-    stopped = run(['hc', 'kill', address], capture_output=True, text=True, timeout=5)
+    stopped = machine_allocator.run_hc(['hc', 'kill', address], run, capture_output=True, text=True, timeout=5)
     if stopped.returncode:
         return {'relaunched': False, 'next': 'relaunch blocked: owned terminal could not be stopped'}
     brief = (task_brief(saved['brief']) + '\n\nRecovery: resume the unfinished task from its checkout; inspect git status and '

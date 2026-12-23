@@ -2187,8 +2187,11 @@ class GithubReader:
         if left <= 0:
             return None
         try:
-            p = subprocess.run(command, capture_output=True, text=True, timeout=left,
-                               stdin=subprocess.DEVNULL, env=env)
+            run = subprocess.run
+            if command[0] == "hc":
+                import machine_allocator
+                run = machine_allocator.run_hc  # nothing goes to a machine Simon ruled out
+            p = run(command, capture_output=True, text=True, timeout=left, stdin=subprocess.DEVNULL, env=env)
             return p.stdout if p.returncode == 0 else None
         except (OSError, subprocess.TimeoutExpired):
             return None

@@ -168,7 +168,8 @@ def _launch_args(address: str) -> list:
     """The flattened launch arguments of a Herdr terminal (`hc get`), cached; [] when hc is unavailable."""
     if address not in _ARGV:
         try:
-            got = subprocess.run(["hc", "get", address], capture_output=True, text=True, timeout=5).stdout
+            import machine_allocator
+            got = machine_allocator.run_hc(["hc", "get", address], capture_output=True, text=True, timeout=5).stdout
             _ARGV[address] = [_flat(a) for a in (json.loads(got).get("argv") or []) if len(str(a)) > 20]
         except Exception:
             _ARGV[address] = []

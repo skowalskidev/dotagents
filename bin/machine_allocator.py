@@ -823,7 +823,7 @@ SKIPPED = 'skipped: ruled out'
 
 
 class RuledOut(ValueError):
-    """No connection is made to a machine Simon ruled out. A ValueError, which every ssh caller already handles."""
+    """No command, copy, job or cleanup goes to a machine Simon ruled out. A ValueError, which every ssh caller already handles."""
 
 
 def ssh_argv(machine, timeout=6):
@@ -1220,14 +1220,25 @@ def ruled_out(registry=None):
     return {str(n) for m in rows if is_ruled_out(m) for n in (m.get('herdr'), m.get('name')) if n}
 
 
+# Commands about no single terminal: they read what hc's core on this machine already holds.
+HC_LOCAL = {'ls', 'machine', 'events', 'templates', 'server', 'schema', 'update'}
+
+
 def run_hc(argv, run=None, **kw):
-    """Run one `hc` command, unless it would start, copy or end something on a machine Simon ruled out: that one comes back
-    as a failed result (exit 125, as a container that never started) and nothing connects."""
+    """Run one `hc` command, unless it names a machine Simon ruled out or a terminal there: that one comes back as a failed
+    result (exit 125, as a container that never started) and nothing is sent. hc's own core keeps a standing line to every
+    added machine, so its reports still arrive here. A registry that cannot be read refuses every machine but this one."""
     words = list(itertools.takewhile(lambda w: w != '--', (str(w) for w in argv[1:])))
-    if words[:1] and words[0] in ('exec', 'run', 'put', 'file', 'kill'):
-        named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')}
-        named |= {b for a, b in zip(words, words[1:]) if a == '--on'} | {w.split('/')[0] for w in words[1:] if '/t' in w}
-        if named and named & ruled_out():
+    if words[:1] and words[0] not in HC_LOCAL:
+        named = {w.split('=', 1)[1] for w in words if w.startswith('--on=')} | {b for a, b in zip(words, words[1:]) if a == '--on'}
+        named |= {m[1] for m in (re.fullmatch(r'(?:--[a-z-]+=)?([^/\s=]+)/t[0-9a-z]+', w) for w in words[1:]) if m}
+        try:
+            refused = bool(named) and bool(named & ruled_out())
+        except (OSError, ValueError, SystemExit):
+            refused = True
+        if refused and kw.get('check'):
+            raise subprocess.CalledProcessError(125, argv, '', SKIPPED)
+        if refused:
             return subprocess.CompletedProcess(argv, 125, '', SKIPPED)
     return (run or subprocess.run)(argv, **kw)
 

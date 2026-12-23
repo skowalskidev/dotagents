@@ -360,7 +360,8 @@ def terminal_observation(terminal, screen, now=None, eta_seconds=None):
 
 def hc_json(command, run=subprocess.run, timeout=1):
     try:
-        p = run(["hc", *command, "--json"], capture_output=True, text=True, timeout=timeout)
+        import machine_allocator
+        p = machine_allocator.run_hc(["hc", *command, "--json"], run, capture_output=True, text=True, timeout=timeout)
         value = json.loads(p.stdout or '{}') if p.returncode == 0 else {}
         return value if isinstance(value, dict) else {}
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):

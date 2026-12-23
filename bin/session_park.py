@@ -57,7 +57,7 @@ def now_iso():
 
 
 def hc_json(*args):
-    out = subprocess.run(['hc', *args, '--json'], capture_output=True, text=True, timeout=20, check=False)
+    out = machine_allocator.run_hc(['hc', *args, '--json'], capture_output=True, text=True, timeout=20, check=False)
     if out.returncode:
         raise RuntimeError('hc %s failed (exit %d)' % (args[0], out.returncode))
     return json.loads(out.stdout)
@@ -301,7 +301,7 @@ def mark_ended(address, how, why, note='', resume='', name='', parent=''):
     program."""
     def call(*args):
         try:
-            return subprocess.run(['hc', *args], capture_output=True, text=True, timeout=20, check=False).returncode == 0
+            return machine_allocator.run_hc(['hc', *args], capture_output=True, text=True, timeout=20, check=False).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
     why = ' '.join(why.split())[:200]
@@ -561,8 +561,8 @@ def park(rows, path=None):
             if note:
                 Path(note).unlink(missing_ok=True)
             continue
-        if not unchanged(row) or subprocess.run(['hc', 'kill', row['address']], capture_output=True, text=True,
-                                                timeout=20, check=False).returncode:
+        if not unchanged(row) or machine_allocator.run_hc(['hc', 'kill', row['address']], capture_output=True,
+                                                          text=True, timeout=20, check=False).returncode:
             Path(note).unlink(missing_ok=True)
             queue_row(row, resume, note, remove=True)
             continue
