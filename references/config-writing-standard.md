@@ -106,6 +106,11 @@ TEST: the new skill names no sibling's step by number, and any mechanic two part
 `hooks/config-contract.test.py`
 now fails on a paragraph that appears in two config files.
 
+DO apply this standard to `KPIS.md` and `CLAUDE.md` too.
+DO keep the full rule in one place, and point to it from every other place that needs it.
+DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.
+TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
+
 ## The three things a rule must state
 
 **DO state all three, in this order: the DEFAULT to apply, the NUMBER or threshold, the TEST that
