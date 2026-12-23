@@ -845,6 +845,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   the obligation journal ended its item. A hand-written row that names a finished PR waits for a look, because
   its brief can hold more than that PR. A running row whose worker stayed gone for 10 minutes on a machine that answered returns to
   the queue. Absence from a list, a failed read and an unreachable machine change nothing.
+  **An open PR Simon ordered merged never stands without a worker** (`lost_machine.ownerless`, same check): 10 minutes with no
+  live worker and no queue row, and it is queued first from its pushed head with the last worker's brief; a ready one is named.
   **A machine silent for 5 minutes is the exception** (`bin/lost_machine.py`, in the same passes): each open PR a
   high-priority worker held there (its recorded class or Simon's merge order) is queued to restart elsewhere from its
   pushed head, unless a live worker already has it. When the machine answers again, a restart that has not started is

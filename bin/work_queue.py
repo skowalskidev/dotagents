@@ -463,9 +463,12 @@ def open_prs(root, timeout=20, fresh=False):
     repo = monitoring_only.origin_slug(root)
     cache = _pr_cache(root)
     held = read_pr_cache(root, repo)
-    if not fresh and held and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+    # A hook's 4 s read that timed out says nothing about a caller with more time (one read takes 5-8 s; 23 Dec 2026: 25
+    # such failures by 07:18, each hiding every PR from the queue check for minutes).
+    more_time = not held.get('ok') and timeout >= 2 * held.get('budget', timeout)
+    if not fresh and held and not more_time and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
         return held.get('prs', []) if held.get('ok') else []
-    why, failed = '', 0 if held.get('ok', True) else held.get('failures', 1)
+    why, failed, budget = '', 0 if held.get('ok', True) else held.get('failures', 1), {}
     try:
         if not repo:
             raise ValueError("no verified GitHub origin")
@@ -489,14 +492,15 @@ def open_prs(root, timeout=20, fresh=False):
         pr_status.observe_base_failures(route,unresolved,deadline-time.monotonic(),repo=repo)
         held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
     except subprocess.TimeoutExpired:
-        why = 'timed out after %.1f s' % timeout
+        why, budget = 'timed out after %.1f s' % timeout, {'budget': timeout}
     except (OSError, ValueError, RuntimeError) as e:
         why = str(e)[:160]
     if why:
         if not failed:   # one line per outage; the recovery line counts the rest
             log_line('open_prs %s: GitHub PR inventory %s; holding cached facts (%d PRs), PR rows wait and each '
                      'later read retries' % (root, why, len(held.get('prs', []))))
-        held = dict(held, at=time.time(), ok=False, prs=held.get('prs', []), repo=repo, failures=failed + 1)
+        held = dict({k: v for k, v in held.items() if k != 'budget'}, at=time.time(), ok=False, prs=held.get('prs', []),
+                    repo=repo, failures=failed + 1, **budget)
     elif failed:
         log_line('open_prs %s: GitHub PR inventory readable again after %d failed read(s)' % (root, failed))
     try:
@@ -2214,6 +2218,17 @@ def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):
         return rows, ['lost-machine pass skipped: ' + type(exc).__name__]
 
 
+def restart_ownerless(rows, root, hc_state, prs, terms, holds, ts):
+    """(rows, notes) of lost_machine.ownerless for this project. A failure here never stops the queue."""
+    try:
+        import lost_machine
+        return lost_machine.ownerless(rows, hc_state, prs, alloc.merge_order_prs(root), {str(n) for n in holds}, ts, str(root),
+                                      lambda number: pr_worker(number, terms, root), reported_prs(root),
+                                      ruled_out=alloc.ruled_out())
+    except Exception as exc:  # noqa: BLE001
+        return rows, ['ordered-PR pass skipped: ' + type(exc).__name__]
+
+
 def held_line(rows):
     """One line for the rows that wait for a look rather than a machine, or None."""
     held = {}
@@ -2639,6 +2654,9 @@ def cmd_check(args):
     if args.apply:
         rows, restarts = restart_from_lost_machines(rows, root, hc_state, None if prs_unread(root) else prs, terms, now_ts())
         bound += restarts
+        if terms:
+            rows, restarts = restart_ownerless(rows, root, hc_state, None if prs_unread(root) else prs, terms, holds, now_ts())
+            bound += restarts
     found = stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,

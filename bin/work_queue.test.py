@@ -1527,6 +1527,20 @@ class PromptHookBudget(unittest.TestCase):
             provider.assert_called_once()
             self.assertFalse(wq.read_pr_cache(self.tmp,'fixture/project')['ok'])
 
+    def test_a_short_hook_timeout_does_not_blind_a_caller_with_more_time(self):
+        with patch.dict(os.environ,self.env), patch('monitoring_only.origin_slug',return_value='fixture/project'), patch(
+                'guarded_rollback.github',side_effect=subprocess.TimeoutExpired('fixture gh',4)) as provider:
+            wq.open_prs(self.tmp,timeout=4)
+            wq.open_prs(self.tmp,timeout=20)
+            self.assertEqual(provider.call_count, 2, 'the queue check reads again')
+            wq.open_prs(self.tmp,timeout=20)
+            wq.open_prs(self.tmp,timeout=4)
+            self.assertEqual(provider.call_count, 2, 'its own failure still holds for the next 5 minutes')
+            provider.side_effect = OSError('login refused')
+            wq.open_prs(self.tmp,timeout=4,fresh=True)
+            wq.open_prs(self.tmp,timeout=20)
+            self.assertEqual(provider.call_count, 3, 'a refusal is no question of time')
+
     def test_existing_session_wake_runs_fresh_allocator_check_each_time(self):
         self.payload['prompt'] = 'SESSION WAKE [s]: reconcile workers'
         for _ in range(2):
@@ -2088,6 +2102,32 @@ class NoDuplicateLaunch(unittest.TestCase):
             prs = [{'number': n} for n in (2629, 2708, 2900)]
             self.assertEqual([p['number'] for p in lost_machine.held_prs({'name': 'finish-2629', 'address': 'box/t1'},
                              {'brief': 'x'}, prs, wq.reported_prs(root))], [2629, 2708], 'both restart when its machine is lost')
+
+    def test_an_ordered_pr_without_a_live_worker_restarts_first(self):
+        import lost_machine
+        up = {'machines': [{'name': 'box', 'state': 'connected'}], 'terminals': []}
+        prs = [{'number': n, 'headRefName': 'fix-%s' % n, 'isDraft': n != 5, 'mergeStateStatus': 'CLEAN' if n == 5 else 'BLOCKED'}
+               for n in (1, 2, 3, 4, 5)]
+        def run(ts, hc=up, rows=(), holder=lambda n: 'box/t2' if n == '2' else None, prs=prs):
+            return lost_machine.ownerless(list(rows), hc, prs, {'1', '2', '3', '5'}, {'3'}, ts, '/repo', holder,
+                                          {'1': ['box/t9']}, lambda a: {'brief': 'Fix the gift copy.'}, ruled_out=('gone',))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lost_machine, 'path', return_value=Path(tmp) / 's.json'):
+            self.assertEqual(run(1000), ([], []), 'a relaunch may be on its way')
+            down = {'machines': [{'name': 'box', 'state': 'down'}], 'terminals': []}
+            self.assertEqual(run(1700, down), ([], []), 'an unreachable machine may hold its worker')
+            out = {'machines': up['machines'] + [{'name': 'gone', 'state': 'down'}], 'terminals': []}
+            self.assertEqual(run(1700, out, rows=[row('merge-1')])[0], [row('merge-1')], 'it is queued already')
+            rows, notes = run(1700, out)
+            self.assertEqual(rows, [], 'the clock starts again after it was queued')
+            rows, notes = run(2400, out)
+            self.assertEqual([(r['label'], r['priority']) for r in rows], [('merge-1 carry on', 'high')],
+                             'not #2 (held), #3 (waits on Simon) or #4 (no order)')
+            self.assertIn('Fix the gift copy.', rows[0]['brief'])
+            self.assertIn('box/t9 worked on it last', rows[0]['brief'])
+            self.assertTrue(any('ORDERED AND READY: #5' in n for n in notes))
+            self.assertEqual([r['label'] for r in wq.merge_lane(rows, {'1'})], ['merge-1 carry on'], 'it takes the merge lane')
+            again, _ = run(3100, out, rows=rows)
+            self.assertEqual(len(again), 1, 'never a second copy')
 
     def test_hand_launch_refuses_a_second_writer_in_a_held_checkout(self):
         tree = '/r/x/.claude/worktrees/demo'

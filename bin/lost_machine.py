@@ -153,3 +153,55 @@ def step(rows, hc_state, prs, ts, cwd, priority_of, holder_of, send=tell, receip
     if json.dumps(state, sort_keys=True) != before:
         write(state)
     return rows, notes
+
+
+ORDERED = '_ordered'  # state key: {PR number: when it was first seen with a merge order and no live worker}
+OWNERLESS_S = 600     # a relaunch or a report in flight gets this long before the PR counts as left alone
+
+
+def ownerless(rows, hc_state, prs, ordered, holds, ts, cwd, holder_of, reports=None, receipt_of=receipt, ruled_out=()):
+    """(rows, notes): each open PR Simon ordered merged that has had no live worker and no queue row for OWNERLESS_S gets one
+    high-priority row that carries on from its pushed head. WHY: a parked or ended worker left its ordered PR standing until
+    he asked again (#2417, 22 Dec 2026). Quiet while a machine that may hold the worker is unreachable (step owns that),
+    and for a PR that waits on Simon. A PR that is ready to merge needs no worker: it is only named."""
+    down = [m['name'] for m in hc_state.get('machines') or [] if m.get('name') and m.get('state') != 'connected'
+            and m['name'] not in ruled_out]
+    if prs is None or down or not isinstance(hc_state.get('terminals'), list):
+        return rows, []
+    state, rows, notes = read(), list(rows), []
+    before, now_seen = state.get(ORDERED) or {}, {}
+    for pr in prs:
+        number = str(pr.get('number'))
+        if number not in ordered or number in holds or holder_of(number) or any(
+                names(r.get('label'), number) for r in rows if r.get('state', 'queued') in ('queued', 'running', 'paused')):
+            continue
+        since = now_seen[number] = before.get(number, ts)
+        if ts - since < OWNERLESS_S:
+            continue
+        if not pr.get('isDraft') and pr.get('mergeStateStatus') == 'CLEAN':
+            notes.append('ORDERED AND READY: #%s has his merge order, green checks and no worker; merge it now' % number)
+            continue
+        last = next((a for a in (reports or {}).get(number, ()) if receipt_of(a).get('brief')), None)
+        saved = receipt_of(last) if last else {}
+        rows.append(ordered_row(pr, last, saved, cwd, ts))
+        del now_seen[number]
+        notes.append('ORDERED, NO WORKER: #%s had none for %d min; queued first, from its pushed head'
+                     % (number, (ts - since) // 60))
+    if now_seen != before:
+        write(dict(read(), **{ORDERED: now_seen}))
+    return rows, notes
+
+
+def ordered_row(pr, last, saved, cwd, ts) -> dict:
+    import worker_launch
+    number, branch = str(pr['number']), pr.get('headRefName') or ''
+    brief = ('Carry PR #%s to its merge. Simon ordered it merged (the order is in this project\'s decision ledger) and no live '
+             'worker holds it%s. Start from the pushed head: fetch origin and check out %s in your own worktree. Read what the '
+             'pushed commits and the PR\'s feedback already settle, do only the rest, pass the landing gate, then report to your '
+             'parent. Before each push, fetch: when the branch moved, merge it, never force.'
+             % (number, '; %s worked on it last' % last if last else '', 'branch ' + branch if branch else 'the PR branch'))
+    if saved.get('brief'):
+        brief += '\n\nThe last worker\'s own brief:\n' + worker_launch.task_brief(saved['brief'])
+    return {'label': 'merge-%s carry on' % number, 'state': 'queued', 'priority': 'high', 'machine': None, 'worker': None,
+            'at': ts, 'owner': None, 'where': 'mac' if saved.get('needs') == 'macos' else 'any',
+            'boundary': saved.get('boundary'), 'cwd': cwd, 'kind': 'ordered-pr', 'brief': brief}
