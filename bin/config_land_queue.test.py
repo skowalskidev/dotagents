@@ -356,6 +356,87 @@ def test_the_pending_cap_runs_a_post_merge_mid_queue(tmp):
           f"cap: expected a post-merge after two landings and one for the last, got {runs}")
 
 
+def _marshal_case(tmp):
+    config = make_repo(tmp)
+    os.environ["AGENT_MARSHAL_LAND_CMD"] = pending_lander(tmp)
+    cmd, log = fake_post_merge(tmp)
+    return config, log, patch.dict(os.environ, AGENT_MARSHAL_POST_MERGE_CMD=cmd, AGENT_MARSHAL_POLL_S="0.05")
+
+
+def _runs(log):
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_a_full_run_waits_for_a_fix_that_is_still_coming(tmp):
+    """23 Dec 2026: 79 full runs for 100 landings, each blocking the next one, because the queue was empty for a moment."""
+    import threading
+    config, log, env = _marshal_case(tmp)
+    with env:
+        first, second = draft(config, "first", 1), draft(config, "second", 1)
+        with patch.object(q, "start_marshal", return_value=0):
+            q.enqueue(first, HASH, "s1")
+        runner = threading.Thread(target=q.marshal, args=(config,))
+        runner.start()
+        for _ in range(200):
+            if q.landcheck().read_pending(config):
+                break
+            time.sleep(0.05)
+        time.sleep(0.5)
+        check(_runs(log) == [] and runner.is_alive(), f"a full run started while a finished fix was on its way: {_runs(log)}")
+        with patch.object(q, "start_marshal", return_value=0):
+            q.enqueue(second, HASH, "s1")
+        runner.join(30)
+        check(not runner.is_alive() and _runs(log) == [["first", "second"]], f"expected one shared run for both: {_runs(log)}")
+    rows = [json.loads(x) for x in (q.common(config) / q.NUMBERS).read_text().splitlines()]
+    check(len(rows) == 1 and rows[0]["landed"] == 2 and rows[0]["group_cap"] == 5, f"the numbers were not logged: {rows}")
+
+
+def test_waiting_for_a_coming_fix_ends_after_thirty_minutes(tmp):
+    config, _, env = _marshal_case(tmp)
+    with env:
+        draft(config, "coming", 1)
+        head = git(config, "rev-parse", "origin/main")
+        row = {"sha": head, "before": head, "branch": "x"}
+        check(q.full_run_due(config, [], [dict(row, epoch=time.time() - 29 * 60)]) == "", "it did not wait for the coming fix")
+        check("min old" in q.full_run_due(config, [], [dict(row, epoch=time.time() - 31 * 60)]), "it waited past 30 minutes")
+        cb.block(config, "config-update/coming", "s1", "waits for a decision")
+        check("no fix is coming" in q.full_run_due(config, [], [dict(row, epoch=time.time())]), "a held branch delayed the run")
+        with patch.object(q, "git", side_effect=lambda root, *a: "0" if a[0] == "log" else git(root, *a)):
+            cb.claim(config, "config-update/coming", "s1")
+            check(q.coming(config) == [], "a branch untouched for 30 minutes still counts as coming")
+
+
+def test_a_guard_change_shares_no_full_run(tmp):
+    config, log, env = _marshal_case(tmp)
+    with env:
+        trees = [draft(config, slug, m) for slug, m in (("plain", 50), ("guard", 40), ("after", 35))]
+        (trees[1] / "hooks").mkdir()
+        (trees[1] / "hooks" / "x-guard.py").write_text("x")
+        git(trees[1], "add", "-A")
+        subprocess.run(["git", "-C", str(trees[1]), "commit", "-q", "--amend", "--no-edit"], check=True)
+        with patch.object(q, "start_marshal", return_value=0):
+            for wt in trees:
+                q.enqueue(wt, HASH, "s1")
+        q.marshal(config)
+        check(_runs(log) == [["plain"], ["guard"], ["after"]], f"a guard change shared its full run: {_runs(log)}")
+
+
+def test_the_four_landing_numbers(tmp):
+    config = make_repo(tmp)
+    now = time.time()
+    for row in ({"result": "landed", "landed_at": now, "lag_min": 4}, {"result": "landed", "landed_at": now, "lag_min": 31},
+                {"result": "blocked", "at": now, "reason": "land check exit 1: the affected contract criteria failed"},
+                {"result": "blocked", "at": now, "reason": "receipts missing"}, {"result": "landed", "landed_at": now - 2 * 86400, "lag_min": 99}):
+        q.append_history(config, dict(row, branch="b", sha="a" * 40))
+    stamp = q.datetime.fromtimestamp(now).astimezone().isoformat()
+    (q.common(config) / "agent-config-postmerge.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+        {"sha": "a", "result": "pass", "range": ["a"], "at": stamp}, {"sha": "b", "result": "fail", "range": ["b", "c"], "at": stamp},
+        {"sha": "c", "result": "pass", "range": ["c"], "reused": True, "at": stamp})))
+    got = q.numbers(config)
+    check((got["landed"], got["tries"], got["wait_p50_min"], got["wait_p90_min"], got["quick_check_breaks"], got["full_run_breaks"],
+           got["full_runs_per_landing"]) == (2, 4, 4.0, 31.0, 1, 1, 1.0), f"the numbers are wrong: {got}")
+
+
 def test_later_p1_lands_before_earlier_p3(tmp):
     config = make_repo(tmp)
     plain = draft(config, "plain", minutes_ago=30)
@@ -521,7 +602,7 @@ def test_documented_enqueue_places_global_root_before_command(tmp):
               path+' still teaches an enqueue syntax that argparse rejects')
 
 
-if __name__ == "__main__":
+def main():
     for case in (test_enqueue_hands_off_and_marshal_lands_oldest_first,
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
@@ -530,9 +611,15 @@ if __name__ == "__main__":
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
                  test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_wait_reports_this_attempt_only,
-                 test_documented_enqueue_places_global_root_before_command):
+                 test_documented_enqueue_places_global_root_before_command,
+                 test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
+                 test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers):
         run_case(case)
     for f in FAILS:
         print("FAIL", f)
     print("ok" if not FAILS else f"{len(FAILS)} failure(s)")
     sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

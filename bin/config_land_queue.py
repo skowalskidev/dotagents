@@ -19,14 +19,17 @@ check, records the result and keeps going until the queue is empty, so an agent 
             queue up to MAX_ATTEMPTS; any other exit records `config_branches.py block` with the log path, and the
             marshal moves on. Every outcome appends to agent-config-land-history.jsonl.
             Post-merge is coalesced: each landing only records its sha as pending a full suite, and the marshal
-            runs ONE `config-land-check.py --post-merge-pending` for all of them when its queue empties, or before
-            the next landing once 5 landings or one 2 h old wait unverified (config-land-check.py post_merge_due).
+            runs ONE `config-land-check.py --post-merge-pending` for all of them: at once when nothing is queued and
+            no branch was committed in the last 30 min, else after 5 landings or 30 min (config-land-check.py
+            post_merge_due). A change to a guard, the landing step or the ask recorder shares no run (RUNS_ALONE).
             So a queue of N drains in about N affected-criteria runs instead of N full suites (2026-12-12: each of
             24 landings waited 14.1 min on average for the previous landing's full suite, 5.6 h in all).
   kick      start the marshal, detached, when entries or pending post-merge landings wait and none runs (after a
             reboot); prints its pid.
   status    the marshal pid, the queue in landing order, the landings pending a post-merge and the last landings.
   lag       the KPI (KPIS.md): finished (last commit) to landed, minutes, p50/p90 over --days, SLO p90 <= 30.
+  numbers   wait per landing, quick-check breaks, full-run breaks and full runs per landing over --days; the marshal
+            appends one row to agent-config-land-numbers.jsonl after each full run.
   waiting   unlanded config-update/* branches whose last commit is over --minutes old (default 60), with their
             queue state; hooks/config-status.sh prints them as a SessionStart warning.
 
@@ -43,6 +46,7 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +57,7 @@ import nightly_landing  # noqa: E402
 
 QUEUE = "agent-config-land-queue"
 HISTORY = "agent-config-land-history.jsonl"
+NUMBERS = "agent-config-land-numbers.jsonl"  # one row after each full run: what tunes the group size
 MARSHAL_LOCK = "agent-config-marshal.lock"
 MARSHAL_LOG = "agent-config-marshal.log"
 EXIT_RETRY = 75
@@ -63,6 +68,7 @@ POST_MERGE_TIMEOUT_S = 4 * 3600
 LOCK_WAIT_S = 4 * 3600
 LAG_SLO_MIN = 30
 WAIT_WARN_MIN = 60
+COMING_S = 30 * 60  # a fix committed this recently is still coming: the shared full run waits for it
 WAIT_POLL_S = 15  # wait's re-read of the local queue files; local and cheap, never a remote call
 
 
@@ -423,6 +429,27 @@ def run_post_merge(repo, pending, why):
     return rc
 
 
+def coming(root, now=None):
+    """Branches whose newest commit is under COMING_S old and that still have to land: a full run started now would
+    be followed at once by another one for them. Bounded: post_merge_due stops waiting at POST_MAX_AGE_S."""
+    now = now or time.time()
+    return [b for b in cb.unlanded(root)
+            if now - float(git(root, "log", "-1", "--format=%ct", b) or 0) < COMING_S
+            and (cb.load(root, b).get("status") not in ("blocked", "superseded") or cb.load(root, b).get("by") == "marshal")]
+
+
+def full_run_due(repo, queue, pending):
+    """Why the shared full run starts now, or ''. A landing that shares no run gets one before it and one after it."""
+    if not pending:
+        return ""
+    lc = landcheck()
+    alone = lc.runs_alone(repo, pending[-1]["before"], pending[-1]["sha"])
+    if not alone and queue:
+        alone = lc.runs_alone(repo, git(repo, "merge-base", "refs/remotes/origin/main", queue[0]["head"]) or queue[0]["head"],
+                              queue[0]["head"])
+    return lc.post_merge_due(pending, len(queue), coming=() if queue else coming(repo), alone=alone)
+
+
 def marshal(root):
     repo = live_root(root)
     path = common(repo) / MARSHAL_LOCK
@@ -436,6 +463,7 @@ def marshal(root):
         os.ftruncate(fd, 0)
         os.write(fd, str(os.getpid()).encode())
         note(f"started, pid {os.getpid()}")
+        waiting_for = None
         tried = set()  # newest pending sha per post-merge run: a run that left them pending is not repeated
         script = live_script(repo)
         loaded = code_digest(script)
@@ -450,12 +478,19 @@ def marshal(root):
                 os.execv(sys.executable, [sys.executable, str(script), "--root", str(repo), "marshal"])
             queue = entries(repo)
             pending = landcheck().read_pending(repo)
-            why = landcheck().post_merge_due(pending, len(queue))
+            why = full_run_due(repo, queue, pending)
             if why and pending[-1]["sha"] not in tried:
                 tried.add(pending[-1]["sha"])
                 run_post_merge(repo, pending, why)
+                log_numbers(repo)
                 continue
             if not queue:
+                if pending and not why:
+                    if waiting_for != (now_for := coming(repo)):
+                        waiting_for = now_for
+                        note(f"{len(pending)} landing(s) wait for one shared full run; still coming: {', '.join(now_for)}")
+                    time.sleep(float(os.environ.get("AGENT_MARSHAL_POLL_S", WAIT_POLL_S)))
+                    continue
                 break
             wait = queue[0].get("not_before", 0) + float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S)) - time.time()
             if queue[0].get("attempts") and wait > 0:
@@ -481,6 +516,43 @@ def lag(root, days=7, now=None):
     lags = [float(r["lag_min"]) for r in rows]
     return {"landed": len(rows), "p50_min": pct(lags, 0.5), "p90_min": pct(lags, 0.9), "slo_min": LAG_SLO_MIN,
             "met": bool(lags) and pct(lags, 0.9) <= LAG_SLO_MIN}
+
+
+def numbers(root, days=1, now=None):
+    """The four numbers the group size is tuned by: wait per landing, share of tries the quick check breaks, breaks
+    the full run found, full runs per landing."""
+    now = now or time.time()
+    rows = [r for r in history(root) if now - float(r.get("landed_at") or r.get("at") or 0) <= days * 86400]
+    landed = [r for r in rows if r.get("result") == "landed"]
+    quick = [r for r in rows if r.get("result") == "blocked" and "criteria failed" in r.get("reason", "")]
+    try:
+        runs = [json.loads(x) for x in (common(root) / "agent-config-postmerge.jsonl").read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        runs = []
+    runs = [r for r in runs if not r.get("reused") and now - _epoch(r.get("at")) <= days * 86400]
+    full = {tuple(r.get("range") or [r.get("sha")]) for r in runs}  # two culprits of one run are two rows of one range
+    waits = [float(r["lag_min"]) for r in landed]
+    return {"days": days, "landed": len(landed), "tries": len(landed) + sum(r.get("result") == "blocked" for r in rows),
+            "wait_p50_min": round(pct(waits, 0.5), 1), "wait_p90_min": round(pct(waits, 0.9), 1),
+            "quick_check_breaks": len(quick), "full_run_breaks": sum(r.get("result") == "fail" for r in runs),
+            "full_runs": len(full), "full_runs_per_landing": round(len(full) / len(landed), 2) if landed else None,
+            "group_cap": int(os.environ.get("AGENT_LAND_POST_MERGE_MAX_PENDING") or landcheck().POST_MAX_PENDING)}
+
+
+def _epoch(stamp):
+    try:
+        return datetime.fromisoformat(str(stamp)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def log_numbers(repo):
+    """Side work: a failure to log never holds a landing."""
+    try:
+        with open(common(repo) / NUMBERS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(dict(numbers(repo), at=now_iso())) + "\n")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        note(f"the landing numbers were not logged ({type(error).__name__})")
 
 
 def wait(root, branch, timeout=LAND_TIMEOUT_S, interval=WAIT_POLL_S, sleep=time.sleep, clock=time.time):
@@ -542,6 +614,8 @@ def main(argv=None):
     sub.add_parser("marshal")
     sub.add_parser("kick")
     sub.add_parser("status")
+    p = sub.add_parser("numbers")
+    p.add_argument("--days", type=float, default=1)
     p = sub.add_parser("lag")
     p.add_argument("--days", type=float, default=7)
     p = sub.add_parser("waiting")
@@ -575,6 +649,8 @@ def main(argv=None):
             code, msg = wait(a.root, a.branch, a.timeout)
             print(msg)
             return code
+        elif a.cmd == "numbers":
+            print(json.dumps(numbers(a.root, a.days)))
         elif a.cmd == "lag":
             print(json.dumps(lag(a.root, a.days)))
         else:

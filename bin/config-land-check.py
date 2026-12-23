@@ -1378,7 +1378,10 @@ POST_PENDING_LOCK = "agent-config-postmerge-pending.lock"
 # Run the coalesced post-merge before the next landing once this many landings, or a landing this old, wait
 # unverified, so main is never unverified for long under a constant queue.
 POST_MAX_PENDING = 5
-POST_MAX_AGE_S = 2 * 3600
+POST_MAX_AGE_S = 30 * 60  # also the longest one waits for a fix that is still coming (orchestrator order, 23 Dec 2026)
+# A change to a guard, the landing step or the ask recorder gets a full run of its own: nothing shares it.
+RUNS_ALONE = re.compile(r"hooks/[\w-]*(guard|gate)[\w-]*\.(py|sh)|hooks/intent-ledger\.sh|settings\.json|dotfiles/secret-scan\.sh"
+                        r"|bin/(config-land-check|config_land_queue|intent_intake)\.py")
 
 
 @contextlib.contextmanager
@@ -1422,14 +1425,23 @@ def clear_pending(root, shas):
         _write_pending(root, [r for r in read_pending(root) if r["sha"] not in set(shas)])
 
 
-def post_merge_due(pending, queued, now=None):
-    """Why one coalesced post-merge should start now, or '' to keep landing: the queue is empty, or the
-    pending landings reached POST_MAX_PENDING (AGENT_LAND_POST_MERGE_MAX_PENDING) or the oldest is
-    POST_MAX_AGE_S old (AGENT_LAND_POST_MERGE_MAX_AGE_S). bin/config_land_queue.py's marshal asks before each landing."""
+def runs_alone(root, before, head):
+    """The files of this range that must not share a full run with another landing."""
+    return sorted(f for f in changed_files(root, before, head) if RUNS_ALONE.fullmatch(f))
+
+
+def post_merge_due(pending, queued, now=None, coming=(), alone=()):
+    """Why one shared full run should start now, or '' to keep landing or waiting. It starts when nothing is queued
+    and no fix is coming (`coming`: branches just finished), at POST_MAX_PENDING landings
+    (AGENT_LAND_POST_MERGE_MAX_PENDING), when the oldest is POST_MAX_AGE_S old (AGENT_LAND_POST_MERGE_MAX_AGE_S), or
+    when `alone` names files of the newest or the next landing that share no run. bin/config_land_queue.py's marshal
+    asks before each landing."""
     if not pending:
         return ""
-    if not queued:
-        return "the land queue is empty"
+    if alone:
+        return f"{alone[0]} shares no full run"
+    if not queued and not coming:
+        return "the land queue is empty and no fix is coming"
     limit = int(os.environ.get("AGENT_LAND_POST_MERGE_MAX_PENDING") or POST_MAX_PENDING)
     if len(pending) >= limit:
         return f"{len(pending)} landings wait unverified (cap {limit})"
