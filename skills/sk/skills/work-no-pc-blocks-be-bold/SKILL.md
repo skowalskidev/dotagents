@@ -44,6 +44,7 @@ TEST: the plan holds the tally with links, and the shipped setting is at or abov
 **DO decide and build when a recommended option exists;** ask Simon only for a fork where guessing
 wrong wastes the work (two pricing models, two audiences). Taste and tone are never a fork.
 **DON'T refuse or water down for politeness, taste or brand caution.**
+**DO name the person's own card, amount and rate in the message:** `references/code-best-practices.md` § Tell people their own facts.
 
 ## The one floor: real data
 
