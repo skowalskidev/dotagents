@@ -159,11 +159,12 @@ MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assig
 
 def native_parts(brief):
     """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
+    task = agent_setup.worker_task_text(task_brief(brief or ''))
     try:
-        files = [text for _, text in brief_files(brief)]
+        files = [text for _, text in brief_files(task)]
     except ValueError:
         files = []
-    return [agent_setup.worker_task_text(task_brief(brief or '')), *files]
+    return [task, *files]
 
 
 def native_line(text):
@@ -954,6 +955,7 @@ def registered_checkout(origin, ssh_on, run):
 
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
+    args.brief = agent_setup.worker_brief_task(args.brief)
     import session_rotate
     if session_rotate.restart_running():  # every terminal keeps its own worker: a launch now is a duplicate
         return 75, {'name': args.name, 'error': 'session_rotate.py restart-all is restarting every terminal; retry '
@@ -1043,7 +1045,7 @@ def worker_role(args, run):
         return args.role, None
     text = agent_setup.worker_task_text(task_brief(args.brief))
     try:
-        text += ''.join('\n' + body for _, body in brief_files(args.brief))
+        text += ''.join('\n' + body for _, body in brief_files(text))
     except ValueError:
         pass  # an oversized brief file: the launch itself refuses or keeps it local
     policy = agent_setup.model_policy()
@@ -1303,7 +1305,7 @@ def queue_when_full(args, result, brief, claimed=None):
     return work_queue.enqueue_busy_launch(dict(
         label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
         boundary=context['boundary'], project_origin=context.get('project_origin'),
-        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(brief),
+        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
         platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
         priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
         agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
@@ -1354,6 +1356,7 @@ def main(argv=None):
                    help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
+    args.brief = agent_setup.worker_brief_task(args.brief)
     if bare_macos_preference(args):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)

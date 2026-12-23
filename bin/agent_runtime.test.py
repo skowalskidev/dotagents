@@ -1164,6 +1164,36 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn('fixture safeguard v2.', runtime.context(self.cwd))
             page.write_text(page.read_text().replace('fixture safeguard v2.', 'fixture safeguard.'))
 
+    def test_project_hook_worker_uses_the_destination_brief_only(self):
+        page = (self.root/'skills/sk/skills/work-worker/SKILL.md').read_text()
+        worker = {'AGENT_WORKER_LAUNCH_ID':'fixture-launch','AGENT_WORKER_BRIEF_SHA256':'task-digest'}
+        (self.cwd/'.git').mkdir();(self.cwd/'.codex').mkdir()
+        for own_hooks in (False,True):
+            hooks = self.cwd/'.codex/hooks.json'
+            if own_hooks:hooks.write_text('{}')
+            with patch.dict(os.environ,worker):
+                self.save_auth({'auth_mode':'chatgpt','tokens':{'access_token':'fixture-only'}})
+                with patch.object(runtime.sys,'argv',['codex-launch.py','Do the fixture task.']), \
+                     patch.object(runtime.os,'getcwd',return_value=str(self.cwd)), patch.object(runtime.os,'chdir'), \
+                     patch.object(runtime.os,'execve') as execute, patch.object(runtime,'check_models',return_value=[]), \
+                     patch.object(runtime,'executable',return_value='/fixture/codex'):
+                    runtime.launch()
+            argv,env = execute.call_args.args[1:]
+            self.assertEqual(argv[-1].count('Fixture worker page'), int(own_hooks))
+            if own_hooks:
+                self.assertNotIn('--dangerously-bypass-hook-trust',argv)
+                self.assertEqual(env['AGENT_WORKER_PAGE_DELIVERY'],'brief')
+                with patch.dict(os.environ,env,clear=True):self.assertNotIn('Fixture worker page',runtime.context(self.cwd))
+                recovered = runtime.worker_page_delivery([argv[-1]],self.cwd,dict(env))
+                self.assertEqual(recovered[-1].count('Fixture worker page'),1)
+                resumed = ['--model','fixture','resume','native-session','Continue the task.']
+                self.assertEqual(runtime.worker_page_delivery(resumed,self.cwd,dict(env)),resumed)
+        helper = runtime.worker_environment(['exec','helper'],dict(worker,AGENT_WORKER_PAGE_DELIVERY='brief'))
+        self.assertEqual(runtime.worker_page_delivery(['exec','helper'],self.cwd,helper),['exec','helper'])
+        claude = runtime.worker_environment(['Do the task.'],dict(worker,AGENT_WORKER_PAGE_DELIVERY='brief'),provider='anthropic')
+        self.assertEqual(claude.get('AGENT_WORKER_PAGE_DELIVERY'),'')
+        self.assertEqual(page,(self.root/'skills/sk/skills/work-worker/SKILL.md').read_text())
+
     def test_missing_worker_page_refuses_codex_before_exec(self):
         self.save_auth({'auth_mode': 'chatgpt', 'tokens': {'access_token': 'fixture-only'}})
         page = self.root / 'skills/sk/skills/work-worker/SKILL.md'

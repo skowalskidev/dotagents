@@ -131,6 +131,9 @@ COMMAND_ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>", re.I)
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed, a typed slash command's
     arguments kept; "" for a relayed note."""
+    import agent_setup
+    if agent_setup.worker_role_envelope(text or ''):
+        return ''
     order = skill_merge_order(text or "")
     text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
     text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", CUT_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))))).strip()

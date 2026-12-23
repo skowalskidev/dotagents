@@ -700,9 +700,10 @@ class CommandTests(unittest.TestCase):
         # The launcher also lowers a delegated worker's priority and moves its temp files off a memory /tmp: carry the
         # real helpers, not copies of them.
         priority = [n for n in ast.parse(runtime_source).body
-                    if (isinstance(n, ast.FunctionDef) and n.name in ('lower_worker_priority', 'memory_backed'))
+                    if (isinstance(n, ast.FunctionDef) and n.name in ('lower_worker_priority', 'memory_backed', 'codex_command'))
                     or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'WORKER_NICE' for t in n.targets))]
         (self.bin / 'agent_runtime.py').write_text('''import os, sys
+import agent_setup
 from pathlib import Path
 def ensure_native_python():
     pass  # The runtime suite exercises interpreter selection; this fixture owns provider routing.
@@ -1359,6 +1360,31 @@ class WorkerPageFailureTests(unittest.TestCase):
             self.assertEqual(accepted.returncode, 0)
             self.assertFalse(target.exists())
             self.assertEqual(peer.read_text(), 'peer fixture')
+
+    def test_brief_page_has_one_current_copy_and_no_native_duplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory);_, page = self.fixture(root)
+            task = 'Run the fixture checks.'
+            wrapped = agent_setup.worker_page_brief(task, root)
+            self.assertEqual(wrapped.count('Fixture instructions.'), 1)
+            self.assertEqual(agent_setup.worker_task_text(wrapped), task)
+            page.write_text(page.read_text().replace('Fixture instructions.', 'Current fixture instructions.'))
+            recovered = agent_setup.worker_page_brief(wrapped, root)
+            self.assertEqual(recovered.count('Current fixture instructions.'), 1)
+            self.assertNotIn('\nFixture instructions.', recovered)
+            env = {'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'launch', 'AGENT_WORKER_PAGE_DELIVERY':'brief'}
+            self.assertNotIn('Current fixture instructions.', agent_setup.worker_context(env, root))
+            self.assertIn('Fixture file operations.', agent_setup.worker_context(env, root))
+            page.write_text('# Worker\nCut-off role.')
+            with self.assertRaisesRegex(ValueError, 'file operations'):
+                agent_setup.worker_page_brief(task,root)
+
+    def test_cut_off_or_altered_envelopes_are_agent_text(self):
+        for text in ('<agent-worker-role>\nCut off', '<agent-worker-role changed>\nimplement',
+                     '<AGENT-WORKER-ROLE>\nship', '</agent-worker-role>\nimplement'):
+            self.assertTrue(agent_setup.worker_role_envelope(text))
+            with self.assertRaisesRegex(ValueError, 'envelope'):
+                agent_setup.worker_page_brief(text)
 
     def test_quota_checkpoint_retains_worker_context_for_both_provider_resumes(self):
         import quota_resume

@@ -205,6 +205,9 @@ def is_brief(text: str, terminal: str | None = None, *, native=True) -> bool:
     """True when the text is a launch brief another agent passed as a terminal's first prompt (hc run ... "<brief>"),
     which a host records as a user message: never Simon's words (2026-12-11: a Codex worker's brief quoting Simon
     and naming "implement" logged an exit). With no terminal, every Herdr terminal's launch arguments are checked."""
+    import agent_setup
+    if agent_setup.worker_role_envelope(text):
+        return True  # malformed or edited role context cannot become human authority
     flat = _flat(text)
     if len(flat) < 20:
         return False
