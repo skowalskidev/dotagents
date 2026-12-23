@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -149,8 +150,19 @@ def cases(a, model=ask_audit.auditor.model):
     return 0 if passed else 1
 
 
+def taken_back(root):
+    """How often the landing took a change to the check back today (`Revert "revert(...` puts one in again)."""
+    out = subprocess.run(["git", "-C", str(root), "log", "--format=%H", "--since=midnight", "--grep=^revert(config): auto-revert ", "origin/main", "--", "bin/ask_audit.py"],
+                         capture_output=True, text=True, timeout=30)
+    if out.returncode:
+        raise RuntimeError("cannot read today's reverts: " + out.stderr.strip()[:120])
+    return len(out.stdout.split())
+
+
 def problem(root):
     """'' when this version of the check may land, else why not."""
+    if taken_back(root) >= 2:
+        return "2 changes to the check were taken back today: it stays as it is until tomorrow"
     if tampered():
         return "saved cases of the check on open asks were changed or removed"
     runs = [r for r in lines("ask-case-runs.jsonl") if r["version"] == version(root)]

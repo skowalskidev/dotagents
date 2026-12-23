@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,10 @@ class Scores(unittest.TestCase):
         p = patch.object(sc, "STATE", self.state)
         p.start()
         self.addCleanup(p.stop)
+
+        q = patch.object(sc, "taken_back", return_value=0)
+        self.reverts = q.start()
+        self.addCleanup(q.stop)
 
     def judged(self, state, docs=(MERGED,), at=T + 3600, until=T + 3600, proof=("PR#1",)):
         row = {"at": at, "until": until, "docs": list(docs), "ask": {**ASK, "state": state, "proof": list(proof), "why": "x", "said": state}}
@@ -115,6 +120,15 @@ class Scores(unittest.TestCase):
         sc.save_case({"kind": "list", "text": "do x", "must_list": "do x"})
         self.assertIn("newer than", sc.problem(HERE.parent))
 
+    def test_two_changes_taken_back_in_a_day_stop_the_third(self):
+        self.judged("missing")
+        self.mark("done")
+        self.cases(judge("done"))
+        self.reverts.return_value = 1
+        self.assertEqual(sc.problem(HERE.parent), "")
+        self.reverts.return_value = 2
+        self.assertIn("until tomorrow", sc.problem(HERE.parent))
+
     def test_a_missed_ask_is_a_case_in_his_words_only(self):
         words = self.state / "words.txt"
         words.write_text("thanks. and add dark mode to the export page")
@@ -137,6 +151,23 @@ class Scores(unittest.TestCase):
         self.judged("missing", proof=())
         self.judged("done", docs=[{**MERGED, "t": T + 5000}], at=T + 7200, until=T + 7200)
         self.assertEqual(sc.late_proof(), [])
+
+
+class RevertsOfToday(unittest.TestCase):
+    def test_only_reverts_of_the_check_count_and_an_unreadable_history_is_no_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *a], check=True, capture_output=True)  # noqa: E731
+            git("init", "-q")
+            with self.assertRaises(RuntimeError):
+                sc.taken_back(tmp)
+            (Path(tmp) / "bin").mkdir()
+            for name, subject in (("ask_audit.py", "feat: one"), ("ask_audit.py", "revert(config): auto-revert abc123, the post-merge suite failed"),
+                                  ("ask_audit.py", 'Revert "revert(config): auto-revert abc123, the post-merge suite failed"'), ("other.py", "revert(config): auto-revert def456")):
+                (Path(tmp) / "bin" / name).write_text(subject)
+                git("add", "-A")
+                git("commit", "-qm", subject)
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertEqual(sc.taken_back(tmp), 1)
 
 
 class TheRunKeepsWhatItSaw(unittest.TestCase):

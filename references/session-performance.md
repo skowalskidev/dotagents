@@ -134,6 +134,30 @@ sessions this go learned from.
 TEST: every message Simon typed this session has a learning line or a `no change` / `one-off`
 verdict; the archive line follows the learning note.
 
+## Two lanes: repair now, or at the end of the day
+
+Simon, 2026-12-23, replacing "one fix a night". This is the Config Orchestrator's own work on lessons that reach it; every
+other session still learns once, at its end.
+**DO pick the lane by this table, never by feel:**
+
+| Lane | What goes there |
+|---|---|
+| NOW | an ask called done that was not, or missed; a lost record; a check or judge skipped; a check that blocks running work; money, access or data at risk; the same miss a second time |
+| END OF DAY | wording, tidying, speed, simplification, new ideas, anything seen once without harm: one batch, one landing, in § Nightly learning |
+
+**DO land one NOW change at a time:** affected tests, the saved cases, then the landing; the full run afterwards takes it back
+when something breaks. A postponed item that meets a NOW line moves up by itself.
+**DO keep lane, reason, evidence and result with the item in `.context/config-lessons.md`.**
+**DO stop changing the check on open asks after 2 of its changes were taken back on one day:** keep checking, tell the
+Orchestrator. `bin/ask_score.py` refuses the third.
+**DON'T let a repair touch its own scoring, the judges' criteria, permissions, approvals, spend rules or guards.** Those take
+§ Safeguard changes in `rules/self-healing-config.md`, both judges included.
+**DO name at the end of the day at most 3 steps that cost the most time or repeat another one.** Drop a step only when the records
+show what it caught since it exists, another step catches the same planted fault, and the full run is green after. Not
+proven: it stays.
+EXAMPLE: "more pro+" was called done and was not: NOW. A clumsy heading in a report: END OF DAY.
+TEST: each landed repair names its lane; never two NOW changes in the queue at once.
+
 ## Register and record
 
 DO use `bin/session-performance.py` for local report storage. The default batch is `sessions` under

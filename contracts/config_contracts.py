@@ -2203,6 +2203,7 @@ CONTRACTS: dict[str, dict] = {
             "A version passes only when it calls no open ask done and loses no case the last passing version got right; no model answer is no pass; a failing case is decided by two of three runs (Scores).",
             "Cases are added only: a changed or removed one stops the run and the landing (test_cases_can_be_added_but_not_changed_or_removed).",
             "bin/config-land-check.py refuses a landing that touches bin/ask_audit.py without a passing run of exactly that file on every saved case; other changes are never held up (bin/config-land-check.test.py test_a_change_to_the_open_asks_check_needs_its_saved_cases).",
+            "Two changes to the check taken back on one day stop a third until the next day; an unreadable history is no pass (test_two_changes_taken_back_in_a_day_stop_the_third, RevertsOfToday).",
             "score finds false alarms by itself when the proof was already there at the time of the verdict, and does not count work finished later (test_the_score_counts_per_day_and_finds_false_alarms_itself, test_work_finished_later_is_no_false_alarm).",
         ],
     },
