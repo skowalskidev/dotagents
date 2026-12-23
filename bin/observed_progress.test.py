@@ -38,6 +38,7 @@ class Progress(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.environment = patch.dict(os.environ, {'AGENT_DELEGATED_WORKER':'0', 'AGENT_MODEL_PROVIDER':'anthropic','HC_TERMINAL_ID':'t1',
+                                                 'AGENT_MACHINE_REGISTRY':str(self.root/'machines.json'), 'AGENT_HEAVY_HOLD_FILE':str(self.root/'heavy-hold.json'),
                                                  'AGENT_MACHINE_HEALTH':'off', 'AGENT_QUIET_CONTEXT_STATE':str(self.root/'context')})
         self.environment.start()
         self.addCleanup(self.environment.stop)
