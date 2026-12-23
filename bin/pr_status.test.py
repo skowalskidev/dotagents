@@ -1053,6 +1053,55 @@ class QuestionsGlance(unittest.TestCase):
         self.assertIn('could not be saved', output.getvalue())
         self.assertTrue(ps.render_orchestrator(data, result).startswith(ps.GLANCE_HEADER))
 
+    def test_partial_questions_preserve_fresh_findings_changes_and_resolutions(self):
+        import tempfile
+        data, old = self.data()
+        old['history']['3'] = dict(questions=[dict(q='Does the choice stay?', a='Yes.', at=1)],
+            findings=[dict(title='old finding', state='pending', resolved=False)], change='old change', unread=1)
+        saved = dict(snapshot=data, facts=old, questions_at=time.time(), phase='complete', refresh_end_at=time.time())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch.object(ps, 'saved_facts', return_value=saved):
+            for findings in ([dict(title='new finding', state='pending', resolved=False)], []):
+                fresh = dict(old, history={'3': dict(questions=[], findings=findings, change='new change', unread=1)})
+                with patch.object(ps, 'orchestrator_facts', return_value=fresh):
+                    result = ps.full_orchestrator_facts(Path(tmp), data, 120)
+                context = result['history']['3']
+                self.assertEqual(context['findings'], findings)
+                self.assertEqual(context['change'], 'new change')
+                self.assertEqual(context['questions'][0]['q'], 'Does the choice stay?')
+                table = self.table(data, result)
+                row = next(l for l in table.splitlines() if l.startswith('| [PR #3 '))
+                self.assertEqual('merge #3' in row, not findings)
+
+    def test_merged_pr_history_is_removed_from_projection_and_saved_state(self):
+        import tempfile
+        data, facts = self.data()
+        facts['history']['99'] = dict(questions=[], unread=700)
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time())
+        projected = ps.cached_projection(data, saved, live=True)
+        self.assertNotIn('99', projected['history'])
+        self.assertNotIn('700 chats', ps.render_orchestrator(data, projected))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'):
+            ps.save_facts(Path(tmp), data, facts)
+            self.assertNotIn('99', json.loads((Path(tmp)/'view.json').read_text())['facts']['history'])
+
+    def test_partial_refresh_keeps_the_last_complete_private_file(self):
+        import tempfile
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch('monitoring_only.origin_slug', return_value='org/repo'):
+            root = Path(tmp)
+            ps.save_facts(root, data, facts)
+            complete = root/'view.complete.json'
+            self.assertTrue(complete.is_file(), 'a partial refresh needs the last complete facts beside it')
+            before = complete.read_bytes()
+            ps.save_facts(root, data, dict(facts, history={}), phase='list')
+            self.assertEqual(complete.read_bytes(), before)
+            self.assertEqual(complete.stat().st_mode & 0o777, 0o600)
+            saved = ps.saved_facts(root)
+            self.assertEqual(saved['phase'], 'list')
+            self.assertEqual(saved['last_complete']['phase'], 'complete')
+
 
 if __name__ == "__main__":
     unittest.main()

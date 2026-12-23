@@ -1363,11 +1363,16 @@ def save_facts(root, snapshot, facts, *, phase='complete', questions_at=..., sta
     path = facts_path(root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time()
-    atomic_file.write_text(path, json.dumps(dict(snapshot=snapshot, facts=facts, saved_at=now,
+    wanted = {str(pr['number']) for pr in snapshot['prs']}
+    facts = dict(facts, history={n: h for n, h in facts.get('history', {}).items() if n in wanted})
+    text = json.dumps(dict(snapshot=snapshot, facts=facts, saved_at=now,
                             phase=phase, questions_at=questions_at if questions_at is not ... else
                             (now if phase in ('chats', 'complete') else None),
                             refresh_started_at=started_at, refresh_end_at=now if phase == 'complete' else None),
-                                           default=list), mode=0o600)
+                                           default=list)
+    atomic_file.write_text(path, text, mode=0o600)
+    if phase == 'complete':
+        atomic_file.write_text(path.with_suffix('.complete.json'), text, mode=0o600)
 
 
 def saved_facts(root):
@@ -1383,6 +1388,14 @@ def saved_facts(root):
         snapshot.update(review_requested=[], session_prs=[])
         checked = dict(snapshot, glance_required=False)
         verify_answer(checked, render(checked))
+        if data.get('phase') != 'complete':
+            try:
+                complete = json.loads(facts_path(root).with_suffix('.complete.json').read_text())
+                if (complete.get('phase') == 'complete' and complete['snapshot']['repo'] == snapshot['repo']
+                        and complete['snapshot']['viewer'] == snapshot['viewer']):
+                    data['last_complete'] = complete
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -1398,7 +1411,8 @@ def cached_projection(snapshot, saved, *, live):
     if not same_viewer:
         facts['questions_at'] = None
     heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
-    facts['history'] = old.get('history', {})
+    wanted = {str(pr['number']) for pr in snapshot['prs']}
+    facts['history'] = {n: h for n, h in old.get('history', {}).items() if n in wanted}
     facts['owners'] = old.get('owners', {})
     refreshing = set(old.get('refreshing', []))
     complete = bool(saved and saved.get('phase') == 'complete' and saved.get('refresh_end_at') is not None
@@ -1611,12 +1625,15 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
             print('PR facts could not be saved; the answer is still shown.', file=sys.stderr)
     store(previous, 'list', previous['questions_at'])
     def publish(facts, phase):
-        history = dict(previous.get('history', {}))
+        wanted = {str(pr['number']) for pr in snapshot['prs']}
+        history = {n: h for n, h in previous.get('history', {}).items() if n in wanted}
         for number, fresh in facts.get('history', {}).items():
+            if number not in wanted:
+                continue
             if fresh.get('unread') and number in history:
-                fresh = merge_history(history[number], fresh.get('questions', []),
-                                      fresh.get('decisions', []), [])
-                fresh['unread'] = facts['history'][number]['unread']
+                questions = merge_history(dict(questions=history[number].get('questions', [])),
+                                          fresh.get('questions', []), [], [])['questions']
+                fresh = dict(fresh, questions=questions)
             history[number] = fresh
         current = dict(facts, history=history)
         store(current, phase, previous['questions_at'] if phase == 'actions' or not facts.get('history') else ...)
