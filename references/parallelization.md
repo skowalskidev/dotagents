@@ -425,7 +425,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:
   `worker_launch.py` ignores a bare `--needs linux` whose brief and `--reason` name no Linux work;
-  otherwise native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
+  otherwise the brief's simulator, Xcode, iOS-build or home-machine-config work infers macOS.
+  Native source markers anywhere in the task (Swift, ios/ paths, project files, StoreKit,
   pods, signing or a connected device) retain macOS. Native execution words anywhere also retain macOS,
   unless a separate earlier instruction assigns portable source work. The injected filesystem preamble is excluded. A later native step does not pin the source phase: remote workers receive a handoff naming
   the exact source head, pending native command and `place --kind ios --stage native`. Retain that step
