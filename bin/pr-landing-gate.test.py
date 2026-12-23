@@ -2474,6 +2474,39 @@ def fixed_form_as_written_contract():
 
 fixed_form_as_written_contract()
 
+
+def test_finish_line_gate_is_read_only_and_never_waives_a_flag():
+    import finish_line_ledger
+    for state,want in [('clear',False),('hold',True),('review',True)]:
+        with patch.object(finish_line_ledger,'merge_status',return_value=dict(state=state,reason='open point')),patch('decision_ledger.root_of',return_value=Path('/fixture')):
+            missing=gate.finish_line_failures('fixture/project',42,'a'*40)
+        check(bool(missing)==want,'finish-line gate state '+state)
+        if missing:
+            kept,waived=gate.evidence_waiver(missing,PASSING,True)
+            check(kept==missing and not waived,'native merge word waived FLAG without the verdict owner')
+
+def test_main_cannot_pass_an_unjudged_or_flagged_head():
+    import finish_line_ledger
+    import obligations
+    import io
+    from contextlib import redirect_stdout
+    for state,want in [('clear',0),('hold',1),('review',1)]:
+        with patch.object(sys,'argv',['pr-landing-gate.py','--repo','fixture/project','--pr','42']), \
+             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z')), \
+             patch.object(gate,'fetch_comments',return_value=('author',[])),patch.object(gate,'gh_lines',return_value=[]), \
+             patch.object(gate,'viewer',return_value='author'),patch.object(gate,'check_body',return_value=[]), \
+             patch.object(gate,'check_evidence_comments',return_value=[]),patch.object(gate,'check_before_base',return_value=[]), \
+             patch.object(gate,'merge_ordered',return_value=False),patch.object(gate,'carry_for',return_value=None), \
+             patch.object(obligations,'product_gate_not_applicable',return_value='fixture'), \
+             patch.object(finish_line_ledger,'merge_status',return_value=dict(state=state,reason='open point')), \
+             patch('decision_ledger.root_of',return_value=Path('/fixture')),redirect_stdout(io.StringIO()):
+            result=gate.main()
+        check(result==want,'main passed finish-line state '+state)
+
+test_main_cannot_pass_an_unjudged_or_flagged_head()
+
+test_finish_line_gate_is_read_only_and_never_waives_a_flag()
+
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))
     sys.exit(1)

@@ -1692,6 +1692,13 @@ def class_evidence_order(repo, pr, head, root=None):
         return None
 
 
+def finish_line_failures(repo,pr,head,root=None):
+    import finish_line_ledger
+    import decision_ledger
+    status=finish_line_ledger.merge_status(decision_ledger.root_of(root or os.getcwd()),repo,str(pr),head)
+    return [] if status['state']=='clear' else ['Finish line: '+status['reason']]
+
+
 def merge_ordered(repo, pr, root=None, head=None, classes=True):
     """True when the project's decision ledger (bin/decision_ledger.py: signed lines logged only from Simon's typed
     prompt) holds a pending, queued or executed merge decision bound to the PR, or a verified relay token for it."""
@@ -1964,6 +1971,7 @@ def main():
     missing, format_notes = result_rollout(missing, created_at)
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
+    missing += finish_line_failures(args.repo,args.pr,head)
     missing += check_evidence_comments(comments, ours, body)
     missing += check_before_base(body, pr_commits)
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
