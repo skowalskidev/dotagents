@@ -4827,10 +4827,16 @@ CONTRACTS: dict[str, dict] = {
             "launch runs headless (--headless=new) unless --front, so an agent's checks never put a window over Simon's work; --front starts a visible window and replaces a headless one on the same port and profile.",
         ],
     },
+    "bin/test-browser-window.mjs": {
+        "mission": "One owned walk window keeps its label and viewport through navigation.",
+        "purpose": "Bounded Node keeper for existing Chrome for Testing via its native protocol.",
+        "criteria": ["Startup commands time out; closing the owned target, connection or maximum lifetime ends the keeper and disposes its context (test-browser-tabs.test.py)."],
+    },
     "bin/test-browser-tabs.py": {
         "mission": "Simon sees only the test-browser windows the current step needs, each titled with its task and persona, so he never acts in the wrong window.",
         "purpose": "Prints the label-keeper script for test-browser tabs, and lists or sweeps the test browser's pages by owner liveness.",
         "criteria": [
+            "open uses one signed-out labelled context per persona and closes only exact own prior labels; step names leftover windows without blocking, and no guard matcher changes (test-browser-tabs.test.py).",
             "label prints one idempotent script that holds the title at '▶ task · PERSONA tail · page title · @owner' through the page rewriting, replacing or clearing its <title> and through reloads, and relabels in place when re-run.",
             "sweep closes blank tabs, unlabelled tabs, tabs whose owner has no live session or no heartbeat for IDLE_MIN (30) minutes, and own tabs of another --task; it keeps own, live and unknown (session probe failed) tabs, and list never closes anything.",
             "Refuses with exit 5 a port whose listener is not Chrome for Testing, before listing or closing; exits 3 when no browser answers.",
