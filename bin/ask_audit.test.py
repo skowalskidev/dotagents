@@ -747,8 +747,9 @@ class AskSourceProfiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)/'shop';config=Path(td)/'agents';projects=Path(td)/'chats'
             project_dir=projects/'shop';config_dir=projects/re.sub(r'[^A-Za-z0-9]','-',str(config))
-            project_dir.mkdir(parents=True);config_dir.mkdir()
-            for folder,text in [(project_dir,'add the calendar export button'),(config_dir,'keep the source profile')]:
+            home_dir=projects/re.sub(r'[^A-Za-z0-9]','-',str(Path(td)/'.claude'))
+            project_dir.mkdir(parents=True);config_dir.mkdir();home_dir.mkdir()
+            for folder,text in [(project_dir,'add the calendar export button'),(config_dir,'keep the source profile'),(home_dir,'make the sidebar shorter')]:
                 row=dict(type='user',timestamp=datetime.datetime.fromtimestamp(T,datetime.timezone.utc).isoformat(),message=dict(role='user',content=text))
                 target=folder/'fixture.jsonl'
                 target.write_text(json.dumps(row,separators=(',',':'))+'\n')
@@ -756,7 +757,7 @@ class AskSourceProfiles(unittest.TestCase):
             with patch.object(aa,'PROJECTS',projects),patch.object(aa,'CONFIG',config),patch.object(aa,'worker_chats',return_value=set()),patch.object(aa.agent_sends,'noted',return_value=False):
                 messages,_=aa.read_chats(root,T-1,T+1)
             self.assertEqual({m['text']:m.get('origin_root') for m in messages},
-                             {'add the calendar export button':str(root),'keep the source profile':str(config)})
+                             {'add the calendar export button':str(root),'keep the source profile':str(config),'make the sidebar shorter':str(config)})
 
     def test_a_sub_orchestrators_opening_brief_is_never_his_words(self):
         import re,datetime,os

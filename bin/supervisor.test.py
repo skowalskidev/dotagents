@@ -301,7 +301,7 @@ class AsksCadence(Base):
                  mock.patch.object(sv, "stalled_workers", return_value=[]), mock.patch.object(sv, "landers", return_value=[]):
                 sv.run_pass(cwd=cwd, event="tick", dry=dry)
             return [(Path(a[4]).name, a[5], Path(a[-1]).name) for a in started if Path(a[4]).name != "supervisor.py"]
-        config = [("ask_audit.py", "tick", ".agents")]
+        config = [("ask_audit.py", "tick", ".agents"), ("auditor.py", "tick", ".agents")]
         self.assertEqual(passed(1e6, dry=True), [])
         self.assertEqual(passed(1e6), config)  # no project folder is given
         self.assertNotIn("--file", started[0])

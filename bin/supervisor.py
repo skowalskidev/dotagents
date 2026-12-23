@@ -787,7 +787,7 @@ QUEUE_AUTO_START = False  # Enable only in a later reviewed commit after the fir
 
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
     """Offer an existing detached project check after the machine-wide pass lock is released; home only.
-    kind 'config' is the read-only ask check of the config repo itself, which needs no project folder."""
+    kind 'config' is the read-only ask and plan check of the config repo itself, which needs no project folder."""
     import config_home
     config = HOME / ".agents"
     if dry or not (cwd or kind == 'config') or not config_home.is_home()[0]:
@@ -809,7 +809,7 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
         kept = read_json(stamp) or {}
         if 0 <= t - kept.get(str(root), 0) < ASKS_EVERY_S:
             return "not due"
-        checks={'asks':('ask_audit.py','auditor.py'),'config':('ask_audit.py',),'queue':('supervisor.py',)}[kind]  # auditor reads config plans itself
+        checks={'asks':('ask_audit.py','auditor.py'),'config':('ask_audit.py','auditor.py'),'queue':('supervisor.py',)}[kind]
         env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
         try:
             for check in checks:

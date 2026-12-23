@@ -5,8 +5,8 @@ Why: on 23 Dec 2026 he had to ask again for things he had asked before. The call
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.
 
   1. LIST, by code: every message he typed in a Claude chat of this project or of the config repo, on this machine, in the
-     last 7 days, from the chats themselves (never a list a caller typed). Codex chats, chats on other machines and older
-     messages are not read.
+     last 7 days, from the chats themselves (never a list a caller typed). Codex chats, chats on other machines, chats
+     started in a worktree of the config repo and older messages are not read.
   2. ASKS, by a model: each message becomes its asks, each with his exact words. A message with no answer is listed as unread.
   3. PROOF, by code: pull requests, commits on main, obligation rows, workers and replies that match, searched with SQLite FTS5.
   4. VERDICT, by a model: done, running, waiting, answered, dropped or missing, naming its proof.
@@ -176,13 +176,14 @@ def sub_brief():
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first."""
     name = Path(root).name
-    dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name == re.sub(r"[^A-Za-z0-9]", "-", str(CONFIG)))]
+    config = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (CONFIG, CONFIG.with_name(".claude"))}  # he asks for config work in both
+    dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name in config)]
     workers, said, replies, seen = worker_chats(), [], [], set()
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
         mine, answers, first = [], [], True
-        origin_root = str(CONFIG if path.parent.name == re.sub(r"[^A-Za-z0-9]", "-", str(CONFIG)) else root)
+        origin_root = str(CONFIG if path.parent.name in config else root)
         with open(path, "rb") as f:
             for line in f:
                 reply = b'"end_turn"' in line
@@ -821,7 +822,7 @@ def report(a, now=None):
     good = [r for r in got if r["ok"]]
     print(f"{len(got)} runs in {a.days:g} days, {len(got) - len(good)} failed; "
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
-    print(f"Not read, so an empty list says nothing about them: Codex chats, chats on other machines, messages older than {WINDOW_DAYS} days.")
+    print(f"Not read, so an empty list says nothing about them: Codex chats, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
               + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
