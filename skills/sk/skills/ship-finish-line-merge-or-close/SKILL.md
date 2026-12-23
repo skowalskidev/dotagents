@@ -51,8 +51,7 @@ Simon's "cancel" means close.
 4. **Production data, every PR.** Run `/sk:ship-verify-with-prod-data` on each PR. Record
    `prod data: not applicable, <why>` only after tracing that no changed path reads stored data, usage
    or production timing.
-5. **No-regression proof, every PR, before any verdict.** Prove on the refreshed head that people see
-   only the same or better: no lost path, no slower load, no fewer or worse results.
+5. **No-regression proof, every PR, before any verdict.** **People see only the same or better**: `references/testing-strategy.md` § Regression check: prove the diff left existing paths alone.
    - Happy path and paid path: `references/testing-strategy.md` § Regression check, its pay-path pass
      included; each path is a test that passes on base and head.
    - Speed and results: the same section's speed-and-results rule; production latency for every changed
@@ -108,3 +107,6 @@ with its head sha; no MERGE ran with a check `unknown`; every WRONG outcome has 
 `no change: <why>` line. (Shaped by its first run: two PRs finished together on a remote agent machine, one
 dropping columns the deployed reader still read in the same deploy that removed that reader, while the
 database deploys before the functions. The deploy-order condition exists for that case.)
+
+
+DO record each FLAG with its exact current head and project root using `finish_line_ledger.py record --root <project checkout>` before ending that PR's finish-line pass. The verdict owner disarms its matching armed merge and reports the open point. A failed or unconfirmed disarm is still a hold; report it. The shared reader frees that hold only for a later current-head MERGE verdict or a later merge order verified by the existing native decision ledger. A changed head gets a fresh judgement before merging; an unreadable verdict ledger holds with its named reason. A clear verdict never grants a human merge word. TEST: `bin/finish_line_ledger.test.py test_flag_guard_and_disarm`, `test_record_flag_uses_the_disarm_owner_and_requires_exact_head`; the read-only landing gate and queue consume this same owner.

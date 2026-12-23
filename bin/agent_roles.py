@@ -111,6 +111,9 @@ def route(roles, role, topic):
     """'handle' when role owns topic, 'down <r>' when it routes topic to a child role, else 'up <target>'."""
     topic = topic.lower()
     me = roles[role]
+    # A config ask often names walks, videos or tests as its subject; it stays here unless it also names a PR.
+    if any(word in topic for word in me.get("keeps", [])) and not re.search(r"#\d", topic):
+        return "handle"
     for key, target in me.get("routes_down", {}).items():
         if key.lower() in topic:
             return f"down {target}"

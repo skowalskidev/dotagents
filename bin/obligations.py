@@ -50,6 +50,10 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 subagents, sibling sessions of the last 48 h); found -> an obligation owned by t1,
                                 not found -> the same obligation marked to confirm. Never only a chat question.
   obligations.py close <id|#N> --evidence "<sha|#PR|link>"   |   block <id|#N> "<reason>" [--owner simon]
+  obligations.py product-watch <PR> --result pass|fail|not-enough-data --source "<query or log>" --window
+                                "<from>/<to>" --evidence "<what it showed>" [--class hard|srm|soft|shared, on a fail]
+                                one read of the watch a merged PR starts by itself after its deploy (plan_watch)
+  obligations.py product-hold <PR>   what holds a revert of this PR, read now; exit 0 only on "no hold"
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
                                 Stop asks for a final reply only on an unanswered human input.
@@ -680,28 +684,56 @@ def product_producers(criteria):
 PRODUCT_GENERATION_SCHEMA = 2
 
 
-def product_rollout_epoch(config=None):
+def marked_commits(config, shas, path, marker):
+    """{commit: True/False whether its file holds the marker, None when the commit is unreadable}; two git calls for all of them."""
+    shas=sorted(set(shas))
+    def batch(mode, names):
+        return subprocess.run(['git','--no-replace-objects','-C',str(config),'cat-file',mode],input='\n'.join(names).encode()+b'\n',
+                              capture_output=True,timeout=20,check=True).stdout
+    if not shas:
+        return {}
+    rows=batch('--batch-check',[name for sha in shas for name in (sha+'^{commit}',sha+':'+path)]).decode().splitlines()
+    blob={sha:(None if rows[2*i].endswith(' missing') else '' if rows[2*i+1].endswith(' missing') else rows[2*i+1].split()[0])
+          for i,sha in enumerate(shas)}
+    wanted=sorted({b for b in blob.values() if b}); data=batch('--batch',wanted) if wanted else b''
+    held,at={},0
+    for name in wanted:
+        end=data.index(b'\n',at); size=int(data[at:end].split()[2])
+        held[name]=marker.encode() in data[end+1:end+1+size]; at=end+size+2
+    return {sha:None if b is None else held.get(b,False) for sha,b in blob.items()}
+
+
+def product_rollout_epoch(config=None, *, marker=None, path="bin/obligations.py", allow_fetch=False):
     """Require the native publication transition; an authored date or an environment flag cannot grant migration."""
     import feature_criteria as fc
     config=Path(config or Path.home()/'.agents')
-    marker='PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
-    commits=fc.git(config,'log','--first-parent','--reverse','--format=%H','-S'+marker,'refs/remotes/origin/main',
-                   '--','bin/obligations.py').splitlines()
-    if not commits:
-        raise ValueError('product requirement has no confirmed production publication')
-    first=commits[0]
+    marker=marker or 'PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
     log=fc.common(config)/'logs/refs/remotes/origin/main'
+    server_fetch=False
+    if allow_fetch:
+        import config_home
+        server_fetch=not config_home.is_home()[0]
     with log.open() as stream:
-        for line in stream:
-            m=re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}	update by push',line.rstrip())
-            if not m or m[1]=='0'*40:
-                continue
-            def contains(sha):
-                return subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',first,sha],
-                                      capture_output=True,timeout=3).returncode
-            if contains(m[2])==0 and contains(m[1])==1:
-                return int(m[3])
-    raise ValueError('recover the verified config push transition before migrating a product PR')
+        entries=[re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip()) for line in stream]
+    moves=[]
+    for m in sorted((m for m in entries if m and m[1]!='0'*40), key=lambda m:int(m[3])):
+        fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])
+        if m[4]=='update by push' or fetched:
+            moves.append((m,fetched))
+    has=marked_commits(config,{sha for m,_ in moves for sha in (m[1],m[2])},path,marker)
+    for m,fetched in moves:
+        if None in (has[m[1]],has[m[2]]):
+            raise ValueError('publication file could not be read')
+        if has[m[1]] or not has[m[2]]: continue
+        if allow_fetch and subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',m[1],m[2]],
+                                         capture_output=True,timeout=3).returncode!=0: continue
+        if fetched:
+            commits=fc.git(config,'log','--reverse','--format=%H','-S'+marker,m[2],'--',path).splitlines()
+            marked=marked_commits(config,commits,path,marker)
+            times=[int(fc.git(config,'show','-s','--format=%ct',sha)) for sha in commits if marked[sha]]
+            if not times or not 0 <= int(m[3])-min(times) <= 24*3600: continue
+        return int(m[3])
+    raise ValueError('recover the verified config publication transition before migrating a product PR')
 
 
 def prior_product_pr(root,repo,branch,head,number):
@@ -782,6 +814,9 @@ def product_plan(root, spec, session, recovery=None):
             if missing.get('repo')!=repo or missing.get('source')!='product' or not missing.get('landed_at') or missing.get('criteria'):
                 raise ValueError('expected an outstanding unplanned merge in this repository')
             append_locked(common,dict(t='product-recovery',id=recovery,criteria=criteria,owner=spec['owner']))
+            if missing.get('watch'):
+                append_locked(common,dict(beside_watch(missing,missing.get('landed_at'),missing.get('merge_sha')),
+                                          **({'delivery':missing['delivery']} if missing.get('delivery') else {})))
         return recovery
     branch,baseline = product_base(root)
     head=fc.git(root,'rev-parse','HEAD')
@@ -919,7 +954,8 @@ def product_ci_receipts(route,repo,head,criteria):
 def product_gate_not_applicable(root, repo, head, body):
     """The reason the acceptance row does not apply, or None. Only a repo whose default branch AND PR head
     hold no GitHub Actions workflow, with no plan cited, qualifies: its proof is the PR's local suite results.
-    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed)."""
+    A repo with CI, a PR adding CI, a cited plan or any unreadable fact keeps the full row (fails closed).
+    --full-tree: a plain ls-tree path counts from the folder the gate runs in, so a subfolder showed no workflow."""
     import feature_criteria as fc
     import monitoring_only
     if re.search(r'^Acceptance plan:',body,re.M) or not re.fullmatch('[0-9a-f]{40}',head or ''):
@@ -929,7 +965,7 @@ def product_gate_not_applicable(root, repo, head, body):
             return None
         main=product_main(root)
         for ref in (main,head):
-            names=fc.git(root,'ls-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
+            names=fc.git(root,'ls-tree','--full-tree','-r','--name-only',ref,'--','.github/workflows').splitlines()
             if any(n.endswith(('.yml','.yaml')) for n in names):
                 return None
     except (subprocess.SubprocessError, OSError, ValueError):
@@ -1152,6 +1188,10 @@ DELIVERY_FROM = 1797872400  # 2026-12-22T00:00+07:00: older merges without a pla
 DEPLOY_WAIT_S = 2*3600     # a merge whose deploy has no result by then is reported
 SMOKE_WAIT_S = 36*3600     # covers a Smoke line that reads the next day's scheduled run
 DELIVERY_READS = 6         # GitHub deploy reads per tick; the rest wait for the next one
+WATCH_CHECKS_MIN = (15,60,120,240,480)   # after the deploy: references/git-pr-deploy.md § Guarded rollout
+WATCH_LATE_S = 30*60       # a due check nobody read by then is reported; covers the :20-:35 quiet window and one queue pass
+WATCH_CLASSES = ('hard','srm','soft','shared')   # the verdicts of § Guarded rollout, steps 1-4; only the first two can lead to a revert
+AGENT_CONFIG = re.compile(r'^\.(?:agents|claude|codex|cursor)/')
 
 
 def tldr_smokes(body):
@@ -1205,9 +1245,200 @@ def merge_deploy(route,repo,sha,merged_at,branch):
     return own if has or not flows else dict(state='no-workflow')
 
 
+def plan_watch(item,pull,deploy,route,now):
+    """The post-deploy watch of one merged PR: {'on': False, 'why'}, or its check times counted from the deploy, its
+    deadline and the session whose native merge the guarded rollback can bind. Set once, then kept."""
+    saved=(item.get('delivery') or {}).get('watch')
+    if saved and (not saved['on'] or saved.get('checks')):
+        return saved
+    if not saved:
+        author=str((pull.get('user') or {}).get('login') or '').casefold()
+        if not author or author!=str(getattr(route,'login','') or '').casefold():
+            return dict(on=False,why='another author')
+        files=route(['api',f"repos/{item['repo']}/pulls/{item['pr']}/files?per_page=100"])
+        names=[n for f in files for n in (f.get('filename'),f.get('previous_filename')) if n]
+        quiet=_sibling('pr_landing_gate','pr-landing-gate.py').CATCH_UP_PATH
+        if names and len(files)<100 and all(quiet.search(n) or AGENT_CONFIG.match(n) for n in names):
+            return dict(on=False,why='docs, tests, CI or agent config only')
+    if deploy.get('state')!='success':
+        return dict(on=True)
+    import guarded_rollback
+    since=int(deploy.get('at') or now)
+    checks=[since+60*m for m in WATCH_CHECKS_MIN]
+    session=next((r['session_id'] for r in reversed(guarded_rollback.signed_rows(guarded_rollback.MERGES))
+                  if str(r.get('repo')).lower()==item['repo'].lower() and str(r.get('pr'))==str(item['pr'])
+                  and r.get('head')==item.get('head')),'')
+    return dict(on=True,since=since,checks=checks,deadline=checks[-1]+WATCH_LATE_S,session=session)
+
+
+def same_read(a,b):
+    """A retry: the same reader, source, window and verdict as a read on record. It is kept once."""
+    return all(str(a.get(k) or '').casefold().split()==str(b.get(k) or '').casefold().split()
+               for k in ('reader','source','window','result','kind'))
+
+
+def standing_fails(delivery):
+    """The unbroken run of hard and srm fails at the end of the reads. A pass, or a soft or shared read, ends it: that
+    reader looked and disagrees. A thin sample decides nothing."""
+    run=[]
+    for r in reversed(delivery.get('watched') or []):
+        if r['result']=='not-enough-data':
+            continue
+        if r['result']!='fail' or r.get('kind') not in ('hard','srm'):
+            break
+        run.insert(0,r)
+    return run
+
+
+def confirmed_fail(run):
+    """True when two reads of the run have another reader AND another source. One terminal or session is one reader."""
+    words=lambda r,k: str(r.get(k) or '').casefold().split()  # noqa: E731
+    return any(words(a,'reader') and words(b,'reader') and not set(words(a,'reader')) & set(words(b,'reader'))
+               and words(a,'source') and words(b,'source') and words(a,'source')!=words(b,'source')
+               for i,a in enumerate(run) for b in run[i+1:])
+
+
+SHELL_WORD = re.compile(r"""(?<!\S)\d+(?=[<>])|(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\();<>|&])+|<<|[();<>|&\n]|[^\S\n]+|(.)""",re.S)
+
+
+def ran_read(command,read,number):
+    """True when one simple command of this shell text runs product-watch for this PR with this read's own values. Words
+    are taken with their quotes, so a printed, echoed or pasted command is none, nor is an older read of that session."""
+    import shlex
+    flat=lambda v: ' '.join(str(v or '').split())  # noqa: E731
+    runs=[[]]
+    for found in SHELL_WORD.finditer(command):
+        word=found[0]
+        if found[1] or word=='<<':   # an open quote, or a pasted text begins: what follows is no command line
+            break
+        if word in tuple('();<>|&\n'):
+            runs.append([])
+        elif word.strip() and command[found.end():found.end()+1] not in tuple('<>'):   # not the 2 of `2>&1`
+            runs[-1].append(''.join(shlex.split(word)))
+    for run in runs:
+        while run and re.fullmatch(r'[A-Za-z_]\w*=.*',run[0],re.S):
+            run=run[1:]
+        if run and re.fullmatch(r'(?:.*/)?python3?(?:\.\d+)?',run[0]):
+            run=run[1:]
+        if len(run)<3 or Path(run[0]).name!='obligations.py' or run[1]!='product-watch':
+            continue
+        given,alone,rest={},[],iter(run[2:])
+        for word in rest:
+            name,has,value=word.partition('=')
+            if word.startswith('--'):
+                given[name[2:]]=value if has else next(rest,'')
+            else:
+                alone.append(word)
+        if (alone==[str(number)] and flat(given.get('source'))[:300]==flat(read.get('source'))
+                and flat(given.get('window'))[:100]==flat(read.get('window'))
+                and given.get('result')==read.get('result') and given.get('class','')==(read.get('kind') or '')):
+            return True
+    return False
+
+
+def read_in_transcript(read,number):
+    """True when the reader's own native transcript holds the command that recorded this read. The shell's terminal and
+    session are plain variables a worker can set; the transcript of another session is not something it writes."""
+    import human_record
+    for sid in str(read.get('reader') or '').split():
+        if not re.fullmatch(r'[A-Za-z0-9-]{8,}',sid):
+            continue
+        projects=Path.home()/'.claude'/'projects'
+        rollout=human_record._codex_rollout(sid)
+        for path in [*projects.glob(f'*/{sid}.jsonl'),*projects.glob(f'*/{sid}/subagents/*.jsonl'),*([Path(rollout)] if rollout else [])]:
+            with open(path,encoding='utf-8',errors='replace') as lines:
+                for line in lines:
+                    if 'product-watch' not in line:
+                        continue
+                    try:
+                        row=json.loads(line)
+                    except ValueError:
+                        continue
+                    content=(row.get('message') or {}).get('content')
+                    calls=[(c.get('input') or {}).get('command') for c in content if isinstance(c,dict) and c.get('type')=='tool_use'] if isinstance(content,list) else []
+                    item=row.get('payload') or {}
+                    if item.get('type')=='function_call':
+                        try:
+                            args=json.loads(item.get('arguments') or '{}')
+                            calls.append(args.get('cmd') or args.get('command'))
+                        except (ValueError,TypeError,AttributeError):
+                            pass
+                    for call in calls:
+                        if ran_read(str(call or ''),read,number):
+                            return True
+    return False
+
+
+def watch_hold_state(delivery,run):
+    """What the hold check said after the last fail: '' for no hold, the reason, or None when nobody asked since."""
+    hold=delivery.get('hold') or {}
+    return hold.get('why') if run and hold.get('at',0)>=run[-1]['at'] else None
+
+
+def watch_state(delivery):
+    """(time of the next check or None, the hard or srm fail still standing or None). One read covers every check due
+    before it."""
+    last=max((r['at'] for r in delivery.get('watched') or []),default=0)
+    run=standing_fails(delivery)
+    return (next((c for c in (delivery.get('watch') or {}).get('checks') or [] if c>last),None),run[-1] if run else None)
+
+
+def watch_failed_text(item):
+    """What a standing fail asks for, and of whom. Only two readers, two sources and no hold ever ask for a revert."""
+    delivery,number=item['delivery'],item['pr']
+    run=standing_fails(delivery)
+    hold_cmd=f'python3 ~/.agents/bin/obligations.py product-hold {number}'
+    said='; '.join(f"{r['kind']} by {r['reader']} from {r['source'][:80]}: {r['evidence'][:120]}" for r in run[-3:])
+    text=f'This watch FAILED. Read so far: {said}. '
+    if not confirmed_fail(run):
+        return text+('A second reading is still due, by another reader AND from another source. The queue worker takes it and classes it by '
+                     'references/git-pr-deploy.md § Guarded rollout, steps 1-3: hard, srm, soft or shared (a provider outage or an equal drop '
+                     'in the control is shared). Change nothing on production. ')
+    why=watch_hold_state(delivery,run)
+    if why is None:
+        return text+f'Two readers agree. Change nothing on production before the hold check has answered: {hold_cmd}. '
+    if why:
+        return text+f'Two readers agree, but it is on hold: {why}. Change nothing on production. Report the failure and what holds it. Ask again with: {hold_cmd}. '
+    hold=delivery['hold']
+    session=hold.get('session') or (delivery.get('watch') or {}).get('session')
+    actor=(f"Session {session}{' on '+hold['machine'] if hold.get('machine') else ''}, which merged the PR by its native record, or the Orchestrator" if session and delivery['hold'].get('owned') else
+           (f'A merge record names session {session}, but its native proof is missing' if session else 'No merge record names a session')+
+           ', so only the Orchestrator, and only after '
+           f'`gh api repos/{item["repo"]}/pulls/{number} --jq .merged_by.login` names our own account,')
+    return text+('CONFIRMED by two readers, and nothing holds it. Queue worker: prepare the revert PR by references/git-pr-deploy.md § Guarded '
+                 f'rollback authority and stop there, no switch and no merge. {actor} sets the named switch to 0. With no switch, or when it '
+                 "still fails at 0, the same one merges that revert at once through the normal queue, under Simon's standing rollback order. "
+                 f'Directly before each of the two steps run {hold_cmd}: any answer but "no hold" stops it. Then report what broke, what was '
+                 'done and how to bring it back. ')
+
+
+def watch_label(delivery,check):
+    return '+%d min' % ((check-delivery['watch']['since'])//60)
+
+
+def watch_next(item,check,failed):
+    """The due check of a watch as one brief a worker can run without asking."""
+    delivery,number=item['delivery'],item['pr']
+    watch=delivery['watch']
+    record=(f'python3 ~/.agents/bin/obligations.py product-watch {number} --result pass|fail|not-enough-data '
+            '--source "<query or log read>" --window "<from>/<to>" --evidence "<counts and baseline>", and on a fail --class hard|srm|soft|shared')
+    bad=watch_failed_text(item) if failed else ''
+    if check is None:
+        return bad+'Record each new reading: '+record
+    at=watch['checks'].index(check)+1
+    scope=dict(repo=item['repo'],original_pr=int(number),original_merge_sha=item.get('merge_sha'),session_id=watch.get('session') or None,
+               exposed_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(watch['since'])),mitigation_mode='manual')
+    return (f"{bad}Watch check {watch_label(delivery,check)} ({at} of {len(watch['checks'])}) of {item['repo']}#{number}. Read production "
+            'read-only, outside :20-:35: references/git-pr-deploy.md § Live request path after every switch flip, steps 1-2, for what the PR '
+            'changed, judged by § Guarded rollout against the same hour before the deploy. For each rollout template registered for this PR '
+            f'send DATA REQUEST query template:<id> with checkpoint-minutes {watch_label(delivery,check)[1:-4]} (references/connectors-setup.md '
+            f'§ Remote data requests); its signed result reaches bin/guarded_rollback.py by itself, which alone decides. Scope: {json.dumps(scope)}. '
+            f'Then record: {record}')
+
+
 def observe_delivery(root,item,route,now,read):
-    """(state, incident) of one merged PR without a frozen plan, from its deploy and its recorded smoke.
-    States: observed, waiting, open. Only a successful deploy plus a passing smoke is observed."""
+    """(state, incident) of one merged PR without a frozen plan, from its deploy, its recorded smoke and its watch.
+    States: observed, waiting, open. Only a successful deploy plus a passing smoke and an ended watch is observed."""
     delivery=item.get('delivery') or {}
     if read and not delivery_settled(item):
         repo=item['repo']
@@ -1216,6 +1447,8 @@ def observe_delivery(root,item,route,now,read):
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
         fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')))
+        if item.get('watch'):
+            fresh['watch']=plan_watch(item,pull,found,route,now)
         if fresh!={k:delivery.get(k) for k in fresh}:
             with store_lock(root,blocking=False,attempts=1):
                 append_locked(root,dict(t='product-delivery',id=item['id'],**fresh))
@@ -1229,29 +1462,141 @@ def observe_delivery(root,item,route,now,read):
         return 'open',incident('deploy failed',delivery['deploy'].get('at') or item['landed_at'])
     if smoke.get('result')=='fail':
         return 'open',incident('smoke failed',smoke['at'])
-    if delivered(dict(delivery=delivery)):
-        return 'observed',None
+    check,failed=watch_state(delivery)
+    if failed:
+        run=standing_fails(delivery)
+        why=watch_hold_state(delivery,run)
+        return 'open',incident('watch failed, second reading due' if not confirmed_fail(run) else 'watch failed twice, hold check due' if why is None
+                               else 'watch failed twice, on hold: '+why if why else 'watch failed twice, revert it',failed['at'])
+    if check and now>check+WATCH_LATE_S:
+        return 'open',incident(f'watch check {watch_label(delivery,check)} overdue',check)
+    # A soft or shared fail is told once (the alert goes by this id) for a day, and asks for nothing.
+    latest=next((r for r in reversed(delivery.get('watched') or []) if r['result']!='not-enough-data'),{})
+    told=(incident(f"watch read a {latest['kind']} problem, no action",latest['at'])
+          if latest.get('kind') in ('soft','shared') and now-latest['at']<86400 else None)
+    if delivered(dict(item,delivery=delivery)):
+        return 'observed',told
     if deploy=='no-workflow':
         return 'open',incident('no deploy workflow in its repository',item['landed_at'])
     if deploy!='success' and age>DEPLOY_WAIT_S:
         return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
-    if deploy=='success' and age>SMOKE_WAIT_S:
+    if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside'):
         what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
         return 'open',incident(what,item['landed_at']+SMOKE_WAIT_S)
-    return 'waiting',None
+    return 'waiting',told
 
 
 def delivery_settled(item):
     """Nothing left to read on GitHub: the deploy succeeded and the PR names its smoke. A failure is read again, since a
     re-run or a fix-forward replaces it, and so is a body with no Smoke line, since the owner can add one."""
     delivery=item.get('delivery') or {}
-    return (delivery.get('deploy') or {}).get('state')=='success' and bool(delivery.get('smokes'))
+    return (delivery.get('deploy') or {}).get('state')=='success' and bool(delivery.get('smokes') or item.get('beside'))
 
 
 def delivered(item):
-    """A merged PR is done only when its deploy succeeded and its latest recorded smoke passed."""
+    """A merged PR is done only when its deploy succeeded, its latest recorded smoke passed and its watch has ended."""
     delivery=item.get('delivery') or {}
-    return (delivery.get('deploy') or {}).get('state')=='success' and (delivery.get('smoke') or {}).get('result')=='pass'
+    if (item.get('watch') and not delivery.get('watch')) or watch_state(delivery)!=(None,None):
+        return False
+    # A watch row beside a frozen plan leaves the smoke to that plan.
+    return (delivery.get('deploy') or {}).get('state')=='success' and bool(item.get('beside') or (delivery.get('smoke') or {}).get('result')=='pass')
+
+
+def watch_reader():
+    """Who reads: this shell's own terminal and session. product_hold checks it against the session's transcript."""
+    me=' '.join(v for v in (os.environ.get('HC_TERMINAL_ID'),os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')) if v)
+    if not me:
+        raise ValueError('no terminal or session is known here: record the read from the agent session that made it')
+    return me
+
+
+def watched_item(common,number):
+    item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
+               and r.get('landed_at') and not r.get('criteria')),None)
+    watch=((item or {}).get('delivery') or {}).get('watch') or {}
+    if not watch.get('checks'):
+        raise ValueError(f"#{number} has no watch: "+(watch.get('why') or 'no successful deploy of it is on record'))
+    return item
+
+
+def product_hold(root,number,now=None):
+    """'' when nothing holds a revert of this PR, else what does. A state that cannot be read holds it too. The guarded
+    rollback's own checks answer: its manual latch, its proof of who merged and its hold check."""
+    import guarded_rollback
+    common=product_root(root)
+    now=time.time() if now is None else now
+    item=watched_item(common,number)
+    owned,who=False,{}
+    try:
+        route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+30)
+        path=f"repos/{item['repo']}/pulls/{number}"
+        pull=route(['api',path])
+        pull=dict(pull,changedFiles=pull.get('changed_files'),files=[dict(path=f['filename']) for f in route(['api',path+'/files?per_page=100'])])
+        scope=dict(repo=item['repo'],original_pr=int(number),original_merge_sha=item.get('merge_sha'),
+                   session_id=item['delivery']['watch'].get('session') or None)
+        # Any signed manual observation of this merge holds: its scope does not say whether an operator or a source gap set it.
+        mine=[r for r in guarded_rollback.signed_rows(guarded_rollback.EVIDENCE) for s in [guarded_rollback.scope_of(r)]
+              if str(s.get('repo')).lower()==item['repo'].lower() and (str(s.get('original_pr'))==str(number)
+                                                                       or s.get('original_merge_sha')==item.get('merge_sha'))]
+        run=standing_fails(item['delivery'])
+        traced=[r for r in run if read_in_transcript(r,number)] if confirmed_fail(run) else run
+        untraced=sorted({r['reader'] for r in run if r not in traced}) if confirmed_fail(run) and not confirmed_fail(traced) else []
+        if any(guarded_rollback.manual_held(r) for r in mine):
+            why='its rollout is in manual mode, report it to the Orchestrator'
+        elif untraced:
+            why='no native transcript shows this read, written out without shell variables, by '+', '.join(untraced)
+        else:
+            scope['session_id']=scope['session_id'] or guarded_rollback.merge_owner(item['repo'],number,pull,item.get('merge_sha')) or None
+            owned=guarded_rollback.owned_merge(dict(scope=scope),common,route)
+            who=dict(session=scope['session_id'] or '')
+            why=guarded_rollback.rollback_hold({},common,item['repo'],str(number),pull,dict(scope=scope))
+            if not owned and not why:   # a worker on another machine may have merged it: its record and its holds are there
+                there=guarded_rollback.owner_elsewhere(common,dict(repo=item['repo'],pr=str(number),merge_sha=item.get('merge_sha'),pull=pull))
+                if there:
+                    owned,who,why=True,dict(session=there['session'],machine=there['machine']),there['hold']
+    except Exception as exc:  # noqa: BLE001 - any unread hold state is a hold
+        why=f'the hold state could not be read ({type(exc).__name__})'
+    with store_lock(common):
+        append_locked(common,dict(t='product-hold',id=item['id'],why=why,owned=owned,at=now,**who))
+    return why
+
+
+def product_watch(root,number,result,evidence,source,window,kind='',now=None):
+    """Record one read of a merged PR's watch, with who read what. It counts for every check that was due by now."""
+    common=product_root(root)
+    now=time.time() if now is None else now
+    if len(evidence.split())<4:
+        raise ValueError('evidence must say what the read on production showed')
+    if not str(source or '').strip() or not str(window or '').strip():
+        raise ValueError('--source must name the query or log that was read, and --window its time window')
+    if (result=='fail')!=(kind in WATCH_CLASSES):
+        raise ValueError('a fail, and only a fail, has a --class: '+', '.join(WATCH_CLASSES))
+    reader=watch_reader()
+    with store_lock(common):
+        item=watched_item(common,number)
+        first=item['delivery']['watch']['checks'][0]
+        if now<first:
+            raise ValueError(f"#{number}: the first check is due at "+time.strftime('%H:%M UTC',time.gmtime(first)))
+        row=dict(t='product-watch',id=item['id'],result=result,kind=kind,reader=reader,source=source.strip()[:300],
+                 window=window.strip()[:100],evidence=evidence[:1000],at=now)
+        again=any(same_read(row,r) for r in item['delivery'].get('watched') or [])
+        if not again:
+            append_locked(common,row)
+        delivery=store_state(common)[0][item['id']]['delivery']
+    check,_=watch_state(delivery)
+    run=standing_fails(delivery)
+    if confirmed_fail(run):
+        for _ in range(3):   # the host may write this very command to its transcript a moment later
+            if read_in_transcript(run[-1],number):
+                break
+            time.sleep(1)
+        why=product_hold(root,number,now)
+        said='two readers agree; '+('on hold: '+why if why else 'nothing holds it, the next step is on its row')
+    elif run:
+        said='a second reading by another reader AND from another source is still due'
+    else:
+        said='next check '+time.strftime('%d %b %H:%M UTC',time.gmtime(check)) if check else 'the watch has ended'
+    return f"#{number} watch {result} {'was already on record, kept once' if again else 'recorded'} by {reader}; {said}"
 
 
 def product_smoke(root,number,result,evidence,now=None):
@@ -1274,6 +1619,13 @@ def product_smoke(root,number,result,evidence,now=None):
     return f"#{number} smoke {result} recorded"
 
 
+def beside_watch(item,landed_at,merge_sha):
+    """The watch row of a PR whose own row carries a frozen acceptance plan: that plan keeps its row, smoke and closing."""
+    return dict(t='open',id='product-watch-'+item['pr']+'-'+item['head'],source='product',session='',repo=item['repo'],pr=item['pr'],
+                head=item['head'],owner='orchestrator',criteria=[],checks=[],landed_at=landed_at,merge_sha=merge_sha,watch=True,beside=item['id'],
+                item='Watch merged PR #'+item['pr']+' on production',next='Its watch checks are handed out one by one after its deploy succeeds.')
+
+
 def note_product_merges(root, merged_prs, *, blocking=True):
     """Retain unknown external deliveries as agent-owned evidence work on the same product ledger."""
     import monitoring_only
@@ -1281,6 +1633,7 @@ def note_product_merges(root, merged_prs, *, blocking=True):
     if not repo or not merged_prs:
         return
     common = product_root(root)
+    fresh = []
     with store_lock(common,blocking=blocking,attempts=1):
         items = list(store_state(common)[0].values())
         for pr in merged_prs:
@@ -1295,18 +1648,31 @@ def note_product_merges(root, merged_prs, *, blocking=True):
                         and r.get('pr')==number and r.get('head')==pr['headRefOid']),None)
             if arm:
                 if not arm.get('landed_at') or (merge_sha and not arm.get('merge_sha')):
-                    arm['landed_at']=_local(pr['mergedAt'])
-                    arm['merge_sha']=merge_sha
-                    append_locked(common,dict(t='product-landed',id=arm['id'],landed_at=arm['landed_at'],merge_sha=merge_sha))
+                    first=not arm.get('landed_at')
+                    fresh += [number] if first else []
+                    for row in [arm]+[r for r in items if r.get('beside')==arm['id']]:
+                        row['landed_at']=_local(pr['mergedAt'])
+                        row['merge_sha']=merge_sha
+                        append_locked(common,dict(t='product-landed',id=row['id'],landed_at=row['landed_at'],merge_sha=merge_sha))
+                    if first and arm.get('criteria'):
+                        items.append(beside_watch(arm,arm['landed_at'],merge_sha))
+                        append_locked(common,items[-1])
                 continue
             item = dict(t='open',id='product-missing-'+number+'-'+pr['headRefOid'],source='product',session='',
-                        repo=repo,pr=number,head=pr['headRefOid'],owner='orchestrator',criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,
+                        repo=repo,pr=number,head=pr['headRefOid'],owner='orchestrator',criteria=[],checks=[],landed_at=_local(pr['mergedAt']),merge_sha=merge_sha,watch=True,
                         item='Verify merged PR #'+number+' on production',next='After its deploy succeeds, run the Smoke lines of its Deploy TLDR, then: '
                              'obligations.py product-smoke '+number+' --result pass|fail --evidence "<what was read and what it showed>"')
             append_locked(common,item)
             items.append(item)
+            fresh.append(number)
     if any(r.get('source')=='product' for r in items):
         register(common/'.context/intent-ledger.md')
+    # A worker in another clone or on another machine merged it: this checkout first hears of the merge here.
+    if fresh:
+        import decision_ledger
+        for number in fresh:
+            decision_ledger.merge_waits_for_closing(common,number)
+        decision_ledger.close_replaced_in_background(common)
 
 
 def registered_product_roots(deadline=None):
@@ -1332,7 +1698,7 @@ def product_known_merges(root):
     import datetime as dt
     result = []
     for item in store_state(root)[0].values():
-        if (item.get('source')!='product' or not item.get('landed_at') or
+        if (item.get('source')!='product' or not item.get('landed_at') or item.get('beside') or
                 not re.fullmatch('[0-9a-f]{40}',item.get('merge_sha') or '') or
                 not re.fullmatch('[0-9a-f]{40}',item.get('head') or '')):
             continue
@@ -1731,12 +2097,18 @@ def store_state(root):
                 if r['result'] == 'recurred':
                     item['recurrence'] = r['ts']
             item.update(offset=r['offset'], since=r['ts'])
-        elif t in ('product-delivery','product-smoke'):
+        elif t in ('product-delivery','product-smoke','product-watch','product-hold'):
             item = items.get(r['id'],{})
             if item.get('source')!='product':
                 continue
             if t=='product-delivery':
-                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'])
+                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'],**({'watch':r['watch']} if 'watch' in r else {}))
+            elif t=='product-watch':
+                watched=item.setdefault('delivery',{}).setdefault('watched',[])
+                if not any(same_read(r,old) for old in watched):
+                    watched.append({k:r.get(k,'') for k in ('result','kind','reader','source','window','evidence','at')})
+            elif t=='product-hold':
+                item.setdefault('delivery',{})['hold']=dict(why=r['why'],owned=bool(r.get('owned')),at=r['at'],session=r.get('session') or '',machine=r.get('machine') or '')
             else:
                 item.setdefault('delivery',{})['smoke']=dict(result=r['result'],evidence=r['evidence'],at=r['at'])
         elif t in ('product-arm','product-check','product-recovery','product-landed','product-scan'):
@@ -1966,12 +2338,19 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     items, overrides = store_state(root)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session, facts=facts, verify=facts is None)
-    items = {k: o for k, o in items.items() if o.get('source')=='product' or not session or not o.get("session") or o["session"] == session
+    items = {k: o for k, o in items.items() if o.get('source') in ('product', 'pr-question') or not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders] + [n for o in items.values() if o["state"] in ("open", "blocked")
                                                           for n in (o.get("after") or {}).get("prs", [])])
            )
+    for item in items.values():
+        if item.get('source') == 'pr-question' and item.get('state') in ('open', 'blocked') and prs.get(item.get('pr')) in ('MERGED', 'CLOSED'):
+            try:
+                store_add(root, dict(t='close', ts=now, id=item['id'], evidence='PR source reads ' + prs[item['pr']]), blocking=False)
+                item['state'] = 'closed'
+            except (OSError, StoreContention):
+                pass  # Terminal PRs are excluded below even if the durable close needs a later retry.
     evts = events(now=now)
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
     terms = live_terminals() if facts is None and any(owner_kind(d["owner"]) == "worker" for d in rows) else None
@@ -2095,6 +2474,20 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                 if smokes:
                     d['next']+=' Smoke lines: '+smokes
                 late=now-o['landed_at']>(SMOKE_WAIT_S if state=='success' else DEPLOY_WAIT_S)
+                check,failed=watch_state(delivery)
+                smoked=bool(o.get('beside') or (delivery.get('smoke') or {}).get('result')=='pass')
+                ripe=check if check and now>=check else None
+                if ripe or failed:
+                    smoke='' if smoked else ' Its smoke is open too. '+d['next']
+                    # since is the check's own time: a row a day old is triaged, never launched.
+                    d.update(when='its watch',watch_due=True,since=ripe or failed['at'],next=watch_next(o,ripe,failed)+smoke)
+                    push(d,'overdue')
+                    continue
+                if check and smoked:
+                    d.update(when='its watch check '+watch_label(delivery,check),
+                             next='The queue hands out the next watch check at '+time.strftime('%d %b %H:%M UTC',time.gmtime(check)))
+                    push(d,'waiting')
+                    continue
                 push(d,'overdue' if late or state in ('success','failure') else 'waiting')
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
@@ -3334,21 +3727,29 @@ def unregistered_promises(root, text, turn_start):
     return found
 
 
-def _root(cwd):
+def _root(cwd, *, explicit=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
-    return scheduled_tasks.root_of(cwd)
+    return scheduled_tasks.root_of(cwd, explicit=explicit)
 
 
-def _ledger_text(root):
+def ledger_path(root):
+    path = Path(root) / ".context" / "intent-ledger.md"
+    config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
+    if Path(root).resolve() == config or config in Path(root).resolve().parents:
+        slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
+        path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
+    return path
+
+
+def _ledger_text(root, *, strict=False):
     try:
-        path = Path(root) / ".context" / "intent-ledger.md"
-        config = Path(os.environ.get("AGENT_HOME", Path.home() / ".agents")).resolve()
-        if Path(root).resolve() == config or config in Path(root).resolve().parents:
-            slug = re.sub(r"[^a-zA-Z0-9]+", "-", str(Path(root).resolve())).strip("-")
-            path = Path.home() / ".agents" / ".intent-ledger" / (slug + ".md")
-        return path.read_text(encoding="utf-8")
+        return ledger_path(root).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
     except OSError:
+        if strict:
+            raise
         return ""
 
 
@@ -3433,6 +3834,105 @@ def ask_block(text):
     return ' '.join(_strip_quoted(text)[match.start():].split()) if match else ''
 
 
+
+def pr_question(text, root):
+    """An explicit PR go-or-stop choice with work paused, never an ordinary review or an inferred approval.
+    Require a single repository-scoped PR and two literal reply words in a reply instruction."""
+    plain = re.sub(r"```.*?(?:```|\Z)|^\s*>[^\n]*$", '', text or '', flags=re.S | re.M)
+    if not re.search(r"\b(?:paused|hold work|work stops|work is stopped|until you reply|waiting for your (?:word|answer))\b",
+                     plain, re.I):
+        return None
+    numbers = user_pr_refs(plain, root)
+    if len(numbers) != 1:
+        return None  # A status inventory needs a separately scoped question, not a guessed PR association.
+    for line in plain.splitlines():
+        instruction = re.search(r"\b(?:reply|type|say|choose)\b(.+)", line, re.I)
+        if not instruction or not re.search(r'\bor\b| / ', instruction[1], re.I):
+            continue
+        words = re.findall(r"`([^`\n]+)`|[‘“]([^’”\n]+)[’”]", instruction[1])
+        choices = list(dict.fromkeys((a or b).strip() for a, b in words))
+        if len(choices) == 2 and all(0 < len(c.split()) <= 10 for c in choices):
+            return str(next(iter(numbers))), choices, ' '.join(plain.split())
+    return None
+
+
+def capture_pr_question(root, sid, said, at=None):
+    """The final reply is the source of a durable human hold; queue discovery already reads this store.
+    Repeats dedupe without a new manual obligation, even when a former owner is parked."""
+    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return None
+    found = pr_question(said, root)
+    if not found:
+        return None
+    number, choices, question = found
+    at = _now(at)
+    # The read and append share the existing store lock: two Stop deliveries cannot create two holds.
+    with store_lock(root, blocking=False):
+        items, _ = store_state(root)
+        for row in items.values():
+            if (row.get('source') == 'pr-question' and row.get('pr') == number
+                    and row.get('reply_words') == choices and row.get('state') in ('open', 'blocked')):
+                return row
+        ident = 'q' + hashlib.sha256((sid + number + question).encode()).hexdigest()[:12]
+        if ident in items:
+            return items[ident]  # A delayed duplicate Stop cannot reopen a choice already answered.
+        return append_locked(root, dict(t='open', ts=at, id=ident, source='pr-question', session=sid,
+                                        owner='simon', pr=number, item=question[:600], reply_words=choices,
+                                        next='Hold work on #' + number + ' until Simon answers ' + ' / '.join(choices),
+                                        source_final=hashlib.sha256((said or '').encode()).hexdigest()))
+
+
+
+def capture_prior_pr_question(root, payload):
+    """Retry the newest native PR question on the next existing prompt pass, without another worker or gate."""
+    sid, path = payload.get('session_id'), payload.get('transcript_path')
+    if not sid or not path or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return None
+    index = _transcript_index()
+    try:
+        for raw in native_tail(path, 256 * 1024):
+            row = json.loads(raw)
+            if not isinstance(row, dict) or row.get('type') != 'assistant' or row.get('sessionId') != sid or row.get('isSidechain'):
+                continue
+            at = _local(row.get('timestamp', ''))
+            boundary = payload.get('question_input_at')
+            if boundary is not None and (at is None or at > boundary):
+                continue
+            msg = row.get('message') or {}
+            said = index.content_text(msg.get('content'))
+            if msg.get('stop_reason') == 'end_turn' and pr_question(said, root):
+                return capture_pr_question(root, sid, said, _local(row.get('timestamp', '')))
+    except (OSError, ValueError, StoreContention):
+        pass  # Keep the transcript as the retry source; contention never creates an extra Stop hold.
+    return None
+
+def settle_pr_question(root, payload, items=None):
+    """Release only the queue hold on an exact native human reply. Existing action/spend/merge gates remain.
+    Agent relays, a quoted answer, unrelated messages and a bare yes never release this hold."""
+    sid, prompt = payload.get('session_id'), str(payload.get('prompt') or '').strip()
+    if not sid or not prompt:
+        return []
+    if items is None:
+        items, _ = store_state(root)
+    matching = [row for row in items.values() if row.get('source') == 'pr-question'
+                and row.get('state') in ('open', 'blocked')
+                and any(re.search(r'(?<!\w)' + re.escape(w) + r'(?!\w)', prompt, re.I) for w in row.get('reply_words', []))]
+    if len(matching) != 1 or not unanswered_input(payload, expected=prompt,
+                                                  at=payload.get('question_input_at', _now()), since=matching[0]['ts']):
+        return []  # A reply shared by multiple questions must be scoped by the human, never guessed.
+    row = matching[0]
+    if prompt.casefold() not in {w.casefold() for w in row.get('reply_words', [])}:
+        return [store_add(root, dict(t='update', ts=_now(), id=row['id'], session=sid,
+                                    changes={'next': 'Hold work on #' + row['pr'] + '; near reply received. '
+                                             'Tell the parent: exact reply words are ' + ' / '.join(row['reply_words'])},
+                                    evidence='Native near reply needs explicit matching; hold retained'), blocking=False)]
+    if not re.match(r'^(?:fix|continue|resume|proceed|finish|run|start|build)\b', prompt, re.I):
+        return [store_add(root, dict(t='update', ts=_now(), id=row['id'], session=sid,
+                                    changes={'next': 'Hold work on #' + row['pr'] + '; Simon chose ' + prompt},
+                                    evidence='Native human reply retains work hold'), blocking=False)]
+    return [store_add(root, dict(t='close', ts=_now(), id=row['id'], session=sid,
+                                evidence='Native human reply to PR choice: ' + prompt), blocking=False)]
+
 def repeated_ask_reason(said, payload):
     """Name a final that repeats the last shown ask block unchanged with no message from Simon since
     (references/planning-and-tracking.md § Decide within standing authority)."""
@@ -3488,7 +3988,7 @@ def latest_final(path, sid):
     return None
 
 
-def unanswered_input(payload, expected=None):
+def unanswered_input(payload, expected=None, at=None, since=None):
     """Identify the latest native human input only when this turn lacks a final."""
     path = payload.get("transcript_path")
     sid = payload.get("session_id")
@@ -3499,6 +3999,15 @@ def unanswered_input(payload, expected=None):
         path = transcript_for(sid, "")
     if not path or not Path(path).is_file():
         return ""
+    native_session = None
+    if at is not None:
+        try:
+            with open(path, 'rb') as stream:
+                first = json.loads(stream.readline(4 * 1024 * 1024))
+            if first.get('type') == 'session_meta':
+                native_session = (first.get('payload') or {}).get('id')
+        except (OSError, ValueError, AttributeError):
+            return ""
     index = _transcript_index()
     for raw in native_tail(path):
         try:
@@ -3507,6 +4016,15 @@ def unanswered_input(payload, expected=None):
             continue
         if not isinstance(row, dict):
             continue
+        if at is not None:
+            stamp = _local(row.get('timestamp', ''))
+            if stamp is None or stamp > at or since is not None and stamp <= since:
+                continue  # Judge the native input at intake, independent of later messages and replies.
+        if at is not None and row.get('type') in ('event_msg','response_item'):
+            import typed_messages
+            if (native_session != sid or not typed_messages.typed_origin(row)
+                    or not typed_messages.typed_origin(row.get('payload') or {})):
+                return ""
         native = row.get("payload") or {}
         if row.get("type") == "event_msg":
             if native.get("type") == "task_complete" and (native.get("last_agent_message") or "").strip():
@@ -3555,6 +4073,8 @@ def unanswered_input(payload, expected=None):
             attachment.get("commandMode", attachment.get("mode")) not in (None, "prompt") or
             origin.get("kind") not in (None, "human") or row.get("turnOrigin") not in (None, "human") or
             row.get("promptSource") not in (None, "typed", "queued", "queued_command")):
+            if at is not None:
+                return ""  # This intake was a relay; never borrow an earlier human input with the same text.
             continue
         comment = chat_comment(content, path, before=_local(row.get("timestamp", ""))) if "<pasted_content" in content else None
         words = NOT_SIMON.sub("", content if comment is None else comment).strip()
@@ -3598,11 +4118,16 @@ def bare_option_reason(said, payload):
         return ""
     from outbound_message import bare_option_problems
     found = bare_option_problems(_strip_quoted(said))
+    try:
+        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(said)
+    except Exception:  # noqa: BLE001 - a broken link check never holds a reply
+        pass
     if not found:
         return ""
     return ("Your last message refers to an ask without naming it (" + "; ".join(found)[:400] + "). Send one short line "
-            "per ask that names the thing itself and his exact reply words; write the question and its options out only if "
-            "he has not been shown them (references/tldr-report-formats.md § Human-facing messages).")
+            "per ask that names the thing itself and his exact reply words, with each PR or ticket number in them linked in that same "
+            "line (`merge 12`: what it does, [#12](its URL)); write the question and its options out only if "
+            "he has not been shown them (references/tldr-report-formats.md §§ Human-facing messages, Links).")
 
 
 def ship_off_offer_reason(said, payload):
@@ -3690,13 +4215,18 @@ def status_reply_reason(said, payload):
     if payload.get('stop_hook_active') or os.environ.get('AGENT_DELEGATED_WORKER') == '1' or not said:
         return ''
     reasons = []
-    if len(set(re.findall(r'^\s*\|\s*\[?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
+    if len(set(re.findall(r'^\s*\|\s*\[?(?:PR\s+)?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
             payload.get('transcript_path'), payload.get('session_id')):
         reasons.append('Your reply lists PR status rows without a pr_status.py run this turn. Run '
                        '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
                        'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
     from outbound_message import decision_question_problems
-    found = decision_question_problems(said)
+    from pr_status import split_glance_table
+    try:
+        _, current_reply = split_glance_table(said)
+    except ValueError:
+        current_reply = said
+    found = decision_question_problems(current_reply)
     if found and stated_before(said, payload):
         found = []  # shown in full already: one short line is the rule now
     if found:
@@ -3750,6 +4280,8 @@ def stop_block(reason, shape='', payload=None):
 def hook(payload):
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
+    if ev == 'UserPromptSubmit':
+        payload = dict(payload, question_input_at=_now())
     if ev == "PostToolUse":
         return needs_post_tool(payload)
     if ev == "Stop":
@@ -3758,6 +4290,10 @@ def hook(payload):
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
+        try:
+            capture_pr_question(_root(payload.get('cwd')), sid, said)
+        except (OSError, StoreContention):
+            pass  # The native final is durable; the next prompt pass retries without blocking this turn.
         import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
         import answer_verification  # references/research.md § Verify before answering
         from prompt_hook import quiet_note, stop_feedback
@@ -3929,6 +4465,7 @@ def prompt_context(payload):
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())
+    capture_prior_pr_question(root, payload)
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         capture_subagent_asks(root, sid, str(payload.get("transcript_path") or ""))
@@ -3939,6 +4476,11 @@ def prompt_context(payload):
     # existing 30-second deferred dispatcher, never in the foreground hook's 1.5-second budget.
     snapshot = ObligationSnapshot(root, sid, os.environ.get("HC_TERMINAL_ID", ""), str(payload.get("transcript_path") or ""),
                                   deadline=time.monotonic() + 23 if waking else None)
+    try:
+        if settle_pr_question(root, payload, {row['id']: row for row in snapshot.rows}):
+            snapshot.refresh()  # Only an actual answer changes the projection; ordinary intake folds once.
+    except (OSError, StoreContention):
+        pass  # The existing hold remains binding when its answer cannot be persisted.
     if waking:
         snapshot.observe(inbox=True)
         reconcile_obligations(snapshot)
@@ -4186,8 +4728,9 @@ STOP = set("the and for that this with you your are was but not have has had its
 
 def own_words(text):
     """The part of a prompt Simon typed: harness blocks, relays and pasted blocks removed; '' when nothing is his."""
-    s = re.sub(r"(?m)^\s*>[^\n]*$", "", NOT_SIMON.sub("", text or "")).strip()
-    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or ACK.match(s):
+    from typed_messages import AGENT_NAME_RE, CUT_RELAY_RE
+    s = re.sub(r"(?m)^\s*>[^\n]*$", "", CUT_RELAY_RE.sub("", NOT_SIMON.sub("", text or ""))).strip()
+    if not s or s.startswith("SESSION WAKE [") or PEER_OPENER.search(s) or AGENT_NAME_RE.match(s) or ACK.match(s):
         return ""
     import agent_sends  # an agent's send that lost its label is never his ask
     return "" if agent_sends.noted(s) else s
@@ -4836,10 +5379,11 @@ def worker_pr_numbers(worker):
     return numbers if len(numbers) == 1 else set()
 
 
-def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
+def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unverified=None):
     import pr_status
     from decision_ledger import order_at_head
     result, unknown = [], False
+    unverified = unverified if unverified is not None else set()
     for row in rows:
         p, n = row['needs_you'], str(row.get('pr') or '')
         kind = p['kind']
@@ -4860,6 +5404,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if (cache.get('at', 0) < p['ready_at'] or not 0 <= now - cache.get('at', 0) <= NEEDS_OBSERVATION_S
                 or cache.get('workers') is None):
             unknown = True
+            unverified.add(n)
             continue
         matching = [w for w in cache['workers']
                     if (n and n in worker_pr_numbers(w))
@@ -4868,16 +5413,19 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
         if matching:
             if not any(w.get('scope') == 'project' for w in matching):
                 unknown = True
+                unverified.add(n)
             continue
         if n:
             f = cache.get('prs', {}).get(n)
             if not f or f.get('policy_unknown') or f.get('feedback_generation_unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if f.get('state') in ('CLOSED', 'MERGED') or f.get('mergeQueueEntry') or f.get('autoMergeRequest') or f.get('standing'):
                 continue
             if not f.get('state') or pr_status.ci_state(f).startswith('unknown'):
                 unknown = True
+                unverified.add(n)
                 continue
             if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != p.get('head') or
                     pr_status.ci_state(f) != 'pass'):
@@ -4896,6 +5444,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False):
                           if note.get('url') == source_url]
                 if not stamps or any(not ts or ts > p['ready_at'] for ts in stamps):
                     unknown = True
+                    unverified.add(n)
                     continue
         link = p.get('link') or (cache['prs'][n].get('url') if n else None)
         if not link:
@@ -5014,17 +5563,20 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
     if invalidated():
         cache = {}
     uncertain = set()
+    unverified = set()
     claims = set()
     for source in sources:
         source_claims = current_claims(source, uncertain)
         if source_claims is None:
-            return [], True, cache, set(), decisions
+            return [], True, dict(cache, unverified_prs=sorted({str(row.get('pr') or '') for row in rows})), set(), decisions
         claims.update(source_claims)
+    unverified.update(uncertain)
     safe_rows = []
     unknown = cache.get('workers') is None
     for row in rows:
         if str(row.get('pr') or '') in uncertain or 'ob/' + row['id'] in uncertain:
             unknown = True
+            unverified.add(str(row.get('pr') or ''))
             continue
         if str(row.get('pr') or '') in claims or 'ob/' + row['id'] in claims:
             continue
@@ -5032,11 +5584,13 @@ def needs_projection(root, sid, refresh=False, *, roots=None, inventory=None):
         try:
             if source_marker.stat().st_mtime > cache.get('at', 0):
                 unknown = True
+                unverified.add(str(row.get('pr') or ''))
                 continue
         except FileNotFoundError:
             pass
         safe_rows.append(row)
-    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True)
+    ready, incomplete = eligible_needs(safe_rows, asks, cache, decisions, _now(), include_head=True, unverified=unverified)
+    cache = dict(cache, unverified_prs=sorted(unverified))
     return ready, unknown or incomplete or bool(cache.get('policy_unknown')), cache, claims, decisions
 
 
@@ -5307,6 +5861,17 @@ def main(argv):
     smoke.add_argument("--result",required=True,choices=('pass','fail'))
     smoke.add_argument("--evidence",required=True)
     smoke.add_argument("--root")
+    watch = sub.add_parser("product-watch", help="record one read of the watch a merged PR starts after its deploy")
+    watch.add_argument("pr",type=int)
+    watch.add_argument("--result",required=True,choices=('pass','fail','not-enough-data'))
+    watch.add_argument("--evidence",required=True)
+    watch.add_argument("--source",required=True,help="the query or log that was read")
+    watch.add_argument("--window",required=True,help="the time window that was read, <from>/<to>")
+    watch.add_argument("--class",dest="kind",default="",choices=WATCH_CLASSES,help="required on a fail")
+    watch.add_argument("--root")
+    held = sub.add_parser("product-hold", help="what holds a revert of this merged PR, read now")
+    held.add_argument("pr",type=int)
+    held.add_argument("--root")
     symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
     symptom.add_argument("item")
     symptom.add_argument("--surface", required=True)
@@ -5394,13 +5959,19 @@ def main(argv):
     st = sub.add_parser("stats")
     st.add_argument("ledgers", nargs="*", help="default: every ledger the hooks registered")
     a = ap.parse_args(argv)
-    if a.cmd in ('product-plan','product-observe','product-smoke'):
+    if a.cmd in ('product-plan','product-observe','product-smoke','product-watch','product-hold'):
         try:
             root = Path(a.root).resolve() if a.root else _root(None)
             if a.cmd=='product-plan':
                 print(product_plan(root,json.loads(Path(a.file).read_text()),a.session,a.recover))
             elif a.cmd=='product-smoke':
                 print(product_smoke(root,a.pr,a.result,a.evidence))
+            elif a.cmd=='product-watch':
+                print(product_watch(root,a.pr,a.result,a.evidence,a.source,a.window,a.kind))
+            elif a.cmd=='product-hold':
+                why = product_hold(root,a.pr)
+                print('on hold: '+why if why else 'no hold')
+                return 1 if why else 0
             else:
                 print(json.dumps(product_observe(root,a.id,a.criterion,a.offset)))
             return 0
@@ -5418,6 +5989,9 @@ def main(argv):
         print(json.dumps(event(a.kind, a.text)))
         if a.kind == "merged":  # the merge is the moment its worktree, refs and worker become removable
             m = re.search(r"#([0-9]+)", a.text)
+            if m:
+                import decision_ledger
+                decision_ledger.close_replaced_in_background(Path(_root(os.getcwd())), m.group(1))
             try:
                 subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "session-reaper.py"), "kick",
                                 "--repo", str(_root(os.getcwd())), "--pr", m.group(1) if m else "0"],
@@ -5462,7 +6036,7 @@ def main(argv):
     if a.cmd == 'symptom':
         if (a.required is not None and a.required < 1) or not all(x.strip() for x in (a.item, a.owner, a.surface)):
             raise SystemExit('a symptom, owner, surface and positive observation count are required')
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         ident = symptom_id(a.session, a.item)
         with store_lock(root):
             old = store_state(root)[0].get(ident, {})
@@ -5480,15 +6054,15 @@ def main(argv):
             print(json.dumps(append_locked(root, row)))
         return 0
     if a.cmd in ('diagnose', 'observe'):
-        print(json.dumps(live_event(_root(a.root), a)))
+        print(json.dumps(live_event(_root(a.root, explicit=True), a)))
         return 0
     if a.cmd == "heartbeat":
-        out = heartbeat(_root(a.root), a.session, a.terminal)
+        out = heartbeat(_root(a.root, explicit=True), a.session, a.terminal)
         print(json.dumps(out) if a.json else "\n".join(out["findings"]) or
               f"heartbeat: {len(out['open'])} open, {len(out['moving'])} moving, no stall")
         return 1 if out["findings"] else 0
     if a.cmd == "wake":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         snap = ObligationSnapshot(root, a.session)
         wake = {"kind": a.kind}
         if a.kind == "gh-event":
@@ -5502,7 +6076,7 @@ def main(argv):
         print("wake bound: " + a.id)
         return 0
     if a.cmd == "asks":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         text = _ledger_text(root)
         asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
         since = _local(a.since) if a.since else 0
@@ -5517,14 +6091,14 @@ def main(argv):
         return 1 if a.open and rows else 0
     if a.cmd == 'handback':
         try:
-            root = _root(a.root)
+            root = _root(a.root, explicit=True)
             add_needs_handback(root, a)
             refresh_needs_in_background(root, a.session)
         except ValueError as exc:
             ap.error(str(exc))
         return 0
     if a.cmd == 'needs-you':
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
         if a.observe_only:
             print('Read the current local Needs you view before replying.')
@@ -5535,7 +6109,7 @@ def main(argv):
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
     if a.cmd == "status":
-        rows = status(_root(a.root), a.plan, a.session, a.max)
+        rows = status(_root(a.root, explicit=True), a.plan, a.session, a.max)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
             sup = _supervisor_line()
@@ -5547,12 +6121,12 @@ def main(argv):
         print(json.dumps(rows, default=str) if a.json else render(rows, 0))
         return 0
     if a.cmd == "relayed":
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         transcript = a.transcript or session_transcript(a.session, root)
         print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
         return 0
     if a.cmd in ("open", "add", "close", "block"):
-        root = _root(a.root)
+        root = _root(a.root, explicit=True)
         if a.cmd == "open":
             rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
@@ -5578,7 +6152,7 @@ def main(argv):
             raise SystemExit('symptom closure requires consecutive live observations via observe')
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
             # The journal ignores such a row, so it printed as closed and the check stayed open (2026-12-22).
-            raise SystemExit('a PR check closes on its deploy and smoke: product-smoke <PR> --result pass|fail --evidence "..."')
+            raise SystemExit('a PR check closes on its deploy, smoke and watch: product-smoke or product-watch <PR> --result pass|fail --evidence "..."')
         for i in ids:
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.owner:

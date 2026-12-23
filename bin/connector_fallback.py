@@ -284,12 +284,16 @@ def failure_code(response, failed=False):
     return 'tool-failure'
 
 
-def tool_attempt(tool, data, cwd):
-    """Map an actual tool/explicit registry invocation to a capability and a unique route if known."""
+def declared_routes(cwd):
     identity = registry.read_identity()
     roots = registry.load_all(identity)
     boundary = registry.session_boundary(registry.origin(cwd), identity, cwd, roots)
-    declared = [route for root in roots if registry.in_session(root, boundary) for route in registry.flat_routes(root)]
+    return [route for root in roots if registry.in_session(root, boundary) for route in registry.flat_routes(root)]
+
+
+def tool_attempt(tool, data, cwd, declared=None):
+    """Map an actual tool/explicit registry invocation to a capability and a unique route if known."""
+    declared = declared_routes(cwd) if declared is None else declared
     explicit = None
     if tool in {'Bash', 'exec_command', 'functions.exec_command'}:
         command = str(data.get('command', data.get('cmd', '')))
@@ -392,12 +396,12 @@ def next_step(cap, route):
             'No hook grants access, approval or permission to bypass a denial.')
 
 
-def observe_outcome(payload):
+def observe_outcome(payload, declared=None):
     if payload.get('is_interrupt'):
         return ''
     cwd = payload.get('cwd') or str(Path.cwd())
     tool = str(payload.get('tool_name') or '')
-    attempt = tool_attempt(tool, payload.get('tool_input') or {}, cwd)
+    attempt = tool_attempt(tool, payload.get('tool_input') or {}, cwd, declared)
     if not attempt:
         return ''
     if attempt['capability'] == attempt['provider']:
@@ -458,13 +462,15 @@ def blocked_problems(payload):
         return []
     # Pre-tool hook rejections fire no PostToolUseFailure. Fold their actual transcript results too.
     known = ladder_state(payload)['events']
+    declared = None  # read once per Stop: a result that is no connector call is never saved, so each Stop replays it
     for uid, recorded in receipts.get('toolEvents', {}).items():
         if uid in known or not _recent(recorded):
             continue
         if time.monotonic() - started > REPLAY_BUDGET_S:
             break  # each replayed outcome is saved, so the next Stop continues from here
+        declared = declared_routes(cwd) if declared is None else declared
         observe_outcome(dict(recorded, cwd=cwd, session_id=payload.get('session_id'),
-                             transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'))
+                             transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'), declared)
     if not text:
         text = receipts.get('reply', '')
     lines = [line for line in text.splitlines() if re.search(

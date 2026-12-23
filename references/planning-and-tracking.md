@@ -55,6 +55,10 @@ explicitly dropped is simply no longer in the document, and the plan still reads
   TEST: zero source-free criteria presented as requirements; a generic “nothing clipped at rest”
   criterion cannot override a requested overlay. Re-check the mapping after every correction.
 
+DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.
+TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+DO compare the finished result too, not only the plan.
+
 ## Check every decided rule against the goal it serves
 
 A criterion can be met and still work against the reason the ticket exists. Judged one by one, a rule
@@ -244,6 +248,13 @@ only for a nonempty native final on the current human turn. An empty final, tool
 progress or peer reply cannot cover a human question. PRs, worker assignments and blocked actions
 keep their own evidence requirements. A substantive request with no tracked work receives an owned
 work item. No separate reconciliation note is needed merely to acknowledge the input.
+
+DO capture a final reply's explicit PR go-or-stop choice as a Simon-owned obligation when work is
+paused. The native Stop path records it; a busy store retries from the native final on the next
+prompt pass without another Stop block. A parked or ended worker does not release it. Only the exact native human reply releases a go choice; a stop choice keeps
+the work hold. A near reply names the unmatched choice to the parent, and a merged or closed PR
+ends the hold from its fresh source state. Existing spend, merge and production-write approvals still apply. TEST:
+`work_queue.test.py ProactiveReconciliation` replays a failing-check PR before any manual hold.
 
 A pasted terminal conversation supplies historical evidence. Intake retains the original paste and
 records the new commentary separately. Worker reports inside it do not reopen delivered work.
@@ -498,9 +509,11 @@ DON'T end the turn on a table of verdicts or plans, or on "say the word and I'll
 item with the evidence; a DECIDE verdict waits on Simon while every other item keeps building.
 NUMBER: an item may be listed as not done at hand-back only with one named Simon-only blocker: a
 decision, a credential, a production write or a paid call.
-TEST: every item Simon asked to have done is, at hand-back, done or blocked by a named Simon-only step;
-a verdict alone is never a completed item (the fix for a batch of asked-for follow-ups handed back as
-verdicts and plans).
+Asked-for work ends built: `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable.
+
+For an automatic work phase, keep the consolidation rule below; Simon-requested pacing still follows § Phased execution.
+
+A phase boundary is a commit, not a stopping point.
 
 ## Do it better before deferring
 
@@ -593,6 +606,13 @@ the server route, its fallback and its tests, and asked only the read-only role 
 "NOT DONE, needs Simon" item).
 TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
 case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
+
+A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
+never a repair.
+
+A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+
+Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 
 ## Close the session
 

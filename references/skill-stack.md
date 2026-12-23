@@ -24,6 +24,8 @@ changes. Each of Simon's skills owns its own method; this file owns what stacks 
 4. **Never stack for the sake of it.** One skill that fits beats three that half-fit, and every extra
    pass costs him time and tokens. If nothing fits, say so and just do the work.
 
+A Light change takes its quick path: `references/testing-strategy.md` § Quick path.
+
 ## Adoption bar (why these packs and not others)
 
 `rules/engineering-standards.md` requires mainstream, widely-adopted tools. Verified from the GitHub
@@ -36,6 +38,12 @@ API on 2026-08-03 — re-check before adding any pack, and cite the number:
 | gstack | `[gstack]` | 125.9k | `garrytan/gstack` |
 | impeccable | `[impeccable]` | 54.0k | `pbakaus/impeccable` |
 | Claude plugins marketplace | `plugin:*` | 33.0k | `anthropics/claude-plugins-official` |
+
+### Third-party skill packs (surface at runtime — curated usage in Workflow Rules)
+Installed under `~/.claude/skills/`, discoverable in the runtime skill list (a hardcoded per-skill list only goes stale):
+- **[gstack]** (garrytan/gstack) — design/planning/QA/ship slash-commands (`/design-consultation`, `/design-review`, `/plan-*-review`, `/investigate`, `/ship`, `/land-and-deploy`, the `/careful`·`/freeze`·`/guard` safety set…).
+- **[impeccable]** (pbakaus/impeccable) — design finishing slash-commands; recommended chain before a page goes live: `/audit` → `/normalize` → `/polish`.
+- **[agency-agents]** (msitarzewski/agency-agents) — design/marketing/product agent `.md` files, pasted into chat as context (NOT slash commands).
 
 Anything below roughly ten thousand stars does not go in this table. A clever skill with 29 stars is
 a maintenance and security risk, not a recommendation, and a skill runs with full tool access.
@@ -118,7 +126,7 @@ Verified against the official Claude Code docs:
 | Rewording an interface's copy in your own voice | `/sk:work-humanize-copy-side-by-side` | — | Two-pane tool: the real screen 1:1 on the left, editable fields seeded with the originals on the right; you reword only what you want and it writes the humanized copy back into the TSX/TS source, verified. Reuses `/sk:ship-mockup-before-after`'s self-contained-file + data-island + hand-back mechanics; distinct because you edit the text yourself and it writes back to source. Not `/sk:ship-mockup-before-after` (that judges a design change by select-and-comment) and not `/sk:work-ask-reply-in-full-before-after-artifact` (that picks between options). |
 | Screenshotting the changed UI for docs or a PR, advanced screenshot review, all conditional scenarios, empty/full states, responsive coverage, before/after PR evidence, happy-path verification run videos | `/sk:ship-screenshot-changes` | — | Read `references/screenshot-review.md`; compose required static pairs and ONE step-aligned comparison video with written scenario verdicts through `bin/pr-evidence.py`. `/sk:test-eyeball` REUSES it for the capture and PR-post and adds the bug-hunt loop. |
 | Show production account data in a local preview before deployment, visually inspect it and leave the URL available | `/sk:ship-preview-eyeball-with-prod-data` | — | Read `references/testing-strategy.md`. |
-| A change touching an existing user flow (screen, onboarding, paywall, pay step): prove main's vanilla web and iPhone flows are unchanged on the branch, then that the new flow works end to end | `/sk:work-verify-regressions-against-original` | — | Read `references/testing-strategy.md` § Regression check. Both harnesses run it as a stage; design match stays Simon's check. |
+| A change touching an existing user flow (screen, onboarding, paywall, pay step): prove main's vanilla web and iPhone flows are unchanged on the branch, then that the new flow works end to end | `/sk:work-verify-regressions-against-original` | — | Read `references/testing-strategy.md` § Regression check. Both harnesses run it as a stage; design match stays Simon's check. Independent comparison: `references/workflow-loops.md` § Build from a supplied design source. |
 | Changes to data figures or runtime admission, limits, validation, authorization or retention depending on stored data or usage | `/sk:ship-verify-with-prod-data` | — | Read `references/testing-strategy.md` § Production compatibility gates. |
 | Exhaustively testing a finished diff/PR automatically, unattended (overnight) | `/sk:test-automated-full-matrix` | — | Enumerates EVERY feature the diff added and holds each to two stages — Stage-1 deterministic tests (writing the missing ones, happy path + edges) + Stage-2 Claude-as-judge (intent + acceptance criteria + would-a-user-find-it-sensible, even on green) — then saves + posts a coverage matrix to the PR. AUTONOMOUS: no human, safe to leave overnight. The SSOT home for automated full testing; `/sk:test-copilot`'s machine pass, `/sk:ship-full-detailed-workflow` and `/sk:work-full-detailed-workflow` all RUN it, never restate the method (which lives in `references/testing-strategy.md`). Fans out via `/sk:work-hyperspeed`. |
 | Simon reviewing every finished item in one sitting (UAT queue, "conveyor belt of reviews", "be the reviewer") | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | — | The Reviewer agent, in its own space. Items are served highest priority first; every item is shipped and machine-tested before he sees it, with its stack brought up just in time. Per item, a TLDR card and then the human steps only. Criticisms are saved, then fixed in the background; a fixed item re-enters at its original priority. It loops until every item is merged or held. It composes `/sk:test-copilot` and `/sk:ship-full-detailed-workflow` and restates neither. |

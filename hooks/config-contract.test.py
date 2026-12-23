@@ -1522,6 +1522,7 @@ def ship_worker_block_gaps(text: str) -> list[str]:
         return ["the marked block"]
     block = m.group(1)
     need = {"the receipt command": "~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
+            "completed output": "PASS|SHIP|FIX|FAIL|BLOCKED <output path>",
             "the stages call": "intent-ledger.sh stages <tier> <final head sha>",
             "the final pushed head": "final pushed head"}
     return [name for name, line in need.items() if line not in re.sub(r"\s+", " ", block)]
@@ -1661,6 +1662,8 @@ def check_session_cleanup_learns_first() -> None:
     check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
     ended = run(["/usr/bin/python3", str(ROOT / "bin/ended_sessions.test.py")])
     check(ended.returncode == 0, "bin/ended_sessions.test.py failed:\n" + ended.stdout[-2000:] + ended.stderr[-1000:])
+    apps = run(["/usr/bin/python3", str(ROOT / "bin/app_leftovers.test.py")])
+    check(apps.returncode == 0, "bin/app_leftovers.test.py failed:\n" + apps.stdout[-2000:] + apps.stderr[-1000:])
     parking = run(["/usr/bin/python3", str(ROOT / "bin/session_park.test.py")])
     check(parking.returncode == 0, "bin/session_park.test.py failed:\n" + parking.stdout[-2000:] + parking.stderr[-1000:])
     settings = json.loads((ROOT / "settings.json").read_text())
@@ -2412,7 +2415,7 @@ def _declared_config_parts() -> set[str]:
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", ".githooks/*",
+                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
                     "dotfiles/agents-*.service"):
         parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
@@ -2559,6 +2562,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         def receipt(skill, cwd=repo):
             r = run("skill", {"tool_name": "Skill", "tool_input": {"skill": skill}}, cwd=cwd)
             check(r.returncode == 0 and r.stdout == "", "The stage-receipt recorder failed or spoke: " + r.stderr + r.stdout)
+            canonical = skill.lstrip('/')
+            allowed = run('stages', args=('deep',)).stdout.split() + ['security-review']
+            if canonical in allowed:
+                output = base / (canonical.replace(':','-') + '.result.txt')
+                output.write_text('PASS: completed fixture stage on ' + git(cwd,'rev-parse','HEAD'))
+                done = run('receipt', args=(canonical,str(cwd),'PASS',str(output)),cwd=cwd)
+                check(done.returncode == 0, 'Completed stage result was refused: '+done.stderr)
 
         def stages(*args):
             return run("stages", args=args)
@@ -2688,6 +2698,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         check(gate("feature/x", "HEAD", "PASS", "Light", light).returncode == 0,
               "A light PASS with a reason and every light receipt was not recorded.")
         # references/testing-strategy.md § Hotfix tier: its receipts are a subset, so no Standard stage blocks it.
+        receipt("security-review")  # the fixture changes db/, so the conditional security stage is due
         check(stages("hotfix", "HEAD").stdout.strip() == "All stages ran"
               and stages("hotfix").stdout.split() == ["sk:ship-resolve-pr-comments", "sk:ship-pr"],
               "`stages hotfix` did not list exactly the hotfix stages: " + stages("hotfix", "HEAD").stdout)
@@ -2821,15 +2832,19 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         run("submit", {"prompt": "/sk:ship-review look again /sk:ship-pr"})
         check(stages("light", fifth).stdout.strip() == "Not run: sk:ship-resolve-pr-comments, sk:ship-screenshot-changes, sk:ship-pr",
               "A typed command's arguments earned a receipt.")
-        check("Not run:" in stages("standard", fifth).stdout and "sk:ship-review" not in stages("standard", fifth).stdout,
-              "A typed /sk:ship-review command recorded no receipt.")
+        check('sk:ship-review' in stages('standard',fifth).stdout,
+              'A typed skill command incorrectly earned completed review credit.')
+        check(f'receipt: sk:ship-review feature/y {fifth} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'A typed skill command lost its opened head.')
         # A worker in its own worktree records receipts on THAT checkout's head with `receipt <stage> <dir>`.
         wt = base / "worker-wt"
         git(repo, "worktree", "add", "-q", "-b", "feature/w", str(wt))
         wsha = commit(wt, "w.txt")
         check(stages("light", wsha).stdout.strip().startswith("Not run:"), "Fixture: worker head had receipts.")
+        worker_output = base / 'worker stage result.txt'
+        worker_output.write_text('PASS: completed worker stage')
         for st in stages("light").stdout.split():
-            r = run("receipt", args=(st, str(wt)), cwd=wt)
+            r = run("receipt", args=(st, str(wt),'PASS',str(worker_output)), cwd=wt)
             check(r.returncode == 0 and wsha[:7] in r.stdout, "receipt from a worker worktree failed: " + r.stderr + r.stdout)
         check(stages("light", wsha).stdout.strip() == "All stages ran",
               "Receipts recorded from another worktree did not satisfy the gate on the PR head.")
@@ -2876,9 +2891,11 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # `git -C <dir>` names the checkout when the command never cd'd.
         agent_bash("git -C %s log -1 --oneline" % repo)
         agent_skill("sk:ship-check-merge-readiness")
-        check(receipted("standard", rsha, "sk:ship-check-merge-readiness")
+        check(not receipted("standard", rsha, "sk:ship-check-merge-readiness")
               and not receipted("standard", ssha, "sk:ship-check-merge-readiness"),
-              "A subagent's `git -C` checkout did not take its Skill receipt.")
+              "An opened subagent skill incorrectly earned completed readiness credit.")
+        check(f'receipt: sk:ship-check-merge-readiness feature/y {rsha} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'The subagent opened entry lost its git -C checkout.')
         r = run("receipt", args=("sk:ship-review", str(base / "not-a-repo")), cwd=wt)
         check(r.returncode == 2, "receipt accepted a directory that is not a checkout.")
         r = run("receipt", args=("sk:work-ralph-loop", str(wt)), cwd=wt)
@@ -2897,7 +2914,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         commit(repo, "shared", 10, "src/shared.ts")
         git(repo, "checkout", "-q", "-b", "feature/carry")
         k1 = commit(repo, "k1")
-        for st in stages("deep").stdout.split():
+        for st in [*stages("deep").stdout.split(), "security-review"]:
             receipt(st)
         k2 = commit(repo, "k2", 300, "tests/k2_test.ts")
         out = stages("standard", k2).stdout.strip()
@@ -2952,7 +2969,7 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
 
         git(repo, "checkout", "-q", "-b", "feature/other", k4)
         o1 = commit(repo, "other", 3, "src/other.ts")
-        for st in stages("standard").stdout.split():
+        for st in [*stages("standard").stdout.split(), "security-review"]:
             receipt(st)
         git(repo, "checkout", "-q", "-b", "feature/mine", o1)
         m1 = commit(repo, "mine", 2, "src/mine.ts")
@@ -3097,10 +3114,14 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 2 and 'no receipt' in result.stderr,
               'A delegated PASS skipped its missing stages: '+result.stdout+result.stderr)
-        required = run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split()
+        required = [*run('stages',args=('standard',),cwd=proofwt,extra=worker).stdout.split(), 'security-review']
         for stage in required:
             result = run('skill',{'tool_name':'Skill','tool_input':{'skill':stage}},cwd=proofwt,extra=worker)
             check(result.returncode == 0,'Delegated stage receipt failed: '+result.stderr)
+            output = base / 'delegated stage result.txt'
+            output.write_text('PASS: completed delegated stage')
+            result = run('receipt', args=(stage,str(proofwt),'PASS',str(output)),cwd=proofwt,extra=worker)
+            check(result.returncode == 0,'Delegated completion receipt failed: '+result.stderr)
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 0,'Delegated exact-head gate was not recordable: '+result.stdout+result.stderr)
         proof = proofwt / '.context' / 'worker-ship-evidence.md'
@@ -3272,7 +3293,9 @@ def check_test_browser_tabs_stay_labelled_and_swept() -> None:
     browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
     for phrase in ("test-browser-tabs.py label --task", "pass it as `initScript` on EVERY `navigate_page`",
                    "DON'T set `document.title` once", "test-browser-tabs.py sweep --task",
-                   "before step 1 and before every later step message", "whichever session opened it"):
+                   "before step 1 and before every later step message", "whichever session opened it",
+                   "test-browser-tabs.py open --url", "step --task", "closes only earlier windows carrying your exact owner label",
+                   "notice never blocks a reply"):
         check(phrase in browser, f"browser-debugging.md § Tab labels and stale tabs lost: {phrase}")
 
 
@@ -3328,10 +3351,14 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
         check(required in fmt, "§ Priority line no longer states: " + required)
     par = flat("references/parallelization.md")
     reporting = par.split('### Reports from a worker on another machine', 1)[1].split('### Worker ready claims', 1)[0]
+    # The worker reads how to report on its own page; the Orchestrator's section points there and keeps the wait.
+    check('DO use `skills/sk/skills/work-worker/SKILL.md` for worker reporting' in reporting and 'background status wait' in reporting,
+          'parallelization.md lost its pointer to the worker page or its background status wait')
+    worker = flat("skills/sk/skills/work-worker/SKILL.md").split('## Proof and reporting', 1)[1].split('## File operations', 1)[0]
     for required in ('native Herdr reverse channel', 'reach=', 'fully qualified', 'native receipt',
                      'pull fallback', 'background status wait', 'Never use `--force`'):
-        check(required in reporting, 'Remote report delivery lost: ' + required)
-    check('refuses a cross-machine send' not in reporting,
+        check(required in worker, 'Remote report delivery lost: ' + required)
+    check('refuses a cross-machine send' not in reporting + worker,
           'Remote Control absence cannot invalidate the proven native reverse channel')
     for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
                      "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
@@ -4498,7 +4525,7 @@ def check_guarded_rollout_controls_before_rollback() -> None:
                      "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
                      "minimum error count", "failed conversion path corroborates", "p < 0.01",
                      "sequentially valid test", "minimum mature sample", "not enough data",
-                     "0% first", "With no switch", "this session actually merged or deployed",
+                     "0% first", "With no switch", "one of our sessions actually merged or deployed",
                      "agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
                      "SOFT signals never authorize an automatic rollback", "normal queue",
                      "morning summary", "rollback/recovery receipts"):
@@ -4552,6 +4579,8 @@ def check_merge_word_runs_deploy_tldr() -> None:
 
 
 def check_lean_long_running_sessions() -> None:
+    gateway = run([sys.executable, str(ROOT / 'bin/herdr.test.py')])
+    check(gateway.returncode == 0, "bin/herdr.test.py failed: " + (gateway.stdout + gateway.stderr)[-1000:])
     out = run([sys.executable, str(ROOT / 'bin/session_rotate.test.py')])
     check(out.returncode == 0, "bin/session_rotate.test.py failed: " + (out.stdout + out.stderr)[-600:])
     alloc = (ROOT / "bin" / "machine_allocator.py").read_text()
@@ -5033,11 +5062,137 @@ def check_asks_close_only_after_observed_outcomes():
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
+def kpi_rule_pointers(line: str) -> list[tuple[str, list[str]]]:
+    """A singular section may contain commas; only §§ introduces a section list."""
+    pointers = []
+    for part in re.split(r";\s*(?=`)", line):
+        hit = re.fullmatch(r"`([^`]+)`(?:\s+(§{1,2})\s+(.+))?", part.strip().rstrip("."))
+        if not hit:
+            pointers.append(("", []))
+            continue
+        path, mark, names = hit.groups()
+        pointers.append((path, [name.strip() for name in names.split(",")] if mark == "§§" else [names] if names else []))
+    return pointers
+
+
+def kpi_section_matches(text: str, prefix: str) -> list:
+    """A short section start resolves only when exactly one heading starts with it."""
+    return [hit for hit in re.finditer(r"^(#{1,6}) (.+)$", text, re.M) if hit[2].startswith(prefix)]
+
+
+def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None = None) -> list[str]:
+    """Every instruction/example names an exact section and its rule text, or a reasoned KPI home."""
+    if homes is None:
+        sys.path.insert(0, str(ROOT / "contracts"))
+        from config_contracts import KPI_HOMES
+        homes = KPI_HOMES
+    if texts is None:
+        texts = {}
+
+    def canonical(path):
+        return "skills/sk/skills/" + path[4:] + "/SKILL.md" if path.startswith("/sk:") else path
+
+    def document(path):
+        path = canonical(path)
+        if path not in texts:
+            texts[path] = read(path) if (ROOT / path).is_file() else None
+        return texts[path] or ""
+
+    def section(text, name):
+        heads = list(re.finditer(r"^(#{1,6}) (.+)$", text, re.M))
+        hits = [(i, h) for i, h in enumerate(heads) if h[2].startswith(name)]
+        if len(hits) != 1:
+            return None
+        i, head = hits[0]
+        stop = next((h.start() for h in heads[i+1:] if len(h[1]) <= len(head[1])), len(text))
+        return text[head.end():stop]
+
+    norm = lambda value: " ".join(value.split())
+    lost, seen = [], set()
+    end = re.search(r"^## ", kpis, re.M)
+    goals = kpis[:end.start()] if end else kpis
+    blocks = list(re.finditer(r"^\d+\. \*\*(.+?)\.\*\*", goals, re.M))
+    for index, hit in enumerate(blocks):
+        goal = hit[1]
+        seen.add(goal)
+        block = goals[hit.end():blocks[index+1].start() if index+1 < len(blocks) else len(goals)]
+        full = re.findall(r"^\s+Full rules: (.+)$", block, re.M)
+        pointers = kpi_rule_pointers(full[0]) if len(full) == 1 else []
+        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:|EXAMPLE:).+)$", block, re.M))
+        resolved = set()
+        for pointer_path, starts in pointers:
+            for start in starts:
+                matches = kpi_section_matches(document(pointer_path), start)
+                if len(matches) != 1:
+                    kind = "ambiguous" if matches else "missing"
+                    lost.append(f"{goal}: {kind} section pointer: {pointer_path} § {start}")
+                else:
+                    resolved.add((canonical(pointer_path), matches[0][2]))
+        declared = homes.get(goal, {})
+        if len(full) != 1:
+            lost.append(f"{goal}: needs its own one Full rules line")
+        for words in sorted(actual):
+            entries = declared.get(words)
+            if not entries:
+                lost.append(f"{goal}: instruction has no home: {words}")
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    lost.append(f"{goal}: home needs its phrase or KPI reason: {words}")
+                    continue
+                target = entry.get("home", "")
+                if target == "KPIS.md":
+                    if entry.get("reason") not in {"number", "definition", "quote"}:
+                        lost.append(f"{goal}: KPI home needs number, definition or quote reason: {words}")
+                    continue
+                parsed = kpi_rule_pointers(target)
+                path, names = parsed[0] if len(parsed) == 1 else ("", [])
+                if not path or len(names) != 1:
+                    lost.append(f"{goal}: home must name one section: {target}")
+                    continue
+                body = section(document(path), names[0])
+                if body is None:
+                    lost.append(f"{goal}: home section does not exist: {target}")
+                else:
+                    phrase = entry.get("phrase")
+                    if not isinstance(phrase, str) or not phrase.strip() or norm(phrase) not in norm(body):
+                        lost.append(f"{goal}: home phrase absent from its section: {target}")
+                if (canonical(path), names[0]) not in resolved:
+                    lost.append(f"{goal}: exact section home absent from its Full rules: {target}")
+        lost += [f"{goal}: stale home mapping: {words}" for words in declared if words not in actual]
+    lost += [f"stale KPI home: {goal}" for goal in homes if goal not in seen]
+    return lost
+
+
+def kpi_pointers_lost(kpis: str) -> list:
+    """Each "Full rules" reference that leads nowhere: a file, a section heading in it, or one of my skills."""
+    lines, goals = re.findall(r"^\s+Full rules: (.+)$", kpis, re.M), re.findall(r"^\d+\. \*\*", kpis, re.M)
+    lost = [] if len(lines) == len(goals) else [f"{len(lines)} Full rules lines for {len(goals)} KPIs"]
+    for target, names in (pair for line in lines for pair in kpi_rule_pointers(line)):
+        path = "skills/sk/skills/" + target[4:] + "/SKILL.md" if target.startswith("/sk:") else target
+        if not path or not (ROOT / path).is_file():
+            lost.append(target)
+        else:
+            heads = [h.strip() for h in re.findall(r"^#+ (.+)$", read(path), re.M)]
+            lost += [f"{target} § {name}" for name in names if len(kpi_section_matches(read(path), name)) != 1]
+    return lost
+
+
 def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
-                 "sre.google", "never decides"):
+                 "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
+                 "9. **Written in the config's language.**", "judged against them too, so against all nine"):
         check(need in kpis, f"KPIS.md lost: {need}")
+    homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
+    check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
+    home_errors = kpi_home_problems(kpis)
+    check(not home_errors, "KPI rule home coverage: " + "; ".join(home_errors))
+    lost = kpi_pointers_lost(kpis)
+    check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
+    check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
+          == ["references/code-best-practices.md § Mainstream furst", "/sk:agent-config-updaet"], "a misspelled section or skill goes unseen")
+    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["8 Full rules lines for 9 KPIs"], "a KPI without its pointer goes unseen")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
         check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
     check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),
@@ -5105,7 +5260,10 @@ def check_data_verdicts_are_corroborated_and_scored():
     for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'kpi_verdict.py decompose',
                  'connector_registry.py resolve'):
         check(word in skill, 'the corroborated-verdict skill no longer runs ' + word)
-    check('`bin/kpi_verdict.py due`' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
+    learning = read('references/session-performance.md').split('\n## End-of-session learning', 1)[1].split('\n## ', 1)[0]
+    check('`bin/kpi_verdict.py due` and `score` first' in learning
+          and '**Read KPIs, run scans and resume lessons first**, before other findings: `references/session-performance.md` '
+              '§ End-of-session learning.' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
           'the end-of-session learning no longer scores data verdicts')
     check('plan-corroborated-data-verdict-ltv-cac-revenue-per-user' in read('references/skill-stack.md'),
           'the skill lost its skill-stack trigger row')

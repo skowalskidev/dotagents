@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scan the STAGED git changes before they can be committed; exit non-zero (block) on a problem.
-# With `--range <base>..<head>` it scans those commits instead (bin/config-land-check.py, before a
+# With `--range <base>..<head>` it scans those commits and their messages instead (bin/config-land-check.py, before a
 # config head lands on main). ONE implementation, shared by .githooks/pre-commit,
 # dotfiles/sync-config.sh and the land check (DRY).
 # Two gates run in order:
@@ -16,6 +16,8 @@ if [ "${1:-}" = "--range" ]; then
   case "$RANGE" in *..*) ;; *) echo "secret-scan: --range needs <base>..<head>" >&2; exit 2 ;; esac
 fi
 changes() { if [ -n "$RANGE" ]; then git diff "${RANGE%%..*}" "${RANGE##*..}"; else git diff --cached; fi; }
+# A commit text is published like a file (23 Dec 2026: five on main named a server that carries the employer's name).
+texts() { if [ -n "$RANGE" ]; then git log --format=%B "$RANGE"; fi; }
 
 # --- 1) SECRET scan -----------------------------------------------------------------------------
 if command -v gitleaks >/dev/null 2>&1; then
@@ -44,7 +46,7 @@ if [ -z "${AGENT_IDENTITY_FILE:-}" ] && [ ! -f "$IDENTITY" ]; then
   IDENTITY="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")/identity.local.json"
 fi
 if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then
-  staged="$(changes)"
+  staged="$(changes; texts)"
   while IFS= read -r val; do
     [ -n "$val" ] || continue
     # Escape regex specials, then make -_/space separators flexible (so "foo-bar" also matches "FooBar"/"foobar").

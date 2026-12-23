@@ -31,6 +31,11 @@ PASTED_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\1[ \t]*$|^[ \t]*>.*
 RELAYED_RE = re.compile(r"<(hc|pasted_content)\b[^>]*>[\s\S]*?</\1\b[^>]*>", re.I)
 
 
+# The second half of an agent's message the terminal delivered in two pieces: its words, then a closing tag nothing
+# opened. Read after the complete pairs are gone, so Simon's words before a whole message stay his.
+CUT_RELAY_RE = re.compile(r"\A(?:(?!<(?:hc|pasted_content)\b)[\s\S])*</(?:hc|pasted_content)\b[^>]*>", re.I)
+
+
 UNCLOSED_RELAY_RE = re.compile(r"(?:<|&lt;)(?:hc|pasted_content)\b[^>&]*(?:>|&gt;)[\s\S]*\Z", re.I)
 
 
@@ -46,8 +51,11 @@ WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKE
 # An agent's message whose `<hc from=...>` tag is missing opens with the sender's own name ("simcheck-2661: ...",
 # "t17y: ...", "Orchestrator: ..."). 22 Dec 2026: "simcheck-2661: #2706 accepted. Order is ..." became a merge order.
 # A replay of 14,334 messages from three weeks: 65 distinct openers of this shape, none typed by Simon.
-# "pr-2706: merge" stays his own shorthand.
-AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator)\s*:\s", re.I)
+# "pr-2706: merge" stays his own shorthand. The name may carry its terminal or its state: "simcheck-2661 (t18z): ...",
+# "dropped-tests-learnings done: ..." (23 Dec 2026: ten of these stood in the list of his asks).
+AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator"
+                           r"|[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+(?=\s+(?:done|ready|blocked|status|report)\b|\s*\(t\d+[a-z0-9]*\)))"
+                           r"(?:\s+(?:done|ready|blocked|status|report))?(?:\s*\([^)\n]{1,30}\))?\s*:\s", re.I)
 
 
 STATUS_HEAD_RE = re.compile(r"^[ \t>#*_-]*(merged|approved, merging|needs your ok|in progress|deferred / blocked"
@@ -123,9 +131,12 @@ COMMAND_ARGS_RE = re.compile(r"<command-args>([\s\S]*?)</command-args>", re.I)
 def own_text(text: str) -> str:
     """Simon's own words in a typed turn: system blocks and pasted material removed, a typed slash command's
     arguments kept; "" for a relayed note."""
+    import agent_setup
+    if agent_setup.worker_role_envelope(text or ''):
+        return ''
     order = skill_merge_order(text or "")
     text = COMMAND_ARGS_RE.sub(lambda m: "\n" + m.group(1) + "\n", text or "")
-    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text)))).strip()
+    text = PASTED_RE.sub("", UNCLOSED_RELAY_RE.sub("", CUT_RELAY_RE.sub("", RELAYED_RE.sub("", SYSTEM_BLOCK_RE.sub("", text))))).strip()
     if order:
         return f"{order}. {text}".strip()
     return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) or AGENT_NAME_RE.match(text) else text
@@ -153,13 +164,55 @@ def strip_echoes(text: str, said: list, corpus: list = None) -> str:
     # the joined corpus is a match inside one text.
     corpus = corpus if isinstance(corpus, str) else "\n".join(corpus)
     keep = []
+    recent = LINK_LABEL_RE.sub(r"\1", "\n".join(corpus.rstrip("\n").rsplit("\n", QUOTED_FROM)[-QUOTED_FROM:]))
     alone = len([x for x in text.split("\n") if x.strip()]) == 1
     for line in text.split("\n"):
         core = _flat(re.sub(r"^\s*(?:>+\s*|[-*•]\s+|\d+[.)]\s+)*", "", line))
         if len(core) >= ECHO_MIN_CHARS and core in corpus and not asked_order(line, core, corpus, alone):
             continue
-        keep.append(line)
+        keep.append(without_quote(line, recent))
     return "\n".join(keep).strip()
+
+
+QUOTED_FROM, QUOTED_WORDS = 20, 5  # a quote inside his own line is looked for in the newest replies, and from this many words
+LINK_LABEL_RE = re.compile(r"\[([^\]\n]*)\]\([^)\s]*\)")  # copied from the screen, a link is only its label
+QUOTE_MARK_RE = re.compile("[\"\u201c\u201d]")
+STOP_WORD_RE = re.compile(r"\b(?:hold|wait|stop|pause|cancel|not yet|don'?t|do not)\b", re.I)
+ASSENT = frozenset("yes yep yeah ok okay sure please go ahead do it now also and then so great perfect good".split())
+
+
+def without_quote(line: str, recent: str) -> str:
+    """His line without the words of a recent reply he quoted beside his own (2026-12-23: a complaint about missing links with
+    the reply's closing line behind it, "... Still open with you: merge 1 2 ..., merge 3", logged four merge orders). The
+    quote stays when his own order leads into it ("merge these 2", then the pasted rows), or when it is nothing but the reply words he was asked for: it opens with the order itself, and is short or
+    stands beside plain assent only ("ok merge #2116 when ready")."""
+    words = [(m.start(), m.end(), w) for m in re.finditer(r"\S+", line) for w in [_flat(QUOTE_MARK_RE.sub("", m.group()))] if w]
+    recent, quotes, i = "\n".join(f" {' '.join(QUOTE_MARK_RE.sub('', x).split())} " for x in recent.split("\n")), [], 0
+    said = lambda a, b: f" {' '.join(w for _, _, w in words[a:b])} " in recent  # noqa: E731
+    while i + QUOTED_WORDS <= len(words):
+        j = i + QUOTED_WORDS
+        if not said(i, j):
+            i += 1
+            continue
+        while j < len(words) and said(i, j + 1):
+            j += 1
+        if words[j - 1][1] - words[i][0] >= ECHO_MIN_CHARS:
+            quotes.append((i, j))
+        i = j
+    own = [w.strip(".,:;!") for k, (_, _, w) in enumerate(words) if not any(a <= k < b for a, b in quotes)]
+    if not own:
+        return line  # nothing of his own beside it: the whole-line rule above has decided
+    for a, b in reversed(quotes):
+        quote = line[words[a][0]:words[b - 1][1]].translate(APOSTROPHES)
+        order = (EXPLICIT_VERB_RE.match(quote.lstrip("`*\"'")) and
+                 (unnamed_order(quote) or any(explicit_order(quote, (x or y).lstrip("0")) for x, y in PR_NUMBERS_RE.findall(quote))))
+        stop = STOP_WORD_RE.search(quote) and not EXPLICIT_VERB_RE.search(quote)  # keeping a hold is the safe side
+        lead = line[:words[a][0]].translate(APOSTROPHES)  # "merge these 2" typed, the reply's "#12 ... #13 ..." pasted behind it
+        verb = any(_verb_orders(lead, m) and (ORDER_LEAD_RE.match(lead[:m.start()]) or CLAUSE_START_RE.search(lead[:m.start()]))
+                   for m in EXPLICIT_VERB_RE.finditer(lead))
+        if not stop and not verb and not (order and (b - a <= ORDER_LINE_MAX_WORDS or set(own) <= ASSENT)):
+            line = line[:words[a][0]] + "\n" + line[words[b - 1][1]:]
+    return line
 
 
 ORDER_LINE_MAX_WORDS = 10
