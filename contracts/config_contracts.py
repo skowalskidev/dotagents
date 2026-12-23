@@ -268,6 +268,15 @@ CONTRACTS: dict[str, dict] = {
             "bin/atomic_file.test.py runs 20 processes x 50 writes against one path with zero raises and valid final JSON, and runs the old fixed-name writer under the same load as a control that raises FileNotFoundError.",
         ],
     },
+    "bin/config_text.py": {
+        "mission": "Existing config wording survives each landing, and the owner's own words stand beside his rules without a private detail.",
+        "purpose": "Reads the real Git range of a landing: a removed or reworded line needs its reason, a new quote its privacy check.",
+        "criteria": [
+            "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
+            "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
+            "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
+        ],
+    },
     "bin/config-land-check.py": {
         "mission": "A validated repair of Simon's own config lands on main with no question, and an unchecked head cannot.",
         "purpose": "Verifies a config-repo head (contract suite, secret scan, hash-bound diff review, fast-forward), pushes it, one lander at a time.",
@@ -1398,6 +1407,7 @@ CONTRACTS: dict[str, dict] = {
             "violation. A rule with no test is a topic, not a rule.",
             "Carries the banned hedge-word list that config-contract.test.py enforces. Each banned "
             "word hides a missing number; the fix is the number, never a narrower check.",
+            "Orders each rule that came from Simon: the rule, his raw words with the date, DO, DON'T, EXAMPLE, TEST, pointer; private parts become a generic word in square brackets and media becomes a description in words.",
             "Defines a mission as an OUTCOME that can decide a diff, distinct from `purpose` which "
             "states what the part is.",
             "Bans re-explaining a config part the file already references or that self-describes: name "

@@ -330,6 +330,9 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
   Y" line in the change traces to a file you opened THIS run. This is the rule the ~33s slip broke:
   a fixed ~33s advantage of the parallel harness over in-session agents got written up as if it capped
   parallelism itself, because it was recalled instead of read.
+- **DO write a rule that came from Simon in the order of `references/config-writing-standard.md` § Simon's raw words stand
+  beside the rule, and carry his exact words from the typed message into it.** Take them from the ledger's `ask` entry or the
+  transcript; the parts that section calls sensitive become a generic word in square brackets.
 - **Preserve Simon's voice.** Skill text is agent-instruction prose (the anti-em-dash / anti-AI-copy rule
   is for human-facing copy, not this) — but keep it terse, imperative, concrete, declarative, the way the
   existing sections read. No filler, no throat-clearing.

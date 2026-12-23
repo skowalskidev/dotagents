@@ -1105,7 +1105,7 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
-def receipt_problems(bodies, root, files=()):
+def receipt_problems(bodies, root, files=(), base=None, head=None):
     """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import outcome_verification
@@ -1123,6 +1123,9 @@ def receipt_problems(bodies, root, files=()):
     capabilities, _, errors = mainstream_errors(bodies)
     problems += ["mainstream: " + e for e in errors]
     problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root, capabilities)]
+    if base is not None:
+        import config_text
+        problems += config_text.range_problems(root, base, head or "HEAD")
     return problems
 
 
@@ -1206,6 +1209,10 @@ def validate(root, remote, reviewed, base):
     # lander's post-push fetch can move it while this suite runs.
     validated_main = git(root, "merge-base", head, base)
     bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}")
+    import config_text
+    text_errors = config_text.range_problems(root, base, head)
+    if text_errors:
+        fail("config text: " + "; ".join(text_errors))
     kpi_lines = [line for line in bodies.splitlines() if line.strip().startswith("KPI:")]
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
@@ -1248,6 +1255,10 @@ def recheck(root, remote, reviewed, base, validated_main):
         return head, review_digest(root, base)  # HEAD already contains main as it is now
     overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
+    import config_text
+    text_errors = config_text.range_problems(root, base, head)
+    if text_errors:
+        fail("config text: " + "; ".join(text_errors))
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{base}..{head}')
     acceptance = outcome_verification.acceptance_rows(bodies)
@@ -1731,7 +1742,8 @@ def main():
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
         bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
-        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"))
+        problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"),
+                                    git(root, "merge-base", base, "HEAD"), "HEAD")
         record_receipts(problems)
         for decision in reuse_decisions(bodies):
             print(f"Simon decision for the hand-back: {decision}")

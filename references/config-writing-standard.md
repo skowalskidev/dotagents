@@ -23,8 +23,9 @@ spends the reader's attention and dilutes the ones that matter.
 **DO give the WHY in one clause, on its own line, when the reason changes how the rule is applied at
 the edges.** [Anthropic's prompt-engineering guidance](https://claude.com/blog/best-practices-for-prompt-engineering):
 explaining why a constraint exists lets the model make better calls on adjacent cases.
-**DON'T write a paragraph of rationale, and don't repeat the incident that produced the rule.** One
-clause, or a bracketed `(the fix for X)` tag.
+**DON'T write a paragraph of rationale, and don't retell the incident that produced the rule in your own words.** One
+clause, or a bracketed `(the fix for X)` tag. Simon's raw words are no retelling: they stand beside the rule
+(§ Simon's raw words stand beside the rule).
 **DO give a specific example beside the general rule, on its own `EXAMPLE:` line.** The rule says what always holds; the
 example shows what it looks like once.
 
@@ -54,6 +55,21 @@ Simon, 2026-12-23, after the third time: "So keep the words. From before the cha
 EXAMPLE: a table headed "Yesterday's text, unchanged | Added below it (in short)" gave each goal's new lines as one phrase.
 The next one, "Before, word for word | Added, in full", showed them.
 TEST: every cell under "old" or "new" stands word for word in the old or the new file.
+
+## Simon's raw words stand beside the rule
+
+Simon, 2026-12-24: "in the config as it updates and It should follow this format. So it contains the language, like the do's,
+don't, the tests, the examples, et cetera, and the raw words that I have so that the whole convig works in this framework."
+
+**DO write every new or changed rule in this order:** the rule, `Simon's words:` with the date, DO, DON'T, EXAMPLE, TEST, then the pointer to the full rule.
+**DO copy his words exactly, typing mistakes included, from the message he typed or spoke.** DON'T quote from a summary or from memory, and DON'T invent a quote: a rule that came from evidence names that evidence instead.
+**DO use text only.** Describe in words what matters in a picture, video, sound or file he points at. DON'T commit the picture, video or sound.
+**DO replace each sensitive part with a generic word in square brackets, even when he said it himself,** and keep every other word: names of people, products, projects, customers and accounts, amounts, links, unreleased plans, anything secret.
+**DO have the security check read every quote before it lands:** the scan refuses known private names and secrets, and a second reader looks for what a scan can't know. In doubt, make it generic.
+**DO keep the quote in the reference file that holds the full rule** when the short rule sits in `rules/`, because those files load in every session and are full.
+EXAMPLE: he sends a picture and says a button is in the wrong place. The rule holds his sentence and `[picture: the button sits in the middle of the screen, the other screens have it at the top]`, not the picture.
+TEST: rules that came from him without his words = 0; sensitive details in a quote = 0; pictures, videos or sounds added = 0.
+Checked at landing by `bin/config_text.py` (`quote_problems`): `privateNames` in `identity.local.json` holds the known names.
 
 ## Reference a config part; never re-explain it
 

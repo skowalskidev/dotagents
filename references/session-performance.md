@@ -90,7 +90,8 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    (the fix for a quota-driven, one-night provider switch saved as the memory "new tasks use Codex").
 3. **Route each through `/sk:agent-config-update`:** find the line that already says it and sharpen
    it, add only what is missing at its one home, generalize per its Step 4, and keep private text out
-   of the public repo (paraphrase the mechanism, never quote the prompt). Land through
+   of the public repo: carry his raw words with each learning he gave, and make only the sensitive parts generic
+   (`references/config-writing-standard.md` § Simon's raw words stand beside the rule). Land through
    `/sk:agent-config-sync` under `rules/self-healing-config.md`.
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses

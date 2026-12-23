@@ -1561,7 +1561,7 @@ def test_landing_requires_bounded_outcome_and_observe_fields():
         body=FIXTURE_BODY.split('\n\nOutcome:')[0]+fields
         with mock.patch.object(mod,'merged_and_reviewed',return_value=('head','digest')), \
              mock.patch.object(mod,'git',side_effect=lambda *args,**kw: body if 'log' in args else 'base'), \
-             mock.patch.object(mod,'contract_suite') as suite:
+             mock.patch.object(mod,'contract_suite') as suite, mock.patch('config_text.range_problems',return_value=[]):
             try:
                 mod.validate('/tmp','origin','digest','base')
                 check(False,'missing or unbounded intended-outcome metadata passed')
@@ -1659,8 +1659,206 @@ def test_receipt_logging_failure_is_isolated():
         check(mod.record_receipts(["a"]) is None, "a failed telemetry write escaped record_receipts")
 
 
+def test_quotes_land_as_text_without_private_details():
+    from unittest.mock import patch
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / 'repo'
+        (root / 'rules').mkdir(parents=True)
+        overlay = Path(tmp) / 'identity.json'
+        overlay.write_text(json.dumps({'privateNames': ['Moon-Bakery']}))
+        run = lambda *a: subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a],
+                                        check=True, capture_output=True, text=True).stdout.strip()
+        run('init', '-q')
+        rule = root / 'rules/a.md'
+        old_words = 'Simon: "an old line about Moon Bakery that is already public"\n'
+        rule.write_text(old_words)
+        run('add', '.'); run('commit', '-qm', 'base')
+        base = run('rev-parse', 'HEAD')
+
+        def land(text, extra=None):
+            run('reset', '-q', '--hard', base)
+            rule.write_text(old_words + text)
+            for name, data in (extra or {}).items():
+                (root / name).write_bytes(data)
+            run('add', '.'); run('commit', '-qm', 'change')
+            asked = []
+            def judge(kind, data):
+                asked.append((kind, data))
+                return verdict
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)), patch('haiku_judge.judge', side_effect=judge):
+                return ct.range_problems(root, base), asked
+
+        good = '\nSimon\'s words:\n- "keep looping till\n  it is realy done" (1 Jan)\n'
+        verdict = {'ok': True, 'source': 'model'}
+        errors, asked = land(good)
+        check(errors == [] and asked == [('config-quote-private', {'quotes': ['keep looping till it is realy done']})],
+              f'a clean new quote is read once, joined, without the old quotes: {errors} {asked}')
+        check(land('\nA rule without any quote.\n') == ([], []), 'no new quote: no reader call')
+        for name in ('Moon-Bakery', 'moon bakery', 'MoonBakery'):
+            errors, asked = land(f'\nSimon: "the button of {name} sits in the wrong place"\n')
+            check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and not asked,
+                  f'a known private name is refused without printing it: {errors}')
+        check(land('\nSimon: "the button of [product] sits in the wrong place"\n')[0] == [], 'the generic word passes')
+        for name, data in (('shot.png', b'\x89PNG\r\n\x1a\n\0\0'), ('note.m4a', b'text'), ('rules/blob', b'\0\1\2')):
+            errors, _ = land('', {name: data})
+            check(len(errors) == 1 and errors[0].startswith(name), f'media or binary file refused: {name} {errors}')
+        errors, _ = land('\n![x](data:image/png;base64,' + 'A' * 300 + ')\n')
+        check(any('embedded media' in e for e in errors), f'embedded media refused: {errors}')
+        verdict = {'ok': None, 'source': 'timeout'}
+        check(len(land(good)[1]) == 2, 'a reader that gives no answer is asked once more')
+        for verdict in ({'ok': False, 'source': 'model', 'reason': 'a customer name'}, {'ok': None, 'source': 'error'},
+                        {'ok': True, 'source': 'stub'}):
+            check(len(land(good)[0]) == 1, f'no affirmative second reader, no landing: {verdict}')
+
+
+def test_config_text_preserves_words_over_the_whole_landing_range():
+    import config_text as ct
+    before = {'rules/a.md': 'DO retain the full example.\nDO retain the other line.\n'}
+    changed = {'rules/a.md': 'DO keep the example.\nDO retain the other line.\n'}
+    missing = ct.line_problems(before, changed, '')
+    check(any('rules/a.md:1:' in e and 'DO retain the full example.' in e for e in missing),
+          'reworded source line must be named')
+    reason = 'Reworded: rules/a.md | wrong: the example instruction was incorrect | "DO retain the full example." -> "DO keep the example."'
+    check(ct.line_problems(before, changed, reason) == [], 'exact named correction passes')
+    wrong = 'Reworded: rules/a.md | repeated: duplicated elsewhere | "DO retain the other line." -> "DO retain the other line."'
+    check(bool(ct.line_problems(before, changed, wrong)), 'a reason naming another line does not cover the change')
+    moved = {'rules/a.md': 'DO retain the other line.\n', 'references/owner.md': 'DO retain the full example.\n'}
+    check(ct.line_problems(before, moved, '') == [], 'verbatim cross-file move needs no reason')
+    check(ct.line_problems(before, {'rules/a.md': 'DO retain the\nfull example. DO retain the other line.\n'}, '') == [],
+          'wrapping and joining preserve words')
+    check(ct.line_problems(before, {**before, 'skills/sample/SKILL.md': 'DO add one example.\n'}, '') == [], 'pure addition passes')
+    repeated = {'rules/a.md': 'DO keep both.\nDO keep both.\n'}
+    check(ct.line_problems(repeated, {'rules/a.md': 'DO keep both.\n'}, '') == [], 'a verbatim surviving sentence retains the instruction')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        git(root, 'init', '-q')
+        git(root, 'config', 'user.name', 'fixture')
+        git(root, 'config', 'user.email', 'fixture@example.invalid')
+        (root/'rules').mkdir()
+        (root/'rules/a.md').write_text(before['rules/a.md'])
+        git(root, 'add', '.')
+        git(root, 'commit', '-qm', 'seed')
+        base = git(root, 'rev-parse', 'HEAD')
+        (root/'rules/a.md').write_text(changed['rules/a.md'])
+        git(root, 'add', '.')
+        git(root, 'commit', '-qm', 'unexplained first commit')
+        (root/'unrelated').write_text('later commit')
+        git(root, 'add', '.')
+        git(root, 'commit', '-qm', 'later commit is harmless')
+        check(bool(ct.range_problems(root, base)), 'last harmless commit cannot hide an earlier rewording')
+        git(root, 'commit', '--allow-empty', '-qm', reason)
+        check(ct.range_problems(root, base) == [], 'whole-range exact reason covers the source change')
+        with patch.object(ct, 'range_problems', return_value=['rules/a.md:1: missing reason']) as gate:
+            errors = mod.receipt_problems(FIXTURE_BODY, root, (), base, 'HEAD')
+            check('rules/a.md:1: missing reason' in errors and gate.call_count == 1, 'real preflight includes the text check')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td);git(root,'init','-q');git(root,'config','user.name','fixture');git(root,'config','user.email','fixture@example.invalid')
+        goals = '# Goals\n\n1. **Response.** Keep the result exact.\n'
+        (root/'KPIS.md').write_text(goals);git(root,'add','.');git(root,'commit','-qm','seed goals')
+        base = git(root,'rev-parse','HEAD')
+        (root/'KPIS.md').write_text(goals+'   - TEST: wrong results = 0.\n\n2. **Speed.** Answer sooner.\n');git(root,'commit','-qam','add a goal and a line')
+        check(ct.range_problems(root,base) == [], 'added goal lines land like any added line, with no approval step')
+        (root/'KPIS.md').write_text(goals.replace('exact','good'));git(root,'commit','-qam','reword a goal')
+        check(any('KPIS.md' in e for e in ct.range_problems(root,base)), 'a reworded goal needs its reason like any line')
+    # Final landing and moved-main recheck must use the same check, before their suite runs.
+    source = SCRIPT.read_text()
+    for entry, end in (('def validate(', 'def recheck('), ('def recheck(', 'def land(')):
+        section = source.split(entry, 1)[1].split(end, 1)[0]
+        check('config_text.range_problems(root, base, head)' in section, 'landing path omits the whole-range text check: ' + entry)
+
+
+def test_instruction_sentences_preserve_whole_obligations():
+    import config_text as ct
+    original = {'CLAUDE.md': 'DO retain this sentence. Keep the cap at most 4.5 GiB.\n'}
+    inserted = {'CLAUDE.md': 'DO retain this sentence. Add a separate new sentence. Keep the cap at most 4.5 GiB.\n'}
+    check(ct.line_problems(original, inserted, '') == [], 'a new sentence between original sentences is an addition')
+    for after in ('Keep the cap at most 4.5 GiB.', 'DO retain this sentence. Keep the cap 4.5 GiB.',
+                  'DO retain this sentence. Keep the cap at most 8.5 GiB.',
+                  'DO retain this extra sentence. Keep the cap at most 4.5 GiB.'):
+        check(bool(ct.line_problems(original, {'CLAUDE.md':after}, '')), 'deleted, softened, changed-number or inside-sentence addition needs a reason: '+after)
+    check(bool(ct.line_problems({'AGENTS.md':'Do NOT remove the boundary.'}, {'AGENTS.md':'Do remove the boundary.'}, '')), 'dropped NOT is refused')
+    check(bool(ct.line_problems({'rules/a.md':'Keep both halves together.'}, {'references/one.md':'Keep both', 'references/two.md':'halves together.'}, '')), 'half sentences in different files do not establish a move')
+    check(ct.line_problems(original, {'references/owner.md':original['CLAUDE.md']}, '') == [], 'whole sentences move across any protected instruction file')
+    units = ct.sentences('Read `a.b. c.d` at 4.5 GiB from folder/file.test.py. Then keep it.\n\n# Heading with a.dot\n| cap | 4.5 |\n- First item.\n- Second item.\n')
+    check(units[:2] == ['Read `a.b. c.d` at 4.5 GiB from folder/file.test.py.', 'Then keep it.'], 'code, decimals, filenames and paths do not create sentence ends')
+    check('Heading with a.dot' in units and 'cap 4.5' in units and 'First item.' in units and 'Second item.' in units, 'headings, table rows and list boundaries are preserved')
+    for prefix in ('Never ', 'Do not ', 'Unless he asks, '):
+        check(bool(ct.line_problems({'rules/a.md':'Merge a green PR yourself.'}, {'rules/a.md':prefix+'Merge a green PR yourself.'}, '')), 'a prefix turning meaning around is a changed whole sentence: '+prefix)
+    check(ct.line_problems({'rules/a.md':'- Keep this sentence.'}, {'references/a.md':'Keep this sentence.'}, '') == [], 'list marks do not prevent a whole-sentence move')
+    check(ct.sentences('Run ``one.` two.`` now. Stop.') == ['Run ``one.` two.`` now.', 'Stop.'], 'matching code-mark width protects inner punctuation')
+
+
+def test_reworded_records_ignore_unprotected_files():
+    import config_text as ct
+    old = {'rules/a.md': 'Keep the cap at most 4.5 GiB.'}
+    new = {'rules/a.md': 'Keep the cap at most 8.5 GiB.'}
+    for path in ('README.md', 'bin/helper.py', 'contracts/example.py'):
+        body = 'Reworded: '+path+' | REASON: | not a protected record'
+        check(ct.line_problems(old, old, body) == [], 'unprotected record is ignored before syntax validation: '+path)
+        check(any('missing Reworded' in error for error in ct.line_problems(old, new, body)), 'unprotected path cannot cover a missing protected sentence')
+    wrong = 'Reworded: rules/other.md | wrong: another source | "4.5" -> "8.5"'
+    check(any('missing Reworded' in error for error in ct.line_problems(old, new, wrong)), 'a protected sentence still needs its own source path')
+    check(bool(ct.line_problems(old, new, 'Reworded: rules/a.md | REASON: | "4.5" -> "8.5"')), 'a placeholder never supplies a reason')
+    unreadable = 'Reworded: rules/a.md | wrong: sample | old: "4.5" | new: "8.5"'
+    valid = 'Reworded: rules/a.md | wrong: sample cap corrected | "4.5" -> "8.5"'
+    missing = ct.line_problems(old, new, unreadable)
+    check(any('missing Reworded' in error for error in missing) and any(unreadable in error for error in missing), 'unreadable record plus missing sentence refuses with its hint')
+    check(ct.line_problems(old, new, unreadable+'\n'+valid) == [], 'a later valid record covers the missing sentence despite an unreadable record')
+    check(ct.line_problems(old, old, unreadable) == [], 'an unreadable record alone never refuses retained content')
+    chain = valid+'\nReworded: rules/a.md | wrong: revised sample cap | "8.5" -> "9.5"'
+    final = {'rules/a.md':'Keep the cap at most 9.5 GiB.'}
+    check(ct.line_problems(old, final, chain) == [], 'a record can change intermediate wording from the same range')
+    check(bool(ct.line_problems(old, final, valid)), 'unresolved intermediate wording never passes')
+
+
+def test_record_suggestions_are_exact_complete_and_unapproved():
+    import config_text as ct
+    cases = [
+        ('Keep the cap at most 4.5 GiB.', 'Keep the cap at most 8.5 GiB.'),
+        ('Merge a green PR yourself.', 'Never Merge a green PR yourself.'),
+        ('Keep this. Remove the retired sentence. Keep that.', 'Keep this. Keep that.'),
+        ('Keep 4 examples. Keep the cap at most 4 GiB.', 'Keep 4 examples. Keep the cap at most 8 GiB.'),
+        ('Read `a.b` and "quoted" words.\nKeep the other\nwrapped instruction.', 'Read `c.d` and "quoted" words.\nKeep another\nwrapped instruction.'),
+        ('| Rule | Keep the cap at most 4 |\n', '| Rule | Keep the cap at most 8 |\n'),
+        ('Keep the retired sentence.\nKeep the retired sentence.\n', ''),
+        ('# Retired heading\n\n- Retired instruction.\n', ''),
+        ('# Previous heading\n\n- Keep the old item.\n', '# Current heading\n\n- Keep the new item.\n'),
+    ]
+    for before, after in cases:
+        old, new = {'rules/a.md':before}, {'rules/a.md':after}
+        records = ct.record_suggestions(old, new)
+        check(bool(records), 'a changed sentence needs a ready record: '+before)
+        check(bool(ct.line_problems(old, new, '\n'.join(records))), 'generated placeholder is refused')
+        reasoned = '\n'.join(records).replace('| REASON: |', '| wrong: the sample content was incorrect |')
+        check(ct.line_problems(old, new, reasoned) == [], 'exact suggested fragments cover every missing sentence: '+before)
+        check(ct.record_suggestions(old, new, reasoned) == [], 'existing records are applied before suggesting more')
+    records = ct.record_suggestions({'rules/a.md':'Keep the cap at most 4.5 GiB.'}, {'rules/a.md':'Keep the cap at most 8.5 GiB.'})
+    check(records == ['Reworded: rules/a.md | REASON: | "4" -> "8"'], 'only the smallest changed piece is suggested')
+    check(ct.record_suggestions({'rules/a.md':'Keep this.'}, {'references/moved.md':'Keep this.'}) == [], 'unchanged moved words need no record')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td);git(root,'init','-q');git(root,'config','user.name','fixture');git(root,'config','user.email','fixture@example.invalid')
+        (root/'rules').mkdir();(root/'rules/a.md').write_text('Keep the cap at most 4.5 GiB.')
+        git(root,'add','.');git(root,'commit','-qm','seed');base = git(root,'rev-parse','HEAD')
+        (root/'rules/a.md').write_text('Keep the cap at most 8.5 GiB.');git(root,'add','.');git(root,'commit','-qm','changed cap')
+        command = [sys.executable, str(HERE/'config_text.py'), 'records', '--root', str(root), '--base', base]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        check(result.returncode == 0 and result.stdout.strip() == records[0], 'records CLI prints the exact ready line')
+        check(any('config_text.py records --root' in error for error in ct.range_problems(root,base)), 'landing refusal names the records command')
+        body = result.stdout.replace('| REASON: |', '| wrong: the sample cap was incorrect |')
+        git(root,'commit','--allow-empty','-qm',body)
+        check(ct.range_problems(root,base) == [], 'a later reason commit covers the whole range')
+        (root/'rules/a.md').write_text('Keep the cap at most 9.5 GiB.');git(root,'add','.')
+        git(root,'commit','-qm','Reworded: rules/a.md | wrong: the sample changes again | "8.5" -> "9.5"')
+        check(ct.range_problems(root,base) == [], 'real commits apply reasons oldest first, including intermediate words')
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        check(result.returncode == 0 and not result.stdout, 'records CLI uses the same chronological application')
+
+
 def main():
-    tests = [test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
+    tests = [test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
