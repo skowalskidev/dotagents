@@ -51,6 +51,10 @@ check_stub_criterion()
 
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
+if os.environ.get("STUB_SUITE_TMP"):
+    import tempfile
+    left = tempfile.mkdtemp()  # what a test forgets
+    open(os.environ["STUB_SUITE_TMP"], "a").write(left + "\\n")
 n = 0
 if calls:
     n = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
@@ -817,7 +821,8 @@ def test_remote_reuses_present_head_and_transfers_only_missing_objects():
                     return subprocess.CompletedProcess(command,128,b'# v2 git bundle\n',b'fixture preparation failure')
             return real_run(command,*args,**kwargs)
         notes=[]
-        with patch.dict(os.environ,FIXTURE_REMOTE_HOME=str(remote_home),STUB_SUITE_CALLS=str(tmp/'calls'),STUB_SUITE_PASS_ROWS='1'), \
+        with patch.dict(os.environ,FIXTURE_REMOTE_HOME=str(remote_home),STUB_SUITE_CALLS=str(tmp/'calls'),STUB_SUITE_PASS_ROWS='1',
+                         STUB_SUITE_TMP=str(tmp/'temp')), \
                 patch.object(machine_allocator,'ssh_argv',return_value=[str(shim)]), \
                 patch.object(mod.subprocess,'run',side_effect=tracked),patch.object(mod,'note',side_effect=notes.append), \
                 patch.object(mod,'suite_host',return_value='fixture'),patch.object(mod,'host_gaps',return_value=[]), \
@@ -826,6 +831,9 @@ def test_remote_reuses_present_head_and_transfers_only_missing_objects():
             check(result.returncode==0 and not bundles,'same-head suite bundled or fell back instead of running remotely')
             check(any('reuse existing head, no transfer' in n for n in notes),'same-head path was not logged')
             check(calls_of(tmp/'calls')==['--only stub-criterion'],'same-head remote did not actually run the suite')
+            left=Path((tmp/'temp').read_text().split()[-1])
+            check(str(left).startswith('/var/tmp/suite.'),'the remote suite writes to the memory-backed /tmp: '+str(left))
+            check(not left.parent.exists(),'the remote suite left its temporary files behind')
             # A remote may be ahead of this head and still already contain its object.
             git(remote,'switch','-q','-c','future')
             (remote/'future.txt').write_text('future')

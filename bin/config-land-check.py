@@ -574,9 +574,12 @@ def remote_suite(root, host, extra, timeout):
         args = " ".join(shlex.quote(a) for a in extra)
         transfer = '' if present else 'b=$(mktemp) && cat > "$b" && git fetch -q --no-write-fetch-head "$b" HEAD && '
         # A non-login SSH shell has no ~/.local/bin, where node, uv and hc live: their checks would fail or skip.
+        # Everything the suite writes goes to one folder on disk and leaves with it. /tmp is memory on these servers, with
+        # a quota per user: on 23 Dec 2026 workers' files had filled it and two landings failed on "Disk quota exceeded".
         script = ('set -u; b=; w=; export PATH="$HOME/.local/bin:$PATH"; cd ~/.agents || exit 1; '
+                  't=$(mktemp -d /var/tmp/suite.XXXXXX) || exit 1; export TMPDIR="$t"; '
                   'cleanup() { rc=$?; trap - EXIT; [ -z "$w" ] || { git worktree remove --force "$w" 2>/dev/null || rmdir "$w"; }; '
-                  '[ -z "$b" ] || rm -f "$b"; exit "$rc"; }; trap cleanup EXIT; '
+                  '[ -z "$b" ] || rm -f "$b"; rm -rf "${t:?}"; exit "$rc"; }; trap cleanup EXIT; '
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
                   f"&& /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args}; rc=$?; "
                   'exit "$rc"')
