@@ -593,6 +593,21 @@ TEST: zero unique change in a verified destination closes the PR with evidence a
 Needs you. Unique work or unapproved new scope leaves it open. `bin/decision_ledger.test.py` exercises
 containment, scope, closure retries and native order transfer.
 
+**A merge closes what it replaced, by itself.** Simon's words, 14 Dec 2026: "did you superseeded the prior prs?
+which you merged? if not then fix the config"
+DO name every PR a new one replaces on one `Supersedes: #A, #B` line in its body. When GitHub reports it merged,
+`bin/decision_ledger.py close-replaced --pr <N>` starts in the background and runs the command above with `--to-main`
+for each named PR, and for each open PR of ours whose whole change the default branch already holds.
+A delegated worker's merge is recorded, and the next prompt or merge of a home session on that machine runs it.
+A merge made in another clone or on another machine starts it at the regular merge check of the home checkout.
+DO read its note when one stays open: it names the PR and the reason once, and the next merge tries it again.
+DON'T close a refused one by hand: another author's PR, unique work, a hold on closing and missing evidence stay refused.
+A reference to another repository (`owner/repo#50`) is ignored. A number that is no PR here gets one note and no retry.
+EXAMPLE: #201 merges with `Supersedes: #101, #102`. #101 closes with its evidence comment; #102 still has a file
+the default branch lacks, so it stays open and the note says so.
+TEST: `python3 ~/.agents/bin/decision_ledger.py close-replaced --pr <N> --root <repo>` prints no `closed` number for a
+merge that was already handled.
+
 ### Simon's merge order stands until the PR merges
 
 Simon, 2026-12-08: "fix the config because I've already told you to merge ... look through all of the times
@@ -1531,6 +1546,35 @@ Simon's exact rollback authority. Schedule durable checkpoints at +15 min, +1 h,
 from exposure; keep the task open through the last verdict. Schedule reads outside the SRE quiet
 window; defer an overlapping checkpoint to the first permitted time and record both times. Reuse the
 existing task scheduler and data broker; a sleeping human or busy orchestrator is not a scheduler.
+**DO let the confirmed merge start this watch: never open it by hand or wait for a reminder.**
+Simon's words, 15 Dec 2026: "remember that the post deploy smoke and watch should be able to revert automatically if it reports a regression so when im sleeping eg now and the video pr i deployed for example causes a regression that you auto revert it instead of causeing a loss"
+- `obligations.py note_product_merges` opens one row per merged PR in the project's `.context/obligations.jsonl`.
+  The five-minute check adds the watch to that row once the deploy succeeds: owner, the five check times counted
+  from the deploy, a deadline 30 minutes after the last one, and the session whose native merge is on record.
+- `work_queue.py` hands each due check to a worker with its commands. The worker reads production and records
+  `python3 ~/.agents/bin/obligations.py product-watch <PR> --result pass|fail|not-enough-data --source "<query or
+  log>" --window "<from>/<to>" --evidence "<counts and baseline>"`, on a fail with `--class
+  hard|srm|soft|shared` from steps 1-4 below. The row stores the reader: the terminal and session of the shell, checked against that session's own transcript before anything is reverted, so write each value out, no shell variables. One read covers
+  every check due before it. A thin sample never clears a failed read.
+- A failed read is reported at the next five-minute check, an unread one 30 minutes after it was due. The row
+  closes after the last check, with the smoke passed and no hard or SRM fail standing.
+- No watch: a PR by another author, a PR that changes only docs, tests, CI or agent config, or a PR merged before
+  this rule. A PR with a frozen acceptance plan gets the watch on a row beside that plan's own checks.
+- **A hard or SRM fail wakes a second reader.** CONFIRMED means two reads, each hard or SRM, by another reader AND
+  from another source. The same reader or source again is stored and confirms nothing. A retry (same reader,
+  source, window and verdict) is kept once. A pass, soft or shared read
+  ends the fail. A soft or shared fail (a provider outage, an equal drop in the control) is reported once and
+  never leads to a revert.
+- **Ask for holds before any write:** `obligations.py product-hold <PR>` asks `bin/guarded_rollback.py` itself: its
+  manual latch, its proof of who merged and its hold check. It runs at the confirming read, and again directly
+  before the switch and before the merge. Any answer but `no hold`, an unreadable state included, stops the revert and is reported.
+- **Who acts.** The queue worker takes the second read and prepares the revert PR, no more. The session that merged
+  the PR, or the Orchestrator when one of our sessions merged it, sets the switch to 0, else merges that revert at
+  once through the normal queue under Simon's standing rollback order. No native proof of the merge: the row says
+  so, and only the Orchestrator may act, after it reads `merged_by` on GitHub.
+**DON'T count the smoke as the watch,** don't record a check nobody read, and don't revert on one reading.
+EXAMPLE: a PR deployed at 23:10 is due at 23:25, 00:10, 01:10, 03:10 and 07:10. Nobody reads 00:10: it is reported at 00:40.
+TEST: `bin/obligations.test.py` deploy_watch_contract.
 **DO keep every observation read-only** through `rules/connectors.md`, with no paid call or synthetic
 production conversion. Record numeric hard-error count/rate floors, funnel-collapse thresholds,
 minimum mature sample per arm, conversion delay and expected allocation before observing results.
@@ -1566,12 +1610,13 @@ verify real requests stop reaching it. Confirm tester overrides, cached assignme
 executes before flag evaluation. With no switch, or an observed failure still running at 0%, open a
 revert PR and merge it at once through the normal queue, after its pinned-head checks, preserving
 unrelated newer work. Run the existing deploy verification procedure for the revert.
-**DO use Simon's standing rollback order for a PR this session actually merged or deployed**, even
+**DO use Simon's standing rollback order for a PR one of our sessions actually merged or deployed**, even
 while he sleeps, without another merge word or an orchestrator relay. Bind the original PR, session,
 deployed SHA and confirmed watch evidence to the revert's pinned head under § Guarded rollback
 authority. SOFT, unconfirmed and equally declining control signals authorize no write. A template,
 PR-body label or agent-created authorization flag alone cannot grant a merge. This standing order
-covers only the switch-off and necessary revert of that session's own release; every other write
+covers only the switch-off and necessary revert of that release, by the session that merged it or by the
+Orchestrator; every other write
 keeps its existing approval, and every observation stays read-only.
 **DO verify switch-off/revert recovery and notify the owner with the evidence.** Send a morning
 summary in Simon's timezone with each arm's exposures, mature denominators, conversions, errors,
@@ -1622,6 +1667,7 @@ before reporting done.** "Merged" is not "live".
    pass|fail --evidence "<what was read on production and what it showed>"`, run in the project's checkout.
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
+   The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
 
 **DO hand Simon only the step that needs a device or account only he has** (e.g. a real phone), after
 running every mechanically checkable step, with that step's expected result.
@@ -1676,6 +1722,8 @@ the signature and the source window (after exposure, ending at most 1 hour ago),
 `confirmed` boolean, PR body, branch name or copied approval is never proof or authority.
 DO retain `rollout_scope.mitigation_mode=manual` while the operator hold or any source-validation gap
 is open. This hold always prevents switch-off and revert authorization, even with complete metrics.
+It holds the agent of § Guarded rollout too: the scope does not say whether an operator or a source gap set it, so
+`product-hold` treats each signed manual observation of that merge as a hold and sends it to the Orchestrator.
 A signed manual observation latches that veto for the same immutable rollout across later callbacks
 and checkpoints. A later `auto` marker cannot release it. Use a new validated rollout scope; an
 in-place release requires a native operator-proof path, which this runtime does not provide.
@@ -1713,6 +1761,20 @@ Do not add SQL-literal status flags to satisfy this check. The overnight watch's
 checkpoint/switch/log templates currently lack these source checks, so they are diagnostic only.
 Completing that evidence is a prerequisite for the first live validation; registration is inactive
 while its PR remains unmerged and unexposed. Do not describe that watch as operational mitigation.
+
+DO say that the script does not revert by itself yet: a failed watch is confirmed and reverted by an agent
+(§ Guarded rollout). Read on the home machine on 24 Dec 2026, each of these alone blocks the script:
+1. **Source checks.** No registered template derives `telemetry_complete`, `provider_outage` and `other_deploy`
+   from its source, and no supported reader exists for `rollout-telemetry-coverage`, `rollout-config-coverage` and
+   `rollout-audit-capture`, which the one checkpoint template requires.
+2. **Error counts.** No registered template returns the `hard_errors` counts with `min_errors` and
+   `min_rate_excess`. The six registered templates all belong to one feature; no other PR has one.
+3. **Ownership.** Proven for each merge since `gh pr merge` success is read from the native transcript: exit code 0 and
+   no output, since `gh` prints its merge line only to a terminal and `was already merged` always. The PostToolUse
+   hook signs session, PR and head at the merge. Each machine keeps its own records and answers `product-hold`,
+   with the holds typed there. DO merge with the one pinned command: another form leaves no record.
+4. **Manual mode.** `mitigation_mode` stays `manual` while 1 is open, and the watch hands out its scope that way.
+   A signed result with that scope also holds the agent for that PR.
 
 DO use the newest relevant assessment for each template in the same rollout. Rank by source-window
 end, then fetch time: re-reading an old failing window cannot revive it after a newer healthy window.
