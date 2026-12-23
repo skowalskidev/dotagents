@@ -120,6 +120,11 @@ def test_helper() -> None:
         argv_log.unlink()
         v = hj.judge("secret-output", {"command": "pgrep -fl docker", "rule": "x"})
         check(v["source"] == "cache" and not argv_log.exists(), "a repeated input was not served from the cache")
+        asked = hj.KINDS["secret-output"]
+        hj.KINDS["secret-output"] = asked + " One more case."
+        v = hj.judge("secret-output", {"command": "pgrep -fl docker", "rule": "x"})
+        hj.KINDS["secret-output"] = asked
+        check(v["source"] == "model", "a reworded question was answered from the old question's cache")
         os.environ["FAKE_SLEEP"] = "3"
         v = hj.judge("secret-output", {"command": "other", "rule": "x"}, timeout=1)
         check(v["ok"] is None and v["source"] == "timeout", f"a slow model gave a verdict: {v}")

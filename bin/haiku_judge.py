@@ -278,13 +278,15 @@ def judge(kind: str, data, timeout: float = None) -> dict:
             return {"ok": None, "reason": "judge disabled", "source": "off"}
         stubbed, verdict = _stub(kind, data)
         if not stubbed:
-            cached = _cache_get(digest)
+            # The answer belongs to the question too: a reworded question asks the model again.
+            key = hashlib.sha256((digest + SYSTEM + KINDS[kind]).encode()).hexdigest()
+            cached = _cache_get(key)
             if cached:
                 verdict = {**cached, "source": "cache"}
             else:
                 verdict = _call_model(kind, data, TIMEOUT_S if timeout is None else timeout)
                 if isinstance(verdict.get("ok"), bool):
-                    _cache_put(digest, verdict)
+                    _cache_put(key, verdict)
         _log(kind, digest, data, verdict, int((time.monotonic() - started) * 1000))
         return verdict
     except Exception as exc:
