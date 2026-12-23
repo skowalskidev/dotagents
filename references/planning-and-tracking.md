@@ -763,7 +763,7 @@ scheduled tasks: one run for the most recent missed time, within 7 days.
   step needs approval, record it as blocked in the task output and continue with the rest." It shapes
   commands only and grants no permission. DO name only current paths and skills in the prompt (config is
   `~/.agents`, skills `/sk:agent-config-update` and `/sk:agent-config-sync`; `~/.claude/rules` and
-  `/sk:claude-config-update` were renamed 2026-11-28). TEST: the prompt starts with the preamble and each
+  the skills' older names were replaced 2026-11-28). TEST: the prompt starts with the preamble and each
   path in it exists (the fix for a Desktop task that sat 49 min on a `cd ~/.claude && git fetch` approval
   prompt with nobody present, 2026-11-28).
 - DO schedule a recheck that reads an N-hour data window to fire after the window's end plus 30 min,
