@@ -43,7 +43,9 @@ The TARGET-type rule mentioned in the moved example remains in `/sk:agent-config
 
 ## Keep the existing words and add to them
 
-Simon’s full words: `KPIS.md` § 8, Don’t water down the config.
+Simon, 2026-12-23: "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text
+to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent
+regresssions". And: "once again keep original verbatim and add to it".
 
 **DO keep every existing line of a rule, reference, skill or goal word for word and add the new text to it.** That is the
 default for every change, a repair and a simplification included.
