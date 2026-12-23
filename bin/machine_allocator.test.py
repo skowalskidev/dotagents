@@ -169,21 +169,21 @@ class SleepQuiet(unittest.TestCase):
             calls.append(argv)
             return subprocess.CompletedProcess(argv,0,json.dumps(dict(started=True,status='done',turn=2)),'')
         with mock.patch.object(wl,'state_dir',return_value=Path(self.tmp.name)):
-            self.assertFalse(wl.dispatch('bedroom/t2','next',run=run)['delivered'])
+            self.assertFalse(wl.dispatch('bedroom/t2','[from test] next',run=run)['delivered'])
             self.assertFalse(calls)
             import machine_allocator as native
             with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('quiet-core',501)]) as probe:
-                self.assertFalse(wl.dispatch('renamed/t2','next',run=run)['delivered'])
+                self.assertFalse(wl.dispatch('renamed/t2','[from test] next',run=run)['delivered'])
                 self.assertEqual([c.args[1] for c in probe.call_args_list],[None,'renamed'])
             with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),None]):
-                self.assertFalse(wl.dispatch('unresolved/t2','next',run=run)['delivered'])
+                self.assertFalse(wl.dispatch('unresolved/t2','[from test] next',run=run)['delivered'])
             self.assertFalse(calls)
             with mock.patch.object(native,'route_identity',side_effect=[('quiet-core',501),('server-core',501)]):
-                self.assertTrue(wl.dispatch('server-route/t2','next',run=run)['delivered'])
+                self.assertTrue(wl.dispatch('server-route/t2','[from test] next',run=run)['delivered'])
             calls.clear()
             alloc.apply_sleep_order(dict(quiet=False,ordered_at=101,event_id='wake'),self.fleet,self.aliases,
                                    push=lambda *a,**k:True)
-            self.assertTrue(wl.dispatch('bedroom/t2','next',run=run)['delivered'])
+            self.assertTrue(wl.dispatch('bedroom/t2','[from test] next',run=run)['delivered'])
             self.assertTrue(any(argv[1]=='send' for argv in calls))
 
     def test_active_event_retries_before_capacity(self):
