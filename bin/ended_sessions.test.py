@@ -258,6 +258,27 @@ class Sweep(unittest.TestCase):
         self.sweep(49 + 24 * 8)
         self.assertFalse(batch.exists(), "seven days later the holding folder is emptied")
 
+    def test_unsaved_git_work_goes_to_the_kept_folder_and_is_never_emptied_with_the_holding_one(self):
+        scratch = self.scratch / "s" / e.scratch_number(ENDED)
+        scratch.mkdir(parents=True)
+        (scratch / "log.txt").write_text("plain")
+        ahead, dirty = self.clone("ahead", pushed=False, where=scratch), self.clone("dirty", where=scratch)
+        (dirty / "new.txt").write_text("unsaved")
+        out = self.sweep(49)
+        batch, kept = Path(out["held_in"]), {d.name.split("-", 2)[2]: d for d in e.KEEP.iterdir()}
+        self.assertEqual(set(kept), {"ahead", "dirty"})
+        self.assertEqual((kept["dirty"] / "new.txt").read_text(), "unsaved")
+        self.assertEqual(e.checkouts(batch), [], "no unsaved checkout is in the folder that is emptied after 7 days")
+        self.assertEqual((batch / str(scratch).strip("/") / "log.txt").read_text(), "plain")
+        clean = self.clone("later", where=batch)
+        (clean / "edit.txt").write_text("made while it was held")
+        out = self.sweep(49 + 24 * 8)
+        self.assertEqual((clean / "edit.txt").read_text(), "made while it was held")
+        self.assertEqual(out["kept"][str(clean)], "uncommitted changes")
+        (clean / "edit.txt").unlink()
+        self.sweep(49 + 24 * 9)
+        self.assertFalse(batch.exists())
+
     def test_a_folder_that_cannot_be_moved_stays(self):
         folder = self.clone("one")
         with patch.object(e.shutil, "move", side_effect=OSError("disk full")):

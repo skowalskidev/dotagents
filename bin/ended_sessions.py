@@ -430,6 +430,7 @@ def drop(path, dry: bool, hold=None) -> tuple:
                 return "kept", f"{repo}: not copied to the main disk ({type(failed).__name__})"
             if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
                 return "kept", f"{repo}: its copy on the main disk differs"
+            shutil.rmtree(repo, ignore_errors=True)  # its one home is KEEP now, never HOLD, which is emptied
     if not dry:
         for repo in checkouts(path) if hold is None else ():
             if (Path(repo) / ".git").is_file():
@@ -691,7 +692,11 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
         first.touch()
         for batch in HOLD.glob("[0-9]" * 14):
             if now - time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S")) > HOLD_D * 86400:
-                shutil.rmtree(batch, ignore_errors=True)
+                unsafe = {repo: why for repo in checkouts(batch) for why in [unsaved(repo)] if why}
+                if unsafe:
+                    out["kept"].update(unsafe)
+                else:
+                    shutil.rmtree(batch, ignore_errors=True)
     out["after"] = usage()
     return out
 
