@@ -97,7 +97,7 @@ elif cmd == 'send':
     elif text.startswith('clear && '):
         import shlex
         line = shlex.split(text[len('clear && '):])
-        if t.get('dead_shell'):
+        if t.get('dead_shell') or t.pop('drops_one', None):
             line = ['/bin/zsh']
         if t.get('dies'):
             line = ['/bin/zsh']
@@ -268,6 +268,13 @@ def test_orchestrator_rotates_in_place_on_the_same_session():
     check(not any(c[0] in ('kill', 'read') for c in state['calls']), 'nothing killed and the screen is never read')
     check(len(texts) > 4 and texts[4].startswith('[from session-rotate]'), 'pickup brief framed as an agent message')
     check('do not push' in texts[0] and 'push all' not in texts[0], 'checkpoint asks for no push')
+
+
+def test_a_dropped_relaunch_is_typed_once_more():
+    tmp, _ = setup(drops_one=True)
+    r, state = run(tmp, 'rotate', 't1', '--ack-wait', '30', '--step-wait', '3', '--pickup-wait', '30')
+    typed = [t for t in sent(state, 't1') if t.startswith('clear && ')]
+    check(r.returncode == 0 and len(typed) == 2 and typed[0] == typed[1], 'a lost Enter left the agent down: %s %s' % (r.stdout, typed))
 
 
 def test_codex_agent_resumes_its_thread():
@@ -779,7 +786,8 @@ def main() -> int:
              test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
              test_a_restart_never_loosens_a_restricted_session,
              test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
-             test_orchestrator_rotates_in_place_on_the_same_session, test_codex_agent_resumes_its_thread,
+             test_orchestrator_rotates_in_place_on_the_same_session, test_a_dropped_relaunch_is_typed_once_more,
+             test_codex_agent_resumes_its_thread,
              test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
              test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,
              test_simon_typing_or_a_migration_holds_the_exit, test_worker_and_self_are_refused,
