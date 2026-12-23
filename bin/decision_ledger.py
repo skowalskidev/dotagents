@@ -998,13 +998,13 @@ def _deliver(machine: str, token: dict) -> bool:
 
 
 def _owner(root: Path, pr: str) -> str:
-    """The live worker terminal whose branch is this PR's, else ""; never the calling session."""
+    """The live worker terminal that holds this PR (work_queue.pr_worker), else ""; never the calling session."""
     import work_queue
     import worker_liveness
     terms = worker_liveness.hc_json(["ls"], timeout=5)
     terms = terms if isinstance(terms, list) else (terms or {}).get("terminals", [])
-    held = work_queue.pr_holder([pr], terms, str(root))
-    return held[0] if held and held[0] != os.environ.get("HC_TERMINAL_ID") else ""
+    held = work_queue.pr_worker(pr, terms, root)
+    return held if held and held != os.environ.get("HC_TERMINAL_ID") else ""
 
 
 def _set_draft(root: Path, pr: str, repo: str, draft: bool) -> bool:

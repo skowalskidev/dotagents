@@ -1705,6 +1705,57 @@ def pr_holder(numbers, terms, cwd=None, skip=()):
     return None
 
 
+def reported_prs(root) -> dict:
+    """{PR number: [addresses, newest report first]} from the workers' own hand-off reports in this project."""
+    out = {}
+    try:
+        lines = (Path(root) / '.context' / 'obligations.jsonl').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return out
+    for line in reversed(lines):
+        if '"handoff"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get('t') == 'open' and row.get('source') == 'handoff' and row.get('pr') and row.get('from'):
+            seen = out.setdefault(str(row['pr']), [])
+            if row['from'] not in seen:
+                seen.append(row['from'])
+    return out
+
+
+def worker_prs(name, labels, brief, address, numbers, reports) -> list:
+    """Which of these PRs a worker holds, the one answer for a relayed order and a restart: every PR its label or name
+    carries, every PR it reported on itself, and the only one its own brief names. Two or more in the brief alone is no
+    proof of which it writes to. WHY: finish-2629 also held #2708, which only its report said (23 Dec 2026)."""
+    import worker_launch
+    labels = labels if isinstance(labels, dict) else {}
+    numbers = [str(n) for n in numbers]
+    named = [str(labels['queue.pr'])] if labels.get('queue.pr') else named_prs(name)
+    said = re.compile(r'(?:#|/pull/|\bPR\s*)(\d+)', re.I).findall(worker_launch.task_brief(brief or ''))
+    alone = {n for n in said if n in numbers}
+    return [n for n in numbers if n in named or re.search(r'(?<!\d)%s(?!\d)' % n, name or '')
+            or address in reports.get(n, ()) or alone == {n}]
+
+
+def pr_worker(number, terms, root, skip=()):
+    """The live worker that holds this PR, for work already under way: pr_holder's name or label, else its own newest
+    report, else its brief. A launch check keeps pr_holder alone, so a mention never refuses a new writer."""
+    held = pr_holder([str(number)], terms, str(root), skip)
+    if held:
+        return held[0]
+    reports = reported_prs(root)
+    order = {a: i for i, a in enumerate(reports.get(str(number), ()))}
+    live = [t for t in terms or () if t.get('address') and t['address'] not in skip and not holds_no_branch(t)
+            and not other_repo(str(root), t.get('cwd'))]
+    for t in sorted(live, key=lambda t: order.get(t['address'], len(order))):
+        if worker_prs(t.get('name'), t.get('labels'), launch_receipt_brief(t['address']), t['address'], [number], reports):
+            return t['address']
+    return None
+
+
 CHECKOUT = re.compile(r'/\.claude/worktrees/([\w.-]+)|/conductor/workspaces/([\w.-]+/[\w.-]+)')
 ITS = r'(?:(?:the|your|this)\s+)?'
 WORKS_IN = re.compile(r'^\W*(?:work(?:s|ing)?(?: only)? in|' + ITS + r'(?:worktree|checkout|repo))\b(?: is| at)?\s*:?\s*' + ITS
@@ -2156,11 +2207,9 @@ def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):
             return 'high' if number in ordered else recorded.get(worker['address'])
 
         def holder_of(number, lost):
-            return pr_holder([number], terms, cwd=str(root), skip=(lost,)) or next(
-                ((t['address'], number) for t in terms if t.get('address') not in (None, lost)
-                 and lost_machine.names(t.get('name'), number) and not holds_no_branch(t)), None)
+            return pr_worker(number, terms, root, skip=(lost,))
 
-        return lost_machine.step(rows, hc_state, prs, ts, str(root), priority_of, holder_of)
+        return lost_machine.step(rows, hc_state, prs, ts, str(root), priority_of, holder_of, reports=reported_prs(root))
     except Exception as exc:  # noqa: BLE001
         return rows, ['lost-machine pass skipped: ' + type(exc).__name__]
 

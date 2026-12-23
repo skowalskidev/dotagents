@@ -2062,6 +2062,33 @@ class NoDuplicateLaunch(unittest.TestCase):
         self.assertEqual([wq.named_prs(n) for n in ('kpi-2026-table', 'report-2026-12', 'fix-2026-totals', 'merge-2072', 'pr-2026')],
                          [[], [], [], ['2072'], ['2026']])
 
+    def test_one_worker_holding_two_prs_is_found_for_both(self):
+        # 23 Dec 2026: finish-2629 also held #2708 and said so in its report, so his order for #2708 reached nobody.
+        def report(at, pr, source='handoff', **row):
+            return json.dumps(dict(t='open', id='h%d' % len(rows), source=source, pr=pr, **{'from': at}, **row))
+        with tempfile.TemporaryDirectory() as root:
+            rows = []
+            rows += [report('box/t1', '2629'), report('box/t1', '2708'), report('box/t2', '2708'), report('box/t3', '2800'),
+                     report('box/t9', '2801', source='product'), '{torn']
+            store = Path(root) / '.context' / 'obligations.jsonl'
+            store.parent.mkdir()
+            store.write_text('\n'.join(rows) + '\n')
+            here = lambda *a, **k: dict(self.term(*a, **k), cwd=root)
+            holder, verifier = here('box/t1', 'finish-2629'), here('box/t2', 'verify-2708')
+            terms = [here('box/t0', 'other'), verifier, holder, here('box/t9', 'gift-copy')]
+            self.assertEqual([wq.pr_worker(n, terms, root) for n in ('2629', '2708')], ['box/t1'] * 2)
+            self.assertIsNone(wq.pr_worker('2708', [verifier], root), 'a verifier that reported on it holds no branch')
+            self.assertIsNone(wq.pr_worker('2708', [dict(holder, state='finished')], root), 'an ended worker')
+            self.assertIsNone(wq.pr_worker('2708', terms, root, skip=('box/t1',)))
+            self.assertIsNone(wq.pr_worker('2801', terms, root), 'only its own hand-off report counts')
+            self.receipts['box/t0'] = 'Finish PR #2900.'
+            self.assertEqual(wq.pr_worker('2900', terms, root), 'box/t0', 'the only PR its brief names')
+            self.assertIsNone(wq.pr_holder(['2708'], terms, root), 'a report never refuses a new writer at launch')
+            import lost_machine
+            prs = [{'number': n} for n in (2629, 2708, 2900)]
+            self.assertEqual([p['number'] for p in lost_machine.held_prs({'name': 'finish-2629', 'address': 'box/t1'},
+                             {'brief': 'x'}, prs, wq.reported_prs(root))], [2629, 2708], 'both restart when its machine is lost')
+
     def test_hand_launch_refuses_a_second_writer_in_a_held_checkout(self):
         tree = '/r/x/.claude/worktrees/demo'
         live = dict(self.term('t60', 'demo-page'), cwd='/r/x')

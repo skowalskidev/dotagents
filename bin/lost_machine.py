@@ -62,16 +62,12 @@ def names(text, number) -> bool:
     return bool(re.search(r'(?<!\d)%s(?!\d)' % re.escape(str(number)), text or ''))
 
 
-def held_prs(worker, saved, prs) -> list:
-    """The open PRs a worker holds: every one its name carries (signup-split-2339), else the only open one its own
-    brief names. Two or more in the brief alone is no proof of which it writes to."""
-    import worker_launch
-    by_name = [p for p in prs if names(worker['name'], p['number'])]
-    if by_name:
-        return by_name
-    brief = worker_launch.task_brief(saved.get('brief') or '')
-    by_brief = [p for p in prs if re.search(r'(?:#|/pull/|\bPR\s*)%s(?!\d)' % p['number'], brief, re.I)]
-    return by_brief if len(by_brief) == 1 else []
+def held_prs(worker, saved, prs, reports=None) -> list:
+    """The open PRs a worker holds, by work_queue.worker_prs: its name, its own reports, else its brief."""
+    import work_queue
+    held = work_queue.worker_prs(worker['name'], saved.get('labels'), saved.get('brief'), worker.get('address'),
+                                 [p['number'] for p in prs], reports or {})
+    return [p for p in prs if str(p['number']) in held]
 
 
 def tell(address: str, text: str) -> bool:
@@ -97,7 +93,7 @@ def restart_row(machine, worker, pr, saved, cwd, ts) -> dict:
                                                               'branch ' + branch if branch else 'the PR branch'))}
 
 
-def step(rows, hc_state, prs, ts, cwd, priority_of, holder_of, send=tell, receipt_of=receipt):
+def step(rows, hc_state, prs, ts, cwd, priority_of, holder_of, send=tell, receipt_of=receipt, reports=None):
     """(rows, notes) after one look at the fleet. prs: the open PRs just read, or None (then nothing is queued).
     priority_of(worker, number) -> 'high' ...; holder_of(number, skip) -> a live worker elsewhere on that PR, or None."""
     machines, terminals = hc_state.get('machines'), hc_state.get('terminals')
@@ -140,7 +136,7 @@ def step(rows, hc_state, prs, ts, cwd, priority_of, holder_of, send=tell, receip
             if address in (here.get('moved') or {}) or since - worker['at'] > SEEN_WORKING_S:
                 continue
             worker, saved = dict(worker, address=address), receipt_of(address)
-            for pr in held_prs(worker, saved, prs) if saved.get('brief') else ():
+            for pr in held_prs(worker, saved, prs, reports) if saved.get('brief') else ():
                 number = str(pr['number'])
                 if priority_of(worker, number) not in ('live', 'high') or holder_of(number, address) or any(
                         names(r['label'], number) for r in rows
