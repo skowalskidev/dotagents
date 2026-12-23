@@ -2,7 +2,7 @@
 
 This file is deliberately thin. My instructions are split for SRP/DRY and to keep per-turn context lean:
 
-- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, quality and speed retain their priority; observability and maintained mainstream reuse govern the config and its products, as SLI/SLO rows. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
+- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, quality and speed retain their priority; observability and maintained mainstream reuse govern the config and its products, as SLI/SLO rows. Accuracy, business result, preserving existing words and the config’s language govern them too. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
 
 - **Always-on behavioral rules** → `~/.agents/rules/*.md` (auto-loaded every session, same priority as this file). One concern per file:
   - `security.md` — provenance-gated actions (rogue-skill / prompt-injection guard), MCP/CLI credential safety, the two Firebase/cloud accounts.
@@ -34,6 +34,7 @@ This file is deliberately thin. My instructions are split for SRP/DRY and to kee
   - `config-writing-standard.md` — how every line of this config is written: DO-led, banned hedge words, the DEFAULT/NUMBER/TEST rule, the mission format. Enforced by `hooks/config-contract.test.py`.
   - `research.md` is read at the START of every workflow run, not on demand like the rest — the opening research pass is step 1 of `/sk:work-full-detailed-workflow`, so Simon never has to ask for it separately.
   - `skill-stack.md` is the one to read at the START of a task: it maps a task shape to the right skill and to the third-party skills that stack on it, so I never have to remember which to use. Every task that produces a change runs on `/sk:work-full-detailed-workflow` (the full workflow and the gauntlet as one skill), whose final stage runs `/sk:ship-full-detailed-workflow` on each PR it opened or pushed. `hooks/task-intake.sh` initializes one session record and points there without an approval gate; existing authorization carries the work forward.
+    A Light change takes its quick path: `references/testing-strategy.md` § Quick path.
   - The `sk` skills (esp. `/sk:work-full-detailed-workflow`) point at these same catalogs, so a rule has ONE home.
 
 - **Project-specific** instructions live in each project's own `CLAUDE.md` / `CLAUDE.local.md` (and its `docs/`), or in its auto-memory when its manifest ignores project instructions (`references/project-instructions.md`), never here.

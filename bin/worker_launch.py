@@ -50,20 +50,8 @@ LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
 
-FILESYSTEM_BRIEF = ('Worker file operations: inspect exact task-owned targets before cleanup. '
-                    'Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" '
-                    '(for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. '
-                    'Follow references/code-best-practices.md, Agent-written shell. '
-                    'Keep native permissions active; never approve a prompt, widen permissions or '
-                    'retry a denied write/delete through another tool.')
-
-
-def filesystem_brief(brief):
-    """Give every provider the existing deletion rule before it performs worker cleanup."""
-    return brief if FILESYSTEM_BRIEF in brief else FILESYSTEM_BRIEF + '\n\n' + brief
-
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
-                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+                       r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
 PLATFORM_NEEDS = ('macos', 'linux', 'any')
 
@@ -127,7 +115,7 @@ def bare_linux_preference(args):
 def macos_operation(text):
     """One shared recognition of a real native operation, including Swift and device tooling."""
     native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
-              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
+              r'\bagent-config-sync\b|\bconfig land(?:ing|s)?\b|'
               # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
               r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
               r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
@@ -161,7 +149,14 @@ MACOS_SOURCE = re.compile(
     r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
     r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
 
-CONFIG_JOB = re.compile(r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
+CONFIG_DRAFT = re.compile(r'\bagent-config-update\b|\bconfig draft(?:ing)?\b|\bhome[ -]machine config\b', re.I)
+CONFIG_STEP = ('\n\nConfig draft on this server: use an owned config-update/<slug> worktree and run affected checks. '
+               'Review and secret-scan before committing locally. Keep the remote push URL no_push; never push, '
+               'land or activate here. Report the committed branch, exact head and checkout to your Config Orchestrator. '
+               'At home it uses config_land_queue.py adopt, claims the branch, reviews --diff and runs --check '
+               'before the normal reviewed-hash queue. Keep all native approvals and credential boundaries.')
+
 MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assigned native step remains pending: '
             'preserve the source head and report its exact native command to your parent. '
             'The parent places only that step with `machine_allocator.py place --kind ios --stage native`, '
@@ -169,13 +164,30 @@ MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assig
             'until that native result comes back.')
 
 
+def config_draft(args):
+    if CONFIG_DRAFT.search(task_brief(args.brief or '')):
+        return True
+    cwd=getattr(args,'cwd',None)
+    if not cwd:
+        return False
+    def origin(folder):
+        try:
+            p=subprocess.run(['git','-C',str(folder),'remote','get-url','origin'],capture_output=True,text=True,timeout=3)
+            return p.stdout.strip() if p.returncode==0 else ''
+        except (OSError,subprocess.SubprocessError):
+            return ''
+    actual=origin(cwd); expected=origin(Path(__file__).resolve().parent.parent)
+    return bool(actual and expected and same_origin(actual,expected))
+
+
 def native_parts(brief):
     """Primary task and inlined task-file evidence, without the injected filesystem preamble or catalog."""
+    task = agent_setup.worker_task_text(task_brief(brief or ''))
     try:
-        files = [text for _, text in brief_files(brief)]
+        files = [text for _, text in brief_files(task)]
     except ValueError:
         files = []
-    return [task_brief(brief or '').replace(FILESYSTEM_BRIEF, '').strip(), *files]
+    return [task, *files]
 
 
 def native_line(text):
@@ -495,7 +507,7 @@ def launcher_path(provider, on, run=subprocess.run):
     return f'{home}/.agents/bin/{name}' if home else f'~/.agents/bin/{name}'
 
 
-def provider_available(provider, launcher, machine, environment, run):
+def provider_available(provider, launcher, machine, environment, run, *, reasons=None):
     """Test the actual wrapper and its existing binary resolver in the native execution environment."""
     probe = """import os,runpy,stat,sys
 from pathlib import Path
@@ -516,7 +528,13 @@ else:
         except ValueError:
             print('missing')
         else:
-            print('available')"""
+            try:
+                import agent_setup
+                agent_setup.worker_context({'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'readiness'}, wrapper.parent.parent)
+            except (ImportError, AttributeError, ValueError, OSError) as error:
+                print('worker-page-unavailable: '+str(error))
+            else:
+                print('available')"""
     cmd = ['hc','exec'] + (['--on',machine] if machine else []) + [
         '--timeout','8','--','env',*environment,'python3','-B','-c',probe,launcher,provider]
     try:
@@ -524,6 +542,10 @@ else:
     except (OSError,subprocess.TimeoutExpired):
         return None
     status = result.stdout.strip() if result.returncode == 0 else ''
+    if status.startswith('worker-page-unavailable: '):
+        if reasons is not None:
+            reasons.append(status)
+        return False
     return {'available':True,'missing':False}.get(status)
 
 
@@ -960,6 +982,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
     if session_rotate.restart_running():  # every terminal keeps its own worker: a launch now is a duplicate
         return 75, {'name': args.name, 'error': 'session_rotate.py restart-all is restarting every terminal; retry '
                                                 'when state/quota/restart-all.json is gone'}
+    args.brief = agent_setup.worker_brief_task(args.brief)
     args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
     args.parent_scope=parent_scope
@@ -1043,9 +1066,9 @@ def worker_role(args, run):
     by the files of a PR the task names."""
     if getattr(args, 'role', None):
         return args.role, None
-    text = task_brief(args.brief).replace(FILESYSTEM_BRIEF, '')
+    text = agent_setup.worker_task_text(task_brief(args.brief))
     try:
-        text += ''.join('\n' + body for _, body in brief_files(args.brief))
+        text += ''.join('\n' + body for _, body in brief_files(text))
     except ValueError:
         pass  # an oversized brief file: the launch itself refuses or keeps it local
     policy = agent_setup.model_policy()
@@ -1070,7 +1093,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': str(exc)}
     if dark:
         return 2, {'name': args.name, 'error': dark}
-    args.brief = filesystem_brief(args.brief)
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())
     args.cwd = cwd
@@ -1171,16 +1193,19 @@ def launch_worker(args, run, sleep, placement, before_start):
             return 2, {'name': args.name, 'error': str(exc)}
     if ssh_on and platform_need(args) == 'any' and has_mac_step(args.brief) and MAC_STEP not in args.brief:
         args.brief += MAC_STEP
+    if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
+        args.brief += CONFIG_STEP
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
         launcher = launcher_path(provider, ssh_on, run)
         environment = profile_env(profile, AGENT_KIND[provider], ssh_on, ident, run)
-        available = provider_available(provider, launcher, herdr_on, environment, run)
+        readiness_reasons = []
+        available = provider_available(provider, launcher, herdr_on, environment, run, reasons=readiness_reasons)
         if available is None:
             return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
-        problem = (login_problem(provider, boundary, ssh_on, ident, run, profile) if available
-                   else 'provider executable or launcher missing on selected machine')
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile) if available else (
+            readiness_reasons[0] if readiness_reasons else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
             print(f'worker_launch: {provider} skipped for {args.name}: {problem}', file=sys.stderr)
@@ -1203,6 +1228,8 @@ def launch_worker(args, run, sleep, placement, before_start):
         elif args.parent:
             cmd += ['--parent', args.parent]
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+                'AGENT_WORKER_LAUNCH_ID=' + args.launch_id,
+                'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
@@ -1303,7 +1330,7 @@ def queue_when_full(args, result, brief, claimed=None):
     return work_queue.enqueue_busy_launch(dict(
         label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
         boundary=context['boundary'], project_origin=context.get('project_origin'),
-        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(brief),
+        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
         platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
         priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
         agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
@@ -1354,6 +1381,7 @@ def main(argv=None):
                    help="the task's change tier, so kpi.py models compares like with like")
     p.add_argument('brief')
     args = p.parse_args(argv)
+    args.brief = agent_setup.worker_brief_task(args.brief)
     if bare_macos_preference(args):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)

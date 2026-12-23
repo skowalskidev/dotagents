@@ -51,8 +51,7 @@ Simon's "cancel" means close.
 4. **Production data, every PR.** Run `/sk:ship-verify-with-prod-data` on each PR. Record
    `prod data: not applicable, <why>` only after tracing that no changed path reads stored data, usage
    or production timing.
-5. **No-regression proof, every PR, before any verdict.** Prove on the refreshed head that people see
-   only the same or better: no lost path, no slower load, no fewer or worse results.
+5. **No-regression proof, every PR, before any verdict.** **People see only the same or better**: `references/testing-strategy.md` § Regression check: prove the diff left existing paths alone.
    - Happy path and paid path: `references/testing-strategy.md` § Regression check, its pay-path pass
      included; each path is a test that passes on base and head.
    - Speed and results: the same section's speed-and-results rule; production latency for every changed

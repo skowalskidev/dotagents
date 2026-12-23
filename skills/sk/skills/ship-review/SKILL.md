@@ -78,6 +78,12 @@ Project databases, cloud accounts and other service credentials still follow Ste
    still apply. Prove each rule that reaches a rendered surface through the running view; a model
    unit test alone cannot prove it. Resolve newly found or introduced gaps before the heavy gate.
    TEST: the round's report lists affected readers, refreshed verdicts and the running-view evidence.
+
+DO select a second independent reader for a due review during a verified provider outage on the
+available subscription, under the Orchestrator order of 23 Dec 2026. Mark
+`one-provider: <missing provider> unavailable (<reason>)` and give the two independent readers distinct IDs.
+Unavailable, empty or timed-out readers supply no pass; keep native approvals and subscription billing.
+Apply item 4 to the authorized selected reader's subscription and model after that substitution.
 4. If subscription authentication, quota or the selected model is unavailable, stop and report it.
    Do not switch to a model API on your own. A model-API review runs only through the pal MCP, when Simon
    asks for it by name, with a key from this repo's boundary (`rules/connectors.md`) and his per-call yes.
@@ -87,6 +93,14 @@ Project databases, cloud accounts and other service credentials still follow Ste
 Merge all reviewers into a single DEDUPLICATED, severity-ranked report (CRITICAL / HIGH / MEDIUM / LOW).
 For each finding, tag which review pass raised or confirmed it (correctness, security, adversarial).
 Prioritize independently confirmed findings. End with a clear SHIP / DON'T-SHIP verdict and the top 3 must-fix items.
+
+DO also write one plain, unfenced fixed result line per reader under the PR's Review heading:
+`Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or `OpenAI`).
+Use FIX for an open blocking finding. Each reader's last result counts; another reader's SHIP cannot hide it.
+The version must be current or covered by the gate's existing carry rule. Record
+`Review rounds: full=1 delta=<0|1|2>`; stop at one full round and two follow-up rounds with residuals named.
+PRs already open at verified publication receive missing-format notes; explicit blocking results remain blocking.
+Newly opened PRs require the fixed completed lines. Light adds no review.
 
 ## Step 4 — Verify findings against REAL production data, then fix
 
@@ -157,3 +171,10 @@ Fold its findings into the same severity-ranked report, tagged `journey`, and le
 the SHIP verdict — a dead end or a silent failure is a blocker, not a polish item.
 
 Extra focus for this run (if any): $ARGUMENTS
+
+DO retain every reader's open FIX, FAIL or BLOCKED across older heads, timeouts and stale SHIPs.
+Clear it only with that same reader's completed SHIP on the current or proven carried head.
+
+DO count only actual review rounds in `Review rounds`. A small follow-up push whose review lines carry by the receipt hook rule adds no round.
+
+DO write each reader line in the form of `references/testing-strategy.md` § Fixed result form.

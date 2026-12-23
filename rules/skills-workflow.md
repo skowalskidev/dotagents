@@ -28,11 +28,7 @@ Where a new skill lives (plugin folders, the untracked `work/` home, restart nee
 Not listed — a hardcoded list goes stale. Names + descriptions surface at runtime (see "Use one of my
 own skills when it fits"). Source: `~/.agents/skills/sk/`, `~/.agents/skills/sk-work/`.
 
-### Third-party skill packs (surface at runtime — curated usage in Workflow Rules)
-Installed under `~/.claude/skills/`, discoverable in the runtime skill list (a hardcoded per-skill list only goes stale):
-- **[gstack]** (garrytan/gstack) — design/planning/QA/ship slash-commands (`/design-consultation`, `/design-review`, `/plan-*-review`, `/investigate`, `/ship`, `/land-and-deploy`, the `/careful`·`/freeze`·`/guard` safety set…).
-- **[impeccable]** (pbakaus/impeccable) — design finishing slash-commands; recommended chain before a page goes live: `/audit` → `/normalize` → `/polish`.
-- **[agency-agents]** (msitarzewski/agency-agents) — design/marketing/product agent `.md` files, pasted into chat as context (NOT slash commands).
+Third-party packs and how to call them: references/skill-stack.md § Third-party skill packs.
 
 ## Workflow Rules
 

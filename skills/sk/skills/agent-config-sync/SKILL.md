@@ -7,7 +7,12 @@ allowed-tools:
 
 # Sync Simon's agent config repo
 
-**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+**Commit drafts on any eligible machine; publish and land only at home.** Run
+`python3 ~/.agents/bin/config_home.py is-home`. Off home, complete steps 1–4 in the owned
+`config-update/<slug>` worktree, preserve `no_push`, and stop before step 5. Send the committed branch,
+head and checkout to the Config Orchestrator for home-side `config_land_queue.py adopt` as specified
+in `/sk:agent-config-update`. At home, review the imported full diff and run this flow from step 1;
+no imported receipt replaces review, secret scanning, affected checks or the reviewed-hash queue.
 
 ## Resolve the checkout
 
