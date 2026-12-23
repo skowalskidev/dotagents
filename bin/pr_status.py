@@ -31,7 +31,7 @@ SEARCH = """query($search: String!, $endCursor: String) {
 QUERY = SEARCH % FIELDS
 
 
-def search(route, query, *, document=QUERY, timeout=120):
+def search(route, query, *, document=QUERY, timeout=120, expected_repo=None):
     expected_viewer = route.login
     pages = route.graphql(document, search=query, timeout=timeout, verify_viewer=True)
     rows, expected = {}, None
@@ -40,6 +40,8 @@ def search(route, query, *, document=QUERY, timeout=120):
             raise RuntimeError("GitHub returned GraphQL errors; inventory is incomplete")
         if expected_viewer and page['data']['viewer']['login'].casefold() != expected_viewer.casefold():
             raise RuntimeError('Authenticated account changed during pagination')
+        if expected_repo and (page['data'].get('repository') or {}).get('nameWithOwner', '').casefold() != expected_repo.casefold():
+            raise RuntimeError('Authenticated repository differs from the checkout origin')
         found = page["data"]["search"]
         expected = found["issueCount"] if expected is None else expected
         if expected != found["issueCount"]:
@@ -269,7 +271,8 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         raise ValueError("PR inventory requires the resolved GitHub CLI")
     repo = origin
     deadline = deadline if deadline is not None else time.monotonic()+120
-    route = guarded_rollback.github(root, 'github.read', deadline=deadline)
+    route_options = dict(advisory_timeout=True) if inventory_only else {}
+    route = guarded_rollback.github(root, 'github.read', deadline=deadline, **route_options)
     login = route.login
     if retain_scope:
         try:
@@ -282,15 +285,19 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         authored = [individual] if pr['state']=='OPEN' and pr['author']['login'].casefold()==login.casefold() else []
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=[pr],authored_open=authored,
                     review_requested=[],session_prs=[individual])
-    if authored_only:
+    if authored_only and not inventory_only:
         owner,name=repo.split('/')
         identity=route.graphql('query {viewer{login} repository(owner:%s,name:%s){nameWithOwner}}' %
                                (json.dumps(owner),json.dumps(name)),verify_viewer=True)['data']
         if (identity['viewer']['login'].casefold()!=login.casefold() or
                 identity['repository']['nameWithOwner'].casefold()!=repo.casefold()):
             raise RuntimeError('Authenticated account or repository differs from the checkout origin')
-    options = dict(document=SEARCH % FIELDS.split('comments(')[0],
-                   timeout=max(.01, deadline-time.monotonic())) if inventory_only else {}
+    options = {}
+    if inventory_only:
+        owner, name = repo.split('/')
+        identity = 'viewer { login } repository(owner:%s,name:%s){nameWithOwner}' % (json.dumps(owner), json.dumps(name))
+        document = (SEARCH % FIELDS.split('comments(')[0]).replace('viewer { login }', identity)
+        options = dict(document=document, timeout=max(.01, deadline-time.monotonic()), expected_repo=repo)
     authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}", **options), repo, login)
     if authored_only:
         if not inventory_only:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Repository-wide PR answers retain every authored PR, beyond the session and first page."""
 from datetime import datetime, timezone, timedelta
+import contextlib
 import importlib.util
 import hashlib
 import json
@@ -29,6 +30,40 @@ def snapshot():
     return dict(repo="org/repo", viewer="owner", at=NOW.isoformat(),
                 authored_open=list(range(1, 25)), review_requested=[24, 25], session_prs=[26],
                 prs=[pr(n) for n in range(1, 27)])
+
+
+@contextlib.contextmanager
+def quick_inventory_fixture(delay=0, *, timeout=False, viewer='owner', repo='org/repo'):
+    """Real route/collector code, with every connector and CLI boundary replaced by inert fixtures."""
+    import connector_registry as cr, guarded_rollback as gr, orchestrator_log
+    steps = []
+    def native(argv, **options):
+        began = time.monotonic()
+        time.sleep(delay)
+        if argv[1:3] == ['auth', 'token']:
+            phase, payload = 'named profile', 'fixture-local-only'
+        elif argv[1:3] == ['api', 'user']:
+            phase, payload = 'verified viewer', json.dumps(dict(login='owner'))
+        else:
+            query = next(word[6:] for word in argv if word.startswith('query='))
+            phase = 'inventory' if 'search(query:' in query else 'separate repository identity'
+            if timeout:
+                raise ps.subprocess.TimeoutExpired('synthetic short read', options['timeout'])
+            data = dict(viewer=dict(login=viewer), repository=dict(nameWithOwner=repo))
+            if phase == 'inventory':
+                data['search'] = dict(issueCount=1, nodes=[pr(101)], pageInfo=dict(hasNextPage=False))
+                payload = json.dumps([dict(data=data)])
+            else:
+                payload = json.dumps(dict(data=data))
+        steps.append(dict(phase=phase, seconds=time.monotonic()-began))
+        return ps.subprocess.CompletedProcess(argv, 0, payload, '')
+    with patch('monitoring_only.origin_slug', return_value='org/repo'), \
+            patch.object(cr, 'resolve', return_value=([dict(provider='github', route='fixture')], None, None)), \
+            patch.object(cr, 'locate', return_value=({}, dict(cli=dict(name='gh', profile='owner')), None)), \
+            patch.object(cr, 'route_windows', return_value=[]), patch.object(cr, 'quiet_block', return_value=False), \
+            patch.object(cr, 'record') as records, patch.object(gr.subprocess, 'run', side_effect=native) as calls, \
+            patch.object(orchestrator_log, '_append') as events:
+        yield calls, records, events, steps
 
 
 class Coverage(unittest.TestCase):
@@ -1234,6 +1269,38 @@ class QuestionsGlance(unittest.TestCase):
         projected = ps.cached_projection(data, saved, live=False)
         self.assertIn('Questions as of '+datetime.fromtimestamp(stamp).astimezone().strftime('%d %b %H:%M'),
                       ps.render_orchestrator(data, projected))
+
+    def test_quick_list_combines_repository_identity_without_dropping_viewer_or_origin_checks(self):
+        with quick_inventory_fixture() as (calls, records, events, steps):
+            data = ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                              deadline=time.monotonic()+3)
+        self.assertEqual(data['authored_open'], [101])
+        self.assertEqual([step['phase'] for step in steps], ['named profile', 'verified viewer', 'inventory'])
+        self.assertEqual(calls.call_count, 3)
+        for changes in (dict(viewer='other'), dict(repo='other/repo')):
+            with quick_inventory_fixture(**changes), self.assertRaises(RuntimeError):
+                ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                           deadline=time.monotonic()+3)
+
+    def test_short_list_timeout_is_deferred_not_a_failed_route(self):
+        with quick_inventory_fixture(timeout=True) as (calls, records, events, steps), \
+                self.assertRaises(ps.subprocess.TimeoutExpired):
+            ps.collect('gh', Path('/fixture'), None, [], NOW, authored_only=True, inventory_only=True,
+                       deadline=time.monotonic()+3)
+        self.assertFalse(any(call.args[2] == 'fail' for call in records.call_args_list))
+        self.assertEqual(events.call_args.args[0], [dict(t='pr-status-list', outcome='deferred',
+                                                       provider='github', route='fixture')])
+
+    def test_normal_route_timeouts_still_fail_and_write_routes_cannot_defer(self):
+        import guarded_rollback as gr
+        with quick_inventory_fixture(timeout=True) as (calls, records, events, steps):
+            route = gr.github('/fixture', 'github.read')
+            with self.assertRaises(ps.subprocess.TimeoutExpired):
+                route.graphql('query { viewer { login } }')
+            self.assertTrue(any(call.args[2] == 'fail' for call in records.call_args_list))
+            events.assert_not_called()
+        with self.assertRaises(ValueError):
+            gr.github('/fixture', 'github.write', advisory_timeout=True)
 
 
 if __name__ == "__main__":
