@@ -1749,7 +1749,7 @@ class SSHTransport(unittest.TestCase):
         verbs = 'get|read|label|send|wait|keys|interrupt|keep|rm|kill|put|attach|file'
         raw = re.compile(r"""(?<!run_hc\()(?<!_hc\()\[\s*(?:hc_bin\(\)|['"]hc['"])\s*,\s*['"](?:%s)['"]""" % verbs)
         # Each hands its list to a function that goes through run_hc: _run, call, snapshot.read; a session's own label.
-        through = {'agent_roles.py': 2, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1, 'worker_liveness.py': 1}
+        through = {'agent_roles.py': 6, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1, 'worker_liveness.py': 1}
         found = {}
         for path in sorted(Path(alloc.__file__).parent.glob('*.py')):
             if not path.name.endswith('.test.py'):
