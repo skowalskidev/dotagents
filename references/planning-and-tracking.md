@@ -603,6 +603,8 @@ the server route, its fallback and its tests, and asked only the read-only role 
 TEST: `hooks/config-contract.test.py --only kpi-default-builds-and-asks-only-the-human-step` replays that
 case: the route is declared with its mint as the only Simon step, and the rule text keeps the default.
 
+Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
+
 ## Close the session
 
 Owned by `rules/communication.md` § Close the session. Detail:

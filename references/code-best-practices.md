@@ -569,7 +569,7 @@ Examples moved here from the rule (each still binding):
   repo for it and the script that makes it; reuse, move or rename that one. TEST: no second copy of an
   asset the repo already produces (the fix for retaking a screenshot the repo held with its repro script).
 
-That is not tidiness for its own sake. DO follow `references/config-writing-standard.md` § Reference a config part; never re-explain it. DO follow `references/config-writing-standard.md` § Reference a config part; never re-explain it.
+That is not tidiness for its own sake. DO follow `references/config-writing-standard.md` § Reference a config part; never re-explain it.
 
 ### Apply a shared rule at the boundary, never per consumer
 

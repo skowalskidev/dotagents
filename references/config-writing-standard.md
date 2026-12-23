@@ -28,6 +28,8 @@ clause, or a bracketed `(the fix for X)` tag.
 **DO give a specific example beside the general rule, on its own `EXAMPLE:` line.** The rule says what always holds; the
 example shows what it looks like once.
 
+The TARGET-type rule mentioned in the moved example remains in `/sk:agent-config-update` § Step 4 · Generalize — the core craft.
+
 - **Keep ONE concrete example, framed as illustrative — and for a cross-project target (a skill or the
   global CLAUDE.md) keep the EXAMPLE itself generic.** Retain a real instance so the rule is actionable,
   marked as an example ("e.g. …", "the fix for X"), never as the whole scope — Simon's house style is a
@@ -94,6 +96,8 @@ that file.
   When the new skill reuses a sibling's plumbing (a git ritual, a poll loop, a handoff shape), move that
   mechanic into the `references/*.md` catalog that owns the domain, trim the sibling to a pointer, and have
   the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
+
+The following example was moved unchanged from `references/code-best-practices.md` § Single source of truth. “This file” names that source.
 
 This file used to carry its own copy of that rule, and by
 2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
