@@ -240,9 +240,11 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             except ValueError as exc:
                 reason = str(exc)
         task['agent'] = agent
-        task['platform'] = worker_launch.platform_need(argparse.Namespace(
-            needs=task.get('platform') or ('macos' if task.get('where') == 'mac' else None),
-            brief=task.get('brief') or task['label']))
+        # The CLI validates a requested pin before parking it. A durable queue constraint remains binding
+        # during selection; do not reinterpret it as a new, unsupported CLI preference.
+        task['platform'] = (task.get('platform') or ('macos' if task.get('where') == 'mac' else None)
+                            or worker_launch.platform_need(argparse.Namespace(
+                                needs=None, brief=task.get('brief') or task['label'])))
         if obsolete_refresh(task) or cached_repair_hold(task):
             reason = 'generated assignment awaits current discovery'
         elif brief_hold(task, ts):
@@ -1465,9 +1467,11 @@ def prepare_launch(args):
     launch_args = argparse.Namespace(name=name, on='here' if p['local'] else p['name'],
                                      cwd=launch_cwd, boundary=row['boundary'],
                                      needs=row.get('platform') or ('macos' if row.get('where') == 'mac' else 'any'),
-                                     priority=row['priority'], label=row['label'], reason=None, parent=parent,
+                                     priority=row['priority'], label=row['label'], reason=None, parent=parent, job=row.get('size'),
                                      wait=getattr(args, 'wait', 60), setup=False, brief=f'Provider: {agent}\n' + (row.get('brief') or row['label']),
                                      queue_constraints={k: row[k] for k in PLACEMENT_FIELDS if k in row})
+    launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
+                                          load_before=alloc.load_snapshot(loads), refused=result.get('refused', {}), busy=result.get('busy', {}))
     if parent:
         launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:

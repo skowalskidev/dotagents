@@ -349,6 +349,15 @@ class FleetDispatch(unittest.TestCase):
         self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
 
 
+class DurablePlatform(unittest.TestCase):
+    def test_a_stored_native_constraint_is_not_a_new_cli_preference(self):
+        native = dict(row('native validation'), platform='macos', brief='Perform its queued validation')
+        with patch.object(wq, 'provider_hold', return_value=False):
+            picked, _, reason = wq.select([native], {'box': BOX}, {'box': LOAD}, 100)
+        self.assertIsNone(picked, reason)
+        self.assertEqual(native['platform'], 'macos')
+
+
 class PriorityResume(unittest.TestCase):
     """Priority triage retains authorized work; READY and wakes resume it without a human word."""
 
@@ -651,6 +660,110 @@ class ClaimedLaunch(unittest.TestCase):
             self.assertTrue(wq.alloc.queue_fits(info, MAC))
 
 
+class DeferredPrQuestionProvenance(unittest.TestCase):
+    def setUp(self):
+        ClaimedLaunch.setUp(self)
+        import obligations
+        self.ob = obligations
+        self.sid = 'native-answer'
+        self.path = Path(self.row['cwd']) / 'native-answer.jsonl'
+        self.question = 'Reply `fix voice` or `shelve voice`. #2383 work is paused.'
+        self.env = patch.dict(os.environ, AGENT_DELEGATED_WORKER='0')
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        register = patch.object(obligations, 'register')
+        register.start()
+        self.addCleanup(register.stop)
+        self.hold = obligations.capture_pr_question(self.row['cwd'], self.sid, self.question, 100)
+
+    def frame(self, kind, text, at, origin='human'):
+        import datetime
+        return dict(type=kind, sessionId=self.sid, uuid=f'{kind}-{at}',
+                    timestamp=datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat(),
+                    origin={'kind':origin}, message=dict(content=text, **({'stop_reason':'end_turn'} if kind=='assistant' else {})))
+
+    def write_frames(self, rows):
+        self.path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+
+    def intake(self, prompt="fix voice"):
+        captured = []
+        payload = dict(hook_event_name='UserPromptSubmit', session_id=self.sid, cwd=self.row['cwd'],
+                       transcript_path=str(self.path), prompt=prompt)
+        with patch.object(self.ob, '_now', return_value=200.5), patch.object(self.ob, 'capture_prompt'), \
+                patch('prompt_hook.deferred_context', side_effect=lambda name,payload,*a,**kw: captured.append(payload) or ''):
+            self.ob.hook(payload)
+        return captured[0]
+
+    def test_a_final_reply_after_intake_cannot_hide_the_native_answer(self):
+        frames = [self.frame('assistant',self.question,100),self.frame('user','fix voice',200)]
+        self.write_frames(frames)
+        payload = self.intake()
+        self.write_frames(frames+[self.frame('assistant','Work is resuming.',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'closed')
+
+    def test_a_newer_prompt_cannot_hide_the_original_native_answer(self):
+        frames = [self.frame('assistant',self.question,100),self.frame('user','fix voice',200)]
+        self.write_frames(frames)
+        payload = self.intake()
+        self.write_frames(frames+[self.frame('user','one more thing',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'closed')
+
+    def test_agent_quoted_older_and_shared_answers_keep_the_hold(self):
+        for kind,text,at,origin in [('user','fix voice',200,'peer'),('user','fix voice',90,'human'),
+                                   ('user','> fix voice',200,'human')]:
+            self.write_frames([self.frame(kind,text,at,origin)])
+            self.ob.settle_pr_question(self.row['cwd'],self.intake())
+            self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.ob.capture_pr_question(self.row['cwd'], self.sid, self.question.replace('#2383','#2399'), 100)
+        self.write_frames([self.frame('user','fix voice',200)])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_a_merge_answer_is_noted_after_a_final_and_still_holds_the_work(self):
+        question = self.question.replace('`fix voice`','`yes, merge it`')
+        held = self.ob.capture_pr_question(self.row['cwd'],self.sid,question,100)
+        frames=[self.frame('assistant',question,100),self.frame('user','yes, merge it',200)]
+        self.write_frames(frames)
+        payload=self.intake('yes, merge it')
+        self.write_frames(frames+[self.frame('assistant','Acknowledged.',210)])
+        self.ob.settle_pr_question(self.row['cwd'],payload)
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][held['id']]['state'],'open')
+        self.assertIn('Simon chose yes, merge it',self.ob.store_state(self.row['cwd'])[0][held['id']]['next'])
+
+    def test_a_relay_does_not_reuse_an_older_human_answer_with_the_same_words(self):
+        self.write_frames([self.frame('user','fix voice',150),self.frame('user','fix voice',200,'peer')])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_a_native_input_from_another_session_is_never_borrowed(self):
+        frame=self.frame('user','fix voice',200)
+        frame['sessionId']='other-session'
+        self.write_frames([frame])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.write_frames([dict(type='session_meta',payload={'id':'other-session'}),
+                           dict(type='event_msg',timestamp=frame['timestamp'],payload={'type':'user_message','message':'fix voice'})])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+        self.write_frames([dict(type='session_meta',payload={'id':self.sid}),
+                           dict(type='event_msg',timestamp=frame['timestamp'],origin={'kind':'peer'},
+                                payload={'type':'user_message','message':'fix voice'})])
+        self.ob.settle_pr_question(self.row['cwd'],self.intake())
+        self.assertEqual(self.ob.store_state(self.row['cwd'])[0][self.hold['id']]['state'],'open')
+
+    def test_prior_question_retry_uses_the_same_intake_boundary(self):
+        old = self.frame('assistant',self.question,100)
+        self.write_frames([old,self.frame('user','fix voice',200)])
+        payload=self.intake()
+        self.write_frames([old,self.frame('user','fix voice',200),
+                           self.frame('assistant',self.question.replace('#2383','#2399'),210)])
+        self.ob.capture_prior_pr_question(self.row['cwd'],payload)
+        questions=[row for row in self.ob.store_state(self.row['cwd'])[0].values() if row.get('source')=='pr-question']
+        self.assertEqual([row['pr'] for row in questions],['2383'])
+
+
 class ProactiveReconciliation(unittest.TestCase):
     setUp = ClaimedLaunch.setUp
 
@@ -720,6 +833,98 @@ class ProactiveReconciliation(unittest.TestCase):
             args.event_id = 'wake3'
             self.assertNotIn('claim', wq.reconcile_event(args))
             launch.assert_called_once()
+
+    def test_a_final_pr_choice_holds_discovery_before_any_manual_obligation(self):
+        import obligations
+        import os
+        said = ("Your part: reply `fix voice` or `shelve voice`. I recommend `fix voice`.\n\n"
+                "The last review of #2383 found no proven way past the daily limit. I've paused the work.\n"
+                "Should I have the worker make the three changes without merging?")
+        pr = dict(number=2383, title='voice', isDraft=False, headRefOid='a', mergeStateStatus='CLEAN',
+                  statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
+        root = self.row['cwd']
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), patch.object(obligations, 'register'):
+            self.assertIsNone(obligations.pr_question('> ' + said.replace('\n', '\n> '), root))
+            self.assertIsNone(obligations.pr_question(said.replace("I've paused the work.", 'The work continues.'), root))
+            self.assertIsNone(obligations.pr_question(said + ' Also #2399.', root))
+            self.assertIsNone(obligations.pr_question(said.replace('#2383', 'https://github.com/other/repo/pull/2383'), root))
+            held = obligations.capture_pr_question(root, 'source-session', said, 100)
+            self.assertEqual(held['pr'], '2383')
+            self.assertEqual(obligations.capture_pr_question(root, 'source-session', said, 101)['id'], held['id'])
+            items = list(obligations.store_state(root)[0].values())
+            self.assertEqual(len(items), 1)
+            self.assertEqual(wq.human_pr_actions(items), {'2383': 'hold'})
+            with patch.object(obligations, '_decisions', return_value=[]):
+                collected, _ = obligations.collect(root, session='new-session', now=102,
+                                                   facts={'2383': {'state': 'OPEN'}})
+            self.assertEqual(wq.human_pr_actions(collected), {'2383': 'hold'})
+            self.assertEqual(wq.open_work(root, prs=[pr], obligation_rows=items), [])
+            rows = [dict(row('#2383 voice'), cwd=root, source_id='project/pr/2383')]
+            eligible, added = wq.discover_event_work(rows, root, 'project', 'work', [pr], items, [], 102)
+            self.assertEqual((eligible, added), ([], []))
+            self.assertIn('discovery_hold', rows[0])
+            payload = dict(hook_event_name='UserPromptSubmit', session_id='new-session', prompt='fix voice')
+            with patch.object(obligations, 'unanswered_input', return_value=''):
+                self.assertEqual(obligations.settle_pr_question(root, payload), [])
+            self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'open')
+            native = Path(root) / 'native-question.jsonl'
+            payload['transcript_path'] = str(native)
+            for answer, origin in (('fix voice', 'agent'), ('yes', 'human'), ('shelve voice', 'human')):
+                native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-1', timestamp='1970-01-01T00:01:41Z',
+                                                 origin={'kind': origin}, message={'content': answer})) + '\n')
+                obligations.settle_pr_question(root, dict(payload, prompt=answer))
+                self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'open')
+            native.write_text(json.dumps(dict(type='user', sessionId='new-session', uuid='typed-2', timestamp='1970-01-01T00:01:41Z',
+                                             origin={'kind': 'human'}, message={'content': 'fix voice'})) + '\n')
+            obligations.settle_pr_question(root, payload)
+            self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'closed')
+            self.assertEqual(obligations.capture_pr_question(root, 'source-session', said, 100)['state'], 'closed')
+            remaining = [r for r in obligations.store_state(root)[0].values() if r['state'] == 'open']
+            self.assertTrue(wq.open_work(root, prs=[pr], obligation_rows=remaining))
+
+    def test_busy_question_capture_retries_next_pass_without_a_new_stop_block(self):
+        import obligations
+        import os
+        import outcome_verification
+        said = 'Your part: reply `fix voice` or `shelve voice`. #2383 work is paused.'
+        native = Path(self.row['cwd']) / 'native-final.jsonl'
+        native.write_text(json.dumps(dict(type='assistant', sessionId='source-session', timestamp='2026-12-23T05:10:12Z',
+                                         message=dict(stop_reason='end_turn', content=said))) + '\n')
+        payload = dict(hook_event_name='Stop', session_id='source-session', cwd=self.row['cwd'],
+                       transcript_path=str(native), last_assistant_message=said, stop_hook_active=True)
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), patch.object(obligations, 'register'), \
+                patch.object(obligations, '_root', return_value=Path(self.row['cwd'])), \
+                patch.object(outcome_verification, 'stop_problem', return_value='outcome still open'):
+            with patch.object(obligations, 'store_lock', side_effect=obligations.StoreContention('busy')):
+                reply = obligations.hook(payload)
+            self.assertIn('outcome still open', reply)
+            self.assertNotIn('decision wait could not', reply)
+            self.assertEqual(obligations.store_state(self.row['cwd'])[0], {})
+            obligations.capture_prior_pr_question(self.row['cwd'], payload)
+        items = list(obligations.store_state(self.row['cwd'])[0].values())
+        self.assertEqual(wq.human_pr_actions(items), {'2383': 'hold'})
+
+    def test_terminal_pr_ends_question_and_near_reply_tells_parent_without_releasing(self):
+        import obligations
+        import os
+        root = self.row['cwd']
+        said = 'Your part: reply `fix voice` or `shelve voice`. #2383 work is paused.'
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), patch.object(obligations, 'register'):
+            held = obligations.capture_pr_question(root, 'source-session', said, 100)
+            payload = dict(session_id='new-session', prompt='fix voice please')
+            with patch.object(obligations, 'unanswered_input', return_value='native-human-id'):
+                obligations.settle_pr_question(root, payload)
+            item = obligations.store_state(root)[0][held['id']]
+            self.assertEqual(item['state'], 'open')
+            self.assertIn('Tell the parent', item['next'])
+            for terminal in ('MERGED', 'CLOSED'):
+                if terminal == 'CLOSED':
+                    held = obligations.capture_pr_question(root, 'source-session', said + ' New question.', 103)
+                with patch.object(obligations, '_decisions', return_value=[]):
+                    rows, _ = obligations.collect(root, session='new-session', now=104,
+                                                   facts={'2383': {'state': terminal}})
+                self.assertNotIn('2383', wq.human_pr_actions(rows))
+                self.assertEqual(obligations.store_state(root)[0][held['id']]['state'], 'closed')
 
     def test_active_source_and_human_hold_do_not_become_assignments(self):
         pr = dict(number=1302, title='fix', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
