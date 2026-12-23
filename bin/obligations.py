@@ -1966,12 +1966,19 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
     items, overrides = store_state(root)
     rows, old = ledger_items(ledger_text, now, include_old, session) if ledger_text else ([], 0)
     orders = _decisions(root, session, facts=facts, verify=facts is None)
-    items = {k: o for k, o in items.items() if o.get('source')=='product' or not session or not o.get("session") or o["session"] == session
+    items = {k: o for k, o in items.items() if o.get('source') in ('product', 'pr-question') or not session or not o.get("session") or o["session"] == session
              or o.get("touched_session") == session}
     prs = ({n: f.get("state") for n, f in facts.items()} if facts is not None else pr_states(root, [d["pr"] for d in rows] + [o.get("pr") for o in items.values() if o["state"] in (
         "open", "blocked")] + [d["pr"] for d in orders] + [n for o in items.values() if o["state"] in ("open", "blocked")
                                                           for n in (o.get("after") or {}).get("prs", [])])
            )
+    for item in items.values():
+        if item.get('source') == 'pr-question' and item.get('state') in ('open', 'blocked') and prs.get(item.get('pr')) in ('MERGED', 'CLOSED'):
+            try:
+                store_add(root, dict(t='close', ts=now, id=item['id'], evidence='PR source reads ' + prs[item['pr']]), blocking=False)
+                item['state'] = 'closed'
+            except (OSError, StoreContention):
+                pass  # Terminal PRs are excluded below even if the durable close needs a later retry.
     evts = events(now=now)
     shown = {thread(line) for line, _ in due(ledger_text, events(), now)} if ledger_text else set()
     terms = live_terminals() if facts is None and any(owner_kind(d["owner"]) == "worker" for d in rows) else None
@@ -3433,6 +3440,99 @@ def ask_block(text):
     return ' '.join(_strip_quoted(text)[match.start():].split()) if match else ''
 
 
+
+def pr_question(text, root):
+    """An explicit PR go-or-stop choice with work paused, never an ordinary review or an inferred approval.
+    Require a single repository-scoped PR and two literal reply words in a reply instruction."""
+    plain = re.sub(r"```.*?(?:```|\Z)|^\s*>[^\n]*$", '', text or '', flags=re.S | re.M)
+    if not re.search(r"\b(?:paused|hold work|work stops|work is stopped|until you reply|waiting for your (?:word|answer))\b",
+                     plain, re.I):
+        return None
+    numbers = user_pr_refs(plain, root)
+    if len(numbers) != 1:
+        return None  # A status inventory needs a separately scoped question, not a guessed PR association.
+    for line in plain.splitlines():
+        instruction = re.search(r"\b(?:reply|type|say|choose)\b(.+)", line, re.I)
+        if not instruction or not re.search(r'\bor\b| / ', instruction[1], re.I):
+            continue
+        words = re.findall(r"`([^`\n]+)`|[‘“]([^’”\n]+)[’”]", instruction[1])
+        choices = list(dict.fromkeys((a or b).strip() for a, b in words))
+        if len(choices) == 2 and all(0 < len(c.split()) <= 10 for c in choices):
+            return str(next(iter(numbers))), choices, ' '.join(plain.split())
+    return None
+
+
+def capture_pr_question(root, sid, said, at=None):
+    """The final reply is the source of a durable human hold; queue discovery already reads this store.
+    Repeats dedupe without a new manual obligation, even when a former owner is parked."""
+    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return None
+    found = pr_question(said, root)
+    if not found:
+        return None
+    number, choices, question = found
+    at = _now(at)
+    # The read and append share the existing store lock: two Stop deliveries cannot create two holds.
+    with store_lock(root, blocking=False):
+        items, _ = store_state(root)
+        for row in items.values():
+            if (row.get('source') == 'pr-question' and row.get('pr') == number
+                    and row.get('reply_words') == choices and row.get('state') in ('open', 'blocked')):
+                return row
+        ident = 'q' + hashlib.sha256((sid + number + question).encode()).hexdigest()[:12]
+        if ident in items:
+            return items[ident]  # A delayed duplicate Stop cannot reopen a choice already answered.
+        return append_locked(root, dict(t='open', ts=at, id=ident, source='pr-question', session=sid,
+                                        owner='simon', pr=number, item=question[:600], reply_words=choices,
+                                        next='Hold work on #' + number + ' until Simon answers ' + ' / '.join(choices),
+                                        source_final=hashlib.sha256((said or '').encode()).hexdigest()))
+
+
+
+def capture_prior_pr_question(root, payload):
+    """Retry the newest native PR question on the next existing prompt pass, without another worker or gate."""
+    sid, path = payload.get('session_id'), payload.get('transcript_path')
+    if not sid or not path or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        return None
+    index = _transcript_index()
+    try:
+        for raw in native_tail(path, 256 * 1024):
+            row = json.loads(raw)
+            if not isinstance(row, dict) or row.get('type') != 'assistant' or row.get('sessionId') != sid or row.get('isSidechain'):
+                continue
+            msg = row.get('message') or {}
+            said = index.content_text(msg.get('content'))
+            if msg.get('stop_reason') == 'end_turn' and pr_question(said, root):
+                return capture_pr_question(root, sid, said, _local(row.get('timestamp', '')))
+    except (OSError, ValueError, StoreContention):
+        pass  # Keep the transcript as the retry source; contention never creates an extra Stop hold.
+    return None
+
+def settle_pr_question(root, payload):
+    """Release only the queue hold on an exact native human reply. Existing action/spend/merge gates remain.
+    Agent relays, a quoted answer, unrelated messages and a bare yes never release this hold."""
+    sid, prompt = payload.get('session_id'), str(payload.get('prompt') or '').strip()
+    if not sid or not prompt:
+        return []
+    items, _ = store_state(root)
+    matching = [row for row in items.values() if row.get('source') == 'pr-question'
+                and row.get('state') in ('open', 'blocked')
+                and any(re.search(r'(?<!\w)' + re.escape(w) + r'(?!\w)', prompt, re.I) for w in row.get('reply_words', []))]
+    if len(matching) != 1 or not unanswered_input(payload, expected=prompt):
+        return []  # A reply shared by multiple questions must be scoped by the human, never guessed.
+    row = matching[0]
+    if prompt.casefold() not in {w.casefold() for w in row.get('reply_words', [])}:
+        return [store_add(root, dict(t='update', ts=_now(), id=row['id'], session=sid,
+                                    changes={'next': 'Hold work on #' + row['pr'] + '; near reply received. '
+                                             'Tell the parent: exact reply words are ' + ' / '.join(row['reply_words'])},
+                                    evidence='Native near reply needs explicit matching; hold retained'), blocking=False)]
+    if not re.match(r'^(?:fix|continue|resume|proceed|finish|run|start|build)\b', prompt, re.I):
+        return [store_add(root, dict(t='update', ts=_now(), id=row['id'], session=sid,
+                                    changes={'next': 'Hold work on #' + row['pr'] + '; Simon chose ' + prompt},
+                                    evidence='Native human reply retains work hold'), blocking=False)]
+    return [store_add(root, dict(t='close', ts=_now(), id=row['id'], session=sid,
+                                evidence='Native human reply to PR choice: ' + prompt), blocking=False)]
+
 def repeated_ask_reason(said, payload):
     """Name a final that repeats the last shown ask block unchanged with no message from Simon since
     (references/planning-and-tracking.md § Decide within standing authority)."""
@@ -3578,6 +3678,12 @@ def capture_prompt(payload):
         reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
+    try:
+        question_root = _root(payload.get('cwd'))
+        capture_prior_pr_question(question_root, payload)
+        settle_pr_question(question_root, payload)
+    except (OSError, StoreContention):
+        pass  # The hold remains binding; no failed write can release it.
     reports = handoffs(prompt)
     cancel = sid and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel else ""
@@ -3758,6 +3864,10 @@ def hook(payload):
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
+        try:
+            capture_pr_question(_root(payload.get('cwd')), sid, said)
+        except (OSError, StoreContention):
+            pass  # The native final is durable; the next prompt pass retries without blocking this turn.
         import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
         import answer_verification  # references/research.md § Verify before answering
         from prompt_hook import quiet_note, stop_feedback
@@ -3929,6 +4039,7 @@ def prompt_context(payload):
     ledger = Path(root) / ".context" / "intent-ledger.md"
     if ledger.exists():
         register(ledger.resolve())
+    capture_prior_pr_question(root, payload)
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         capture_subagent_asks(root, sid, str(payload.get("transcript_path") or ""))
