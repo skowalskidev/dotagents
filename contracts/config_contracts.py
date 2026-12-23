@@ -1609,6 +1609,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees the whole shape before work starts, and no ask is silently dropped between the plan and the hand-back.",
         "purpose": "Plan first, track every ask, verify foundations, scope a feature fully.",
         "criteria": [
+            "A port's state inventory compares each corresponding screen's exact text, prices, currency, billing interval and offer conditions under the same locale and cohort before it claims parity.",
             "Before repeating a decision question, recover the prior answer from the task decisions, reconcile notes or native typed transcript, including a worker's session; cite its timestamp and ask only for an unresolved difference. A same-as answer uses Port parity.",
             "Every derived acceptance criterion cites a source quote or user decision before dispatch; agent assumptions remain labelled and generic layout checks cannot contradict intentional source behaviour.",
             "Names the durability tiers — the ticket outlives all, .context/ survives a restart but "

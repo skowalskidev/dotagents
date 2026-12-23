@@ -914,7 +914,9 @@ product's flow. The source's behaviour is the spec; the port reproduces it, neve
 1. **Inventory the source first:** before any port code, write `.context/<slug>-parity.md`, one row per
    state and path the source handles (happy path, empty, loading, error and retry, offline, signed
    out, already owns it, decline then back), each with the source's `file:line` and what the person
-   sees and can do there. Read the source's code; a ticket or a summary never replaces it.
+   sees and can do there. Read the source's code; a ticket or a summary never replaces it. For each
+   corresponding screen, compare the exact visible text and every price, currency, billing interval
+   and offer condition under the same locale and cohort. A successful purchase does not prove parity.
 2. **Accept the build on the parity table:** `| State | Source | Port | Test | Verdict |`, Source and
    Port each a `file:line`, one row per inventory row, Verdict `MATCH` or `CANT`, and a test per row
    that drives that state on the port. Post it in the PR body as `## Parity`; `bin/pr-landing-gate.py`
