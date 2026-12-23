@@ -6,15 +6,128 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
    him asking twice or running a journey check himself.
+
+   Simon's words:
+   - "one more KPI. Is that the config always, always checks what was asked and verifies its results against what was asked, such that it looks, until it has achieved what was asked. So add that to the KPIs too. And the skill is to ensure the correct user system journey, which is what was the old solution, but somehow, I've noticed that during runs, I would ask for something, and then later the result would still be missing it, and I would have to run the skill to remind Claude to do it, but this should happen automatically." (27 Nov)
+   - "add this as a kpi to always make sure what i've asked for is accomplished and don't stop till it is and keep looping till it is" (15 Dec)
+
+   Added 23 Dec 2026:
+   - DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.
+   - DON'T stop with a part missing, and don't wait for him to run the skill.
+   - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
+
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
    rework he has to request.
+
+   Simon's words:
+   - "make sure that quality of output doesn't suffer." (27 Nov)
+   - "so that these KPIs are explicit and the self-improvement. is headed in the direction of these explicit KPIs, which is quality of results and speed of results delivered." (27 Nov)
+   - "when you do these refactors and rewrites, If any are needed, then ensure that there are no regressions in terms of like the features. And the quality of the outcomes and the speed of the outcomes and the results and the quality and quantity of the results that were there, so that we don't regress anything." (15 Dec)
+   - "And that it performs to its best ability and potential." (16 Dec)
+
+   Added 23 Dec 2026:
+   - DO check features, quality, quantity and speed of the results against how they were before the change.
+   - DON'T let a change remove a feature, or make results worse, fewer or slower.
+   - EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
+
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
+
+   Simon's words:
+   - "speed up as fast and as much as you can using multiple tactics ie maybe a dynamic sustem which employs the required skills and parts of the system depending on what the task at hand needs" (27 Nov)
+   - "Also, not running things like tests and checks, et cetera, after each and every single change, but moving those to be done one time at the end, fixed, and then run again to verify that they were all fixed and finished." (27 Nov)
+   - "If a task is a simple change, like changing the color of a text, then that can be done, committed, and It does not need to go through a whole ordeal. Checks, et cetera. So, But when the task is more difficult, then maybe, like for a project done from, start to finish, maybe the whole gamut of the conflict needs to be run, but for simple parts or for, if the project has been finished, but then I ask for a change, then the change should, you know, be done quickly and not take a long time." (27 Nov)
+   - "And If I have like follow-up requests, then these follow-up requests should also be done quickly." (27 Nov)
+   - "if you run timers, I think that may not be the best way because usually the CPU is under 100% load. So these times are influenced by the CPU load, which varies drastically." (27 Nov)
+   - "eg i think you can parallelise using other machines" (23 Dec)
+   - "and if so then fix the config to do automatically anytime it can for any task" (23 Dec)
+
+   Added 23 Dec 2026:
+   - DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.
+   - DO run tests once at the end, fix everything, then run them again to confirm.
+   - DO work in parallel, on other machines too, whenever the parts don't depend on each other.
+   - DON'T judge speed by the clock alone, because a busy computer distorts it.
+   - EXAMPLE: a new text colour is one edit, one check, one commit.
+
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
+
+   Simon's words:
+   - "So one thing that the convict should be updated with is always having insight into what's actually going on, monitoring and observing the actual behavior. For instance, In the case of the load balancer, 1st of all, it wasn't dynamic enough, so the checks didn't happen. Secondly, there was no check skills, so it didn't even have insight into the actual, Resource numbers like CPU. Memory, et cetera. It didn't even know, like each of the machines stuff at any given point. So, It didn't know that it was under or over utilizing any single one. And it didn't do so frequently enough. So, machines were stranded idle or overloaded." (16 Dec)
+   - "another KPI that you should add is one, observability and monitoring. And frequency of Checking in, to see if everything is working as intended. Such that things are working as they were initially like as their acceptance criteria in the beginning required them to work. And another example of this is the smoke deploy and post-deploy checks. and ensuring that things work. And production." (16 Dec)
+   - "then after you actually observed the result and the real world. Performance of the result, then that's where you can verify and validate that something is indeed. All that it was planned to be in the initial plan, acceptance criteria. And that it performs to its best ability and potential." (16 Dec)
+
+   Added 23 Dec 2026:
+   - DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.
+   - DO give everything we build logs and tests.
+   - DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.
+   - EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.
+
 5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
    facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
    unmaintained selections.
+
+   Simon's words:
+   - "I think it always makes sense to build on the shoulders of giants instead of reinventing the wheel" (12 Dec)
+   - "another KPI should be to stand on the shoulders of giants. So if there are already best most popular packages, libraries, or anything like that, then we should build on top of those rather than reinventing the wheel, to take advantage of maintained and tested packages, but these cannot be niche. They have to be the best practice, most popular ones, of course." (16 Dec)
+   - "so using existing packages etc almost always wins and if a package cannot do a few things which we don't even care about then we still default." (16 Dec)
+   - "And even if the existing solutions don't do exactly as we want them to do. Then, We should still default to using them. And research because maybe the research was wrong and they do, there's a high chance that they still do. Um, what you think they don't do." (16 Dec)
+   - "yes remove any of our own handling and oursource as much to the model as possible we should be ralying on it as much as possible" (17 Dec)
+   - "instead of blindly fixing the config to od the research and see if we can stand on the shoulders of giants ie existing packages and repos to fix issues permanently instead of always patching" (18 Dec)
+   - "don't only pick one part, try to see if it can just completely replace the parts of the comfig which are eligible for it to replace" (18 Dec)
+
+   Added 23 Dec 2026:
+   - DO search first for a popular, maintained package, before building and before patching our own again.
+   - DO still take it when it lacks something small we don't need, and check again whether it really lacks it.
+   - DO let it replace the whole part where it can, and leave to the model what the model can do.
+   - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
+
+6. **Accuracy.** (new, 23 Dec 2026)
+
+   Simon's words:
+   - "The. One that is missing is accuracy of what was built, such that based on what was asked, And all of the artifacts and input and materials, mockups, et cetera, anything that was provided, that the end result is accurate. With what was asked in the acceptance criteria? Now, I know it may go beyond that, which is fine. But at least it's still accurate with the acceptance criteria as well. So I think that's the one we should also add." (23 Dec)
+
+   Added 23 Dec 2026:
+   - DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.
+   - DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.
+   - EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.
+   - TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+
+7. **Business result.** (new, 23 Dec 2026)
+
+   Simon's words:
+   - "And maybe this one should be added. However, we don't know, we cannot measure the LTV tech before something has been built, but maybe in the decision making, where it is possible to look at the LTV tech and revenue per user. For instance, turning off AB test arms that, in the decision making, that, The decision making always comes with the LTV tac. And revenue per user. That the decision making always happens based on that and recommends answers based on that. And that, um, the agent, Their decision making is based on that." (23 Dec)
+
+   Added 23 Dec 2026:
+   - DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.
+   - DON'T invent a number for something that isn't built. Say which number it should move and when we'll read it.
+   - EXAMPLE: turning off an A/B test arm.
+   - TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
+
+8. **Don't water down the config.** (new, 23 Dec 2026)
+
+   Simon's words:
+   - "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent regresssions. also i like the kpis as specific examples and the general advice not watered down statements." (23 Dec)
+   - "so once again keep original verbatim and add to it" (23 Dec)
+   - "this should be a kpi in itslef" (23 Dec)
+
+   Added 23 Dec 2026:
+   - DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.
+   - DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.
+   - DO write specific examples and the general advice together.
+   - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
+   - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
+   - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
+
+Three KPIs were added on 23 Dec 2026: 6, 7 and 8. Every change is judged against them too, so against all eight.
+
+Simon's words, for all eight:
+- "ensure in the future That these KPIs aren't lost, so the Config always knows what it's optimizing towards, which is quality of results and speed of delivering those results." (27 Nov)
+- "So ensure that maybe there is some very clear explicit file with the KPIs and these KPIs are not removed. And any change always checks against those KPIs and is judged whether it meets the KPIs" (27 Nov)
+- "the conflict should self-improve towards these KPIs after runs in the self-improvement. And it should get better and better at all the KPIs." (27 Nov)
+- "Anything that the convict builds should also Satisfy the KPIs, such that anything it builds also has logs and tests, et cetera." (16 Dec)
+
+- DO judge every config change against all eight, and hold every PR and product the config builds to the same eight.
 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.

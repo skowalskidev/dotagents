@@ -5040,7 +5040,8 @@ def check_asks_close_only_after_observed_outcomes():
 def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
-                 "sre.google", "never decides"):
+                 "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
+                 "judged against them too, so against all eight"):
         check(need in kpis, f"KPIS.md lost: {need}")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
         check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)

@@ -3889,6 +3889,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
+            "Accuracy, Business result and Don't water down the config stand after the first five, whose numbers and words stay; every change is judged against all eight. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
