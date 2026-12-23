@@ -841,6 +841,9 @@ HOOK_ROUTING += [
      'tool_input': {}}
     for event in ('PostToolUseFailure', 'PermissionDenied')
 ]
+# A refused `hc send` fails the Bash call, so only the failure event sees a worker's lost report.
+HOOK_ROUTING += [{'event': 'PostToolUseFailure', 'tool': 'Bash', 'expect': ['connector-first-guard.py', 'worker_liveness.py'],
+                  'tool_input': {}}]
 HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-first-guard.py']}]
 
 

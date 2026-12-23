@@ -546,6 +546,42 @@ class Fleet(unittest.TestCase):
             self.assertEqual(r.relay_handoffs(9500)["sent"], [])
             self.assertFalse(any(a[0] == "send" for a in calls))
 
+    def test_a_lost_report_reaches_whoever_leads_now(self):
+        labels = {"report.lost": "1", "report.file": "/s/t9.json"}
+        rows = {"box/t9": {"address": "box/t9", "name": "pr-1757", "parent": "t1", "state": "finished", "cwd": "/r", "labels": labels},
+                "t1": {"address": "t1", "state": "finished", "parent": None}, "t17y": {"address": "t17y", "state": "live"}}
+        files, sent, ok = {"/s/t9.json": {"to": "t17y", "text": "#1757 done, PASS", "at": 1000}}, [], [1]
+        def hc(*a, **kw):
+            if a[0] == "ls":
+                return 0, {"terminals": [{"address": "box/t9"}] if labels["report.lost"] == "1" else []}
+            if a[0] == "get":
+                return 0, rows[a[1]]
+            if a[0] == "file":
+                self.assertEqual(a[1:4], ("read", "--on", "box"))
+                return (0, files[a[4]]) if a[4] in files else (1, None)
+            if a[0] == "send":
+                sent.append(a[1:])
+                return ok[0], {}
+            labels.update(x.split("=", 1) for x in a[2:])
+            return 0, {}
+        with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"):
+            self.assertEqual(r.relay_lost(9000), {"sent": [], "failed": ["box/t9"]})
+            ok[0] = 0
+            self.assertEqual(r.relay_lost(9100)["sent"], ["box/t9 -> t17y"], "a failed hand-over is tried again")
+            self.assertEqual(r.relay_lost(9200), {"sent": [], "failed": []}, "it is handed over once")
+            labels["report.lost"] = "1"
+            files.clear()
+            self.assertEqual(r.relay_lost(9300)["failed"], ["box/t9"], "an unreadable one stays marked")
+        self.assertEqual([to for to, _ in sent], ["t17y", "t17y"])
+        import agent_roles
+        boss = {"address": "t17y", "state": "live", "agent": "claude-code", "labels": {"role": "orchestrator", "profile": "p"}}
+        with patch.object(agent_roles, "profile_here", return_value=("p", True)), \
+                patch.object(agent_roles, "_terminals", side_effect=lambda *label: [boss] if not label or label == ("role=orchestrator",) else []), \
+                patch.object(agent_roles, "space_for", return_value="s"):
+            self.assertEqual(r.lead("/r"), "t17y", "the real role table names no such role")
+        self.assertTrue(sent[1][1].startswith("[from lost-report] box/t9 (pr-1757) could not deliver this to t17y at "), sent)
+        self.assertIn("#1757 done, PASS", sent[1][1])
+
     def test_cleanup_tells_the_parent_once_about_every_worker_it_ended(self):
         def info(addr, name, parent, state="finished", **labels):
             return {"address": addr, "name": name, "parent": parent, "state": state,

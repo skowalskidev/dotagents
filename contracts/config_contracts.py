@@ -813,6 +813,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon is never told a delegated worker is running after it died, because its liveness is read from its own transcript and checkout and a stalled one is taken over the same turn.",
         "purpose": "Reads each Agent-tool worker's transcript and checkout and prints DONE, RUNNING or STALLED, and each Herdr worker's screen and status (BLOCKED, NO_WORK, WEDGED, RUNNING, STALLED); next-input context reports newly stalled workers.",
         "criteria": [
+            "A worker's message that hc refused is kept, marked on its own terminal and answered with an order to repeat it as the final message; a leader's failed send to its own worker is not (bin/worker_liveness.test.py).",
             "DONE when the worker's transcript holds a SubagentHandback tool call; else, when its meta says finished, WAITING if it started more background Bash jobs than task notifications reached it, else STALLED at once; else STALLED when its last entry is --quiet-min (default 20) minutes old or older; else RUNNING.",
             "Each line names the last entry's age and words and, for STALLED, the checkout from its newest absolute `cd`/`git -C` (else the entry cwd) with its uncommitted count and HEAD.",
             "`check` exits 1 when a worker is STALLED, 0 otherwise, 2 when the session has no worker transcripts.",
@@ -4710,6 +4711,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "SessionStart/SessionEnd safety net: one detached one-shot run removes gated leftovers of "
                    "ended sessions, learn-first.",
         "criteria": [
+            "relay_lost hands each marked report once to the worker's live starter, else the project's Orchestrator; an unread or unsent one stays marked for the next pass (bin/session-reaper-workers.test.py test_a_lost_report_reaches_whoever_leads_now).",
             "On Linux every tick runs this checkout's dotfiles/agents-docker-firewall.sh ensure through sudo -n, writes STATE/docker-firewall.json (rule, public_binds) and warns on stderr when a container port binds 0.0.0.0 or :: with no rule; it never installs a unit and never fails the tick (session-reaper.test.py docker firewall).",
             "The hook returns at once and starts one detached run; the repo sweep runs at most hourly per repo under a lock, Docker at most every 6 h; a merge/close command, `kick` (decision_ledger.py on a followed PR reading MERGED or CLOSED, obligations.py event merged) and `tick` skip that debounce.",
             "Cleanup needs no session to end: `tick` sweeps every repo of the machine from the nightly LaunchAgent on macOS (bin/nightly_learning.py run, after the learning) and from the hourly systemd user timer on Linux (`install-timer`, installed by dotfiles/cloud-setup.sh; Simon asked for automatic cleanup on both machines, 2026-12-10); no other cron, daemon or LaunchAgent.",

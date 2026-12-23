@@ -1148,6 +1148,8 @@ DON'T wait on an agent with `--output "<marker>"`: Herdr's own help says `--outp
 agents"; the agent's screen redraws its brief, which names the marker, so the wait ends at once (2026-12-03:
 `--output "DONE"` ended at turn 0 on a Codex worker told to reply DONE). TEST: every remote dispatch row has
 a background status wait, ended with the task.
+A report hc refuses is not lost: `worker_liveness.py` keeps it, marks the terminal `report.lost=1`, and the home machine's cleanup
+pass hands it to the live starter, else the Orchestrator (`session-reaper.py relay_lost`). Still end with it as your final message.
 
 ### Worker ready claims
 

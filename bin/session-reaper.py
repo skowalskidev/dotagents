@@ -2213,7 +2213,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen) -> dic
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
     nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started."""
     now = time.time() if now is None else now
-    out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now)}
+    out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now), "lost": relay_lost(now)}
     try:
         import machine_allocator
         machines = machine_allocator.read_registry().get("machines") or []
@@ -2293,6 +2293,57 @@ def relay_handoffs(now: float) -> dict:
     return out
 
 
+def live_parent(info: dict) -> str:
+    """The first live terminal up the chain of who started this one, or ""."""
+    parent = info.get("parent")
+    for _ in range(5):
+        if not parent:
+            break
+        rc, up = hc("get", str(parent), "--json")
+        if rc == 0 and isinstance(up, dict) and up.get("state") == "live":
+            return str(parent)
+        parent = up.get("parent") if isinstance(up, dict) else None
+    return ""
+
+
+def lead(cwd: str) -> str:
+    """The live Orchestrator of the project a worker ran in, or ""."""
+    try:
+        import agent_roles
+        roles = agent_roles.load()
+        profile, owner = agent_roles.profile_here(cwd)
+        return str((agent_roles.find(roles, "orchestrator", profile=profile, owner=owner, cwd=cwd) or {}).get("address") or "")
+    except (Exception, SystemExit):  # noqa: BLE001 - no Orchestrator found: the report stays marked for the next pass
+        return ""
+
+
+def relay_lost(now: float) -> dict:
+    """Hand over each worker message hc refused (bin/worker_liveness.py lost_report), live worker or ended. Its starter gets
+    it, else the project's Orchestrator. Unread or unsent, it stays marked and the next pass tries again."""
+    import worker_liveness as wl
+    rc, data = hc("ls", "--all", "--label", wl.LOST + "=1", "--json")
+    if rc or not isinstance(data, dict):
+        return {"skipped": "hc unavailable"}
+    out = {"sent": [], "failed": []}
+    for term in data.get("terminals") or []:
+        addr = str(term.get("address") or "")
+        rc, info = hc("get", addr, "--json")
+        labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
+        if rc or labels.get(wl.LOST) != "1":
+            continue
+        machine = addr.rpartition("/")[0]
+        rc, row = hc("file", "read", *(["--on", machine] if machine else []), str(labels.get(wl.LOST_FILE) or ""))
+        try:
+            text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
+                addr, info.get("name") or "unnamed", row["to"], time.strftime("%H:%M %Z", time.localtime(row["at"])), addr, row["text"]) if rc == 0 else ""
+        except (ValueError, KeyError, TypeError):
+            text = ""
+        to = text and (live_parent(info) or lead(str(info.get("cwd") or "")))
+        done = bool(to) and to != addr and hc("send", to, text)[0] == 0 and hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
+        out["sent" if done else "failed"].append(addr + (" -> " + to if done else ""))
+    return out
+
+
 def relay_ended(now: float) -> dict:
     """The retry of session_park.mark_ended's own message: one per parent, naming each worker cleanup parked or closed
     whose machine could not reach it (label told=no). Runs beside relay_handoffs, where the parents live.
@@ -2308,12 +2359,7 @@ def relay_ended(now: float) -> dict:
         labels = (info.get("labels") or {}) if isinstance(info, dict) else {}
         if rc or labels.get(sp.TOLD) != "no" or info.get("state") == "live":
             continue
-        parent, hops = info.get("parent"), 0
-        while parent and hops < 5:
-            rc, up = hc("get", str(parent), "--json")
-            if rc == 0 and isinstance(up, dict) and up.get("state") == "live":
-                break
-            parent, hops = (up.get("parent") if isinstance(up, dict) else None), hops + 1
+        parent = live_parent(info)
         line = sp.notice_line(addr, info.get("name"), labels.get(sp.ENDED) or "ended", labels.get(sp.WHY) or "",
                               labels.get(sp.RESUME) or "", labels.get(sp.NOTE) or "")
         if parent:

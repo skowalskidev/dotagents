@@ -562,9 +562,42 @@ def assess_report(text, timezone, observed=None, eta_minutes=None):
     return dict(verdict=verdict, flags=flags, action=action)
 
 
+LOST, LOST_FILE = 'report.lost', 'report.file'  # a worker's own labels, read by bin/session-reaper.py relay_lost
+NOT_DELIVERED = re.compile(r'\{\s*"error"\s*:\s*\{.{0,400}?"(?:kind|message)"', re.S)
+
+
+def lost_report(payload, run=subprocess.run, get=None):
+    """A worker's message that hc refused is kept and marked on its own terminal, so the home machine's cleanup pass hands
+    it to whoever leads now. WHY (22 Dec 2026): asus/t9c finished #1757, hc there would not send to the Orchestrator's new
+    address, and nobody knew until its terminal had ended. A leader's failed send to its own worker is no report."""
+    me, error = os.environ.get('HC_TERMINAL_ID'), str(payload.get('error') or payload.get('tool_response') or '')
+    if not me or not NOT_DELIVERED.search(error):
+        return ''
+    import agent_sends
+    import atomic_file
+    get = get or (lambda address: hc_json(['get', address], timeout=3))
+    sent, _ = agent_sends.sends_in((payload.get('tool_input') or {}).get('command', ''), payload.get('cwd') or '')
+    lost = [(to, text) for to, text in sent if text.strip()]
+    if len(lost) != 1 or not get(me).get('parent') or get(lost[0][0]).get('parent') == me:  # with two sends, which failed is unknown
+        return ''
+    path = state_dir() / 'lost-reports' / (re.sub(r'[^\w-]', '_', me) + '.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_file.write_text(path, json.dumps({'to': lost[0][0], 'text': lost[0][1], 'at': time.time()}), mode=0o600)
+    try:
+        marked = run(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], capture_output=True, text=True,
+                     timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        marked = False
+    return ('REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
+        lost[0][0], 'It is saved, and the cleanup pass on the home machine hands it to the Orchestrator within about 30 minutes.'
+        if marked else 'It could not be marked for a later hand-over.'))
+
+
 def send_hook(payload):
     """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
     command = (payload.get('tool_input') or {}).get('command', '')
+    if payload.get('hook_event_name') == 'PostToolUseFailure':
+        return lost_report(payload) if 'hc send' in command else ''
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
         sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
@@ -727,7 +760,7 @@ def main(argv: list) -> int:
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             out = send_hook(payload)
-            if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse'):
+            if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
                 body = {'additionalContext': out}
                 if out.startswith(UNTAGGED):
                     body = {'permissionDecision': 'deny', 'permissionDecisionReason': out}
