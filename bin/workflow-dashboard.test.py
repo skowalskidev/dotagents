@@ -15,6 +15,7 @@ import threading
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -649,6 +650,19 @@ class DashboardTests(unittest.TestCase):
             self.assertLess(text.index('## Standing orders'),text.index('## Objective'))
             self.assertIn('unverified source',text)
             self.assertIn(quote,text)
+
+    def test_a_deleted_worktree_folder_leaves_the_dashboard_working(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'repo'; root.mkdir()
+            def git(*args): subprocess.run(['git','-C',str(root),*args],check=True,capture_output=True)
+            git('init','-q'); git('remote','add','origin','https://github.com/example/demo.git')
+            git('-c','user.name=t','-c','user.email=t@example.com','commit','-q','--allow-empty','-m','a')
+            git('worktree','add','-q',str(Path(tmp)/'gone'),'-b','gone'); shutil.rmtree(Path(tmp)/'gone')
+            plan,output,_=d.initialize(root)
+            text=plan.read_text()
+            self.assertTrue(output.exists())
+            self.assertIn('the orders still hold',text); self.assertNotIn('No active standing orders',text)
+            self.assertEqual(text.count('## Standing orders'),1)
 
     def test_session_record_derives_sources_decisions_artifacts_and_remaining(self):
         with workspace_fixture() as tmp:
