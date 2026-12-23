@@ -5239,7 +5239,10 @@ def check_data_verdicts_are_corroborated_and_scored():
     for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'kpi_verdict.py decompose',
                  'connector_registry.py resolve'):
         check(word in skill, 'the corroborated-verdict skill no longer runs ' + word)
-    check('`bin/kpi_verdict.py due`' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
+    learning = read('references/session-performance.md').split('\n## End-of-session learning', 1)[1].split('\n## ', 1)[0]
+    check('`bin/kpi_verdict.py due` and `score` first' in learning
+          and '**Read KPIs, run scans and resume lessons first**, before other findings: `references/session-performance.md` '
+              '§ End-of-session learning.' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
           'the end-of-session learning no longer scores data verdicts')
     check('plan-corroborated-data-verdict-ltv-cac-revenue-per-user' in read('references/skill-stack.md'),
           'the skill lost its skill-stack trigger row')
