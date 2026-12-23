@@ -350,6 +350,14 @@ class NamedPrQuestionContext(unittest.TestCase):
         got = {d["id"] for d in aa.Proof([pr(4242, "open"), question, *far, *near, names]).context([pr(4242, "open")], {**ask(), "t": T, "sid": "chat"})}
         self.assertEqual(got, {"PR#4242", "REPLY q", *(d["id"] for d in near[:4]), names["id"]})
 
+    def test_saved_words_without_a_chat_are_shown_only_when_they_name_the_pull_request(self):
+        question = {**doc("reply", "#4242: wording ok? Reply `wording ok`.", t=T + 60, sid="asked"), "id": "REPLY q"}
+        old = [{**doc("his", text, t=T + 100 + n), "id": f"HIS {n}"} for n, text in enumerate(("other matter", "4242 is fine"))]
+        for d in old:
+            d.pop("sid", None)
+        got = {d["id"] for d in aa.Proof([pr(4242, "open"), question, *old]).context([pr(4242, "open")], {**ask(), "t": T, "sid": "chat"})}
+        self.assertEqual(got, {"PR#4242", "REPLY q", "HIS 1"})
+
     def test_his_own_messages_carry_their_chat(self):
         seen = []
 

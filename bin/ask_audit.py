@@ -308,7 +308,7 @@ class Proof:
                 questions.append(q)
                 after = [d for d in his if d["t"] > q["t"]]
                 # An answer stands in the chat of the question, soon after it, or names the pull request.
-                later += [d for d in after if d["sid"] == q["sid"]][:4] + [d for d in after if number.search(d["text"])][-4:]
+                later += [d for d in after if d.get("sid") and d.get("sid") == q["sid"]][:4] + [d for d in after if number.search(d["text"])][-4:]
         return list({d["id"]: d for d in [*got, *questions, *later]}.values())
 
 
