@@ -34,6 +34,11 @@ class Progress(unittest.TestCase):
         admission = patch.object(launch, 'update_admission', return_value=contextlib.nullcontext(True))
         admission.start()
         self.addCleanup(admission.stop)  # hc/ssh are fixtures; real locks live in herdr_update.test.py
+        # The live sleep order too: with one active for a machine that is asleep, the real guard refused the fixture
+        # `box`, so every landing that runs this file was blocked (24 Dec 2026). machine_allocator.test.py owns the guard.
+        quiet = patch('machine_allocator.start_order_guard', side_effect=lambda *_a, **_k: contextlib.nullcontext(True))
+        quiet.start()
+        self.addCleanup(quiet.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
