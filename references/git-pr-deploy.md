@@ -1171,7 +1171,7 @@ involved".
 
 ## Deploy safety — merge train, migration order, live-traffic cutover, installed app builds
 
-Simon's words, 2026-12-07: "Is this safe to merge before deploying the new app? So when the new back end gets released, will
+Simon's words, 2026-12-07: "Is this safe to merge before deploying the new app? So when [the new version] gets released, will
 the old app builds still work?"
 
 Owned here; `/sk:ship-full-detailed-workflow` runs it on every PR before hand-back. Proves that
