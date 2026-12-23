@@ -2944,7 +2944,7 @@ def binding_words(quote):
     match = re.search(r"\b(?:auto[- ]?merge|merge|land|ship|deploy|approve)\b\s+(.+?)(?=\b(?:if|when|once|after|before|unless)\b|[.!?;\n]|$)", quote, re.I)
     if not match:
         return []
-    if re.match(r"(?:it|this|that)\b", match[1], re.I):
+    if re.match(r"it\b|(?:this|that)\b(?!(?:\W+\w+){0,4}?\W+(?:prs?|pull|fix|change|feature|one)\b)", match[1], re.I):
         return []  # The object is a referent; its action/destination tail is not a PR description.
     filler = typed.BAR_WORDS | set("a an the pr pull request change fix feature it this that one ones thing my our your of for to other new current latest existing earlier latter former same we discussed mentioned above below here".split())
     return [word for word in re.findall(r"[a-z0-9]+", match[1].casefold()) if word not in filler and len(word) > 1]
