@@ -26,6 +26,24 @@ explaining why a constraint exists lets the model make better calls on adjacent 
 **DON'T write a paragraph of rationale, and don't repeat the incident that produced the rule.** One
 clause, or a bracketed `(the fix for X)` tag.
 
+## Keep the existing words and add to them
+
+Simon, 2026-12-23: "don't water down the config but it should be allowed to be changed when necessairy, otherwise add new text
+to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent
+regresssions". And: "once again keep original verbatim and add to it".
+
+**DO keep every existing line of a rule, reference, skill or goal word for word and add the new text to it.** That is the
+default for every change, a repair and a simplification included.
+**DO change or remove a line only when it is `wrong`, `contradicts` something newer from Simon, or is `repeated`,** and show it
+in the commit body, one line each:
+`Reworded: <file> | wrong|contradicts|repeated: <why> | "<old>" -> "<new, or removed>"`
+**DON'T shorten a line to save room or to sound better.** Make room by moving a line, unchanged, to the reference its rule
+points at. A line that comes back word for word in the same change was moved and needs no reason.
+**DON'T soften or summarise Simon's own words.** A summary stands beside them, never in their place.
+**DO write the specific example together with the general advice.** One without the other is a watered-down line.
+WHY: "keep looping till it is" had become "is checked against the result"; the loop was gone and nobody noticed.
+TEST: 0 removed or reworded lines without a named reason, read from the diff of the whole change.
+
 ## Reference a config part; never re-explain it
 
 The config is abstraction: every skill, `references/*.md` catalog and hook states its own purpose ONCE,
