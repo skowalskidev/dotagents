@@ -84,14 +84,23 @@ def message_kind(text, definitions=None):
     except (OSError,ValueError,KeyError,TypeError,AttributeError):return 'unknown'
 
 
-def check(address,text,sender=None,get=_get,now=None):
+def check(address,text,sender=None,get=_get,now=None,source_at=None):
     """Count an observed outbound send. Identity/delivery uncertainty is not a refusal or a proved Top turn."""
     import agent_sends
     sender=sender or os.environ.get('HC_TERMINAL_ID','')
     try:me,to=who(sender,get) if sender else {},who(address,get)
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):me,to={},{}
-    row=dict(at=round(time.time() if now is None else now),sender=name(me) if me else '',recipient=name(to) if to else '',
-             kind=message_kind(text),verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text))
+    at=time.time() if now is None else now
+    try:rules=table()
+    except (OSError,ValueError):rules={'kinds':{}}
+    kind=message_kind(text,rules)
+    try:
+        from quiet_reports import audit
+        quiet=audit(kind,me,to,at,source_at,rules)
+    except Exception:
+        quiet=dict(decision='would_have_gone_through',minutes=None,actual_held=False,audit_unavailable=True)
+    row=dict(at=at,sender=name(me) if me else '',recipient=name(to) if to else '',kind=kind,
+             verdict='counted',mode='count',identity_known=bool(me and to),hashes=agent_sends.digests(text),**quiet)
     try:
         folder=state_dir();folder.mkdir(mode=0o700,parents=True,exist_ok=True)
         with open(os.open(folder/'messages.jsonl',os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a',encoding='utf-8') as out:

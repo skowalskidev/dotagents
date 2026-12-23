@@ -83,6 +83,7 @@
   "messages": {
     "_doc": "Facts, results and questions may go between all agents. Orders and merge words bind only the native parent; only native human input is Simon's. This is a counter, never a permission table. Report kinds and their labels are defined here once; agent_door and the quiet-report audit read them.",
     "mode": "count",
+    "quiet_reports": {"enabled": false, "mode": "count-only"},
     "kinds": {
       "done": {
         "labels": [

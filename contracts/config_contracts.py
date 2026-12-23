@@ -2268,6 +2268,16 @@ CONTRACTS: dict[str, dict] = {
             "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
         ],
     },
+    "bin/quiet_reports.py": {
+        "mission": "Prove what quiet reports would hold before any real report can be lost.",
+        "purpose": "Adds count-only decision/timing metadata to the existing message counter and replays local native observations without exporting text.",
+        "criteria": [
+            "messages.quiet_reports.enabled is false. Audit records would-held or would-through, kind and known elapsed minutes; no message is actually held, even if a future flag is planted true (bin/quiet_reports.test.py).",
+            "The shared messages.kinds routine field drives the proposed policy. Non-routine and unknown items go through; peer facts are retained and only native/logical upstream routine reports would be held (bin/quiet_reports.test.py).",
+            "Missing, invalid or incomparable source time stays unknown, never zero. Local replay retains every input and reports unknown timing/truth separately; a manually judged must-know item proposed for holding is counted (bin/quiet_reports.test.py).",
+            "Replay writes only kind/decision/timing/hashes to an exclusive mode-600 artifact; stdout contains aggregates, no text or private identifiers. Empty input and an occupied output fail without overwriting (bin/quiet_reports.test.py).",
+        ],
+    },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
         "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing and exporting only aggregates without message text.",

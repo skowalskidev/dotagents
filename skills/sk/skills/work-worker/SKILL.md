@@ -41,3 +41,7 @@ DO run end-of-session learning using `references/session-performance.md` § End-
 DO preserve the result on its authorized remote, or deliver a durable patch and commit text when landing belongs to the parent. Remove only your own finished worktree through `/sk:meta-cleanup-worktrees`, with its branch pushed, landed or merged; retain recovery work with its owner and next action. Stop and verify every process and port you started, then remove inspected task-owned scratch. Keep requested artifacts and intentional caches.
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
+
+## Quiet-report policy and audit
+
+DO start a report with `REPORT: <kind>`, a kind from `contracts/agent_roles.json` `messages.kinds`, and keep the native reporting path while `messages.quiet_reports.enabled` is false: the audit only counts. The policy, its switch and its reversal: `references/parallelization.md` § Quiet-report comparison.
