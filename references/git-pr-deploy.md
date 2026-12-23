@@ -402,7 +402,9 @@ reach, tells the live worker of that PR once to merge at the bar itself, puts Si
 never merges a draft) and marks it ready again on his new order. `sync --dry-run` prints it without sending.
 A typed hold always wins: it needs no model step, takes the PR its own message names, and a plain "don't merge
 before I tell you" ends every open order of that session. An order that names no PR ("merge when ready v") takes the
-bare PR link of his next message, or the one PR the reply before it asked to merge (`pair_orders`). Agent text writes nothing: a message opening with a
+bare PR link of his next message, or the one PR the reply before it asked to merge (`pair_orders`). Still unnamed
+after 24 h it lapses and is shown once with his words; "merge it when you're done" waits 7 days for the PR its work
+opens. `decision_ledger.py cancel <id> --reason "<why>"` closes a row that is done or was no order. Agent text writes nothing: a message opening with a
 worker's name, a scheduled task's prompt or a relay is not his. The provenance rule stands: relayed TEXT still allows nothing.
 TEST: `bin/decision_ledger.test.py` test_a_typed_hold_always_wins_and_agent_text_orders_nothing and test_each_order_and_hold_reaches_the_worker_machines_once cover those rules; 3b verifies repository scope, token signatures, expiry and later holds.
 

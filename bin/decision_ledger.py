@@ -45,7 +45,8 @@ hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order;
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
-Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> | quote <id>  [--root DIR]. `quote` prints a live merge
+Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> [--reason "..."] | quote <id>
+[--root DIR]. `quote` prints a live merge
 order's words (order_quote), the waiver text intent-ledger.sh gate accepts as "[order <id>]".
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
 """
@@ -681,6 +682,8 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             out[e["id"]]["pr"] = str(e.get("pr", ""))
             if e.get("head"):
                 out[e["id"]]["head"] = e["head"]
+        elif t == "lapse-shown" and e.get("id") in out:
+            out[e["id"]]["lapse_shown"] = True
         elif t == "surfaced" and e.get("id") in out:
             out[e["id"]]["surfaced"] += 1
         elif t in ("queued", "executed", "ejected", "unqueued"):
@@ -723,12 +726,45 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             if d["status"] == "cancelled":
                 d["status"] = "pending"
                 d.pop("cancel_reason", None)
-            d["surfaced"], d["rearmed"] = 0, d.get("rearmed", 0) + 1
+            d["surfaced"], d["rearmed"], d["asked_at"] = 0, d.get("rearmed", 0) + 1, e.get("ts")
     _fold_policies(out,[(source_root or root,e) for e in policies],shown)
     for e in converted:
         old,target=out.get(e.get('id'),{}),out.get(e.get('standing_id'),{})
         if target.get('verified') and old.get('quote')==target.get('quote'):
             old['status']='converted'
+    clock = _instant(now())
+    for d in out.values():
+        asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
+        if (d["status"] == "pending" and d.get("action") == "merge" and d.get("kind") != "standing" and not d["pr"]
+                and asked and clock and (clock - asked).total_seconds() > (WORK_TTL_S if for_work(d) else UNNAMED_TTL_S)):
+            d["status"], d["cancel_reason"] = "cancelled", LAPSED
+    return out
+
+
+# A merge order that still names no PR a day later must never bind to one he was not talking about then (23 Dec 2026:
+# 11 such rows were open, up to 14 days old). Repeating the order, or "merge the ones I asked for", starts a new day.
+UNNAMED_TTL_S = 86400
+LAPSED = "lapsed: named no PR in time"
+# "Merge it when you're done" waits for the PR its own work opens, which can take longer than a day. Past the first day
+# only a PR opened after the order counts (bind).
+WORK_TTL_S = 7 * 86400
+
+
+def for_work(d: dict) -> bool:
+    return d.get("condition") == "when_done" and bool(d.get("target_text"))
+
+
+def lapsed_rows(state: dict) -> list:
+    """[(order, line)] of orders that lapsed in the last week and were never shown: he typed them, so one never ends in
+    silence (Simon, 23 Dec 2026, through the Orchestrator)."""
+    out, clock = [], _instant(now())
+    for d in state.values():
+        asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
+        if d.get("cancel_reason") != LAPSED or d.get("lapse_shown") or not asked or (clock - asked).days >= 14:
+            continue
+        out.append((d, f'A merge order of his from {asked.astimezone():%d %b %H:%M} lapsed, because no PR was named or opened '
+                       f'for it: "{d.get("quote", "")[:200]}". Merge nothing on it. If its PR is open now, name it to him and ask '
+                       f'yes or no, so he need not repeat it.'))
     return out
 
 
@@ -985,13 +1021,13 @@ def _deliver(machine: str, token: dict) -> bool:
 
 
 def _owner(root: Path, pr: str) -> str:
-    """The live worker terminal whose branch is this PR's, else ""; never the calling session."""
+    """The live worker terminal that holds this PR (work_queue.pr_worker), else ""; never the calling session."""
     import work_queue
     import worker_liveness
     terms = worker_liveness.hc_json(["ls"], timeout=5)
     terms = terms if isinstance(terms, list) else (terms or {}).get("terminals", [])
-    held = work_queue.pr_holder([pr], terms, str(root))
-    return held[0] if held and held[0] != os.environ.get("HC_TERMINAL_ID") else ""
+    held = work_queue.pr_worker(pr, terms, root)
+    return held if held and held != os.environ.get("HC_TERMINAL_ID") else ""
 
 
 def _set_draft(root: Path, pr: str, repo: str, draft: bool) -> bool:
@@ -2517,6 +2553,9 @@ def bind(root: Path, candidates: list) -> None:
             continue
         cands = [{**{k:v for k,v in c.items() if k!="queue"}, "opened_after": c["number"] not in d.get("open_before", [])}
                  for c in candidates if c["number"] not in d.get("exclude", [])]
+        asked, clock = _instant(str(d.get("asked_at") or d.get("ts") or "")), _instant(now())
+        if asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S:
+            cands = [c for c in cands if c["opened_after"]]
         if not cands:
             continue
         got = _haiku("decision-bind", {"decision": {"target_text": d["target_text"], "exclude": d.get("exclude", []),
@@ -2999,9 +3038,14 @@ def main(argv: list) -> int:
                     if entry.get("kind") != "native-veto":
                         label = "Standing merge orders" if entry.get("action") == "merge" else "Standing orders updated"
                         rows.append((f"policy:{entry['id']}:{entry.get('event_id','')}", f"{label}: {entry['quote']}"))
+                ended = lapsed_rows(state)
+                rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
                 out = quiet_context(root,sid,"decisions",rows)
                 if out:
                     print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
+                for d, line in ended:
+                    if line in out:
+                        append(root, {"t": "lapse-shown", "id": d["id"]})
                 for d in classes:
                     if surface_text([d],root=root,heads=heads) in out:
                         append(root,dict(t="standing-surfaced",id=d["id"],pr=d["pr"],head=d["head"]))
@@ -3070,7 +3114,11 @@ def main(argv: list) -> int:
     if argv[0] == "cancel" and len(argv) > 1:
         if replay(root).get(argv[1],{}).get('kind')=='standing':
             print('A standing order ends only on a verified typed hold or cancel.',file=sys.stderr);return 1
-        append(root, {"t": "cancel", "id": argv[1], "reason": "cli"})
+        if argv[1] not in replay(root):
+            print(f"no decision {argv[1]} in {root / STORE}", file=sys.stderr)
+            return 1
+        why = argv[argv.index("--reason") + 1] if "--reason" in argv[:-1] else ""
+        append(root, {"t": "cancel", "id": argv[1], "reason": f"cli: {why}" if why else "cli"})
         return 0
     if argv[0] == "forward" and len(argv) > 1 and "--repo" in argv:
         pr = argv[argv.index("--pr") + 1] if "--pr" in argv else None
