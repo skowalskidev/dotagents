@@ -43,10 +43,12 @@ class Sweep(unittest.TestCase):
         self.repo = self.home / "repo"
         (self.repo / ".context").mkdir(parents=True)
         env = {"AGENT_TEMP_ROOTS": str(self.tmp), "AGENT_SCRATCH_ROOTS": str(self.scratch),
-               "AGENT_IDENTITY_FILE": str(self.home / "id.json"), "AGENT_SESSION_REAPER_REPOS": str(self.repo), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
+               "AGENT_IDENTITY_FILE": str(self.home / "id.json"), "AGENT_SESSION_REAPER_REPOS": str(self.repo),
+               "AGENT_RESUME_NOTES": str(self.home / "parked"), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
         for p in (patch.dict(os.environ, env), patch.object(e, "PROJECTS", self.projects),
                   patch.object(e, "SESSIONS", self.sessions), patch.object(e, "CODEX", self.home / "codex"),
-                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "NOTES", self.home / "notes"),
+                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "HOLD", self.home / "hold"),
+                  patch.object(e, "in_memory", return_value=False), patch.object(e, "NOTES", self.home / "notes"),
                   patch.object(e, "MENTIONS", self.home / "mentions.json"), patch.object(e, "home_names", return_value=set()),
                   patch.object(e, "held", return_value=""),
                   patch.object(e, "paused_sessions", return_value=set()), patch.object(e, "phone_ports", return_value=set()),
@@ -196,7 +198,8 @@ class Sweep(unittest.TestCase):
             d.mkdir(parents=True)
             (d / "script.py").write_text("x")
         notes = [self.repo / ".context" / "x-plan.md", self.home / "notes" / "briefs" / "b.md",
-                 self.home / "notes" / "worker-reports" / "deep" / "r.md", self.projects / "p" / f"{LIVE}.jsonl"]
+                 self.home / "notes" / "worker-reports" / "deep" / "r.md", self.repo / ".context" / "evidence" / "x" / "n.txt",
+                 self.home / "parked" / "t1.md", self.home / "notes" / "resume-notes" / "t2.md", self.projects / "p" / f"{LIVE}.jsonl"]
         paused = self.projects / "p" / "33333333-3333-4333-8333-333333333333.jsonl"
         for note in [*notes, paused]:
             note.parent.mkdir(parents=True, exist_ok=True)
@@ -229,9 +232,38 @@ class Sweep(unittest.TestCase):
             (d / name).write_text("x")
         with patch.object(e, "over_line", return_value={"swap": 0.91}):
             self.sweep(3)
+            self.assertEqual([d.exists() for d in (plain, pushed, shots, ignored)], [True] * 4, "deleting disk files frees no memory")
+            with patch.object(e, "in_memory", return_value=True):
+                self.sweep(3)
             self.assertEqual([d.exists() for d in (plain, pushed, shots, ignored)], [False, False, True, True])
             self.sweep(13)
         self.assertEqual([d.exists() for d in (shots, ignored)], [False, False])
+
+    def test_the_first_real_pass_moves_and_a_later_one_deletes_and_empties_the_holding_folder(self):
+        first, tool, bare = self.clone("one"), self.tmp / "tmpaaaaaaaa", self.tmp / "tmpbbbbbbbb"
+        for d in (tool, bare):
+            d.mkdir()
+        (tool / "f.json").write_text("data")
+        self.assertEqual(self.sweep(49, dry=True)["held_in"], "")
+        self.assertFalse(e.HOLD.exists(), "a dry run holds nothing and is not the first pass")
+        out = self.sweep(49)
+        batch = Path(out["held_in"])
+        self.assertEqual((first.exists(), tool.exists(), bare.exists()), (False, False, False))
+        self.assertEqual(((batch / str(first).strip("/") / "a.txt").read_text(), (batch / str(tool).strip("/") / "f.json").read_text()),
+                         ("one", "data"), "everything with a file in it can still be taken back")
+        self.assertEqual((out["removed"], out["tool_temp"]["with_files"]), ([str(first)], [str(tool)]), "the log names each one")
+        second = self.clone("two")
+        out = self.sweep(49 + 24 * 6)
+        self.assertEqual((second.exists(), out["held_in"], batch.exists()), (False, "", True))
+        self.sweep(49 + 24 * 8)
+        self.assertFalse(batch.exists(), "seven days later the holding folder is emptied")
+
+    def test_a_folder_that_cannot_be_moved_stays(self):
+        folder = self.clone("one")
+        with patch.object(e.shutil, "move", side_effect=OSError("disk full")):
+            out = self.sweep(49)
+        self.assertTrue(folder.exists())
+        self.assertIn("could not be removed", out["kept"][str(folder)])
 
     def test_the_name_scan_reads_an_unchanged_file_once_and_a_changed_one_again(self):
         note = self.home / "n.md"
@@ -271,7 +303,7 @@ class Sweep(unittest.TestCase):
         d.mkdir()
         self.sweep(3)
         self.assertTrue(d.exists())
-        with patch.object(e, "over_line", return_value={"/tmp": 0.9}):
+        with patch.object(e, "over_line", return_value={"/tmp": 0.9}), patch.object(e, "in_memory", return_value=True):
             self.sweep(3)
         self.assertFalse(d.exists())
 
@@ -303,6 +335,14 @@ class Sweep(unittest.TestCase):
 
 
 class Trigger(unittest.TestCase):
+    def test_only_a_temp_folder_that_is_a_memory_file_system_counts_as_memory(self):
+        import agent_runtime
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"AGENT_TEMP_ROOTS": tmp}):
+            root = os.path.realpath(tmp)
+            for tmpfs, want in ((root, True), ("/elsewhere", False)):
+                with patch.object(agent_runtime, "memory_backed", lambda p: p == tmpfs):
+                    self.assertEqual(e.in_memory(root + "/claude-1/s/1"), want)
+
     def test_a_full_machine_starts_one_sweep_from_any_command_and_a_calm_one_none(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(reaper, "STATE", Path(tmp)), \
                 patch.object(reaper, "detach") as detach, patch.object(e, "held", return_value="") as held:

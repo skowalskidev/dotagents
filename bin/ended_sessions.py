@@ -11,9 +11,11 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
   program    a process group adopted by init whose cwd is in an ended session's scratch folder or in a repo clone in
              a temp folder that no live session's transcript names. A listening one (a preview) waits PREVIEW_H.
   folder     goes once nothing runs or has a file open in it, no git checkout in it has uncommitted or unpushed work,
-             and it is idle: ENDED_H, or PRESSED_H over LINE. A clone with such work moves to KEEP on the main disk.
+             and it is idle: ENDED_H, or PRESSED_H over LINE when its temp folder lives in memory. A clone with such work moves to KEEP on the main disk.
              One that a live or paused session, a .context plan, a brief or a worker report names stays, and one with
-             pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H.
+             pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H. The first real pass
+             on a machine moves folders to HOLD on the main disk instead of deleting them; a later pass empties
+             HOLD after HOLD_D days.
   not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
              folder with no known owner is only reported.
 
@@ -44,11 +46,15 @@ PASS = Path(os.environ.get("AGENT_SWEEP_PASS") or HOME / ".config" / "agents" / 
 PASS_S = 86400
 MENTIONS = Path(os.environ.get("AGENT_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper") / "mentions.json"
 KEEP = Path(os.environ.get("AGENT_KEPT_DIR") or HOME / ".cache" / "agents-kept")
+HOLD = Path(os.environ.get("AGENT_SWEEP_HOLD") or HOME / ".cache" / "agents-removed")
+HOLD_D = 7
 ENDED_H, PRESSED_H, PREVIEW_H, FILES_H = 12, 2, 48, 48
 LINE = 0.80
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SCRATCH_PATH = re.compile(rb'"scratchpadDirectory":"[^"]*/s/(\d{12})/scratchpad"')
-NOTES = HOME / ".local" / "state" / "agents"  # briefs/ and worker-reports/
+NOTES = HOME / ".local" / "state" / "agents"  # briefs/, worker-reports/ and resume-notes/
+NOTE_TYPES = (".md", ".json", ".jsonl", ".html", ".txt")
+BUILDS = ("node_modules", ".git", "Build", "Index.noindex", "SourcePackages")  # 1 GB of Xcode output here, no notes
 # How text names a temp folder: a scratch folder's number, its older <project>/<session> form, or a name in /tmp.
 MENTION = re.compile(rb"(?<!\d)\d{12}(?!\d)|claude-\d+/[^/\s\"'\\]+/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
                      rb"|/tmp/(?!claude-\d)[\w.-]+")
@@ -194,9 +200,14 @@ def names_it(path: str, texts) -> bool:
 
 def note_files(repos: list, worktrees) -> list:
     """The plans, briefs and worker reports on this machine: what a person or the next session still reads."""
+    import session_park
     roots = {r for repo in repos for r in [repo, *(w.get("worktree", "") for w in worktrees(repo))] if r}
-    out = [f for r in roots for f in (Path(r) / ".context").glob("*") if f.suffix in (".md", ".json", ".jsonl", ".html")]
-    out += [f for d in ("briefs", "worker-reports") for f in (NOTES / d).rglob("*")]
+    out = []
+    for top in [*(Path(r) / ".context" for r in sorted(roots)), session_park.notes_dir(),
+                *(NOTES / d for d in ("briefs", "worker-reports", "resume-notes"))]:
+        for base, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d not in BUILDS]
+            out += [Path(base) / f for f in files if f.endswith(NOTE_TYPES)]
     return [f for f in out if f.is_file()]
 
 
@@ -382,7 +393,23 @@ def in_scope(repo) -> bool:
     return owner(repo) in {str(work).lower(), owner(os.environ.get("AGENT_CONFIG_REPO") or HOME / ".agents")} - {""}
 
 
-def drop(path, dry: bool) -> tuple:
+def in_memory(path) -> bool:
+    """True when this temp folder's files use up RAM, so deleting them sooner helps a full machine."""
+    import agent_runtime
+    return any(inside(str(path), str(b)) and agent_runtime.memory_backed(str(b)) for b in temp_roots())
+
+
+def discard(path, hold) -> None:
+    """Delete a folder, or move it into the holding folder HOLD while this machine's first real pass runs."""
+    if hold is None:
+        shutil.rmtree(path)
+        return
+    dest = Path(hold) / str(path).strip("/")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.move(str(path), str(dest))
+
+
+def drop(path, dry: bool, hold=None) -> tuple:
     """(what, reason) for one folder whose owner is gone: 'removed', 'moved' or 'kept'."""
     path, moved = Path(path), []
     for repo in checkouts(path):
@@ -404,12 +431,14 @@ def drop(path, dry: bool) -> tuple:
             if git(repo, "rev-parse", "HEAD") != git(dest, "rev-parse", "HEAD") or unsaved(dest) != why:
                 return "kept", f"{repo}: its copy on the main disk differs"
     if not dry:
-        for repo in checkouts(path):
+        for repo in checkouts(path) if hold is None else ():
             if (Path(repo) / ".git").is_file():
                 git(repo, "worktree", "remove", "--force", repo)  # clean and pushed: also clears the main repo's record
-        shutil.rmtree(path, ignore_errors=True)
-        if path.exists():
-            return "kept", "could not be removed"
+        try:
+            if path.exists():
+                discard(path, hold)
+        except (OSError, shutil.Error) as failed:
+            return "kept", f"could not be removed ({type(failed).__name__})"
     return ("moved", "; ".join(f"{Path(r).name}: {w}" for r, w in moved)) if moved else ("removed", "")
 
 
@@ -466,10 +495,10 @@ def clones() -> list:
     return out
 
 
-def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset()) -> dict:
+def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), hold=None) -> dict:
     """Linux agent boxes only: Python's default temp names. One with no file in it goes after PRESSED_H, one with
     files after FILES_H; a git repo or anything open stays. Every program's `tempfile` promises to remove its own."""
-    out = {"removed": 0, "bytes": 0}
+    out = {"removed": 0, "bytes": 0, "with_files": []}
     if sys.platform == "darwin" and "AGENT_TEMP_ROOTS" not in os.environ:
         return out
     busy = {o for o in opened if any(inside(o, str(b)) for b in temp_roots())}
@@ -487,10 +516,11 @@ def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset()) ->
                 if repo or now - newest_write(e.path) < (FILES_H if files else PRESSED_H) * 3600:
                     continue
                 if not dry:
-                    shutil.rmtree(e.path)
+                    discard(e.path, hold if files else None)  # one with no file in it loses nothing
                 out["removed"] += 1
+                out["with_files"] += [e.path] if files else []
                 out["bytes"] += size
-            except OSError:
+            except (OSError, shutil.Error):
                 continue
     return out
 
@@ -634,8 +664,12 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     opened = open_paths()
     if opened is None:
         return {**out, "skipped": "open files unreadable, so no folder was removed"}
+    first = MENTIONS.with_name("ended-sessions-first-pass")
+    hold = None if dry or first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    out["held_in"] = str(hold or "")
     for path, last in folders.items():
-        if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (not pressed or only_here(path)):
+        if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
+                not pressed or not in_memory(path) or only_here(path)):
             continue
         if in_use(path, opened):
             out["kept"][path] = "a program runs or has a file open in it"
@@ -645,13 +679,19 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
         if newest_write(path) > last:
             out["kept"][path] = "written to during the sweep"
             continue
-        what, why = drop(path, dry)
+        what, why = drop(path, dry, hold)
         if what == "removed":
             out["removed"].append(path)
         else:
             out[what][path] = why
         out["bytes"] += size if what != "kept" else 0
-    out["tool_temp"] = leftovers_of_tools(opened, now, dry, named)
+    out["tool_temp"] = leftovers_of_tools(opened, now, dry, named, hold)
+    if not dry:
+        first.parent.mkdir(parents=True, exist_ok=True)
+        first.touch()
+        for batch in HOLD.glob("[0-9]" * 14):
+            if now - time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S")) > HOLD_D * 86400:
+                shutil.rmtree(batch, ignore_errors=True)
     out["after"] = usage()
     return out
 
