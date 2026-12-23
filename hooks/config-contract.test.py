@@ -5033,12 +5033,34 @@ def check_asks_close_only_after_observed_outcomes():
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
+def kpi_pointers_lost(kpis: str) -> list:
+    """Each "Full rules" reference that leads nowhere: a file, a section heading in it, or one of my skills."""
+    lines, goals = re.findall(r"^\s+Full rules: (.+)$", kpis, re.M), re.findall(r"^\d+\. \*\*", kpis, re.M)
+    lost = [] if len(lines) == len(goals) else [f"{len(lines)} Full rules lines for {len(goals)} KPIs"]
+    for part in (p.strip().rstrip(".") for line in lines for p in line.split(";")):
+        target, _, names = part.partition("`")[2].partition("`")
+        if target.startswith("/sk:"):
+            if not (ROOT / "skills/sk/skills" / target[4:] / "SKILL.md").is_file():
+                lost.append(target)
+        elif not (ROOT / target).is_file():
+            lost.append(target or part)
+        else:
+            heads = [h.strip() for h in re.findall(r"^#+ (.+)$", read(target), re.M)]
+            lost += [f"{target} § {name}" for name in (n.strip() for n in names.replace("§", "").split(",")) if name and not any(h.startswith(name) for h in heads)]
+    return lost
+
+
 def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
                  "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
-                 "judged against them too, so against all eight"):
+                 "9. **Written in the config's language.**", "judged against them too, so against all nine"):
         check(need in kpis, f"KPIS.md lost: {need}")
+    lost = kpi_pointers_lost(kpis)
+    check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
+    check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
+          == ["references/code-best-practices.md § Mainstream furst", "/sk:agent-config-updaet"], "a misspelled section or skill goes unseen")
+    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["8 Full rules lines for 9 KPIs"], "a KPI without its pointer goes unseen")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
         check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
     check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),

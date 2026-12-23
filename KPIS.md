@@ -17,6 +17,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
    - TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.
 
+   Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion".
+
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
    rework he has to request.
 
@@ -31,6 +33,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T let a change remove a feature, or make results worse, fewer or slower.
    - EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
    - TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.
+
+   Full rules: `references/testing-strategy.md` §§ Regression check, Defects first.
 
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
@@ -52,6 +56,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a new text colour is one edit, one check, one commit.
    - TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
+   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages.
+
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
 
@@ -66,6 +72,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.
    - EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.
    - TEST: 100% of finished changes have their real-use checks read by the deadline.
+
+   Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`.
 
 5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
    facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
@@ -87,6 +95,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
    - TEST: 100% of new capabilities have a recorded check for a maintained, popular package.
 
+   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table.
+
 6. **Accuracy.** (new, 23 Dec 2026)
 
    Simon's words:
@@ -97,6 +107,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.
    - EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.
    - TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
+
+   Full rules: `references/workflow-loops.md` § Build from a supplied design source; `references/testing-strategy.md` § Production source fidelity.
 
 7. **Business result.** (new, 23 Dec 2026)
 
@@ -109,6 +121,8 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: turning off an A/B test arm.
    - TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
 
+   Full rules: `/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`; `references/research.md` § Independent judges.
+
 8. **Don't water down the config.** (new, 23 Dec 2026)
 
    Simon's words:
@@ -119,20 +133,38 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    Added 23 Dec 2026:
    - DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.
    - DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.
-   - DO write specific examples and the general advice together.
    - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
    - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
    - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
 
-Three KPIs were added on 23 Dec 2026: 6, 7 and 8. Every change is judged against them too, so against all eight.
+   Full rules: `/sk:agent-config-update`.
 
-Simon's words, for all eight:
+9. **Written in the config's language.** (new, 23 Dec 2026)
+
+   Simon's words:
+   - "Maybe we should make sure that the structure of the KPI reuses the language that's programmed in the Config" (23 Dec)
+   - "to keep it dry and to not repeat it there, maybe it should reference that, such that it is, um, Used for everything in the config, et cetera, including the KPIs." (23 Dec)
+   - "so that both the KPI is pointing in referencing them and also the original parts of the conflict are also reusing them so that we have no net loss of information. And no introduction of copying stuff, which is not as complete as it's original." (23 Dec)
+
+   Added 23 Dec 2026:
+   - DO write every part of the config, these KPIs included, the way `references/config-writing-standard.md` says. That file owns the language.
+   - DO write specific examples and the general advice together.
+   - DO keep the full rule in one place, and point to it from every other place that needs it.
+   - DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.
+   - EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.
+   - TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
+
+   Full rules: `references/config-writing-standard.md`.
+
+Four KPIs were added on 23 Dec 2026: 6, 7, 8 and 9. Every change is judged against them too, so against all nine.
+
+Simon's words, for all nine:
 - "ensure in the future That these KPIs aren't lost, so the Config always knows what it's optimizing towards, which is quality of results and speed of delivering those results." (27 Nov)
 - "So ensure that maybe there is some very clear explicit file with the KPIs and these KPIs are not removed. And any change always checks against those KPIs and is judged whether it meets the KPIs" (27 Nov)
 - "the conflict should self-improve towards these KPIs after runs in the self-improvement. And it should get better and better at all the KPIs." (27 Nov)
 - "Anything that the convict builds should also Satisfy the KPIs, such that anything it builds also has logs and tests, et cetera." (16 Dec)
 
-- DO judge every config change against all eight, and hold every PR and product the config builds to the same eight.
+- DO judge every config change against all nine, and hold every PR and product the config builds to the same nine.
 
 DEFAULT: improve speed only while ask coverage and quality hold. A change that buys speed by lowering
 either is a TRADE-OFF: it lands only with Simon's yes. A change that improves none is not a repair.
