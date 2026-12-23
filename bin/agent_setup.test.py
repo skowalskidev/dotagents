@@ -689,9 +689,10 @@ class CommandTests(unittest.TestCase):
         runtime_source = (SOURCE / 'agent_runtime.py').read_text()
         worker_environment = next(n for n in ast.parse(runtime_source).body
                                   if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment')
-        # The launcher also lowers a delegated worker's priority: carry the real helper, not a copy of it.
+        # The launcher also lowers a delegated worker's priority and moves its temp files off a memory /tmp: carry the
+        # real helpers, not copies of them.
         priority = [n for n in ast.parse(runtime_source).body
-                    if (isinstance(n, ast.FunctionDef) and n.name == 'lower_worker_priority')
+                    if (isinstance(n, ast.FunctionDef) and n.name in ('lower_worker_priority', 'memory_backed'))
                     or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'WORKER_NICE' for t in n.targets))]
         (self.bin / 'agent_runtime.py').write_text('''import os, sys
 from pathlib import Path

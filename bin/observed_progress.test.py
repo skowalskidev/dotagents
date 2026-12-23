@@ -22,10 +22,10 @@ import worker_launch as launch
 # The liveness suite runs on system Python 3.9; the native adapter requires Python 3.11.
 # Load the pure environment function from its owner without importing native TOML support.
 source = Path(__file__).with_name('agent_runtime.py')
-node = next((n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'worker_environment'), None)
-namespace = {'os': os}
-if node:
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), namespace)
+nodes = [n for n in ast.parse(source.read_text()).body if isinstance(n, ast.FunctionDef)
+         and n.name in ('worker_environment', 'memory_backed')]
+namespace = {'os': os, 'Path': Path}
+exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), namespace)
 worker_environment = namespace.get('worker_environment', lambda *a, **kw: {})
 
 
