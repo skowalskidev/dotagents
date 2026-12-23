@@ -873,7 +873,7 @@ class RuntimeTests(unittest.TestCase):
                                     text=True, cwd=launch, env=env, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
         receipts = [line for line in ledger.read_text().splitlines() if line.startswith('receipt: ')]
-        self.assertEqual(receipts, [f'receipt: sk:{name} {self.cwd.name} {heads[1]}' for name in stages])
+        self.assertEqual(receipts, [f'receipt: sk:{name} {self.cwd.name} {heads[1]} OPENED - - -' for name in stages])
         baseline = ledger.read_bytes()
         stage = self.home / '.agents/skills/sk/skills/ship-review/SKILL.md'
         payload.update(tool_input={'command': f'cat {stage}'}, tool_response=stage.read_text())

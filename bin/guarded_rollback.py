@@ -49,7 +49,8 @@ def instant(value):
 
 
 def merge_command(command):
-    """One literal pinned queue/merge command, without wrappers or bypass flags."""
+    """One literal pinned queue/merge command, without wrappers or bypass flags; a `cd <folder> &&` before it is none."""
+    command = re.sub(r"^\s*cd\s+[\w./~-]+\s*&&\s*", "", command)
     try:
         words = shlex.split(command)
     except ValueError:
@@ -69,7 +70,7 @@ def merge_command(command):
                 if repo:
                     return None
                 repo = value[len("github.com/"):] if value.startswith("github.com/") else value
-        elif word in ("--squash", "--merge", "--rebase"):
+        elif word in ("--squash", "-s", "--merge", "--rebase"):
             continue
         elif word.isdecimal() and not number:
             number = word
@@ -185,6 +186,99 @@ def transition_output(scope, output):
     if re.search(r"(?i)pull request " + target + r" will be added to the merge queue", output):
         return "queued"
     return None
+
+
+def silent_success(path, ident):
+    """True when this native merge command ended with exit code 0 and printed nothing. gh prints "merged" and "will be
+    added to the merge queue" only to a terminal, "was already merged" and "is already queued" always
+    (cli/cli pkg/cmd/pr/merge/merge.go infof and warnf), so silence is a merge or queue entry this command made."""
+    with open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if ident not in line or "tool_result" not in line and "function_call_output" not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            content = (row.get("message") or {}).get("content")
+            for item in content if isinstance(content, list) else []:
+                if isinstance(item, dict) and item.get("type") == "tool_result" and item.get("tool_use_id") == ident:
+                    text = item.get("content") or ""
+                    if isinstance(text, list):
+                        text = "\n".join(str(p.get("text") or "") for p in text if isinstance(p, dict))
+                    return item.get("is_error") is False and str(text).strip() in ("", "(Bash completed with no output)")
+            item = row.get("payload") or {}
+            if item.get("type") == "function_call_output" and item.get("call_id") == ident:
+                output = str(item.get("output") or "")
+                try:
+                    got = json.loads(output)
+                    return got.get("exit_code") == 0 and not str(got.get("output") or "").strip()
+                except (ValueError, AttributeError):
+                    return bool(re.search(r"Process exited with code 0\b[\s\S]*?\bOutput:\s*\Z", output))
+    return False
+
+
+def proven_merge(row, session, repo, pr, head, merged_at):
+    """True when the native transcript behind this signed row shows that its session's own command merged or queued
+    exactly this head. MERGED_AT is GitHub's: a merge well before the command is not its work."""
+    if (row.get("t") != "guarded-native-merge" or row.get("session_id") != session or row.get("head") != head
+            or str(row.get("repo", "")).lower() != repo.lower() or row.get("pr") != pr
+            or not native_path(row.get("transcript", ""), session)):
+        return False
+    native = native_merges(row["transcript"]).get(row.get("native_id"))
+    if not isinstance(native, dict) or {k: native.get(k) for k in ("pr", "repo", "head")} != dict(pr=pr, repo=row["repo"], head=head):
+        return False
+    if native.get("transition") in ("merged", "queued"):
+        return True
+    merged_at, ran = instant(merged_at), instant(native.get("native_at"))
+    before = [r for r in signed_rows(BEFORE) if all(r.get(k) == row.get(k) for k in
+              ("session_id", "transcript", "native_id", "repo", "pr", "head"))]
+    if merged_at and any(instant(r.get("at")) and instant(r["at"]) <= merged_at for r in before):
+        return True
+    return bool(merged_at and ran and merged_at >= ran - dt.timedelta(minutes=10)
+                and silent_success(row["transcript"], row["native_id"]))
+
+
+def merge_owner(repo, pr, pull, merge_sha, path=MERGES):
+    """The session on this machine whose own native command ordered this merge, '' when none is proven. The command alone
+    may only have queued it and the queue can throw it out, so PULL, GitHub's own record, must say merged at that head
+    with this merge commit."""
+    head, merged_at = (pull.get("head") or {}).get("sha"), pull.get("merged_at")
+    if pull.get("merged") is not True or not SHA.fullmatch(str(merge_sha)) or pull.get("merge_commit_sha") != merge_sha:
+        return ""
+    return next((r["session_id"] for r in reversed(signed_rows(path)) if r.get("pr") == str(pr) and r.get("head") == head
+                 and proven_merge(r, r.get("session_id"), repo, str(pr), head, merged_at)), "")
+
+
+def owner_here(question):
+    """This machine's answer to another one: {session, hold}, {} when no session here merged it. The holds he typed in
+    that session are only here, so they are read here; what cannot be read is a hold."""
+    repo, pr, pull = question["repo"], str(question["pr"]), question["pull"]
+    session = merge_owner(repo, pr, pull, question.get("merge_sha"))
+    if not session:
+        return {}
+    try:
+        hold = rollback_hold({}, str(Path.home()), repo, pr, pull, dict(scope=dict(
+            repo=repo, original_pr=int(pr), original_merge_sha=question["merge_sha"], session_id=session)))
+    except Exception as exc:  # noqa: BLE001 - any unread hold state is a hold
+        hold = f"the hold state of session {session} could not be read ({type(exc).__name__})"
+    return dict(session=session, hold=hold)
+
+
+def owner_elsewhere(root, question):
+    """Ask each registered machine of this repo's boundary which of its sessions merged the PR: {session, hold, machine}.
+    The records and their key stay on their machine. No answer is no proof."""
+    for machine in dl.relay_machines(Path(root)):
+        try:
+            done = subprocess.run(["hc", "exec", "--on", machine, "--timeout", "40", "-i", "python3",
+                                   ".agents/bin/guarded_rollback.py", "owner"], input=json.dumps(question), text=True,
+                                  capture_output=True, timeout=50)
+            got = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else {}
+            if got.get("session"):
+                return dict(session=str(got["session"]), hold=str(got.get("hold") or ""), machine=machine)
+        except (OSError, subprocess.TimeoutExpired, ValueError, IndexError, AttributeError):
+            continue
+    return {}
 
 
 def append_receipt(path, row):
@@ -517,19 +611,10 @@ def owned_merge(receipt, cwd, gh, path=MERGES):
         return False
     head = (original.get("head") or {}).get("sha")
     for row in signed_rows(path):
-        native = native_merges(row["transcript"]).get(row.get("native_id")) if native_path(row.get("transcript", ""), session) else None
-        basic = {k: native.get(k) for k in ("pr", "repo", "head")} if isinstance(native, dict) else {}
-        before = [r for r in signed_rows(BEFORE) if all(r.get(k) == row.get(k) for k in
-                  ("session_id", "transcript", "native_id", "repo", "pr", "head"))]
-        merged_at = instant(original.get("merged_at"))
-        causal = bool(native and native.get("transition") in ("merged", "queued"))
-        if before and merged_at:
-            causal = causal or any(instant(r.get("at")) and instant(r["at"]) <= merged_at for r in before)
-        if (row.get("t") == "guarded-native-merge" and row.get("session_id") == session
-                and str(row.get("repo", "")).lower() == repo.lower() and row.get("pr") == pr
-                and row.get("head") == head and causal
-                and basic == dict(pr=pr, repo=row["repo"], head=head)):
+        if proven_merge(row, session, repo, pr, head, original.get("merged_at")):
             return True
+        native = (native_merges(row["transcript"]).get(row.get("native_id")) if row.get("t") == "guarded-native-deploy"
+                  and native_path(row.get("transcript", ""), session) else None)
         if (row.get("t") == "guarded-native-deploy" and row.get("session_id") == session
                 and str(row.get("repo", "")).lower() == repo.lower() and native
                 and native.get("workflow") == row.get("workflow")):
@@ -801,11 +886,11 @@ def github(cwd, capability="github.write", *, deadline=None):
                         raise RuntimeError("Authenticated account changed during the GitHub read")
                 return data
 
-        def run(args):
+        def run(args, *, timeout=30):
             if capability == "github.read" and (len(args) != 2 or args[0] != "api"
                     or not isinstance(args[1], str) or not args[1].startswith("repos/")):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
-            return execute(args)
+            return execute(args, timeout)
 
         def graphql(query, *, search=None, timeout=30, verify_viewer=False):
             if not re.match(r"\s*(?:query\b|\{)", query) or re.search(r"\b(?:mutation|subscription)\b", query):
@@ -1184,10 +1269,15 @@ def rollback_hold(payload, where, slug, number, pr, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("capture", "dispatch"))
-    parser.add_argument("--file", required=True)
+    parser.add_argument("command", choices=("capture", "dispatch", "owner"))
+    parser.add_argument("--file", help="the payload; `owner` reads its question from stdin instead")
     parser.add_argument("--cwd", default=os.getcwd())
     args = parser.parse_args()
+    if args.command == "owner":
+        print(json.dumps(owner_here(json.loads(sys.stdin.read()))))
+        return 0
+    if not args.file:
+        parser.error("--file is required")
     data = json.loads(Path(args.file).read_text())
     if args.command == "capture":
         print("native merge receipts:", capture_merges(data))

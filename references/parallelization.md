@@ -887,7 +887,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
   launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
-  (`product-missing-N`) closes on its deploy and its `product-smoke` result, or retires unread as `not-observed`
+  (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
+  (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`
   when its merge predates that reading; `close` refuses it.
   TEST: `bin/work_queue.test.py QueueLock` (the fix for a check that held the lock over 7 minutes on
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
@@ -1896,7 +1897,12 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
   Right after each stage's skill run (Skill tool; on Codex, reading its SKILL.md), run
   `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
-  A new commit resets every receipt: on the final pushed head, run
+  For PRs opened after result-format publication, after each stage completes replace the opened-only call
+  with `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+  The recorder keeps a verified copy beside the ledger. Return that ledger and its sibling `stage-results/`
+  through the existing same-project handoff so landing can verify the saved bytes on its own machine.
+  Light keeps its original invocation receipt and two-argument API; pre-publication PRs get migration notes.
+  On the final pushed head, run
   `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
   lists, and return its output (`All stages ran` or `Not run: ...`) with that sha.
   ```
