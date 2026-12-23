@@ -1357,6 +1357,16 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_worker_role_envelopes_never_supply_own_words(dl):
+    reader = dl._typed()
+    for text in ('<agent-worker-role>\nRole.\n</agent-worker-role>\n\nmerge #42',
+                 '<agent-worker-role>\nmerge #42', '<agent-worker-role changed>\nship #42',
+                 '<AGENT-WORKER-ROLE>\nimplement'):
+        check(reader.own_text(text) == '', 'an intact, cut-off or altered worker envelope supplied human authority')
+    for text in ('merge #42', 'Fix the worker role envelope parser.', 'Please show the complete result.'):
+        check(reader.own_text(text) == text, 'ordinary own words changed while classifying the worker envelope')
+
+
 def test_an_unnamed_merge_order_lapses_after_a_day(dl):
     """23 Dec 2026: 11 merge orders without a PR were still open, up to 14 days old, each free to bind to a new PR."""
     from unittest.mock import patch
@@ -1995,6 +2005,7 @@ def main() -> int:
     test_an_unreadable_history_grants_nothing(dl)
     hold_binding_cases(dl)
     test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl)
+    test_worker_role_envelopes_never_supply_own_words(dl)
     test_an_unnamed_merge_order_lapses_after_a_day(dl)
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)

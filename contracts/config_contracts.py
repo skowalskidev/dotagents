@@ -347,6 +347,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon starts Codex with current shared instructions, the right project connectors and his chosen project-instruction boundary without copying configuration.",
         "purpose": "Native Codex launch, project policy, context, hook and installation adapter.",
         "criteria": [
+            "A managed Codex project-hook start announces canonical-page brief delivery once; native review stays, helper/Claude briefs stay unchanged, and task inference ignores the agent envelope (bin/agent_runtime.test.py; bin/worker_launch.test.py).",
             "PostToolUse delivers the Needs you advisory once per native tool, including Bash and Skill aliases. An advisory failure leaves sibling hooks and their decisions intact.",
             "Native context includes the same private boundary catalog; shared connector Stop decisions are preserved, with no fabricated Claude-only failure event support.",
             "Native hook and launcher entry points select installed Python 3.11+ before reading TOML, preserve caller arguments and environment, and report the prerequisite if unavailable. Importing a shared helper does not replace its caller.",

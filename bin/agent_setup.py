@@ -27,6 +27,9 @@ TIERS = ('top', 'design', 'mid', 'small')
 # Frozen parser data for historical launch briefs, never injected as instructions.
 LEGACY_WORKER_PREAMBLE = 'Worker file operations: inspect exact task-owned targets before cleanup. Use literal delete paths or quote EVERY variable expansion as "${VAR:?}" (for example, rm -f "${OUT:?}"/*.png). An unset or empty variable must abort. Follow references/code-best-practices.md, Agent-written shell. Keep native permissions active; never approve a prompt, widen permissions or retry a denied write/delete through another tool.'
 MANAGED_WORKER_MARKER = 'AGENT_WORKER_LAUNCH_ID'
+WORKER_PAGE_DELIVERY = 'AGENT_WORKER_PAGE_DELIVERY'
+WORKER_PAGE_OPEN = '<agent-worker-role>\n'
+WORKER_PAGE_CLOSE = '\n</agent-worker-role>\n\n'
 
 
 def worker_page(root=None):
@@ -76,14 +79,40 @@ def worker_context(environment=None, root=None):
             raise IndexError
     except IndexError:
         raise ValueError('worker page has no file operations rule') from None
-    if env.get(MANAGED_WORKER_MARKER):
+    if env.get(MANAGED_WORKER_MARKER) and env.get(WORKER_PAGE_DELIVERY) != 'brief':
         return 'Session role: delegated worker (AGENT_DELEGATED_WORKER=1).\n' + page
     return notice + '\n\n' + safeguard
 
 
+def worker_role_envelope(text):
+    """An intact, cut-off or altered machine envelope is agent text, never human authority."""
+    return text.lstrip()[:48].casefold().startswith(('<agent-worker-role', '</agent-worker-role'))
+
+
+def worker_brief_task(text):
+    """Remove complete generated envelopes without consulting the current page."""
+    while text.startswith(WORKER_PAGE_OPEN):
+        _, end, task = text.partition(WORKER_PAGE_CLOSE)
+        if not end:
+            break  # preserve an unreadable task; the delivery owner refuses it
+        text = task
+    return text.strip()
+
+
 def worker_task_text(text):
-    """Strip old injected instructions without consulting today's page or registry."""
-    return text.replace(LEGACY_WORKER_PREAMBLE, '').strip()
+    """Inference reads task words, including historical recovery briefs."""
+    return worker_brief_task(text).replace(LEGACY_WORKER_PREAMBLE, '').strip()
+
+
+def worker_page_brief(text, root=None):
+    """Recovery replaces its old envelope, never stacking copies or storing role wording."""
+    task = worker_task_text(text)
+    if worker_role_envelope(task):
+        raise ValueError('worker page brief envelope is incomplete or altered')
+    page = worker_page(root)
+    # Validate the same file-operations requirement as native delivery.
+    worker_context({'AGENT_DELEGATED_WORKER':'1'}, root)
+    return WORKER_PAGE_OPEN+page+WORKER_PAGE_CLOSE+task
 
 # The ONLY model-ish names allowed in engine code: Claude's own CLI tier aliases, which Anthropic
 # keeps pointed at the recommended current model per tier. No version is pinned here. OpenAI has no

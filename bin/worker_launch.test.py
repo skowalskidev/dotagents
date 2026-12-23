@@ -1070,6 +1070,39 @@ with tempfile.TemporaryDirectory() as backlog:
         queued = alloc.read_parked()
         check(len(queued) == 1 and queued[0]['size'] == 'small', 'the busy CLI duplicated or lost --job')
 
+def test_destination_worker_page_fallback_is_classified_only_from_task():
+    import agent_runtime
+    import agent_setup
+    task = 'Fix one script and run its unit tests.'
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory);(root/'contracts').mkdir()
+        (root/'contracts/agent_roles.json').write_text(json.dumps({'roles':[{'role':'worker','skill':'work-worker'}]}))
+        page=root/'skills/sk/skills/work-worker/SKILL.md';page.parent.mkdir(parents=True)
+        page.write_text('# Worker\nPayment access simulator build tests.\n\n## File operations\n\nKeep the fixture files safe.')
+        wrapped=agent_setup.worker_page_brief(task,root)
+        with mock.patch.object(worker_launch,'brief_files',return_value=[]) as files:
+            check(worker_launch.native_parts(wrapped)==[task],'role text entered platform inference')
+            check(files.call_args.args[0]==task,'role file links entered inference file reads')
+        state,run=fake_hc(True);request=args('here');request.brief=wrapped
+        with mock.patch.object(worker_launch,'place_worker',side_effect=transport_placement), \
+             mock.patch.object(worker_launch,'order',return_value=['openai']):
+            rc,result=worker_launch.launch(request,run=run,sleep=lambda _:None)
+        check(rc==0 and state['runs'][0][-1]==task,'sender retained a recovered role envelope in task inference or dispatch')
+        env={'AGENT_DELEGATED_WORKER':'1','AGENT_WORKER_LAUNCH_ID':'launch','AGENT_WORKER_BRIEF_SHA256':'task-digest'}
+        with mock.patch.object(agent_runtime,'ROOT',root),mock.patch.object(agent_runtime,'project_hooks',return_value=True), \
+             contextlib.redirect_stderr(io.StringIO()) as notice:
+            delivered=agent_runtime.worker_page_delivery([task],root,env)
+        check(delivered[-1].count('Payment access simulator build tests.')==1,'destination project-hook start did not add exactly one canonical page')
+        check(notice.getvalue().count('worker page delivered in task brief')==1,'destination did not announce brief delivery once')
+        with mock.patch.object(agent_runtime,'project_hooks',return_value=False):
+            check(agent_runtime.worker_page_delivery([task],root,dict(env))==[task],'no-project-hook start changed its task brief')
+        for provider,words in (('anthropic',[task]),('openai',['exec','helper'])):
+            child=agent_runtime.worker_environment(words,env,provider)
+            check(child.get('AGENT_WORKER_PAGE_DELIVERY')!='brief','helper or Claude inherited brief delivery')
+
+
+test_destination_worker_page_fallback_is_classified_only_from_task()
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)
