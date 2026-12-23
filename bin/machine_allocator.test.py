@@ -3004,7 +3004,11 @@ class Cli(unittest.TestCase):
             try:
                 readable, _, _ = select.select([waiter.stderr], [], [], 30)
                 self.assertTrue(readable, 'placement did not enter its remote wait')
-                waiting = waiter.stderr.readline()
+                waiting = ''
+                for line in waiter.stderr:  # a host's own notes can come first; the wait ends by itself in a minute
+                    waiting += line
+                    if 'remote-first' in line:
+                        break
                 self.assertIsNone(waiter.poll())  # a cool Mac does not bypass the remote's short wait
                 registry.write_text(json.dumps({'machines': [MAC, LINUX]}))
                 out, err = waiter.communicate(timeout=30)
