@@ -187,9 +187,10 @@ class Sweep(unittest.TestCase):
     def test_another_owners_repo_is_left_alone_alone_or_inside_our_scratch(self):
         theirs = self.clone("theirs", owner="someone")
         scratch = self.scratch / "s" / e.scratch_number(ENDED)
-        inner = self.clone("lib", owner="someone", where=scratch)
+        inner, beside = self.clone("lib", owner="someone", where=scratch), self.scratch / "p" / ENDED
+        beside.mkdir(parents=True)
         out = self.sweep(400)
-        self.assertTrue(theirs.exists() and inner.exists(), out)
+        self.assertTrue(theirs.exists() and inner.exists() and beside.exists(), out)
         self.assertIn("another owner's repo", str(out["kept"]))
 
     def test_a_folder_something_still_names_stays(self):
@@ -209,18 +210,20 @@ class Sweep(unittest.TestCase):
             with patch.object(e, "paused_sessions", return_value={paused.stem}):
                 out = self.sweep(400)
             self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True,) * 3, f"{note}: {out}")
-            self.assertEqual(set(out["kept"].values()), {e.NAMED})
+            self.assertLessEqual(set(out["kept"].values()), {e.NAMED, "another folder of this session stays"})
             note.write_text(before)
         with patch.object(e, "home_names", return_value=e.mentions([]) | {by_number.name}):
             self.sweep(400)
-        self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True, False, False),
+        self.assertEqual((by_number.exists(), by_path.exists(), temp.exists()), (True, True, False),
                          "the home machine's notes count on a server too, and an unnamed folder goes")
         with patch.object(e, "home_names", side_effect=OSError):
             self.assertIn("skipped", self.sweep(400))
         self.assertTrue(by_number.exists(), "with an unreadable list nothing goes")
 
     def test_pictures_and_notes_wait_twelve_hours_on_a_full_machine_too(self):
-        plain, shots, pushed = self.scratch / "p" / ENDED, self.scratch / "s" / e.scratch_number(ENDED), self.clone("pushed")
+        other = "44444444-4444-4444-8444-444444444444"
+        (self.projects / "p" / f"{other}.jsonl").write_text("{}\n")
+        plain, shots, pushed = self.scratch / "p" / other, self.scratch / "s" / e.scratch_number(ENDED), self.clone("pushed")
         ignored = self.clone("ignored")
         (ignored / ".git" / "info" / "exclude").write_text("*.mp4\n")
         (ignored / "walk.mp4").write_text("v")
@@ -312,13 +315,38 @@ class Sweep(unittest.TestCase):
         tail = subprocess.Popen(["tail", "-f", str(gone / "scratchpad" / "big")], stdout=subprocess.PIPE)
         tail.stdout.read(1)  # it holds the file now
         self.sweep(13)
-        self.assertEqual((gone.exists(), tasks.exists()), (True, False), "an open file keeps its folder")
+        self.assertEqual((gone.exists(), tasks.exists()), (True, True), "an open file keeps every folder of its session")
         tail.kill()
         tail.wait()
         tail.stdout.close()
         out = self.sweep(13)
         self.assertEqual((gone.exists(), tasks.exists(), live.exists(), unknown.exists()), (False, False, True, True), out)
-        self.assertEqual(out["bytes"], 1000)
+        self.assertEqual(out["bytes"], 2000)
+
+    def test_a_session_counts_as_one_and_a_held_folder_can_be_put_back(self):
+        """23 Dec 2026: the list for one server removed a folder of five sessions whose other folder had to stay."""
+        old, other = self.scratch / "p" / ENDED, self.scratch / "s" / e.scratch_number(ENDED)
+        for d in (old, other):
+            (d / "scratchpad").mkdir(parents=True)
+            (d / "scratchpad" / "note.md").write_text(d.name)
+        (old / "scratchpad" / "link").symlink_to("note.md")
+        with patch.object(e, "named_here", return_value={e.mention_of(other)}):
+            out = self.sweep(400, dry=True)
+            self.assertEqual((out["removed"], sorted(out["kept"])), ([], sorted([str(old), str(other)])), "one named folder keeps the other")
+        os.utime(other / "scratchpad" / "note.md", (time.time() + 395 * HOUR,) * 2)
+        self.assertEqual(self.sweep(400)["removed"], [], "one young folder keeps the other")
+        self.assertTrue(old.exists())
+        os.utime(other / "scratchpad" / "note.md", (time.time(),) * 2)
+        e.MENTIONS.with_name("ended-sessions-first-pass").unlink()  # the pass above moved nothing
+        self.assertEqual(sorted(self.sweep(400)["removed"]), sorted([str(old), str(other)]))
+        self.assertFalse(old.exists() or other.exists())
+        with patch("builtins.print"):
+            self.assertEqual(e.main(["put-back", str(old)]), 0)
+        self.assertEqual(((old / "scratchpad" / "note.md").read_text(), os.readlink(old / "scratchpad" / "link")), (ENDED, "note.md"))
+        self.assertFalse(other.exists(), "only the named folder comes back")
+        with self.assertRaises(SystemExit):
+            e.put_back(old)  # something stands there now
+        self.assertEqual((old / "scratchpad" / "note.md").read_text(), ENDED)
 
     def test_a_full_machine_shortens_the_wait(self):
         d = self.scratch / "s" / e.scratch_number(ENDED)
