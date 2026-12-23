@@ -11,7 +11,7 @@ from pathlib import Path
 import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
 _state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
 atexit.register(_state_shutil.rmtree, _state, True)
-_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock")
+_state_os.environ.update(AGENT_DOOR_STATE=_state + "/door", AGENT_ROLES_LOCK=_state + "/lock", AGENT_SENDS_STORE=_state + "/sends.jsonl")
 
 SCRIPT = Path(__file__).resolve().parent / "worker_liveness.py"
 FAILS = []
@@ -315,6 +315,38 @@ def test_a_report_returned_in_the_parent_agent_call_is_done():
                 check(not note.call_args.args[3],'the prompt hook called a returned helper stalled')
 
 test_a_report_returned_in_the_parent_agent_call_is_done()
+
+
+# The note tells an agent's message from Simon's words: the message counter never delays or drops it.
+def test_the_send_is_noted_before_it_is_counted_and_a_bad_counter_costs_nothing():
+    import time
+    sys.path.insert(0, str(SCRIPT.parent))
+    import agent_door
+    import agent_sends
+    import worker_liveness as wl
+    payload = {'hook_event_name': 'PreToolUse', 'session_id': 's1',
+               'tool_input': {'command': "hc send t1 'one' ; hc send t2 'two' ; hc send t3 'three'"}}
+    for label, counter in (('slow', lambda *a: time.sleep(3)), ('broken', RuntimeError('fixture'))):
+        order = []
+        def count(*a, counter=counter):
+            order.append('count')
+            if isinstance(counter, Exception):
+                raise counter
+            counter()
+        began = time.monotonic()
+        with patch.object(agent_door, 'check', side_effect=count), patch.object(wl, 'hc_json', return_value={}), \
+                patch.object(agent_sends, 'note', side_effect=lambda sends: order.append('note')), \
+                patch.object(wl, 'state_dir', return_value=Path(_state)):
+            try:
+                wl.send_hook(payload)
+            except RuntimeError:
+                pass
+        took = time.monotonic() - began
+        check(order[:1] == ['note'], f'a {label} counter ran before the send was noted: {order}')
+        check(took < 2.8, f'a {label} counter delayed the send hook {took:.1f} s')
+
+
+test_the_send_is_noted_before_it_is_counted_and_a_bad_counter_costs_nothing()
 
 for f in FAILS:
     print("FAIL", f)

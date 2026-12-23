@@ -224,7 +224,10 @@ def tab_for(roles, role):
 
 
 def is_role_agent(t, role, space, profile=None, owner=True, tab=None, scope="project"):
-    """A live locally labelled role of one scope/profile. Names and tabs carry no authority."""
+    """A live agent (not a shell) on this machine of one scope/profile: labelled with the role, named for it, or
+    parentless in its tab; a labelled one must carry this profile's label (the owner's also takes an unlabelled
+    legacy agent). An unlabelled agent counts when it sits in the role's tab of this space, or (the owner's only)
+    in a space of its own named for the role. A Sub-orchestrator and a config-scope agent are found by label only."""
     if t.get("state") != "live" or "/" in str(t.get("address", "")):
         return False
     labels = t.get("labels") or {}
@@ -236,7 +239,13 @@ def is_role_agent(t, role, space, profile=None, owner=True, tab=None, scope="pro
     if labels.get("role") == role:  # set by start, before the agent reports what it is
         mine = labels.get("profile")
         return mine == profile if role == SUB or mine or profile is None else owner
-    return False  # Names and tabs are presentation, never role identity.
+    if role == SUB:
+        return False
+    if t.get("agent") in SHELLS or t.get("parent"):
+        return owner and t.get("name") == role and t.get("agent") not in SHELLS
+    full = str(t.get("where") or "")
+    return ((owner and t.get("name") == role) or (bool(tab) and full == f"{space} / {tab}")
+            or (owner and bool(tab) and where == tab))
 
 
 def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=None, scope="project", area=""):
@@ -251,6 +260,9 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=
         labelled = [dict(t, labels={"role": role, **({"profile": tagged[t["address"]]} if t["address"] in tagged else {})})
                     for t in _terminals(f"role={role}")]
         terminals = labelled
+        if role != SUB:  # one without the label still counts; a second one is never started beside it
+            known = {t["address"] for t in labelled}
+            terminals = labelled + [t for t in _terminals() if t["address"] not in known]
         if role == SUB:
             for t in terminals:
                 native = _run(["hc","get",t["address"],"--json"])
@@ -262,6 +274,7 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=
     area = "config" if role == SUB and scope == "config" else area
     found = [t for t in terminals if is_role_agent(t, role, space, profile, owner, tab_for(roles, role), scope)
              and (role != SUB or t.get("parent") and (t.get("labels") or {}).get("area") == area)]
+    found.sort(key=lambda t: (t.get("labels") or {}).get("role") != role)  # the labelled one first
     return found[0] if found else None
 
 
@@ -404,8 +417,9 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None):
-    """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22)."""
+def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True):
+    """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
+    wake=False starts nobody."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
     if target_profile is not None:
@@ -416,6 +430,8 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
     if not t and target_profile is not None:
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
+    if not t and not wake:
+        return 2, f"WAITING: no live {role}; nobody is started for this message"
     if not t:
         with _one_at_a_time():
             t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)

@@ -109,6 +109,20 @@ for name, r in roles.items():
               f"parallelization.md Agent roles table does not match agent_roles.json for {name}")
         skill = (ROOT / "skills" / "sk" / "skills" / r["skill"] / "SKILL.md").read_text()
         check("contracts/agent_roles.json" in skill, f"{r['skill']} does not read contracts/agent_roles.json")
+# 24 Dec 2026: the texts said two things about the same case.
+_learn = (ROOT / "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md").read_text()
+_by_repo = " ".join(ref[ref.index("**DO route work by the repo it changes"):].split("\n- **")[0].split())
+check("send sub-orchestrator --scope config" in _by_repo, "config work typed in a client's space goes to the config Sub-orchestrator")
+check("Role lookup uses labels only." not in ref, "only a Sub-orchestrator is found by labels alone")
+check("DO run it twice, at most" not in ref and "TEST: a plan has at most 2 runs;" not in ref,
+      "the limit of two plan checks holds for the runs by hand; the runs by itself come on top")
+check("The active session owns the change" not in _learn, "the config Sub-orchestrator owns a config change")
+_filing = ref[ref.index("### The check on open asks"):ref.index("### The plan check")]
+check("Once `FILES` in `bin/ask_audit.py` is on" in _filing, "filing rows is asked for only after the switch is on")
+_tier = ref[ref.index("## There is no middle tier"):ref.index("## Never trust a sub-agent")]
+_last = " ".join(_tier.strip().split("\n\n")[-1].split())
+check("23 Dec 2026" in _last and "[Sub-orchestrator](#sub-orchestrator)" in _last,
+      "the section that rejects a middle tier ends with its one dated exception")
 # find: the live role agent, never its space's leftover shell, a remote row or a child in another space.
 fleet = [
     {"address": "t34", "agent": "zsh", "state": "live", "where": "Reviewer / 1"},
@@ -119,7 +133,7 @@ fleet = [
 check((ar.find(roles, "reviewer", fleet) or {}).get("address") == "t60", "find picks the labelled live Reviewer agent")
 check(ar.find(roles, "reviewer", fleet[:3]) is None, "a shell, a child elsewhere and a remote row are no Reviewer")
 check((ar.find(roles, "reviewer", [{"address": "t61", "agent": "codex", "state": "live", "where": "Reviewer / 1"}])
-       or {}).get("address") is None, "a tab alone proves no Reviewer role")
+       or {}).get("address") == "t61", "a parentless agent in the Reviewer space is the Reviewer")
 # Profiles: each company or client gets its own role spaces and role agents; the owner keeps the plain names.
 IDENT = {"profiles": {"personal": {"label": "Personal", "owner": True},
                       "acme": {"label": "Acme", "class": "work", "match": ["AcmeOrg/"]}}}
@@ -143,8 +157,8 @@ check((ar.find(roles, "reviewer", pfleet[:1], "personal", True, IDENT) or {}).ge
 check(ar.find(roles, "reviewer", pfleet[:1] + pfleet[2:], "acme", False, IDENT) is None,
       "a client's find never takes the owner's Reviewer, labelled or legacy")
 check((ar.find(roles, "reviewer", [{"address": "t73", "agent": "codex", "state": "live", "where": "Acme / Reviewer"}],
-               "acme", False, IDENT) or {}).get("address") is None,
-      "a client tab alone proves no Reviewer role")
+               "acme", False, IDENT) or {}).get("address") == "t73",
+      "a parentless agent in the client space's Reviewer tab is its Reviewer")
 check(ar.find(roles, "orchestrator", [{"address": "t74", "agent": "codex", "state": "live", "name": "orchestrator",
                                         "where": "x / 1"}], "acme", False, IDENT) is None,
       "an agent named orchestrator outside the client's space is not the client's Orchestrator")
@@ -181,12 +195,30 @@ check("--project" not in Path(ar.__file__).read_text(), "no per-project Orchestr
 
 tabbed = [{"address": "t90", "state": "live", "agent": "claude", "where": "Acme / Orchestrator"},
           {"address": "t91", "state": "live", "agent": "claude", "where": "Orchestrator / 1"}]
-check((ar.find(roles, "orchestrator", tabbed, "acme", False, IDENT) or {}).get("address") is None,
-      "an unlabelled profile tab proves no Orchestrator role")
-check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}).get("address") is None,
-      "an old space name proves no Orchestrator role")
+check((ar.find(roles, "orchestrator", tabbed, "acme", False, IDENT) or {}).get("address") == "t90",
+      "an unlabelled agent in the profile space's Orchestrator tab is that profile's Orchestrator")
+check((ar.find(roles, "orchestrator", tabbed[1:], "personal", True, IDENT) or {}).get("address") == "t91",
+      "the owner's old Orchestrator space still counts until its agent ends")
 check(ar.find(roles, "orchestrator", tabbed[1:], "acme", False, IDENT) is None,
       "a client never takes the owner's old Orchestrator space")
+both = [{"address": "t92", "state": "live", "agent": "claude", "where": "Personal / Orchestrator"}, dict(one[0])]
+check((ar.find(roles, "orchestrator", both, "personal", True, IDENT) or {}).get("address") == "t80",
+      "the labelled Orchestrator comes before an unlabelled one in its tab")
+check(ar.find(roles, "sub-orchestrator", [{"address": "t93", "state": "live", "agent": "claude", "parent": "t1",
+                                           "name": "sub-orchestrator", "where": "Personal / Orchestrator"}], "personal", True, IDENT) is None,
+      "a Sub-orchestrator is found by its labels only")
+
+from unittest.mock import patch as _patch
+import worker_liveness as _live
+_tab = {"address": "t90", "state": "live", "agent": "claude-code", "where": "Personal / Orchestrator"}
+with _patch.object(ar, "_terminals", side_effect=lambda *tags: [] if tags else [dict(_tab)]), \
+        _patch.object(ar, "profile_here", return_value=("personal", True)), \
+        _patch.object(ar.boundaries, "profiles", return_value=IDENT["profiles"]), \
+        _patch.object(ar, "start", return_value="second") as _started, \
+        _patch.object(_live, "dispatch", return_value={"delivered": True}):
+    _got = ar.send(roles, "orchestrator", "/repo", "a report")
+    check(_got == (0, "t90") and not _started.called,
+          f"send reaches the unlabelled Orchestrator in its own tab and starts no second one: {_got}")
 
 # Homes: the Orchestrator lives in its profile's space (Simon's own opens at his home folder: this computer drives
 # Herdr and every machine); the Reviewer lives in the space of the repo it reviews.
@@ -205,8 +237,8 @@ with _tf.TemporaryDirectory() as _td:
     check(ar.home_folder(roles, "reviewer", str(repo), "personal", IDENT) == str(repo.resolve()),
           "the Reviewer's space opens at the repo")
     rev = [{"address": "t95", "state": "live", "agent": "claude", "where": "shop-app / Reviewer"}]
-    check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") is None,
-          "an unlabelled repo tab proves no Reviewer role")
+    check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
+          "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
 
 from unittest.mock import patch
 with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={

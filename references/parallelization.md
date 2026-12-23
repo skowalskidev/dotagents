@@ -1088,8 +1088,9 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   company's or client's login ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
 - **DO route work by the repo it changes, not by the space it was asked in:** a task typed in a client's
   Orchestrator that changes `~/.agents` or the Herdr theme repo belongs to Simon's own profile (those repos
-  resolve to it), so hand it to that profile's Orchestrator with `agent_roles.py send orchestrator --cwd
-  <that repo>` instead of a subagent under the client. The client's resources then never touch his config,
+  resolve to it), so hand theme work to that profile's Orchestrator with `agent_roles.py send orchestrator --cwd
+  <that repo>`, and `~/.agents` work to the config Sub-orchestrator with `agent_roles.py send sub-orchestrator
+  --scope config`, instead of a subagent under the client. The client's resources then never touch his config,
   and his config work shows under his own profile. Machines he owns serve every profile; resources follow
   the repo's profile (AWS: an account is the isolation unit, [Well-Architected SEC01-BP01](https://docs.aws.amazon.com/wellarchitected/latest/framework/sec_securely_operate_multi_accounts.html)).
 
@@ -1191,7 +1192,7 @@ line.
 
 DO use the one `sub-orchestrator` row and `/sk:work-sub-orchestrator` for both scopes. A project area opens when at least three workers share files or decisions for more than 24 hours, holds three to five workers, and merges or closes below three. Single PRs stay under the Orchestrator. The Orchestrator names the area and routes by its label.
 
-DO start project areas through `agent_roles.py start sub-orchestrator --area <slug> --cwd <repo> "<brief>"` from their native Orchestrator. Workers and Sub-orchestrators cannot start a layer. The service uses `hc run --parent` and role/scope/area labels, with `--outlive-parent`; the child survives a Top handover and ends by its own idle rule. Prove the native Top parent at startup; later lookup uses role/scope/area/profile labels and the immutable nonempty birth parent, even after that parent ends or loses its role label. Its lowercase name is `sub-orchestrator-<area>`, including `sub-orchestrator-config`. Role lookup uses labels only. The native app cannot attach that child to an exact named tab yet; no custom attachment layer is added.
+DO start project areas through `agent_roles.py start sub-orchestrator --area <slug> --cwd <repo> "<brief>"` from their native Orchestrator. Workers and Sub-orchestrators cannot start a layer. The service uses `hc run --parent` and role/scope/area labels, with `--outlive-parent`; the child survives a Top handover and ends by its own idle rule. Prove the native Top parent at startup; later lookup uses role/scope/area/profile labels and the immutable nonempty birth parent, even after that parent ends or loses its role label. Its lowercase name is `sub-orchestrator-<area>`, including `sub-orchestrator-config`. A Sub-orchestrator is found by its labels only; an Orchestrator or Reviewer by its label first, then its name or space. The native app cannot attach that child to an exact named tab yet; no custom attachment layer is added.
 
 Its config-scope work is the config repo, its asks are the messages sent to it, and it lands through `/sk:agent-config-update` and `/sk:agent-config-sync`. It runs no project work and no review belt, writes nothing to Simon, and sends the proof to the Orchestrator of the profile that asked.
 
@@ -1208,7 +1209,7 @@ DO keep the top Orchestrator's independent checks: every ask against the origina
 The config Sub-orchestrator keeps one list of everything Simon asked, made by code from the messages he typed (`bin/ask_audit.py`).
 **DO start every ask as missing and let only proof change that:** a merged pull request, a commit on main, a row closed with
 evidence, or his own later words for a dropped one. "The agent says it is done" is no proof.
-**DO give every missing ask an owner the moment it is found:** `ask_audit.py run --file` writes one row in his words, for the
+**Once `FILES` in `bin/ask_audit.py` is on, DO give every missing ask an owner the moment it is found:** `ask_audit.py run --file` writes one row in his words, for the
 Orchestrator or, when it is about the agents, for the config Sub-orchestrator. Again missing at the next run: that ask goes first.
 **DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
 **DON'T close a row to silence it.** Closed without proof, it opens again. **DON'T let the check merge, send, spend or answer for him.**
@@ -1225,7 +1226,7 @@ A check, not a role (`contracts/agent_roles.json` `checks.plan`), run by `bin/au
 Simon's words, the plan in order, the evidence and `KPIS.md`. It holds no chat, never talks to Simon and approves
 nothing. WHY: on 2026-12-22 the Orchestrator started a repair while the work it should learn from was still running, so
 an Orchestrator checking only its workers could not have caught it.
-**DO run it twice, at most, on a plan with 3 or more dependent steps, or one that changes running work, a hook or a check:**
+**DO run it by hand twice, at most, on a plan with 3 or more dependent steps, or one that changes running work, a hook or a check:**
 `auditor.py ask --caller <you> --moment before --words <file> --plan <file> --evidence <file>` before the first step starts,
 and `--moment end` once, with what was built and checked as the evidence.
 **It also runs by itself** (`auditor.py tick`, started by `bin/supervisor.py` in the background on the home machine): `before` when 3
@@ -1244,7 +1245,7 @@ and every guard: the plan check is an extra look and replaces none of them.
 building) holds nothing. **DO record what it failed to say with `miss`** when Simon or an agent finds it: the case is saved,
 and `cases` replays them after a change to its instructions. `report` gives runs, right, wrong, misses, time and tokens.
 Status: promising, not proven. It passed one blind case and one plan of our own, so nothing refuses work without it.
-TEST: a plan has at most 2 runs; no text of Simon's leaves `state/auditor`.
+TEST: a plan has at most 2 runs by hand, and the runs by itself add one `before` per batch of 3 new steps and one `end` a day; no text of Simon's leaves `state/auditor`.
 
 ### Reports from a worker on another machine
 
@@ -2174,6 +2175,11 @@ documented case is a reviewer dispatching a verifier per finding, for context hy
 **Honest limit of this decision:** nobody anywhere has measured a tree against a flat pool. The case
 is circumstantial — vendor design decisions, a deleted tutorial, bug reports, missing capabilities —
 not experimental. What IS well-supported is the other half: spec quality and disjoint ownership.
+
+**Exception, 23 Dec 2026:** one middle role now exists, the § [Sub-orchestrator](#sub-orchestrator), only where
+three or more workers share files or decisions for more than a day, one layer only. New evidence: in the measured
+top thread 72% of its model calls were answers to worker messages, with 20 to 31 thread summaries a day, and two
+independent judges ranked this role first. Everything else in this section still holds.
 
 ## Never trust a sub-agent's self-report — verify on disk
 - Agents will confidently tell you a file is clean when they never touched it. After every delegated batch, inspect it yourself with `grep`/`git diff`; defer automated tests to the final gate. Treat the report as a claim to check, not evidence.

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""What became of every ask Simon typed: the config Sub-orchestrator's check on what is still open.
+"""What became of the asks Simon typed: the config Sub-orchestrator's check on what is still open.
 
 Why: on 23 Dec 2026 he had to ask again for things he had asked before. The caller of the end check wrote down his words,
 so an ask the caller forgot was invisible, and an agent had dropped one of his asks on its own numbers.
 
-  1. LIST, by code: every message he typed, from the chats themselves (never a list a caller typed).
+  1. LIST, by code: every message he typed in a Claude chat of this project or of the config repo, on this machine, in the
+     last 7 days, from the chats themselves (never a list a caller typed). Codex chats, chats on other machines and older
+     messages are not read.
   2. ASKS, by a model: each message becomes its asks, each with his exact words. A message with no answer is listed as unread.
   3. PROOF, by code: pull requests, commits on main, obligation rows, workers and replies that match, searched with SQLite FTS5.
   4. VERDICT, by a model: done, running, waiting, answered, dropped or missing, naming its proof.
@@ -14,7 +16,7 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
      A merged pull request whose check on production is still open is "landed", never done; that check is its row, so it gets no
      second one. An open ask names the last step that has a receipt.
 
-  6. ROWS: with --file each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
+  6. ROWS: with --file, once FILES below is on (until then every run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
      So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
@@ -72,6 +74,8 @@ STALE_S = 24 * 3600         # work with no sign of life for a day is not running
 LONG = 500                  # a message this long is read twice: the second time only for what the first list left out
 SETTLED = ("done", "answered", "dropped")
 SOURCE = "ask-audit"
+FILES = False  # on only after 38 of 40 of his asks, drawn and judged by hand, agree
+WINDOW_DAYS = 7  # how far back one run reads his messages unless --since says otherwise
 ORIGINAL = re.compile(r"[^\s\"'()<>`]+?\.(?:png|jpe?g|webp|gif|svg|heic|pdf|html?|fig|mp4|mov|docx?|pptx?|xlsx?|csv)\b"
                       r"|https?://(?:[\w-]+\.)*(?:figma\.com|claude\.ai)/[^\s\"')>]+", re.I)
 NOISE = re.compile(r"<(task-notification|system-reminder|system_instruction|local-command-std(?:out|err)|local-command-caveat|"
@@ -163,6 +167,12 @@ def worker_chats():
     return out
 
 
+def sub_brief():
+    """How a Sub-orchestrator's opening brief starts (bin/agent_roles.py start_sub): an agent wrote it."""
+    import agent_roles
+    return f"/sk:{agent_roles.load()[agent_roles.SUB]['skill']} "
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first."""
     name = Path(root).name
@@ -191,7 +201,7 @@ def read_chats(root, since, until):
                 text = his_words(row)
                 if not text:
                     continue
-                brief, first = first and path.stem in workers, False
+                brief, first = first and (path.stem in workers or text.startswith(sub_brief())), False
                 if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
                     seen.add((round(t), text))
                     mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root})
@@ -639,15 +649,16 @@ def put_down(root, asks, now=None, filed=None):
 TELL_AGAIN_S, TELL_MAX = obligations.ALERT_AGAIN_S, 8
 
 
-def role_send(root, scope, message):
-    """True on confirmed role delivery. Config messages atomically wake their shared service; an absent project Top leaves its rows waiting."""
+def role_send(root, scope, message, wake=True):
+    """True on confirmed role delivery. Config messages atomically wake their shared service (not with wake=False); an absent
+    project Top leaves its rows waiting."""
     import agent_roles
     roles, cwd = agent_roles.load(), str(CONFIG if scope == "config" else root)
     role = "sub-orchestrator" if scope == "config" else "orchestrator"
-    if scope != "config":
+    if scope != "config" or not wake:
         profile, owner = agent_roles.profile_here(cwd)
         if not agent_roles.find(roles,role,profile=profile,owner=owner,cwd=cwd,scope=scope): return False
-    return agent_roles.send(roles,role,cwd,message,scope=scope)[0] == 0
+    return agent_roles.send(roles,role,cwd,message,scope=scope,**({} if wake else {"wake": False}))[0] == 0
 
 
 def hand_over(root, asks, told, filed, now=None, send=role_send):
@@ -767,9 +778,18 @@ def keep_run(row):
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def quiet():
+    """The same quiet reading the allocator uses."""
+    import machine_allocator
+    return machine_allocator.quiet_active(machine_allocator.read_hold())
+
+
 def tick(a, now=None):
     """The run nobody has to start. A failed one is written down, so it cannot look like a quiet one."""
     now = now or time.time()
+    if quiet():
+        print("ask_audit: this machine was told to be quiet; the first run after that is due")
+        return 0
     RUNS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(RUNS.with_suffix(".lock"), "w") as lock:
         try:
@@ -777,7 +797,7 @@ def tick(a, now=None):
         except BlockingIOError:
             print("ask_audit: another run is at work")
             return 0
-        last = max([r["at"] for r in runs() if r["root"] == a.root and r["ok"]], default=0)
+        last = max([r["at"] for r in runs() if r["root"] == a.root], default=0)  # a failed run waits its turn too
         if now - last < a.every * 3600:
             print(f"ask_audit: last run {(now - last) / 60:.0f} min ago")
             return 0
@@ -801,6 +821,7 @@ def report(a, now=None):
     good = [r for r in got if r["ok"]]
     print(f"{len(got)} runs in {a.days:g} days, {len(got) - len(good)} failed; "
           + (f"last good one {(now - max(r['at'] for r in good)) / 3600:.1f} h ago" if good else "NO GOOD RUN: nobody checks his asks"))
+    print(f"Not read, so an empty list says nothing about them: Codex chats, chats on other machines, messages older than {WINDOW_DAYS} days.")
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
               + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
@@ -808,7 +829,11 @@ def report(a, now=None):
 
 
 def one_run(a, until):
-    since = epoch(getattr(a, "since", "")) or until - 7 * 86400
+    since = epoch(getattr(a, "since", "")) or until - WINDOW_DAYS * 86400
+    file = getattr(a, "file", False)
+    if file and not FILES:
+        print("ask_audit: filing is off (FILES in bin/ask_audit.py): this run only reads")
+        file = False
     path = getattr(a, "words", "")
     words, at = Path(path).read_text(encoding="utf-8") if path else "", epoch(getattr(a, "at", ""))
     said, docs = gather(a.root, at if words else since, until, words, at)
@@ -817,14 +842,14 @@ def one_run(a, until):
         said = said[:1]
     memory = Memory(None if words else auditor.STATE / "asks.json")
     asks, meter = audit(said, docs, until, memory=memory)
-    if getattr(a, "file", False) and not words:
+    if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
         told, nobody = hand_over(a.root, asks, memory.told, memory.filed)
         memory.save()
         meter.update(opened=len(opened), closed=len(closed), handed=told, nobody_there=nobody)
     if not words:
         try:
-            meter["loops"] = loops(a.root, until, getattr(a, "file", False))
+            meter["loops"] = loops(a.root, until, file)
         except (Exception, SystemExit) as error:  # the asks still count; the run says that this part did not
             meter["loops"] = {"error": f"{type(error).__name__}: {error}"[:200]}
     return asks, meter

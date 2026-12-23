@@ -786,13 +786,20 @@ QUEUE_AUTO_START = False  # Enable only in a later reviewed commit after the fir
 
 
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
-    """Offer an existing detached project check after the machine-wide pass lock is released; home only."""
+    """Offer an existing detached project check after the machine-wide pass lock is released; home only.
+    kind 'config' is the read-only ask check of the config repo itself, which needs no project folder."""
     import config_home
-    top = "" if dry or not cwd or not config_home.is_home()[0] else run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()
-    root = Path(top).parent if top.endswith("/.git") else None
-    if not root or kind == 'asks' and root.resolve() == (HOME / ".agents").resolve():
+    config = HOME / ".agents"
+    if dry or not (cwd or kind == 'config') or not config_home.is_home()[0]:
         return "not here"
-    stamp = state_dir() / ('asks-pass.json' if kind == 'asks' else 'queue-pass.json')
+    if kind == 'config':
+        root = config if config.is_dir() else None
+    else:
+        top = run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()
+        root = Path(top).parent if top.endswith("/.git") else None
+    if not root or kind == 'asks' and root.resolve() == config.resolve():
+        return "not here"
+    stamp = state_dir() / ('queue-pass.json' if kind == 'queue' else 'asks-pass.json')
     stamp.parent.mkdir(parents=True, exist_ok=True)
     with stamp.with_suffix('.lock').open('a') as lock:
         try:
@@ -802,11 +809,11 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
         kept = read_json(stamp) or {}
         if 0 <= t - kept.get(str(root), 0) < ASKS_EVERY_S:
             return "not due"
-        checks=('ask_audit.py','auditor.py') if kind=='asks' else ('supervisor.py',)
+        checks={'asks':('ask_audit.py','auditor.py'),'config':('ask_audit.py',),'queue':('supervisor.py',)}[kind]  # auditor reads config plans itself
         env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
         try:
             for check in checks:
-                command=[sys.executable,str(HERE/check),'tick' if kind=='asks' else 'queue-check']
+                command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick']
                 start(['nice','-n','15',*command,'--root',str(root)],stdin=subprocess.DEVNULL,
                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=env,cwd=str(root))
         except OSError as error:
@@ -872,15 +879,20 @@ def queue_result(root):
     return row
 
 
-def overdue_send(root, text):
-    """Resolve the project's profile Orchestrator at send time; start nobody unattended."""
+def overdue_send(root, text, target=None):
+    """Resolve the Orchestrator at send time, of the target profile or else the project's own; start nobody unattended.
+    True: delivered. False: nothing was typed. 'pending': typed, not yet confirmed."""
     import agent_roles
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
-    profile, owner = agent_roles.profile_here(str(root))
+    if target:
+        profile, owner = target, bool(agent_roles.boundaries.profiles()[target].get('owner'))
+    else:
+        profile, owner = agent_roles.profile_here(str(root))
     if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): return False
-    return agent_roles.send(roles,'orchestrator',str(root),text)[0] == 0
+    code = agent_roles.send(roles,'orchestrator',str(root),text,**({'target_profile':target} if target else {}))[0]
+    return 'pending' if code == 2 else code == 0
 
 
 def overdue_pass(t, cwd='', dry=False, send=overdue_send):
@@ -901,8 +913,15 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
             result['roots'] += 1
             try:
                 for key,value in obligations.alert_overdue(root,send,t).items(): result[key] += value
-            except (OSError,ValueError): result['unknown'] += 1
+            except (Exception,SystemExit) as error:  # agent_roles ends with SystemExit; one project never stops the rest
+                result['unknown'] += 1
+                result.setdefault('reasons',[]).append(f'{root.name}: {failure(error)}')
         return result
+
+
+def failure(error):
+    from config_events import scrub
+    return scrub(f'{type(error).__name__}: {error}',limit=160)
 
 
 def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = False, terminal: str = "") -> dict:
@@ -965,13 +984,17 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
                                                           "items": over[:10]}))
         trim_log()
     checked_at = now()
-    result["overdue_rows"] = overdue_pass(checked_at,cwd,dry)
+    try:
+        result["overdue_rows"] = overdue_pass(checked_at,cwd,dry)
+    except (Exception, SystemExit) as error:  # the pass row and the later checks still run
+        result["overdue_rows"] = dict(status="failed", unknown=1, reasons=[failure(error)])
     try:
         import orchestrator_log
         orchestrator_log._append([dict(t='supervisor-pass',at=now(),checked_at=checked_at,overdue_rows=result["overdue_rows"])],orchestrator_log.log_path())
     except OSError:
         pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
     result["asks"] = asks_pass(t, cwd, dry)
+    result["config_asks"] = asks_pass(t, cwd, dry, kind="config")
     result["queue_check"] = asks_pass(t, cwd, dry, kind="queue")
     return result
 

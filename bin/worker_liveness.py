@@ -43,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import hashlib
 import shlex
@@ -673,6 +674,20 @@ def lost_report(payload, run=subprocess.run, get=None):
         if marked else 'It could not be marked for a later hand-over.'))
 
 
+def count_sends(sent, budget_s=2):
+    """The message counter, for at most budget_s in all: it asks Herdr about each end and may be slow or broken."""
+    def count():
+        try:
+            import agent_door
+            for to, text in sent:
+                agent_door.check(to, text)
+        except (Exception, SystemExit):
+            pass  # a send that goes uncounted costs nothing else
+    worker = threading.Thread(target=count, daemon=True)
+    worker.start()
+    worker.join(budget_s)
+
+
 def send_hook(payload):
     """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
     command = (payload.get('tool_input') or {}).get('command', '')
@@ -684,9 +699,8 @@ def send_hook(payload):
         unnamed = next((flag for _, text in sent for flag in untagged_sender(text)), '')
         if unnamed:
             return unnamed
-        import agent_door
-        for to,text in sent:agent_door.check(to,text)
-        agent_sends.note(sent + [('', text) for text in others])
+        agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
+        count_sends(sent)
     try:
         tokens = shlex.split(command)
     except ValueError:

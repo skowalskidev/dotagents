@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -93,6 +93,9 @@ class ByItself(unittest.TestCase):
         self.now, self.sections, self.sent, self.calls = self.plan.stat().st_mtime + 60, [], [], []
         self.live, self.full, self.answer = True, None, ({"findings": [EARLY], "advice": []}, {"seconds": 1, "tokens": 2})
         state = Path(tmp.name) / "state"
+        quiet = patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp.name) / "heavy-hold.json"))
+        quiet.start()
+        self.addCleanup(quiet.stop)
         import ask_audit
         import quota_resume
         board = SimpleNamespace(read_plan=lambda path: ("", "", {"sections": self.sections}))
@@ -150,6 +153,28 @@ class ByItself(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.tick(3600)
         self.assertEqual(len(self.sent), 1, "and once")
+
+    def test_a_config_plan_with_nobody_live_starts_no_agent_and_shows_its_findings_as_waiting(self):
+        import agent_roles
+        (aud.CONFIG / ".context").mkdir(parents=True)
+        (aud.CONFIG / ".context" / "main-plan.md").write_text("a plan")
+        self.steps("todo", "todo", "todo")
+        with patch.object(agent_roles, "find", return_value=None), patch.object(agent_roles, "start") as start, \
+                patch.object(agent_roles, "profile_here", return_value=("personal", True)), \
+                patch.object(agent_roles, "_one_at_a_time", return_value=nullcontext()):
+            aud.tick(SimpleNamespace(root=str(aud.CONFIG)), self.now)
+        start.assert_not_called()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            aud.report(SimpleNamespace(days=1))
+        self.assertIn("1 finding message(s) waiting", out.getvalue())
+
+    def test_a_mac_told_to_be_quiet_gets_no_check(self):
+        self.steps("todo", "todo", "todo")
+        Path(os.environ["AGENT_HEAVY_HOLD_FILE"]).write_text('{"quiet": true}')
+        self.assertEqual(self.tick(), 0)
+        Path(os.environ["AGENT_HEAVY_HOLD_FILE"]).unlink()
+        self.assertEqual(self.tick(1800), 1)
 
     def test_a_check_that_could_not_run_shows_in_the_report_and_runs_later(self):
         self.steps("todo", "todo", "todo")

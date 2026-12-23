@@ -258,10 +258,18 @@ def look(path, root, kept, now, send):
             + "\n".join(f"{i}. {f['kind']}, {f['step']}: {f['why']} Fix: {f['fix']}" for i, f in enumerate(got["findings"], 1)))
 
 
+def live_send(root, scope, message):
+    """True on delivery. The plan check starts nobody: with no live owner its findings wait."""
+    import ask_audit
+    return ask_audit.role_send(root, scope, message, wake=False)
+
+
 def tick(a, now=None, send=None):
     """Every plan of this project and of the config that changed in the last day. One pass at a time; a bad plan never hides the next."""
     import ask_audit
-    now, send, store = now or time.time(), send or ask_audit.role_send, STATE / "plans.json"
+    if ask_audit.quiet():
+        return 0
+    now, send, store = now or time.time(), send or live_send, STATE / "plans.json"
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(STATE / "plans.lock", "w") as lock:
         try:
@@ -324,6 +332,13 @@ def report(a):
         print(f"{caller}: {n['runs']} runs ({n['failed']} failed), {n['findings']} findings: {n['right']} right, {n['wrong']} wrong, "
               f"{n['findings'] - n['right'] - n['wrong']} not marked; {n['misses']} runs missed something; {n['seconds']} s, {n['tokens']} tokens"
               + (f"; {n['skipped']} SKIPPED" if n["skipped"] else ""))
+    try:
+        plans = json.loads((STATE / "plans.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plans = {}
+    for path, kept in plans.items():
+        if kept.get("waiting"):
+            print(f"  {len(kept['waiting'])} finding message(s) waiting, not yet delivered to a live owner: {path}")
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.days)).isoformat()
     for r in [r for r in rows() if "skipped" in r and r["at"] >= since][-5:]:
         print(f"  skipped {r['at']}: {r['plan']} {r.get('moment', '')}, {r['skipped']}")

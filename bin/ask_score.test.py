@@ -87,6 +87,30 @@ class Scores(unittest.TestCase):
         self.assertEqual(self.cases(judge("missing", ()))[0], 0)
         self.assertEqual(sc.problem(HERE.parent), "")
 
+    def test_a_wrong_verdict_is_forgotten_so_the_ask_is_judged_again(self):
+        memory = ask_audit.Memory(self.state / "asks.json")
+        memory.verdicts = {"k1": {"state": "done", "seen": "x"}, "k2": {"state": "done", "seen": "y"}}
+        memory.filed = {"k1": "/shop"}
+        memory.save()
+        self.judged("done")
+        self.mark("done")
+        self.assertIn("k1", ask_audit.Memory(self.state / "asks.json").verdicts, "a right verdict stays")
+        self.mark("missing")
+        kept = ask_audit.Memory(self.state / "asks.json")
+        self.assertEqual((sorted(kept.verdicts), kept.filed), (["k2"], {"k1": "/shop"}))
+
+    def test_an_open_ask_called_done_in_any_try_fails_the_case(self):
+        self.judged("missing")
+        self.mark("done")
+        self.judged("done")
+        self.mark("missing")  # two cases on one ask: the last one is open
+        for path in (self.state / "ask-cases").glob("*.json"):
+            if json.loads(path.read_text())["should"] != "missing":
+                path.unlink()
+        answers = iter(["done", "missing", "missing"])
+        code, out = self.cases(lambda *a: judge(next(answers), ("PR#1",))(*a))
+        self.assertEqual((code, "1 open asks called done" in out), (1, True), out)
+
     def test_a_case_the_last_version_got_right_may_not_be_lost(self):
         self.judged("missing")
         self.mark("done")

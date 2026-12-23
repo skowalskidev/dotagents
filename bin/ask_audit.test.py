@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -661,6 +662,10 @@ class ItRunsByItself(unittest.TestCase):
             p = patch.object(aa, name, value)
             p.start()
             self.addCleanup(p.stop)
+        self.hold = Path(tmp.name) / "heavy-hold.json"
+        quiet = patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(self.hold))
+        quiet.start()
+        self.addCleanup(quiet.stop)
         self.a = argparse.Namespace(root="/work/shop", every=2, file=False, days=7)
         self.full = None
 
@@ -677,11 +682,25 @@ class ItRunsByItself(unittest.TestCase):
         self.assertIn("1 missing", self.call(aa.tick, NOW, good)[1])
         self.assertIn("last run 60 min ago", self.call(aa.tick, NOW + 3600, good)[1])
         self.assertEqual(self.call(aa.tick, NOW + 3 * 3600, RuntimeError("gh pr: down"))[0], 3)
-        self.assertIn("1 missing", self.call(aa.tick, NOW + 3 * 3600 + 60, good)[1], "a failed run does not count as one")
-        code, said_ = self.call(aa.report, NOW + 4 * 3600)
+        self.assertIn("last run 1 min ago", self.call(aa.tick, NOW + 3 * 3600 + 60, good)[1], "a failed run waits its turn too")
+        self.assertIn("1 missing", self.call(aa.tick, NOW + 5 * 3600, good)[1])
+        code, said_ = self.call(aa.report, NOW + 5 * 3600)
         self.assertEqual(code, 0)
         self.assertIn("3 runs in 7 days, 1 failed", said_)
         self.assertIn("gh pr: down", said_)
+
+    def test_a_mac_told_to_be_quiet_runs_no_check(self):
+        self.hold.write_text('{"quiet": true}')
+        with patch.object(aa, "one_run") as run_, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(aa.tick(self.a, NOW), 0)
+        run_.assert_not_called()
+        self.assertEqual(aa.runs(), [], "a skipped run is no run: the first one after the quiet time is due")
+
+    def test_the_report_names_what_the_check_does_not_read(self):
+        said_ = self.call(aa.report, NOW)[1]
+        for gap in ("Codex chats", "other machines", "older than 7 days"):
+            self.assertIn(gap, said_, "an empty result would look complete")
+        self.assertNotIn("every message he typed, from the chats themselves", aa.__doc__)
 
     def test_near_the_subscription_limit_it_waits_and_says_so(self):
         self.full = (96, "five_hour")
@@ -693,6 +712,25 @@ class ItRunsByItself(unittest.TestCase):
     def test_a_run_with_failed_calls_is_no_good_run(self):
         asks, meter = aa.audit(said("add the calendar export button"), [], NOW, lambda *_: (None, {}))
         self.assertEqual(self.call(aa.tick, NOW, (asks, meter))[0], 3)
+
+
+class FilingWaitsForTheSwitch(unittest.TestCase):
+    def test_file_changes_nothing_until_the_switch_is_on(self):
+        a = argparse.Namespace(root="/work/shop", file=True, since="", words="", at="")
+        out = io.StringIO()
+        with patch.object(aa, "gather", return_value=([], [])), patch.object(aa, "audit", return_value=([], {})), patch.object(aa, "Memory"), \
+             patch.object(aa, "put_down", return_value=([], [])) as put, patch.object(aa, "hand_over", return_value=(0, 0)) as hand, \
+             patch.object(aa, "loops", return_value={}) as loops, contextlib.redirect_stdout(out):
+            aa.one_run(a, NOW)
+            put.assert_not_called()
+            hand.assert_not_called()
+            self.assertFalse(loops.call_args.args[2])
+            self.assertEqual(out.getvalue().count("filing is off"), 1)
+            with patch.object(aa, "FILES", True):
+                aa.one_run(a, NOW)
+            put.assert_called_once()
+            hand.assert_called_once()
+            self.assertTrue(loops.call_args.args[2])
 
 
 class AskSourceProfiles(unittest.TestCase):
@@ -719,6 +757,22 @@ class AskSourceProfiles(unittest.TestCase):
                 messages,_=aa.read_chats(root,T-1,T+1)
             self.assertEqual({m['text']:m.get('origin_root') for m in messages},
                              {'add the calendar export button':str(root),'keep the source profile':str(config)})
+
+    def test_a_sub_orchestrators_opening_brief_is_never_his_words(self):
+        import re,datetime,os
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)/'shop';config=Path(td)/'agents';projects=Path(td)/'chats'
+            folder=projects/re.sub(r'[^A-Za-z0-9]','-',str(config));folder.mkdir(parents=True)
+            row=lambda at,text:json.dumps(dict(type='user',timestamp=datetime.datetime.fromtimestamp(at,datetime.timezone.utc).isoformat(),
+                                               message=dict(role='user',content=text)),separators=(',',':'))+'\n'
+            brief=('<command-message>sk:work-sub-orchestrator</command-message>\n<command-name>/sk:work-sub-orchestrator</command-name>\n'
+                   '<command-args>a config fault to repair</command-args>')
+            (folder/'sub.jsonl').write_text(row(T,brief)+row(T+1,'keep the source profile'))
+            (folder/'codex.jsonl').write_text(row(T+2,'/sk:work-sub-orchestrator another brief'))
+            for path in folder.iterdir():os.utime(path,(T+9,T+9))
+            with patch.object(aa,'PROJECTS',projects),patch.object(aa,'CONFIG',config),patch.object(aa,'worker_chats',return_value=set()),patch.object(aa.agent_sends,'noted',return_value=False):
+                messages,_=aa.read_chats(root,T-1,T+9)
+            self.assertEqual([m['text'] for m in messages],['keep the source profile'])
 
     def test_config_message_wakes_service_but_missing_project_top_still_waits(self):
         import agent_roles

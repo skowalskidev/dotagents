@@ -12,6 +12,7 @@ bin/ask_audit.py without that pass (problem()). Everything stays in state/audito
 """
 # mainstream: {"capability":"ask-score","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -26,7 +27,8 @@ import ask_audit  # noqa: E402
 
 STATE = ask_audit.auditor.STATE
 OPEN = ("missing", "claimed", "unread")
-TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version
+TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version,
+            # except an open ask called done, which fails it
 
 
 def lines(name):
@@ -58,6 +60,16 @@ def result(was, should):
     return "false alarm" if was in OPEN else "wrong"
 
 
+def forget(key):
+    """Drop the stored verdict, so the next run judges the ask again; a settled one is otherwise kept for good."""
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(STATE / "ask-runs.lock", "w") as lock:  # the run's lock: one at work would write the old verdict back
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        memory = ask_audit.Memory(STATE / "asks.json")
+        if memory.verdicts.pop(key, None) is not None:
+            memory.save()
+
+
 def mark(a):
     found = [r for r in lines("shown.jsonl") if r["ask"]["key"] == a.key.removeprefix("ask-")]
     if not found:
@@ -70,6 +82,8 @@ def mark(a):
     if said != "right" or getattr(a,"keep",False):
         ask = {k: v for k, v in last["ask"].items() if k not in ("state", "why", "said", "proof")}
         save_case({"kind": "verdict", "ask": ask, "docs": last["docs"], "until": last["until"], "should": a.state, "note": a.note})
+    if said != "right":
+        forget(last["ask"]["key"])
     print(f"{said}: {last['ask']['quote'][:80]}")
     return 0
 
@@ -141,9 +155,10 @@ def cases(a, model=ask_audit.auditor.model):
         tries = [run_case(case, model)]
         if not tries[0][0]:
             tries += [run_case(case, model) for _ in range(TRIES - 1)]
-        ok = sum(t[0] for t in tries) * 2 > len(tries)
+        called_done = any(t[1] for t in tries)  # in any try: two good ones never outvote it
+        ok = sum(t[0] for t in tries) * 2 > len(tries) and not called_done
         (right if ok else wrong).append(name)
-        if not ok and any(t[1] for t in tries):
+        if called_done:
             worst.append(name)
         print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
     before = next((r["right"] for r in reversed(lines("ask-case-runs.jsonl")) if r["passed"]), [])

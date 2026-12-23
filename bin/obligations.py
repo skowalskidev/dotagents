@@ -2331,15 +2331,13 @@ def live_terminals():
 
 
 def alert_overdue(root, send, now=None):
-    """One project summary; every counted row is receipted in the same journal after confirmed delivery."""
-    from config_events import scrub
-    from shlex import quote
+    """One summary for each Orchestrator a project's rows go back to: the profile of the chat a row came from, else
+    the root's own. Only the rows a summary names are receipted, in the same journal, after confirmed delivery.
+    send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out)."""
     now = _now(now)
     out = dict(due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
     selected = []
     rows = list(store_state(root)[0].values())
-    last = max(((r.get('last_overdue_alert') or {}).get('at',0) for r in rows),default=0)
-    if 0 <= now-last < ALERT_GAP_S: return dict(out,held=1)  # the rows stay due and go into the next summary
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon'
                 or row.get('source') in ('product','symptom','reply-watch')): continue
@@ -2351,28 +2349,63 @@ def alert_overdue(root, send, now=None):
         if prior.get('version') == version and 0 <= now-prior.get('at',0) < ALERT_AGAIN_S: continue
         selected.append((row,version,known))
     if not selected: return out
-    selected.sort(key=lambda item: (((item[0].get('source_message') or {}).get('at') or item[0].get('ts') or item[0].get('since') or 0),item[0]['id']))
-    out['due'] = len(selected); out['unknown'] = sum(not known for _,_,known in selected)
-    lines = [f"[from obligation safety net] {out['due']} rows due for alert; {out['unknown']} with unknown fields."]
-    for row,_,known in selected[:5]:
+    selected.sort(key=lambda item: (bool(item[0].get('last_overdue_alert')),  # never named first, then the oldest
+        ((item[0].get('source_message') or {}).get('at') or item[0].get('ts') or item[0].get('since') or 0),item[0]['id']))
+    groups, own, profiles = {}, None, None
+    for item in selected:
+        target = ''  # no origin, the service's own faults included: the root's own Orchestrator
+        if 'reply_to' in item[0]:
+            if profiles is None:
+                import agent_roles
+                own, profiles = agent_roles.profile_here(str(root))[0], agent_roles.boundaries.profiles()
+            route = item[0]['reply_to']
+            profile = route.get('profile') if isinstance(route,dict) and route.get('role') == 'orchestrator' else None
+            if not isinstance(profile,str) or profile not in profiles:
+                out['due'] += 1; out['unknown'] += 1  # never sent to a guessed profile
+                continue
+            target = '' if profile == own else profile
+        groups.setdefault(target,[]).append(item)
+    attempted = {}
+    for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
+        if r.get('t') == 'overdue-alert': attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
+    for target, items in sorted(groups.items()):
+        if 0 <= now-attempted.get(target,0) < ALERT_GAP_S:
+            out['held'] = 1  # the rows stay due and go into the next summary
+        else:
+            _alert(root,send,now,target,items,out)
+    return out
+
+
+def _alert(root, send, now, target, items, out):
+    """Send one summary of these due rows to the root's own Orchestrator (target '') or that profile's; count into out."""
+    from config_events import scrub
+    from shlex import quote
+    due, unknown = len(items), sum(not known for _,_,known in items)
+    out['due'] += due; out['unknown'] += unknown
+    lines = [f"[from obligation safety net] {due} rows due for alert; {unknown} with unknown fields."]
+    for row,_,known in items[:5]:
         ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
         missing = 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
     lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
-    reached = False; out['attempts'] = 1
+    named = {row['id']:version for row,version,_ in items[:5]}
+    reached = False; out['attempts'] += 1
     try:
-        reached = bool(send(root,text))
-        if reached:
-            store_add(root,dict(t='overdue-alert',ts=now,versions={row['id']:version for row,version,_ in selected}))
-            out['sent'] = len(selected); out['messages'] = 1
-        else: out['waiting'] = len(selected)
-    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] = len(selected)
+        got = None
+        try:
+            got = send(root,text,*([target] if target else []))
+        finally:  # an unconfirmed or failed attempt also starts the gap, so a queued summary is not typed twice
+            if got is not False:
+                store_add(root,dict(t='overdue-alert',ts=now,versions=named if got is True else {},**({'to':target} if target else {})))
+        reached = got is True
+        if reached: out['sent'] += len(named); out['messages'] += 1
+        else: out['waiting'] += due
+    except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
     try:
         import orchestrator_log
-        orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=reached,due=out['due'],unknown=out['unknown'])],orchestrator_log.log_path())
+        orchestrator_log._append([dict(t='obligation-alert',at=now,delivered=reached,due=due,unknown=unknown)],orchestrator_log.log_path())
     except OSError: pass
-    return out
 
 
 def owner_alive(owner, terminals):
