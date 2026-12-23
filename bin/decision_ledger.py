@@ -756,7 +756,7 @@ def for_work(d: dict) -> bool:
 
 def lapsed_rows(state: dict) -> list:
     """[(order, line)] of orders that lapsed in the last week and were never shown: he typed them, so one never ends in
-    silence (Simon, 23 Dec 2026, through the Orchestrator)."""
+    silence (Orchestrator, 23 Dec 2026)."""
     out, clock = [], _instant(now())
     for d in state.values():
         asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
