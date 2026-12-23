@@ -13,6 +13,16 @@ import human_record as hr
 
 
 class NativeStandingTest(unittest.TestCase):
+    def test_worker_envelopes_never_become_human_words(self):
+        variants = ('<agent-worker-role>\nRole text.\n</agent-worker-role>\n\nimplement',
+                    '<agent-worker-role>\nimplement', '<agent-worker-role changed>\nship',
+                    '<AGENT-WORKER-ROLE>\nchanged body', '</agent-worker-role>\nimplement')
+        with patch.object(hr,'_all_terminals',return_value=[]):
+            for text in variants:
+                self.assertTrue(hr.is_brief(text,native=False),text)
+                self.assertTrue(hr.is_brief(text),text)
+            self.assertFalse(hr.is_brief('Please show the complete result here.',native=False))
+
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()

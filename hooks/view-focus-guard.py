@@ -238,7 +238,7 @@ def last_typed(path, now=None):
     if not found:  # a Codex rollout, which carries no Claude user entries
         text, his, first = reply_shape.latest_prompt(path)
         return text if his and not (first and os.environ.get("AGENT_DELEGATED_WORKER") == "1") else ""
-    if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and (len(found) == 1 or reply_shape.BRIEF.match(found[-1]["text"].strip())):
+    if reply_shape.is_launch_brief(found[-1]["text"].strip()) or (os.environ.get("AGENT_DELEGATED_WORKER") == "1" and len(found) == 1):
         return ""  # the brief its supervisor sent
     return found[-1]["text"] if (now or time.time()) - found[-1]["ts"] <= ASK_S else ""
 

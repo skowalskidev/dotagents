@@ -14,10 +14,7 @@ Expect a saved health report and one obligation for unresolved findings. This fo
 writes local records. Add `--cleanup` only when the current task authorizes owner-safe cleanup;
 expect the existing reaper to decide every removal, with no direct kill by this skill.
 
-The existing orchestrator heartbeat starts a detached pass on its first event at least two hours
-after the prior attempt, with cleanup delegated to the reaper. The existing nightly job starts a
-forced read-only health pass even if learning is skipped; its existing post-learning cleanup remains
-separate. No new LaunchAgent, daemon or Linux timer is added.
+Machine-health cadence and cleanup: `references/machine-monitoring.md` § Cadence and findings. No new LaunchAgent, daemon or Linux timer is added.
 
 Inspect `state/machine-health/health.json`, `latest.json` and `events.json`. Pin onset and a proven
 cause for each real incident; a Jetsam report or idle count alone is not a root cause. Keep unknown

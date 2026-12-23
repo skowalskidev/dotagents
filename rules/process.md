@@ -40,7 +40,7 @@ and Attributing a defect to a change to each claim on another product, applied p
 or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
 library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
-DO decide every revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
+DO decide every business, revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
 (`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
 and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
@@ -67,7 +67,7 @@ DO recover recorded answers before asking, then front-load all missing inputs in
 
 ### Plan within the authorized scope
 DO run authorized work to its end: the PR's or ticket's written plan beats a brief's number; a worker
-asks t1, never Simon; take, record and report a recommended option inside standing authority. Ask Simon
+asks its parent, never Simon; take, record and report a recommended option inside standing authority. Ask Simon
 only for a product merge with no word, a prod write outside a merged Deploy TLDR, spend, a message,
 access or irreversible data; never repeat an unchanged ask on a wake.
 `references/planning-and-tracking.md` § Decide within standing authority.
@@ -123,6 +123,7 @@ TEST: each asked-for item ends done or blocked by a Simon-only reason above; a v
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
 **Work in fix → verify → fix loops.** Close every change only after real use proves its intended outcome.
+No reading is not a good reading.
 Register its metric and bounded observations in that file's § Runtime asks.
 
 ### Prove every point of the ask was built, before handing back
@@ -143,6 +144,9 @@ same file, § Every named part on every named target.
 to, before hand-back.** Ship-report proves the journeys; the harness reviews and verifies the pushed PR and lands
 its gate. Record the result with `intent-ledger.sh gate`.
 TEST: a hand-back naming an open PR from this run cites that PR's landing-gate result.
+
+DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.
+For an exact copy: `references/workflow-loops.md` § Build from a supplied design source.
 
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing

@@ -40,6 +40,9 @@ AGENT_MARSHAL_LAND_CMD and AGENT_MARSHAL_POST_MERGE_CMD replace the land-check a
 AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of detached (tests).
 """
 import argparse
+import base64
+import re
+import tempfile
 import contextlib
 import fcntl
 import hashlib
@@ -673,6 +676,75 @@ def waiting(root, minutes=WAIT_WARN_MIN, now=None):
     return sorted(rows, key=lambda r: -r[1])
 
 
+REMOTE_DRAFT = r"""import base64, json, pathlib, subprocess, sys, tempfile
+root, branch, expected_origin = sys.argv[1:]
+def git(*args):
+    return subprocess.run(['git', '-C', root, *args], check=True, capture_output=True, text=True).stdout.strip()
+if git('branch', '--show-current') != branch or git('status', '--porcelain'):
+    raise SystemExit('remote draft must be on the named branch and fully committed')
+head = git('rev-parse', 'HEAD')
+origin = git('remote', 'get-url', 'origin')
+if origin != expected_origin:
+    raise SystemExit('remote draft origin differs from the home config; no bundle read')
+with tempfile.TemporaryDirectory(prefix='config-draft-') as folder:
+    bundle = pathlib.Path(folder) / 'draft.bundle'
+    git('bundle', 'create', str(bundle), 'refs/heads/' + branch, '^refs/remotes/origin/main')
+    if git('rev-parse', 'HEAD') != head or git('status', '--porcelain'):
+        raise SystemExit('remote draft moved while its bundle was made')
+    if bundle.stat().st_size > 16 * 1024 * 1024:
+        raise SystemExit('remote draft bundle exceeds 16 MiB; review its tracked scope')
+    print(json.dumps(dict(origin=origin, head=head, bundle=base64.b64encode(bundle.read_bytes()).decode())))
+"""
+
+
+def adopt(root, machine, source, branch, target, transport=None):
+    """Pull a committed config draft home. Import only Git objects; review and landing remain separate."""
+    import config_home
+    import machine_allocator
+    from worker_launch import same_origin
+    if not config_home.is_home()[0]:
+        raise ValueError(config_home.REFUSAL)
+    if not re.fullmatch(r'config-update/[a-z0-9][a-z0-9-]*', branch):
+        raise ValueError('adopt only an owned config-update/<slug> branch')
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]*', machine) or not Path(source).is_absolute():
+        raise ValueError('adoption needs a named machine and absolute source checkout')
+    target = Path(target).resolve()
+    if target.exists() or git(root, 'show-ref', '--verify', 'refs/heads/' + branch):
+        raise ValueError('adoption target or branch already exists; preserve its owner')
+    origin = git(root, 'remote', 'get-url', 'origin')
+    response = (transport or machine_allocator.run_hc)(
+        ['hc', 'exec', '--on', machine, '--', 'python3', '-c', REMOTE_DRAFT, source, branch, origin],
+        capture_output=True, text=True, timeout=60)
+    if response.returncode:
+        raise ValueError('remote draft read failed: ' + response.stderr.strip()[:200])
+    try:
+        data = json.loads(response.stdout)
+        if not same_origin(origin, data['origin']) or not re.fullmatch(r'[0-9a-f]{40}', data['head']):
+            raise ValueError('remote draft identity differs from the home config')
+        bundle = base64.b64decode(data['bundle'], validate=True)
+        if len(bundle) > 16 * 1024 * 1024:
+            raise ValueError('remote draft bundle exceeds 16 MiB')
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError('invalid remote draft: ' + str(error)) from error
+    with tempfile.TemporaryDirectory(prefix='config-adopt-') as folder:
+        path = Path(folder) / 'draft.bundle'
+        path.write_bytes(bundle)
+        def checked(*args):
+            result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError('draft import failed: ' + result.stderr.strip()[:200])
+            return result.stdout.strip()
+        checked('bundle', 'verify', str(path))
+        if checked('bundle', 'list-heads', str(path)) != data['head'] + ' refs/heads/' + branch:
+            raise ValueError('bundle does not contain exactly the advertised draft head')
+        checked('fetch', '--no-tags', str(path), 'refs/heads/' + branch)
+        if checked('rev-parse', 'FETCH_HEAD') != data['head']:
+            raise ValueError('imported draft head differs from the source')
+        checked('worktree', 'add', '-b', branch, str(target), data['head'])
+    return dict(branch=branch, root=str(target), head=data['head'], source_machine=machine,
+                next='claim the adopted branch, review --diff, run --check, then enqueue its reviewed hash at home')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=str(Path.home() / ".agents"))
@@ -683,6 +755,11 @@ def main(argv=None):
     p = sub.add_parser("withdraw")
     p.add_argument("--branch", required=True)
     p.add_argument("--reason", required=True)
+    p = sub.add_parser("adopt")
+    p.add_argument("--on", required=True)
+    p.add_argument("--source", required=True)
+    p.add_argument("--branch", required=True)
+    p.add_argument("--target", required=True)
     sub.add_parser("marshal")
     sub.add_parser("kick")
     sub.add_parser("status")
@@ -706,6 +783,8 @@ def main(argv=None):
         elif a.cmd == "withdraw":
             withdraw(a.root, a.branch, a.reason)
             print(f"withdrawn {a.branch}; branch and worktree retained for a fresh review")
+        elif a.cmd == "adopt":
+            print(json.dumps(adopt(a.root, a.on, a.source, a.branch, a.target)))
         elif a.cmd == "marshal":
             return marshal(a.root)
         elif a.cmd == "kick":
