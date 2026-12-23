@@ -1250,6 +1250,61 @@ def check_review(text, head=None, carry=None, dual=False):
         "; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>'; timed-out, empty, skipped and stale reviews remain missing"]
 
 
+def check_matrix_gaps(matrix):
+    """Read summary counts and Verdict cells, never a count-table header as a finding."""
+    clean = lambda value: re.sub(r"[*`_]",'',value).strip()
+    text = clean(matrix)
+    counts = {}
+    for label in ('GAP','NEEDS-DRIVING'):
+        # Label-number wins: COVERED 12 GAP 0 must not become 12 GAP.
+        match = re.search(r"\b"+label+r"\s*[:=]?\s*(\d+)\b",text,re.I)
+        if not match:match=re.search(r"\b(\d+)\s*"+label+r"\b",text,re.I)
+        if match:counts[label]=int(match[1])
+    out, pending = [], []
+    verdict_index = owner_index = None
+    count_header = None
+    lines = matrix.splitlines()
+    for i,line in enumerate(lines):
+        if not line.lstrip().startswith('|'):
+            verdict_index = owner_index = None; count_header=None
+            continue
+        cells = [clean(cell) for cell in line.strip().strip('|').split('|')]
+        lower = [cell.lower() for cell in cells]
+        if all(re.fullmatch(r":?-+:?",cell or ' ') for cell in cells):continue
+        next_separator = i+1<len(lines) and bool(re.fullmatch(r"\s*\|[\s:|-]+\|\s*",lines[i+1]))
+        if next_separator:
+            count_header = cells if 'count' in lower or all(c.upper() in MATRIX_COUNTS for c in cells) else None
+            verdict_index = lower.index('verdict') if 'verdict' in lower and not count_header else None
+            owner_index = lower.index('owner') if 'owner' in lower else None
+            continue
+        if count_header:
+            if 'count' in [c.lower() for c in count_header]:
+                labels=[c.upper() for c in cells]
+                for label in counts.keys() | {'GAP','NEEDS-DRIVING'}:
+                    if label in labels:
+                        n=cells[[c.lower() for c in count_header].index('count')]
+                        if n.isdigit():counts[label]=int(n)
+            else:
+                for label,n in zip(count_header,cells):
+                    if label.upper() in ('GAP','NEEDS-DRIVING') and n.isdigit():counts[label.upper()]=int(n)
+            continue
+        # A one-cell bare status is a result; a declared header above is never a result.
+        index = verdict_index if verdict_index is not None else 0 if len(cells)==1 else None
+        if index is None or index>=len(cells):continue
+        verdict = cells[index].upper()
+        if re.match(r"^GAP(?:\b|:)",verdict):
+            out.append('Test matrix: an open GAP row remains: '+line.strip())
+        if not re.match(r"^NEEDS-DRIVING(?:\b|:)",verdict):continue
+        pending.append(line)
+        inline=re.search(r"\bowner\s*:\s*([^|]+)",clean(line),re.I)
+        owner=inline[1].strip() if inline else cells[owner_index] if owner_index is not None and owner_index<len(cells) else ''
+        if owner.lower() in ('','-','?','none','unknown','tbd','unassigned','pending','n/a','nobody','nobody yet','no one','someone','not assigned'):
+            out.append('Test matrix: NEEDS-DRIVING row has no named owner: '+line.strip())
+    if counts.get('GAP',0)>0:out.append('Test matrix: open GAP rows must be closed before landing')
+    if counts.get('NEEDS-DRIVING',0)>len(pending):out.append('Test matrix: NEEDS-DRIVING count has no corresponding owned rows')
+    return out
+
+
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
                design_boards=(), carry=None, title="", brief="", sensitive=True):
     """Return one 'row: what is missing' string per failing landing-gate row.
@@ -1314,6 +1369,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
                 missing.append("Test matrix: no count for " + ", ".join(absent))
             if not has_table(matrix):
                 missing.append("Test matrix: no results table")
+        if not light:
+            missing += check_matrix_gaps(matrix)
         walk = WALK.findall(matrix)
         if not walk:
             if not light and not (hotfix and not trigger):
@@ -1818,6 +1875,7 @@ def main():
                     help="check the evidence-only stage waiver for an exact current class-policy head")
     ap.add_argument("--tier-policy", action="store_true", help="read the current PR generation sensitive-tier policy")
     ap.add_argument("--security-policy", action="store_true", help="read the existing-PR security-stage cutoff")
+    ap.add_argument("--completion-policy", action="store_true", help="read the existing-PR completion-format cutoff")
     ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
     ap.add_argument("--rerun-plan", metavar="SHA",
                     help="the head that last passed: print CARRY or RERUN for the commits after it, then exit")
@@ -1846,6 +1904,19 @@ def main():
             if result_required(record.get('created_at'), 'SECURITY_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh'):
                 return 1
             print(f'LEGACY_SECURITY:{args.repo}#{args.pr}@{args.head}')
+            return 0
+        except (RuntimeError, ValueError, KeyError, TypeError):
+            return 1
+    if args.completion_policy:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):
+            return 2
+        try:
+            record = gh('api', f'repos/{args.repo}/pulls/{args.pr}')
+            if record.get('head',{}).get('sha') != args.head:
+                return 1
+            if result_required(record.get('created_at'), 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh'):
+                return 1
+            print(f'LEGACY_COMPLETION:{args.repo}#{args.pr}@{args.head}')
             return 0
         except (RuntimeError, ValueError, KeyError, TypeError):
             return 1

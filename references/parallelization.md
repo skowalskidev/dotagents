@@ -1896,7 +1896,12 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   Stage receipts (required): `cd <checkout dir> && ...` in the Bash call before each stage skill.
   Right after each stage's skill run (Skill tool; on Codex, reading its SKILL.md), run
   `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>` (stage as `sk:ship-review`).
-  A new commit resets every receipt: on the final pushed head, run
+  For PRs opened after result-format publication, after each stage completes replace the opened-only call
+  with `~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir> PASS|SHIP|FIX|FAIL|BLOCKED <output path>`.
+  The recorder keeps a verified copy beside the ledger. Return that ledger and its sibling `stage-results/`
+  through the existing same-project handoff so landing can verify the saved bytes on its own machine.
+  Light keeps its original invocation receipt and two-argument API; pre-publication PRs get migration notes.
+  On the final pushed head, run
   `~/.agents/hooks/intent-ledger.sh stages <tier> <final head sha>`, re-run and receipt each stage it
   lists, and return its output (`All stages ran` or `Not run: ...`) with that sha.
   ```

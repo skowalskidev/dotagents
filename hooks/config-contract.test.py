@@ -1522,6 +1522,7 @@ def ship_worker_block_gaps(text: str) -> list[str]:
         return ["the marked block"]
     block = m.group(1)
     need = {"the receipt command": "~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
+            "completed output": "PASS|SHIP|FIX|FAIL|BLOCKED <output path>",
             "the stages call": "intent-ledger.sh stages <tier> <final head sha>",
             "the final pushed head": "final pushed head"}
     return [name for name, line in need.items() if line not in re.sub(r"\s+", " ", block)]
@@ -2559,6 +2560,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         def receipt(skill, cwd=repo):
             r = run("skill", {"tool_name": "Skill", "tool_input": {"skill": skill}}, cwd=cwd)
             check(r.returncode == 0 and r.stdout == "", "The stage-receipt recorder failed or spoke: " + r.stderr + r.stdout)
+            canonical = skill.lstrip('/')
+            allowed = run('stages', args=('deep',)).stdout.split() + ['security-review']
+            if canonical in allowed:
+                output = base / (canonical.replace(':','-') + '.result.txt')
+                output.write_text('PASS: completed fixture stage on ' + git(cwd,'rev-parse','HEAD'))
+                done = run('receipt', args=(canonical,str(cwd),'PASS',str(output)),cwd=cwd)
+                check(done.returncode == 0, 'Completed stage result was refused: '+done.stderr)
 
         def stages(*args):
             return run("stages", args=args)
@@ -2822,15 +2830,19 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         run("submit", {"prompt": "/sk:ship-review look again /sk:ship-pr"})
         check(stages("light", fifth).stdout.strip() == "Not run: sk:ship-resolve-pr-comments, sk:ship-screenshot-changes, sk:ship-pr",
               "A typed command's arguments earned a receipt.")
-        check("Not run:" in stages("standard", fifth).stdout and "sk:ship-review" not in stages("standard", fifth).stdout,
-              "A typed /sk:ship-review command recorded no receipt.")
+        check('sk:ship-review' in stages('standard',fifth).stdout,
+              'A typed skill command incorrectly earned completed review credit.')
+        check(f'receipt: sk:ship-review feature/y {fifth} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'A typed skill command lost its opened head.')
         # A worker in its own worktree records receipts on THAT checkout's head with `receipt <stage> <dir>`.
         wt = base / "worker-wt"
         git(repo, "worktree", "add", "-q", "-b", "feature/w", str(wt))
         wsha = commit(wt, "w.txt")
         check(stages("light", wsha).stdout.strip().startswith("Not run:"), "Fixture: worker head had receipts.")
+        worker_output = base / 'worker stage result.txt'
+        worker_output.write_text('PASS: completed worker stage')
         for st in stages("light").stdout.split():
-            r = run("receipt", args=(st, str(wt)), cwd=wt)
+            r = run("receipt", args=(st, str(wt),'PASS',str(worker_output)), cwd=wt)
             check(r.returncode == 0 and wsha[:7] in r.stdout, "receipt from a worker worktree failed: " + r.stderr + r.stdout)
         check(stages("light", wsha).stdout.strip() == "All stages ran",
               "Receipts recorded from another worktree did not satisfy the gate on the PR head.")
@@ -2877,9 +2889,11 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         # `git -C <dir>` names the checkout when the command never cd'd.
         agent_bash("git -C %s log -1 --oneline" % repo)
         agent_skill("sk:ship-check-merge-readiness")
-        check(receipted("standard", rsha, "sk:ship-check-merge-readiness")
+        check(not receipted("standard", rsha, "sk:ship-check-merge-readiness")
               and not receipted("standard", ssha, "sk:ship-check-merge-readiness"),
-              "A subagent's `git -C` checkout did not take its Skill receipt.")
+              "An opened subagent skill incorrectly earned completed readiness credit.")
+        check(f'receipt: sk:ship-check-merge-readiness feature/y {rsha} OPENED - - -' in (repo/'.context/intent-ledger.md').read_text(),
+              'The subagent opened entry lost its git -C checkout.')
         r = run("receipt", args=("sk:ship-review", str(base / "not-a-repo")), cwd=wt)
         check(r.returncode == 2, "receipt accepted a directory that is not a checkout.")
         r = run("receipt", args=("sk:work-ralph-loop", str(wt)), cwd=wt)
@@ -3102,6 +3116,10 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         for stage in required:
             result = run('skill',{'tool_name':'Skill','tool_input':{'skill':stage}},cwd=proofwt,extra=worker)
             check(result.returncode == 0,'Delegated stage receipt failed: '+result.stderr)
+            output = base / 'delegated stage result.txt'
+            output.write_text('PASS: completed delegated stage')
+            result = run('receipt', args=(stage,str(proofwt),'PASS',str(output)),cwd=proofwt,extra=worker)
+            check(result.returncode == 0,'Delegated completion receipt failed: '+result.stderr)
         result = run('gate',args=('feature/worker-proof',proofsha,'PASS','standard','All stages ran'),cwd=proofwt,extra=worker)
         check(result.returncode == 0,'Delegated exact-head gate was not recordable: '+result.stdout+result.stderr)
         proof = proofwt / '.context' / 'worker-ship-evidence.md'
