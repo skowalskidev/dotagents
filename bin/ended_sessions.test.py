@@ -48,7 +48,7 @@ class Sweep(unittest.TestCase):
                "AGENT_RESUME_NOTES": str(self.home / "parked"), "LOCAL_CAPACITY_ROOT": str(self.home / "capacity")}
         for p in (patch.dict(os.environ, env), patch.object(e, "PROJECTS", self.projects),
                   patch.object(e, "SESSIONS", self.sessions), patch.object(e, "CODEX", self.home / "codex"),
-                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "HOLD", self.home / "hold"),
+                  patch.object(e, "KEEP", self.home / "kept"), patch.object(e, "HOLD", self.home / "hold"), patch.object(e, "DELETES", True),
                   patch.object(e, "in_memory", return_value=False), patch.object(e, "NOTES", self.home / "notes"),
                   patch.object(e, "MENTIONS", self.home / "mentions.json"), patch.object(e, "home_names", return_value=set()),
                   patch.object(e, "held", return_value=""),
@@ -348,6 +348,31 @@ class Sweep(unittest.TestCase):
             e.put_back(old)  # something stands there now
         self.assertEqual((old / "scratchpad" / "note.md").read_text(), ENDED)
 
+    def test_nothing_is_deleted_for_good_before_the_held_folders_are_reviewed(self):
+        old = e.HOLD / "20200101000000" / "x"
+        old.mkdir(parents=True)
+        d = self.scratch / "s" / e.scratch_number(ENDED)
+        e.HOLD.chmod(0o755)
+        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", time.time() + 500 * HOUR):
+            self.sweep(400)  # the first pass
+            d.mkdir()
+            (d / "note.md").write_text("mine")
+            self.assertIn(str(d), self.sweep(400)["removed"])
+        self.assertFalse(d.exists())
+        self.assertEqual(e.HOLD.stat().st_mode & 0o777, 0o700, "only this account can open the holding folder")
+        self.assertTrue(old.exists(), "the holding folder is not emptied")
+        self.assertEqual([p.read_text() for p in e.HOLD.rglob("note.md")], ["mine"], "a later pass moves too")
+        plain = self.scratch / "s" / e.scratch_number(ENDED)
+        plain.mkdir()
+        (plain / "note.md").write_text("newer than the list")
+        with patch.object(e, "DELETES", False), patch.object(e, "REVIEWED", 0):
+            self.assertIn("reviewed list", self.sweep(400)["kept"][str(plain)], "a new folder with files of its own waits")
+            (plain / "note.md").unlink()
+            (plain / "build.o").write_text("x")
+            self.assertIn(str(plain), self.sweep(400)["removed"], "one with nothing of its own does not")
+        self.sweep(400)
+        self.assertFalse(old.exists(), "with deletion on, the old batch goes")
+
     def test_a_full_machine_shortens_the_wait(self):
         d = self.scratch / "s" / e.scratch_number(ENDED)
         d.mkdir()
@@ -433,9 +458,14 @@ class Trigger(unittest.TestCase):
             for home in (True, False):
                 with patch.object(e, "RELEASED", False), patch.object(config_home, "is_home", return_value=(home, "test")):
                     self.assertIn("dry run", e.held(), "no machine sweeps before its list is reviewed")
-            hold = patch.object(e, "RELEASED", True)
-            hold.start()
-            self.addCleanup(hold.stop)
+            with patch.object(e, "RELEASED", True), patch.object(e, "HOME_RELEASED", False), \
+                    patch.object(config_home, "is_home", return_value=(True, "test")), \
+                    patch.object(ma, "read_registry", return_value=registry(None)):
+                self.assertIn("dry run", e.held(), "the home machine has a yes of its own")
+            for switch in ("RELEASED", "HOME_RELEASED"):
+                on = patch.object(e, switch, True)
+                on.start()
+                self.addCleanup(on.stop)
             with patch.object(config_home, "is_home", return_value=(True, "test")):
                 for reg, want in ((registry(None), ""), (own, "ruled out in the registry")):
                     with patch.object(ma, "read_registry", return_value=reg):

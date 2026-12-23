@@ -872,7 +872,7 @@ folder that a live session, a `.context` note, a brief, a report or a resume not
 there when someone still needs it. Over 80% of memory, swap or a memory-backed `/tmp` any session's next command
 starts the sweep, and only folders in memory with no pictures or notes wait 2 h instead of 12. The first real pass on
 a machine moves folders to `~/.cache/agents-removed` for 7 days instead of deleting them
-(`ended_sessions.py put-back <path>` returns one). A session's folders stay or go together.
+(`ended_sessions.py put-back <path>` returns one); while `DELETES` is off there, every pass moves and nothing is deleted. A session's folders stay or go together.
 systemd-tmpfiles (10 days) keeps the rest: it knows neither an ended session nor an unpushed commit, and a
 `systemd-run --scope` per worker would end the previews that are meant to outlive it. On Linux the launchers set
 `TMPDIR=/var/tmp` when `/tmp` is memory (systemd's own guidance for big files). Under 15% free it sweeps at once (`references/session-performance.md` § State retention).

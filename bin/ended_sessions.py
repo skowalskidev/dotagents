@@ -15,7 +15,7 @@ bin/session-reaper.py runs `sweep` on every hourly tick, and at once while the m
              One that a live or paused session, a .context plan, a brief or a worker report names stays, and one with
              pictures, video, notes or data found nowhere else (OWN_FILE) always waits ENDED_H. The first real pass
              on a machine moves folders to HOLD on the main disk instead of deleting them; a later pass empties
-             HOLD after HOLD_D days.
+             HOLD after HOLD_D days. While DELETES is off every pass moves and HOLD stays full.
   not mine   everything else is left to systemd-tmpfiles (10 days) and bin/state_retention.py; a program in a temp
              folder with no known owner is only reported.
 
@@ -101,7 +101,10 @@ def usage() -> dict:
     return {k: round(v, 3) for k, v in out.items()}
 
 
-RELEASED = False  # the first real sweep waits for the reviewed dry-run lists (23 Dec 2026)
+RELEASED = True  # the lists of every machine were reviewed on 23 Dec 2026
+HOME_RELEASED = True  # the home machine has a switch of its own
+REVIEWED = 1798018020  # 16:27 +07 that day, when the first of those lists was made
+DELETES = False  # until what the first passes hold is reviewed, every pass moves to HOLD and HOLD is never emptied
 
 
 def held() -> str:
@@ -111,6 +114,8 @@ def held() -> str:
         return "waiting for its dry run to be reviewed"
     try:
         if config_home.is_home()[0]:
+            if not HOME_RELEASED:
+                return "the home machine waits for its dry run to be reviewed"
             import machine_allocator
             registry = machine_allocator.read_registry()
             here = {n for m in registry["machines"] if m.get("local") for n in (m.get("name"), m.get("herdr"))}
@@ -414,11 +419,18 @@ def in_memory(path) -> bool:
     return any(inside(str(path), str(b)) and agent_runtime.memory_backed(str(b)) for b in temp_roots())
 
 
+def unreviewed(path, last: float, wait_h: int) -> bool:
+    """While DELETES is off: a folder no reviewed list can have named that holds a file found nowhere else."""
+    return not DELETES and last > REVIEWED - wait_h * 3600 and only_here(path)
+
+
 def discard(path, hold) -> None:
-    """Delete a folder, or move it into the holding folder HOLD while this machine's first real pass runs."""
+    """Delete a folder, or move it into the holding folder HOLD, which only this account can open."""
     if hold is None:
         shutil.rmtree(path)
         return
+    HOLD.mkdir(mode=0o700, parents=True, exist_ok=True)
+    HOLD.chmod(0o700)
     dest = Path(hold) / str(path).strip("/")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.move(str(path), str(dest))
@@ -543,6 +555,8 @@ def leftovers_of_tools(opened: set, now: float, dry: bool, named=frozenset(), ho
                     files += len(names)
                     size += sum(os.lstat(os.path.join(where, n)).st_size for n in names)
                 if repo or now - newest_write(e.path) < (FILES_H if files else PRESSED_H) * 3600:
+                    continue
+                if files and unreviewed(e.path, newest_write(e.path), FILES_H):
                     continue
                 if not dry:
                     discard(e.path, hold if files else None)  # one with no file in it loses nothing
@@ -695,16 +709,20 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     if opened is None:
         return {**out, "skipped": "open files unreadable, so no folder was removed"}
     first = MENTIONS.with_name("ended-sessions-first-pass")
-    hold = None if dry or first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    hold = None if dry or DELETES and first.exists() else HOLD / time.strftime("%Y%m%d%H%M%S", time.localtime(now))
     out["held_in"] = str(hold or "")
     young = {path for path, last in folders.items() if now - last < PRESSED_H * 3600 or now - last < ENDED_H * 3600 and (
         not pressed or not in_memory(path) or only_here(path))}
     busy = {path for path in folders if path not in young and in_use(path, opened)}
+    new = {path for path, last in folders.items() if path not in young | busy and unreviewed(path, last, ENDED_H)}
     # A session counts as one: while one of its folders stays, all of them stay (asked before any of them moves).
-    refused = {path for path in session if path in folders and path not in young | busy and drop(path, True)[0] == "kept"}
-    stays = {session[path] for path in {*out["kept"], *young, *busy, *refused} if path in session}
+    refused = {path for path in session if path in folders and path not in young | busy | new and drop(path, True)[0] == "kept"}
+    stays = {session[path] for path in {*out["kept"], *young, *busy, *new, *refused} if path in session}
     for path, last in folders.items():
         if path in young:
+            continue
+        if path in new:
+            out["kept"][path] = "newer than the reviewed list and holds files of its own"
             continue
         if path not in busy | refused and session.get(path) in stays:
             out["kept"][path] = "another folder of this session stays"
@@ -727,7 +745,7 @@ def sweep(reaper, dry: bool = False, now: float = None) -> dict:
     if not dry:
         first.parent.mkdir(parents=True, exist_ok=True)
         first.touch()
-        for batch in HOLD.glob("[0-9]" * 14):
+        for batch in HOLD.glob("[0-9]" * 14) if DELETES else ():
             if now - time.mktime(time.strptime(batch.name, "%Y%m%d%H%M%S")) > HOLD_D * 86400:
                 unsafe = {repo: why for repo in checkouts(batch) for why in [unsaved(repo)] if why}
                 if unsafe:
