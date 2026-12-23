@@ -44,6 +44,15 @@ points at. A line that comes back word for word in the same change was moved and
 WHY: "keep looping till it is" had become "is checked against the result"; the loop was gone and nobody noticed.
 TEST: 0 removed or reworded lines without a named reason, read from the diff of the whole change.
 
+**DO show Simon a change to a rule, KPI, reference or skill as two full texts side by side: the old text word for word and
+the new text in full,** each line of what is added included.
+**DON'T show it as a summary column, a "do / don't" digest or "in short".** Too long for the chat: show the changed lines in
+full and link the file, never a shorter wording of them.
+Simon, 2026-12-23, after the third time: "So keep the words. From before the changes and then just add the new stuff".
+EXAMPLE: a table headed "Yesterday's text, unchanged | Added below it (in short)" gave each goal's new lines as one phrase.
+The next one, "Before, word for word | Added, in full", showed them.
+TEST: every cell under "old" or "new" stands word for word in the old or the new file.
+
 ## Reference a config part; never re-explain it
 
 The config is abstraction: every skill, `references/*.md` catalog and hook states its own purpose ONCE,
