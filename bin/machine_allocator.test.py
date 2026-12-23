@@ -117,6 +117,22 @@ class SleepQuiet(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.sleep(at=99)
 
+    def test_a_freed_slot_and_a_queue_event_launch_nothing_on_a_quiet_machine(self):
+        # 2026-12-24: the cleanup ended two idle agents on a machine he had ordered quiet, and the queue filled both slots.
+        row = dict(task(), label='queued', state='queued')
+        def pick(agents):
+            loads = {'laptop': dict(self.loads['laptop'], agents=agents)}
+            machines = alloc.read_registry()['machines'][:1]
+            window = alloc.fill_decision(machines, loads, [row], [], {}, 1000)[2]
+            filled = alloc.fill_decision(machines, loads, [row], [], window, 1200)[0]
+            return [p['name'] for p in alloc.queued_placement(row, machines, loads)['placements']], filled
+        self.assertEqual(pick(0)[0], ['laptop'], 'control: without the order the free slot is taken')
+        self.sleep()
+        self.assertEqual(pick(99), ([], []))
+        self.assertEqual(pick(0), ([], []), 'the freed slot was filled')
+        alloc.apply_sleep_order(dict(quiet=False, ordered_at=102, event_id='awake'), self.fleet, self.aliases, push=lambda *a, **kw: True)
+        self.assertEqual(pick(0)[0], ['laptop'], 'it takes work again after the order ended')
+
     def test_explicit_placement_override(self):
         import worker_launch
         from types import SimpleNamespace
