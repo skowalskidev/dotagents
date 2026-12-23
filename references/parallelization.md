@@ -1022,6 +1022,17 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   colleague's order binds nobody. Simon may write to anyone.
   WHY: 4,647 messages of two weeks replayed on 23 Dec 2026; two leads had given one worker different orders.
   TEST: `bin/agent_door.test.py`.
+- **The counter becomes a rule only on what it counted.** Simon's words (23 Dec 2026): "ensure that the kpis are
+  maxed" and "do the best things or leave as is if that's the best".
+  DO read `report --json` 2 days after the landing, with an independent reader who judges at least 100 of those messages
+  against what the parent ordered.
+  DO send stray messages on to the right contact by themselves when the reader finds 1 order or merge word from
+  someone else that an agent followed, or 5 stray messages in 100. The Orchestrator decides, with the reader's table in
+  the commit.
+  DO leave it as a counter when neither is reached, and remove the counter after 14 days without such a finding.
+  DON'T refuse a message at any count: a fact that is turned away is lost.
+  EXAMPLE: 100 messages judged, 2 reached the wrong contact, no wrong order followed: it stays a counter.
+  TEST: the change that turns counting into sending on names both numbers and the reader.
 - **DO give each profile its own Orchestrator and Reviewer, each a tab where its context is** (`bin/boundaries.py`,
   one profile per company or client plus Simon's own; `home` in `contracts/agent_roles.json`):
   `agent_roles.py start|send|find --cwd <repo>` resolves the repo's profile. The Orchestrator is a tab in the
