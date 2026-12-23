@@ -781,7 +781,7 @@ ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check 
 
 
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen) -> str:
-    """Start the check on Simon's open asks for this project, in the background and on the home machine only."""
+    """Start the check on Simon's open asks and the plan check for this project, in the background and on the home machine only."""
     import config_home
     top = "" if dry or not cwd or not config_home.is_home()[0] else run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()
     root = Path(top).parent if top.endswith("/.git") else None
@@ -794,9 +794,10 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen) -> str:
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(json.dumps({**kept, str(root): t}))
     try:
-        start(["nice", "-n", "15", sys.executable, str(HERE / "ask_audit.py"), "tick", "--root", str(root)], stdin=subprocess.DEVNULL,
-              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-              env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY})
+        for check in ("ask_audit.py", "auditor.py"):
+            start(["nice", "-n", "15", sys.executable, str(HERE / check), "tick", "--root", str(root)], stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                  env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY})
     except OSError as error:
         return type(error).__name__
     return "started"

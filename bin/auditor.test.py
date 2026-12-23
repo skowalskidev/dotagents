@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """bin/auditor.py with the model stubbed: what a caller sees, what is recorded, and what a bad answer or disk does."""
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bin"))
+import auditor as aud  # noqa: E402
+
 EARLY = {"kind": "premature", "step": "1", "why": "the removal it learns from is still running", "fix": "swap 1 and 2"}
 
 
@@ -71,6 +78,108 @@ class Auditor(unittest.TestCase):
         section = (ROOT / "references/parallelization.md").read_text().split("### The plan check")[1].split("\n### ")[0]
         self.assertIn("replaces none of them", section)
         self.assertNotIn("no longer runs", section)
+
+
+class ByItself(unittest.TestCase):
+    """tick: nobody has to remember the check, and a check that did not run is written down."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "shop"
+        (self.root / ".context").mkdir(parents=True)
+        self.plan = self.root / ".context" / "main-plan.md"
+        self.plan.write_text("a plan")
+        self.now, self.sections, self.sent, self.calls = self.plan.stat().st_mtime + 60, [], [], []
+        self.live, self.full, self.answer = True, None, ({"findings": [EARLY], "advice": []}, {"seconds": 1, "tokens": 2})
+        state = Path(tmp.name) / "state"
+        import ask_audit
+        import quota_resume
+        board = SimpleNamespace(read_plan=lambda path: ("", "", {"sections": self.sections}))
+        for where, name, value in ((aud, "STATE", state), (aud, "LOG", state / "log.jsonl"), (aud, "CONFIG", Path(tmp.name) / "config"),
+                                   (aud, "dashboards", lambda: board), (aud, "call", lambda text: (self.calls.append(text), self.answer)[1]),
+                                   (ask_audit, "read_chats", lambda root, since, until: ([{"t": self.now - 60, "text": "remove it, then fix it"}], [])),
+                                   (ask_audit, "workers", lambda until: [{"id": "w1", "state": "working", "t": 1, "text": "removes the old page"}]),
+                                   (ask_audit, "pull_requests", lambda root, until: []), (ask_audit, "commits", lambda until: []),
+                                   (ask_audit, "rows", lambda root, until: []), (quota_resume, "soft_stop", lambda runtime: self.full)):
+            p = patch.object(where, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def steps(self, *states):
+        self.sections = [{"id": f"s{i}", "title": f"step {i}", "status": s, "summary": "", "next": ""} for i, s in enumerate(states)]
+
+    def tick(self, after=0):
+        aud.tick(SimpleNamespace(root=str(self.root)), self.now + after, lambda root, scope, text: self.live and not self.sent.append((scope, text)))
+        return len(self.calls)
+
+    def test_three_new_steps_are_checked_once_before_they_start(self):
+        self.steps("todo", "blocked", "doing")
+        self.assertEqual(self.tick(), 0, "two steps that have not begun are no plan to order")
+        self.steps("todo", "blocked", "todo")
+        self.assertEqual((self.tick(), self.tick(1800)), (1, 1), "the same steps cost one look")
+        self.assertIn("Moment: before", self.calls[0])
+        for text in ("remove it, then fix it", "2. [blocked] step 1", "[w1] working: removes the old page"):
+            self.assertIn(text, self.calls[0])
+        scope, text = self.sent[0]
+        self.assertEqual((scope, len(self.sent)), ("project", 1))
+        self.assertIn("It holds nothing up", text)
+        self.assertIn("1. premature, 1:", text)
+        self.steps("todo", "blocked", "todo", "todo", "todo")
+        self.assertEqual(self.tick(3600), 1, "two more are not enough")
+        self.steps("todo", "blocked", "todo", "todo", "todo", "todo")
+        self.assertEqual(self.tick(5400), 2)
+
+    def test_a_changed_plan_gets_one_look_at_the_end_of_the_day(self):
+        self.steps("doing", "doing")
+        self.tick()
+        self.steps("done", "doing")
+        self.assertEqual(self.tick(3600), 0)
+        os.utime(self.plan, (self.now + 86000, self.now + 86000))
+        self.assertEqual((self.tick(86401), self.tick(88000)), (1, 1))
+        self.assertIn("Moment: the end", self.calls[0])
+        self.assertEqual(self.tick(3 * 86400), 1, "an untouched plan costs nothing")
+
+    def test_findings_wait_for_the_orchestrator_and_nobody_is_started(self):
+        self.steps("todo", "todo", "todo")
+        self.live = False
+        self.tick()
+        self.assertEqual(self.sent, [])
+        self.live = True
+        self.assertEqual(self.tick(1800), 1, "delivered later without a second look")
+        self.assertEqual(len(self.sent), 1)
+        self.tick(3600)
+        self.assertEqual(len(self.sent), 1, "and once")
+
+    def test_a_check_that_could_not_run_shows_in_the_report_and_runs_later(self):
+        self.steps("todo", "todo", "todo")
+        self.full = ("week", 99, 1)
+        self.assertEqual((self.tick(), self.tick(1800)), (0, 0))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            aud.report(SimpleNamespace(days=1))
+        self.assertIn("1 SKIPPED", out.getvalue(), "once, not at every pass")
+        self.assertIn("near its limit", out.getvalue())
+        self.full = None
+        self.assertEqual(self.tick(3600), 1)
+
+    def test_no_answer_is_tried_three_times_and_then_called_skipped(self):
+        self.steps("todo", "todo", "todo")
+        self.answer = (None, {"error": "unreadable"})
+        self.assertEqual([self.tick(i * 1800) for i in range(5)], [1, 2, 3, 3, 3])
+        self.assertEqual(sum("skipped" in r for r in aud.rows()), 1)
+        self.assertEqual(self.sent, [])
+
+    def test_a_broken_plan_is_written_down_and_does_not_hide_the_next(self):
+        (self.root / ".context" / "a-plan.md").write_text("broken")
+        self.steps("todo", "todo", "todo")
+        def read(path):
+            if path.name == "a-plan.md":
+                raise ValueError("no state block")
+            return "", "", {"sections": self.sections}
+        with patch.object(aud, "dashboards", lambda: SimpleNamespace(read_plan=read)):
+            self.assertEqual((self.tick(), self.tick(1800)), (1, 1))
+        self.assertEqual([r["plan"] for r in aud.rows() if "skipped" in r], ["a-plan.md"])
 
 
 if __name__ == "__main__":

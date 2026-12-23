@@ -739,6 +739,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    later turns; asking again for a merge word already given; heavy checks re-run per edit instead of once at
    convergence; the same command repeated 3+ times; a question whose answer the config or transcript held.
    Each confirmed class gets a fix at its owning source, through the same gates.
+   Read the two checks' own mistakes too: `python3 ~/.agents/bin/ask_score.py score` and
+   `python3 ~/.agents/bin/auditor.py report --days 1`. Each wrong or missed verdict and each SKIPPED line is evidence for a
+   repair of that check; after changing one, run its saved cases (`ask_score.py cases`, `auditor.py cases`).
    With 2 or more survivors, write them as one plan in landing order and run
    `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
    once; take each finding or write why not.

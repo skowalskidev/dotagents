@@ -82,7 +82,8 @@ class AsksCadence(Base):
             self.assertEqual([offer(1e6), offer(1e6 + 60), offer(1e6 + 1801)], ["started", "not due", "started"])
         self.assertFalse([k for e in envs for k in sv.CHAT_IDENTITY if k in e], "it would write as the chat that was typed in")
         self.assertIn("PATH", envs[0])
-        self.assertEqual((len(started), started[0][-1]), (2, str(repo.resolve())))
+        self.assertEqual([(Path(a[4]).name, a[-1]) for a in started],
+                         [(name, str(repo.resolve())) for name in ("ask_audit.py", "auditor.py")] * 2)
         self.assertNotIn("--file", started[0], "it writes no rows before it is switched on")
         with mock.patch.object(sv, "HOME", self.tmp):
             (self.tmp / ".agents").mkdir()

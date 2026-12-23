@@ -11,12 +11,17 @@ says why and goes on, and every approval, guard and judge a plan needs stays.
   auditor.py mark <id> <number> right|wrong      what became of a finding, once it is known
   auditor.py miss <id> "<what it did not say>"   Simon or an agent caught it: saved as a case the next version must catch
   auditor.py cases                               run the saved cases again after changing the instructions (one run each)
+  auditor.py tick --root DIR                     the run nobody has to start (bin/supervisor.py): `before` once 3 or more new
+                                                 steps stand in a plan and have not begun, `end` once a day on a plan that changed;
+                                                 the findings go to the plan's Orchestrator, a check that could not run is written down
   auditor.py report [--days 14]                  runs, findings right and wrong, misses, time and tokens, per caller
 
 Records stay in state/auditor (his words are private, the repo is public).
 """
 import argparse
 import datetime as dt
+import fcntl
+import importlib.util
 import json
 import os
 import subprocess
@@ -88,8 +93,8 @@ def call(text):
 def log(row):
     """Whether the row was kept."""
     try:
-        STATE.mkdir(parents=True, exist_ok=True)
-        with open(LOG, "a", encoding="utf-8") as f:
+        STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(os.open(LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
             f.write(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), **row}, ensure_ascii=False) + "\n")
         return True
     except OSError as e:
@@ -158,6 +163,135 @@ def cases(_):
     return 0
 
 
+NEW_STEPS, DAY_S, TRIES, WORDS_CAP = 3, 24 * 3600, 3, 40_000
+
+
+def dashboards():
+    spec = importlib.util.spec_from_file_location("workflow_dashboard", HERE / "workflow-dashboard.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def plan_text(state):
+    """Its steps in order with the state each one has, without the pictures and links around them."""
+    return "\n".join(f"{i}. [{s['status']}] {s['title']}: {' '.join(str(s.get('summary') or '').split())[:400]}"
+                     + (f" Next: {' '.join(str(s['next']).split())[:300]}" if s.get("next") else "") for i, s in enumerate(state["sections"], 1))
+
+
+def his_words(root, since, until):
+    """What he typed about this project, newest kept when it is too long."""
+    import ask_audit
+    texts, room = [], WORDS_CAP
+    for m in sorted(ask_audit.read_chats(str(root), since, until)[0], key=lambda m: -m["t"]):
+        room -= len(m["text"])
+        if room < 0:
+            texts.append("(older messages left out)")
+            break
+        texts.append(f"{dt.datetime.fromtimestamp(m['t']).astimezone().isoformat(timespec='minutes')}: {m['text']}")
+    return "\n\n".join(reversed(texts))
+
+
+def evidence(root, until, moment):
+    """Who is at work, and at the end what became of each ask."""
+    import ask_audit
+    docs = ask_audit.workers(until)
+    if moment == "end":
+        docs += ask_audit.pull_requests(str(root), until) + ask_audit.commits(until) + ask_audit.rows(str(root), until)
+    lines = [f"[{d['id']}] {d['state']}: {' '.join(d['text'].split())[:240]}" for d in sorted(docs, key=lambda d: -(d.get("t") or 0))]
+    while lines and sum(map(len, lines)) > WORDS_CAP:
+        lines = lines[:len(lines) * 3 // 4]
+    return "\n".join(lines)
+
+
+def due(state, kept, now):
+    """The look this plan needs now: 'before', 'end' or None."""
+    fresh = [s["id"] for s in state["sections"] if s["status"] in ("todo", "blocked") and s["id"] not in kept["steps"]]
+    if len(fresh) >= NEW_STEPS:
+        return "before"
+    return "end" if now - kept["end"] >= DAY_S and plan_text(state) != kept["text"] else None
+
+
+def deliver(root, kept, send):
+    """Findings wait here until the plan's Orchestrator is there to take them; nobody is started for them."""
+    if kept["waiting"]:
+        try:
+            if send(str(root), "config" if Path(root).resolve() == CONFIG.resolve() else "project", kept["waiting"][0]):
+                kept["waiting"].pop(0)
+        except (Exception, SystemExit) as error:
+            print(f"auditor: not delivered ({type(error).__name__})", file=sys.stderr)
+
+
+CONFIG = Path.home() / ".agents"
+
+
+def look(path, root, kept, now, send):
+    state = dashboards().read_plan(path)[2]
+    moment = due(state, kept, now)
+    if not moment:
+        return
+    import quota_resume
+    where = {"caller": "config" if Path(root).resolve() == CONFIG.resolve() else "orchestrator", "moment": moment, "by": "itself", "plan": path.name}
+    if quota_resume.soft_stop("claude"):
+        if kept.get("skipped") != moment:
+            log({**where, "skipped": "the subscription is near its limit"})
+        kept["skipped"] = moment
+        return
+    texts = {"words": his_words(root, now - (3 if moment == "before" else 1) * DAY_S, now), "plan": plan_text(state), "evidence": evidence(root, now, moment)}
+    got, meta = call(brief(texts["words"], texts["plan"], texts["evidence"], moment))
+    run = uuid.uuid4().hex[:8]
+    kept["tries"] = 0 if got else kept["tries"] + 1
+    log({"run": run, **where, "texts": texts, **meta, **(got or {"failed": True})})
+    if not got and kept["tries"] < TRIES:
+        return  # the next pass tries it again
+    if not got:
+        log({**where, "skipped": f"no answer {TRIES} times"})
+    kept.update(tries=0, skipped="", text=plan_text(state))
+    if moment == "before":
+        kept["steps"] = [s["id"] for s in state["sections"]]
+    else:
+        kept["end"] = now
+    if got and got["findings"]:
+        kept["waiting"].append(
+            f"[from the plan check] {path.name}, {'before new steps start' if moment == 'before' else 'end of the day'}. It holds nothing up: take each one or "
+            f"write why not, then record it with python3 ~/.agents/bin/auditor.py mark {run} <number> right|wrong\n"
+            + "\n".join(f"{i}. {f['kind']}, {f['step']}: {f['why']} Fix: {f['fix']}" for i, f in enumerate(got["findings"], 1)))
+
+
+def tick(a, now=None, send=None):
+    """Every plan of this project and of the config that changed in the last day. One pass at a time; a bad plan never hides the next."""
+    import ask_audit
+    now, send, store = now or time.time(), send or ask_audit.role_send, STATE / "plans.json"
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(STATE / "plans.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        plans = json.loads(store.read_text(encoding="utf-8")) if store.exists() else {}
+        for root in dict.fromkeys((Path(a.root), CONFIG)):
+            for path in sorted((root / ".context").glob("*-plan.md")):
+                kept = plans.get(str(path))
+                if now - path.stat().st_mtime > DAY_S and not (kept or {}).get("waiting"):
+                    continue
+                kept = kept or {"steps": [], "end": now, "text": "", "tries": 0, "waiting": [], "error": ""}
+                try:
+                    look(path, root, kept, now, send)
+                    kept["error"] = ""
+                except (OSError, ValueError, KeyError, TypeError, SystemExit, subprocess.SubprocessError) as error:
+                    why = f"{type(error).__name__}: {error}"[:200]
+                    if why != kept["error"]:
+                        log({"caller": "config" if root == CONFIG else "orchestrator", "by": "itself", "plan": path.name, "skipped": why})
+                    kept["error"] = why
+                deliver(root, kept, send)
+                plans[str(path)] = kept
+                new = STATE / f"plans.json.{os.getpid()}"
+                with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                    json.dump(plans, f, ensure_ascii=False)
+                os.replace(new, store)
+    return 0
+
+
 def summary(days, now=None):
     since = ((now or dt.datetime.now(dt.timezone.utc)) - dt.timedelta(days=days)).isoformat()
     # one verdict per finding: the last one marked
@@ -167,7 +301,10 @@ def summary(days, now=None):
     for r in rows():
         if "caller" not in r or r["at"] < since:
             continue
-        got = out.setdefault(r["caller"], dict.fromkeys(("runs", "failed", "findings", "right", "wrong", "misses", "seconds", "tokens"), 0))
+        got = out.setdefault(r["caller"], dict.fromkeys(("runs", "failed", "findings", "right", "wrong", "misses", "seconds", "tokens", "skipped"), 0))
+        if "skipped" in r:
+            got["skipped"] += 1
+            continue
         got["runs"] += 1
         got["failed"] += bool(r.get("failed"))
         got["findings"] += len(r.get("findings") or [])
@@ -185,7 +322,11 @@ def report(a):
     print(f"auditor, last {a.days} days" + ("" if got else ": no runs"))
     for caller, n in sorted(got.items()):
         print(f"{caller}: {n['runs']} runs ({n['failed']} failed), {n['findings']} findings: {n['right']} right, {n['wrong']} wrong, "
-              f"{n['findings'] - n['right'] - n['wrong']} not marked; {n['misses']} runs missed something; {n['seconds']} s, {n['tokens']} tokens")
+              f"{n['findings'] - n['right'] - n['wrong']} not marked; {n['misses']} runs missed something; {n['seconds']} s, {n['tokens']} tokens"
+              + (f"; {n['skipped']} SKIPPED" if n["skipped"] else ""))
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.days)).isoformat()
+    for r in [r for r in rows() if "skipped" in r and r["at"] >= since][-5:]:
+        print(f"  skipped {r['at']}: {r['plan']} {r.get('moment', '')}, {r['skipped']}")
     return 0
 
 
@@ -206,9 +347,10 @@ def main(argv=None):
     q.add_argument("run")
     q.add_argument("what")
     sub.add_parser("cases")
+    sub.add_parser("tick").add_argument("--root", required=True)
     sub.add_parser("report").add_argument("--days", type=int, default=14)
     a = p.parse_args(argv)
-    return {"ask": ask, "mark": mark, "miss": miss, "cases": cases, "report": report}[a.cmd](a)
+    return {"ask": ask, "mark": mark, "miss": miss, "cases": cases, "tick": tick, "report": report}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -1169,6 +1169,10 @@ an Orchestrator checking only its workers could not have caught it.
 **DO run it twice, at most, on a plan with 3 or more dependent steps, or one that changes running work, a hook or a check:**
 `auditor.py ask --caller <you> --moment before --words <file> --plan <file> --evidence <file>` before the first step starts,
 and `--moment end` once, with what was built and checked as the evidence.
+**It also runs by itself** (`auditor.py tick`, started by `bin/supervisor.py` in the background on the home machine): `before` when 3
+or more steps that have not begun are new in a recorded plan, `end` once a day on a plan that changed. In a plan that never ends, such
+a batch counts as its own plan. The findings reach the plan's live Orchestrator as one message and hold nothing up; with nobody live
+they wait. **DO read `auditor.py report` for SKIPPED lines:** a check that could not run is named there, never counted as a pass.
 | Caller | Its plan |
 |---|---|
 | `orchestrator` | a dispatch plan over several workers, its own order included |
