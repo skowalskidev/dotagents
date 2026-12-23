@@ -788,10 +788,14 @@ def for_work(d: dict) -> bool:
 
 
 def lapsed_rows(state: dict) -> list:
-    """[(order, line)] of orders that lapsed in the last week and were never shown: he typed them, so one never ends in
-    silence (Orchestrator, 23 Dec 2026)."""
+    """Once-shown clarification/lapse notices use the existing journal marker and quiet context path."""
     out, clock = [], _instant(now())
     for d in state.values():
+        if d.get("status") == "pending" and d.get("action") == "merge" and not d.get("pr") and not d.get("lapse_shown"):
+            question = "Which PRs?" if plural_order(d.get("quote", "")) else "Which PR?"
+            out.append((d, f'Unbound merge order: "{d.get("quote", "")[:200]}". {question} Ask Simon to reply '
+                           '"merge #N" (name each PR for several); merge nothing on a guessed target.'))
+            continue
         asked = _instant(str(d.get("asked_at") or d.get("ts") or ""))
         if d.get("cancel_reason") != LAPSED or d.get("lapse_shown") or not asked or (clock - asked).days >= 14:
             continue
@@ -848,7 +852,8 @@ def policy_roots(root, repo):
             _budget(2)
             slug=monitoring_only.origin_slug(path)
             if not slug:
-                raise PolicyStateUnavailable('registered worktree origin is unreadable')
+                reason = 'registered worktree origin is unreadable' if path.is_dir() else 'a worktree folder is gone'
+                raise PolicyStateUnavailable(reason)
             if slug.lower()==repo.lower():
                 matching.append(path)
         return matching
@@ -968,23 +973,27 @@ def forward_standing(root: Path, d: dict, repo: str, pr, ttl_h: float, facts=Non
 
 
 def forward(root: Path, decision_id: str, repo: str, ttl_h: float = RELAY_TTL_H, pr=None, facts=None,
-            ending=False) -> dict:
+            ending=False, release_only=False) -> dict:
     """A signed token carrying one decision from this ledger to a worker session. Only a decision the hook logged
     from a typed prompt (HMAC-valid in this ledger) and bound to a PR can be forwarded: a merge still pending, or a
     hold or cancel. `ending` sends an order that a hold or cancel ended as a hold. A standing merge order binds to the PR named with `pr` when its scope covers it."""
     d = replay(root).get(decision_id)
     if not d:
         raise SystemExit(f"no valid decision {decision_id} in {root / STORE}")
+    if release_only and (ending or d["action"] != "merge" or d["status"] != "pending" or worker_merge_named(d)):
+        raise SystemExit("hold release requires a pending parent-only merge order")
     if d.get("kind") == "standing":
         return forward_standing(root, d, repo, pr, ttl_h, facts)
     if not d.get("pr"):
         raise SystemExit(f"decision {decision_id} is not bound to a PR yet")
     if ending and d["status"] not in ("superseded", "cancelled", "recorded"):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not ended")
+    if not ending and not release_only and d["action"] in ("merge", "approve") and not worker_merge_named(d):
+        raise SystemExit("order does not name this PR in his own words; parent-session authority only")
     if not ending and d["action"] in ("merge", "approve") and (d["status"] != "pending" or class_merge_quote(d.get("quote", ""))):
         raise SystemExit(f"decision {decision_id} is {d['status']}, not pending")
     stamp = dt.datetime.now(dt.timezone.utc)
-    token = {"t": "relay", "id": decision_id, "action": "hold" if ending or d["action"] in ("hold", "cancel") else "merge",
+    token = {"t": "relay", "id": decision_id, "action": "release" if release_only else "hold" if ending or d["action"] in ("hold", "cancel") else "merge",
              "pr": str(d["pr"]), "repo": repo, "quote": d.get("quote", ""), "ts": stamp.isoformat(timespec="seconds"),
              "expires": (stamp + dt.timedelta(hours=ttl_h)).isoformat(timespec="seconds")}
     if not ending and d.get("carried_from") and d["action"] in ("merge", "approve"):
@@ -1019,10 +1028,13 @@ def relay_wants(state: dict, stamp=None) -> dict:
     wants = {}
     for pr, all_ in rows.items():
         orders = [d for d in all_ if d["action"] in ("merge", "approve")]
-        live = [d for d in orders if d["status"] == "pending" and d["action"] == "merge"]
+        live = [d for d in orders if d["status"] == "pending" and d["action"] == "merge" and worker_merge_named(d)]
         last = all_[-1]
         if live:
             wants[pr] = ("merge", live[-1])
+        elif parent := [d for d in orders if d["status"] == "pending" and d["action"] == "merge"]:
+            if any(d["action"] in ("hold", "cancel") or d["status"] == "cancelled" for d in all_):
+                wants[pr] = ("release", parent[-1])  # Clear an earlier hold without granting worker authority.
         elif not any(d["status"] in ("queued", "executed") for d in orders) or last["action"] in ("hold", "cancel"):
             at = _instant(str(last.get("ts") or ""))
             if at and (stamp.astimezone() - at.astimezone()).total_seconds() < RELAY_TTL_H * 3600:
@@ -1096,17 +1108,33 @@ def sync(root: Path, dry: bool = False) -> list:
         except (OSError, ValueError):
             saved = {}
         sent, drafts, told = (saved.setdefault(k, {}) for k in ("sent", "drafts", "told"))
+        workers, withdrawn = (saved.setdefault(k, {}) for k in ("workers", "withdrawn"))
         state, now_s = replay(root), time.time()
         wants, machines = relay_wants(state), relay_machines(root)
         for pr, (action, d) in wants.items():
             typed_hold = action == "hold" and d["action"] == "hold"
+            merge_token = None
+            if action == "release" and pr not in drafts and not any(
+                    (sent.get(m, {}).get(pr) or [""])[0] == "hold" for m in machines):
+                continue
+            if (action == "merge" and told.get(pr) == d["id"] and withdrawn.get(pr) != d["id"] and pr not in drafts
+                    and all((was := sent.get(m, {}).get(pr, ["", "", 0]))[:2] == [action, d["id"]]
+                            and now_s - was[2] < RELAY_TTL_H * 1800 for m in machines)):
+                continue
+            if action in ("merge", "release"):
+                try:
+                    merge_token = forward(root, d["id"], repo, release_only=action == "release")
+                except SystemExit:
+                    continue  # A failed carried/class proof cannot still produce a worker instruction.
             for m in machines:
                 was = sent.setdefault(m, {}).get(pr) or ["", "", 0]
                 fresh = was[:2] == [action, d["id"]] and now_s - was[2] < RELAY_TTL_H * 1800
                 if fresh or (action == "hold" and not typed_hold and was[0] != "merge"):
                     continue
+                if action == "release" and was[0] != "hold":
+                    continue
                 try:
-                    token = forward(root, d["id"], repo, ending=action == "hold")
+                    token = merge_token if action in ("merge", "release") else forward(root, d["id"], repo, ending=True)
                 except SystemExit:
                     continue
                 if dry or _deliver(m, token):
@@ -1117,21 +1145,34 @@ def sync(root: Path, dry: bool = False) -> list:
                 changed = not dry and _set_draft(root, pr, repo, True)
                 drafts[pr] = changed
                 out += [f"draft #{pr}"] if changed or dry else []
-            elif action == "merge" and was_draft is not None:
+            elif action in ("merge", "release") and was_draft is not None:
                 if was_draft and not dry and not _set_draft(root, pr, repo, False):
                     continue  # retried on the next run
                 drafts.pop(pr)
                 out += [f"ready #{pr}"] if was_draft else []
-            if told.get(pr) != d["id"] and (typed_hold or action == "merge"):
+            previous = told.get(pr)
+            prior_merge = state.get(previous, {}).get("action") == "merge"
+            if action == "hold" and prior_merge:
+                if withdrawn.get(pr) != previous:
+                    owner = workers.get(pr) or _owner(root, pr)
+                    if owner:
+                        import lost_machine
+                        if dry or lost_machine.tell(owner, f"[from decision ledger] The merge order for #{pr} is withdrawn: do not merge it."):
+                            out.append(f"withdrew {owner} #{pr}")
+                            withdrawn[pr] = previous
+                continue
+            if (previous != d["id"] or action == "merge" and withdrawn.get(pr) == d["id"]) and (typed_hold or action == "merge"):
                 owner = _owner(root, pr)
-                if owner and not dry:
+                if owner:
                     import lost_machine
-                    lost_machine.tell(owner, f"[from decision ledger] Simon holds #{pr}: do not merge it until his new order."
-                                      if typed_hold else
-                                      f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your "
-                                      "machine: merge it yourself once bin/pr-landing-gate.py passes, with no further ask.")
-                out += [f"told {owner} {action} #{pr}"] if owner else []
-                told[pr] = d["id"]
+                    message = (f"[from decision ledger] Simon holds #{pr}: do not merge it until his new order." if typed_hold else
+                               f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your "
+                               "machine: merge it yourself once bin/pr-landing-gate.py passes, with no further ask.")
+                    if dry or lost_machine.tell(owner, message):
+                        out.append(f"told {owner} {action} #{pr}")
+                        told[pr], workers[pr] = d["id"], owner
+                        if action == "merge":
+                            withdrawn.pop(pr, None)
         if not dry:
             atomic_file.write_text(path, json.dumps(saved), mode=0o600)
     return out
@@ -1508,22 +1549,31 @@ def refusals() -> dict:
     return weeks
 
 
-def signed_rows(root: Path, kinds: tuple) -> list:
+def signed_rows(root: Path, kinds: tuple, *, offset=0, strict=False) -> list:
     """This ledger's own lines of these kinds, forged ones left out."""
     try:
-        lines = (root / STORE).read_text(encoding="utf-8").splitlines()
+        with (root / STORE).open(encoding='utf-8') as stream:
+            stream.seek(offset)
+            lines = stream.read().splitlines()
     except OSError:
+        if strict:
+            raise
         return []
     key, out = None, []
     for line in lines:
-        if not any(f'"t": "{kind}"' in line for kind in kinds):
+        if not strict and not any(f'"t": "{kind}"' in line for kind in kinds):
             continue
         try:
             e = json.loads(line)
             key = key or _key()
-            if e.get("t") in kinds and hmac.compare_digest(str(e.get("sig", "")), _sig(e, key)):
+            verified = isinstance(e, dict) and hmac.compare_digest(str(e.get("sig", "")), _sig(e, key))
+            if strict and not verified:
+                raise ValueError('unverified decision row')
+            if verified and e.get("t") in kinds:
                 out.append(e)
         except (ValueError, TypeError, AttributeError):
+            if strict:
+                raise
             continue
     return out
 
@@ -2679,6 +2729,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                for d in state.values() if d["status"] == "pending"]
     previous = payload.get("prior_reply") if "prior_reply" in payload else last_assistant_text(str(payload.get("transcript_path") or ""))
     asked_merge = bool(MERGE_QUESTION.search(previous))
+    binding_reply = payload.get("binding_reply") or ""
     data = {"message": prompt[:2000], "previous_assistant": previous,
             "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs], "pending": pending}
     got, failed = _extract(data)
@@ -2688,10 +2739,11 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         # do that ie automerge" for #2043 was never logged, and the merge was refused for hours).
         append(root, {"t": "unextracted", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
-                      "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge})
+                      "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge,
+                      "previous_assistant": binding_reply})
     logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
                                   {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload,
-                                  held={n for n, _ in held})
+                                  held={n for n, _ in held}, previous_assistant=binding_reply)
     _set_prev(root, logged_merge or bool(explicit))
 
 
@@ -2749,7 +2801,8 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
             continue
         _log_extracted(root, str(e.get("session") or ""), str(data.get("message") or ""), got,
                        [{"number": p.get("number"), "head": ""} for p in data.get("open_prs") or []],
-                       set(e.get("explicit") or []), bool(e.get("prev_merge")), bool(e.get("asked_merge")))
+                       set(e.get("explicit") or []), bool(e.get("prev_merge")), bool(e.get("asked_merge")),
+                       previous_assistant=str(e.get("previous_assistant") or ""))
         append(root, {"t": "extracted", "id": i})
     return lost
 
@@ -2893,8 +2946,60 @@ def correction_requests(lines, key):
     return requests
 
 
+def binding_words(quote):
+    """Descriptive object words actually present in his quote, never an extractor paraphrase."""
+    typed = _typed()
+    if binds_nothing(quote) or typed.unnamed_order(quote) or plural_order(quote):
+        return []
+    match = re.search(r"\b(?:auto[- ]?merge|merge|land|ship|deploy|approve)\b\s+(.+?)(?=\b(?:if|when|once|after|before|unless)\b|[.!?;\n]|$)", quote, re.I)
+    if not match:
+        return []
+    if re.match(r"it\b|(?:this|that)\b(?!(?:\W+\w+){0,4}?\W+(?:prs?|pull|fix|change|feature|one)\b)", match[1], re.I):
+        return []  # The object is a referent; its action/destination tail is not a PR description.
+    filler = typed.BAR_WORDS | set("a an the pr pull request change fix feature it this that one ones thing my our your of for to other new current latest existing earlier latter former same we discussed mentioned above below here".split())
+    return [word for word in re.findall(r"[a-z0-9]+", match[1].casefold()) if word not in filler and len(word) > 1]
+
+
+def plural_order(quote):
+    return bool(len(re.findall(r"\bpr\b|\bpull request\b", quote, re.I)) > 1 or re.search(r"\b(?:prs|pull requests)\b|\b(?:auto[- ]?merge|merge|land|ship|deploy|approve)\s+(?:the\s+)?"
+                          r"(?:all|both|every|each|these|those|them)\b", quote, re.I))
+
+
+def binding_target(quote, candidates, previous_assistant="", root=None):
+    """Exactly one code-grounded open PR, or none. Model choices and target_text are not evidence."""
+    if orders_nothing(quote) or plural_order(quote):
+        return ""
+    previous_assistant = previous_assistant if isinstance(previous_assistant, str) else ""
+    words = binding_words(quote)
+    named = set(_HOLD_PR.findall(previous_assistant))
+    if words:
+        matches = [c for c in candidates if set(words) <= set(re.findall(r"[a-z0-9]+",
+                   (str(c.get("title") or "") + " " + str(c.get("branch") or "")).casefold()))]
+        if len(named) == 1 and len(matches) == 1 and str(matches[0]["number"]) not in named:
+            return ""  # A real description and the one answered PR disagree; do not pick either.
+    else:
+        links = re.findall(r"https?://[^\s<>()]+/pull/[1-9]\d*", previous_assistant)
+        if links:
+            import monitoring_only
+            repo = monitoring_only.origin_slug(root) if root is not None else ""
+            if not repo or any(_repo(link).lower() != repo.lower() for link in links):
+                return ""
+        matches = [c for c in candidates if str(c["number"]) in named] if len(named) == 1 else []
+    if len(matches) == 1 and re.search(r"(?<!\d)" + str(matches[0]["number"]) + r"(?!\d)", quote):
+        return ""  # a number in his quote that is no order for it ("no not 12, the other one") is never its target
+    if len(matches) != 1 or _typed().holds(str(matches[0].get("title") or ""), str(matches[0]["number"])):
+        return ""
+    return str(matches[0]["number"])
+
+
+def worker_merge_named(order):
+    """Descriptive/reply-bound authority stays with the parent; carried and standing proofs keep their owners."""
+    return bool(order.get("kind") in ("standing", "explicit") or order.get("carried_from") or order.get("consolidation_head")
+                or _typed().names_pr(str(order.get("quote") or ""), str(order.get("pr") or "0")))
+
+
 def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, logged: set, prev_merge: bool,
-                   asked_merge: bool, receipt=None, held=frozenset()) -> bool:
+                   asked_merge: bool, receipt=None, held=frozenset(), previous_assistant="") -> bool:
     """Append each decision an extract verdict holds whose quote is in the typed prompt and that keep() accepts; True
     when one is a merge or approve."""
     heads, logged_merge = {p["number"]: p.get("head", "") for p in prs}, False
@@ -2909,9 +3014,17 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         target = re.sub(r"\D", "", str(item.get("target") or ""))
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
-        if item["action"] in ("merge", "approve") and orders_nothing(quote):
+        if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):
             continue  # "merge v", "merge the ones I asked you to", "tell david to merge his own prs": no PR of its own
         description = str(item.get("target_text") or "")[:300]
+        if item["action"] in ("merge", "approve"):
+            named = (_typed().explicit_order(prompt, target) if item["action"] == "merge" else
+                     _typed().names_pr(quote, target)) if target else False
+            if not named:
+                target = binding_target(quote, prs, previous_assistant, root)
+            if target in {str(value) for value in (item.get("exclude") or [])}:
+                target = ""
+            description = " ".join(binding_words(quote))[:300]
         supersedes = [str(x) for x in (item.get("supersedes") or [])][:10]
         if item["action"] in ("hold","cancel"):
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
@@ -2925,30 +3038,24 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
                       "exclude": [re.sub(r"\D", "", str(x)) for x in (item.get("exclude") or []) if re.sub(r"\D", "", str(x))],
                       "condition": str(item.get("condition") or "now")[:80], "quote": quote[:300],
                       "supersedes": supersedes,
-                      "open_before": [p["number"] for p in prs], "head": heads.get(target, "")})
+                      "open_before": [p["number"] for p in prs], "head": heads.get(target, ""),
+                      "previous_assistant": previous_assistant})
     return logged_merge
 
 
 def bind(root: Path, candidates: list) -> None:
-    """Bind each pending descriptive merge decision to the one candidate PR that matches it (never an excluded
-    number)."""
+    """Only his quoted description or saved single-PR answered message can select one open PR."""
     for d in replay(root).values():
-        if (d["status"] != "pending" or d["action"] != "merge" or d["pr"] or not d.get("target_text")
-                or orders_nothing(d.get("quote", ""))):
+        if d["status"] != "pending" or d["action"] != "merge" or d["pr"] or orders_nothing(d.get("quote", "")):
             continue
-        cands = [{**{k:v for k,v in c.items() if k!="queue"}, "opened_after": c["number"] not in d.get("open_before", [])}
-                 for c in candidates if c["number"] not in d.get("exclude", [])]
+        cands = [c for c in candidates if c["number"] not in d.get("exclude", [])]
         asked, clock = _instant(str(d.get("asked_at") or d.get("ts") or "")), _instant(now())
         if asked and clock and (clock - asked).total_seconds() > UNNAMED_TTL_S:
-            cands = [c for c in cands if c["opened_after"]]
-        if not cands:
-            continue
-        got = _haiku("decision-bind", {"decision": {"target_text": d["target_text"], "exclude": d.get("exclude", []),
-                                                    "quote": d["quote"]}, "candidates": cands})
-        pr = re.sub(r"\D", "", str((got.get("data") or {}).get("pr", "")))
-        if pr and pr in {c["number"] for c in cands}:
+            cands = [c for c in cands if c["number"] not in d.get("open_before", [])]
+        pr = binding_target(d.get("quote", ""), candidates, d.get("previous_assistant", ""), root)
+        if pr and pr in {str(c["number"]) for c in cands}:
             append(root, {"t": "bind", "id": d["id"], "pr": pr,
-                          "head": next(c.get("head","") for c in cands if c["number"]==pr)})
+                          "head": next(c.get("head", "") for c in cands if str(c["number"]) == pr)})
 
 
 def order_at_head(order, head):
@@ -3279,7 +3386,7 @@ def receipt_words(receipt):
     return ""
 
 
-def prior_reply(receipt):
+def prior_reply(receipt, complete=False):
     """Only a reply already present at intake can explain a referent in that input."""
     end = receipt.get("end")
     if not end:
@@ -3303,7 +3410,7 @@ def prior_reply(receipt):
             if isinstance(event,dict) and event.get("type")=="assistant" and not event.get("isSidechain"):
                 text = transcript_index.content_text((event.get("message") or {}).get("content"))
                 if text.strip():
-                    return text[-1500:]
+                    return text if complete else text[-1500:]
     except OSError:
         pass
     return ""
@@ -3343,7 +3450,9 @@ def drain_intakes(root, prs):
             _intake_batch = batch
             try:
                 # A head read later is not evidence of the head when the human spoke.
-                record(root,{**receipt,"prompt":words,"prior_reply":prior_reply(receipt)},[{**p,"head":""} for p in prs])
+                answered = prior_reply(receipt, complete=True)
+                record(root,{**receipt,"prompt":words,"prior_reply":answered[-1500:],"binding_reply":answered},
+                       [{**p,"head":""} for p in prs])
             finally:
                 _intake_batch = None
             with store_lock(root):

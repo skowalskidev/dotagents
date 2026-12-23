@@ -807,7 +807,7 @@ def bounded_job_log(cwd, env, repo, job, deadline):
     return buf.decode("utf-8",errors="replace")
 
 
-def github(cwd, capability="github.write", *, deadline=None):
+def github(cwd, capability="github.write", *, deadline=None, advisory_timeout=False):
     import time
     def budget(seconds):
         if deadline is None:
@@ -819,6 +819,10 @@ def github(cwd, capability="github.write", *, deadline=None):
     import connector_registry as cr
     if capability not in ("github.read", "github.write"):
         raise ValueError("unsupported GitHub capability")
+    if advisory_timeout and capability != 'github.read':
+        raise ValueError('advisory timeouts apply only to reads')
+    if advisory_timeout and deadline is None:
+        raise ValueError('advisory reads require a deadline')
     routes, _, _ = cr.resolve(capability, cwd)
     blocked = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GH_CONFIG_DIR"}
     base = {k: v for k, v in os.environ.items() if k not in blocked}
@@ -857,6 +861,15 @@ def github(cwd, capability="github.write", *, deadline=None):
                 if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
                     raise RuntimeError("GitHub route is in its connector quiet window")
                 yield
+            except subprocess.TimeoutExpired:
+                if advisory_timeout:
+                    with contextlib.suppress(Exception):
+                        import orchestrator_log
+                        orchestrator_log._append([dict(t='pr-status-list', outcome='deferred', provider=provider,
+                                                      route=route_id, at=orchestrator_log._now())], orchestrator_log.log_path())
+                else:
+                    cr.record(provider, route_id, "fail", cwd, reason="scoped GitHub operation unavailable")
+                raise
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
                 cr.record(provider, route_id, "fail", cwd, reason="scoped GitHub operation unavailable")
                 raise
@@ -886,11 +899,11 @@ def github(cwd, capability="github.write", *, deadline=None):
                         raise RuntimeError("Authenticated account changed during the GitHub read")
                 return data
 
-        def run(args):
+        def run(args, *, timeout=30):
             if capability == "github.read" and (len(args) != 2 or args[0] != "api"
                     or not isinstance(args[1], str) or not args[1].startswith("repos/")):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
-            return execute(args)
+            return execute(args, timeout)
 
         def graphql(query, *, search=None, timeout=30, verify_viewer=False):
             if not re.match(r"\s*(?:query\b|\{)", query) or re.search(r"\b(?:mutation|subscription)\b", query):
@@ -1217,15 +1230,23 @@ def start_verifier(receipt, cwd, repo, original, branch, pr, reason):
     return "guarded rollback: revert #" + str(pr["number"]) + " verification dispatched to " + str(result.get("address") or name)
 
 
-def rollback_hold(payload, where, slug, number, pr, record):
-    """Read the owning session and current native vetoes for both sides of a rollback."""
-    scope = scope_of(record)
-    original = str(scope.get("original_pr"))
+def hold_label_reason(pr):
+    """The shared label-only part of rollback_hold; native history stays with its caller."""
     labels = pr.get("labels") if isinstance(pr, dict) else None
     if not isinstance(labels, list) or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels):
         return "the PR's hold labels could not be read"
     if any(re.compile(r"\b(?:hold|on[- ]hold|do[- ]not[- ]merge|dnm|blocked|wip)\b", re.I).search(label["name"]) for label in labels):
         return "the PR carries a hold label"
+    return ""
+
+
+def rollback_hold(payload, where, slug, number, pr, record):
+    """Read the owning session and current native vetoes for both sides of a rollback."""
+    scope = scope_of(record)
+    original = str(scope.get("original_pr"))
+    label_reason = hold_label_reason(pr)
+    if label_reason:
+        return label_reason
     root = dl.policy_checkout(where, slug)
     if root is None:
         return "the repository's policy checkout is unknown"

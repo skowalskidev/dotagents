@@ -85,7 +85,15 @@ behavioral → `rules/`; deep how-to → `references/`; executable enforcement �
 `references/project-instructions.md`); deterministic wiring → `settings.json`. **Top-level `~/.agents/CLAUDE.md` stays a
 thin index** (one line per rule/reference), never the detail.
 
-**Run only on the home machine.** Check `python3 ~/.agents/bin/config_home.py is-home` first; on any other machine stop with "config lands only on the home machine" and queue the lesson for its end-of-session learning (`references/session-performance.md` § End-of-session learning).
+**Place drafting and tests on any eligible machine; land only at home.** Check
+`python3 ~/.agents/bin/config_home.py is-home`. On a server, use the same owned
+`config-update/<slug>` worktree, native approvals, diff review, tests and secret scan, then commit the
+draft locally. Keep its existing `no_push` URL; never push, merge into live main or activate from there.
+Send the committed branch, exact head and source checkout to the Config Orchestrator. At home it runs
+`config_land_queue.py --root <home checkout> adopt --on <machine> --source <remote worktree> --branch config-update/<slug> --target <new home worktree>`.
+Adoption verifies origin and head, pulls only committed Git objects and preserves existing branches.
+Claim that adopted branch with `config_branches.py`, then use `/sk:agent-config-sync` for the normal
+review, affected checks and reviewed-hash queue. Drafting never grants a remote landing or service login.
 
 ## Step 1 · Resolve the target (INFER + PROPOSE — don't ask upfront)
 
@@ -213,6 +221,7 @@ For each correction prompt, reverse-engineer the failure, not just the words:
 - **Check it against the skill first.** If the skill already states this rule and Claude ignored it, the
   fix is to *sharpen* the existing line (make it louder, add the failing case as an example), NOT to add
   a second copy. If it's genuinely new, it's an addition.
+  Sharpen means add to it; the existing words stay.
 
 ### Gate each learning for durability before it is written
 
@@ -278,16 +287,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 - **Strip the task-specific nouns, keep the mechanism.** Remove the particular product, client, file, or
   domain; state the principle that holds across them. "On the coffee ad you invented a storefront for an
   online business" → "never fabricate physical premises for a business that has none."
-- **Keep ONE concrete example, framed as illustrative — and for a cross-project target (a skill or the
-  global CLAUDE.md) keep the EXAMPLE itself generic.** Retain a real instance so the rule is actionable,
-  marked as an example ("e.g. …", "the fix for X"), never as the whole scope — Simon's house style is a
-  generic rule plus a concrete "the fix for …" tag. The example must be a GENERIC category or mechanism,
-  NOT a specific one-off product, project, client, or brand name that anchors a universal rule to a single
-  case (e.g. write "right after connecting an external billing provider", NOT "right after connecting
-  RevenueCat"). If the only instance you have is brand/project-specific, abstract it up to its category so
-  the rule reads as applying to ANY scenario, project, or case. (A project `CLAUDE.md` is the exception —
-  per the TARGET-type rule below, concrete project nouns belong there.) Don't strip the example (too
-  abstract to act on) and don't let it overfit to one case.
+- **Keep ONE concrete example**: `references/config-writing-standard.md` § The shape of every instruction.
 - **Phrase it as a positive, first-time instruction.** "Do X" beats "don't do Y" — a positive material
   instruction is followed more reliably than a prohibition. Write it so Claude does the right thing
   proactively on the next run, not so it recognizes the mistake after making it.
@@ -295,8 +295,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
   rules, references, skills and the contract registry: DO-led, a DON'T only where the wrong way is the
   default, the three things a rule must state, the banned hedge words, and the mission format. Read it
   before writing. `hooks/config-contract.test.py` fails what breaks its mechanical half.
-- **Write it as a checkable instruction, not a principle.** State, in this order: the DEFAULT to
-  apply, the NUMBER or threshold, and the TEST that catches a violation. If you cannot name the
+- **Write it as a checkable instruction**: `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
   test, you have not found the rule yet.
 
   These are rules:
@@ -372,22 +371,18 @@ change reaches sync in the same run instead of waiting for a generic approval qu
 - Edit the target file in place (the SKILL.md or the resolved CLAUDE.md): extend the right section or add a
   tightly-scoped new one. Prefer extending an existing section (DRY) over adding a near-duplicate heading.
 - Keep the file coherent — additions read as if they were always there, same formatting and altitude.
-- **Do not bloat.** If an addition overlaps an existing line, merge them into one sharper line rather than
+- **DO keep existing lines word for word and add to them** (`references/config-writing-standard.md` § Keep the existing words
+  and add to them); a changed or removed line needs its `Reworded:` line in the commit body.
+- **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
-  leaving a one-line pointer.** DON'T delete or trim an existing instruction, example or TEST to fit:
-  that silently weakens a rule nobody asked to change. List every removed `rules/` sentence with its new
-  home in the diff review. TEST: each line removed from `rules/` reappears in a reference the rule
-  points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
-- **DO extract a mechanic a NEW skill shares with an existing part into ONE SSOT, and point both at it.**
-  When the new skill reuses a sibling's plumbing (a git ritual, a poll loop, a handoff shape), move that
-  mechanic into the `references/*.md` catalog that owns the domain, trim the sibling to a pointer, and have
-  the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
+  leaving a one-line pointer.** Existing instructions, examples and tests: `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
+  home in the diff review. Moved-line preservation test: `references/config-writing-standard.md` § Keep the existing words and add to them.
+- **DO extract a mechanic a NEW skill shares with an existing part**: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
   **DON'T leave a pointer that names a sibling's step by NUMBER** ("its Steps 1-4"): it drifts the moment
   the sibling is re-sectioned. (the fix for a new offshoot skill that first pointed at "hyperspeed's Steps
   1-4"; the shared START+paste-block+poll handoff moved to `references/parallelization.md` and both skills
-  now compose it.) TEST: the new skill names no sibling's step by number, and any mechanic two parts share
-  appears in exactly one file.
+  now compose it.) Shared-mechanic test: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
 - Update the frontmatter `description` ONLY if the new learning changes when the skill should trigger;
   otherwise leave it.
 - **Keep the `~/.agents/CLAUDE.md` index honest.** It carries a one-line summary per `rules/*.md` and
@@ -454,9 +449,7 @@ satisfied by accident in any long description. That was fixed by narrowing the C
 cries wolf gets switched off, so a false positive is a defect in the check, not something to work
 around with an exception.
 
-**Fix the batch, then confirm once.** Running the suite, fixing everything it surfaces, and running it
-once more is what converts a written rule into one that actually holds. Stop when the confirming pass
-is clean; a third full run needs a stated new cause.
+**Fix the batch, then confirm once**: `references/testing-strategy.md` § Double tap.
 
 ## Step 7 · Land, activate and clean up
 
@@ -469,13 +462,11 @@ is clean; a third full run needs a stated new cause.
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
 - **DO name `Outcome:` and `Observe:` before implementation and include them in the commit body.**
-  Apply `references/planning-and-tracking.md` § Runtime asks: landing and passing tests leave the
-  repair landed, unverified until its intended outcome holds in real use; fix, deploy and observe
-  again on a miss until the declared consecutive clean observations pass.
+  Real-use repair loop: `references/planning-and-tracking.md` § Runtime asks.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
+  without any of the three. Trade-offs between KPIs: ask him, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog

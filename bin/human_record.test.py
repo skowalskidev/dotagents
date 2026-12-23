@@ -13,6 +13,16 @@ import human_record as hr
 
 
 class NativeStandingTest(unittest.TestCase):
+    def test_worker_envelopes_never_become_human_words(self):
+        variants = ('<agent-worker-role>\nRole text.\n</agent-worker-role>\n\nimplement',
+                    '<agent-worker-role>\nimplement', '<agent-worker-role changed>\nship',
+                    '<AGENT-WORKER-ROLE>\nchanged body', '</agent-worker-role>\nimplement')
+        with patch.object(hr,'_all_terminals',return_value=[]):
+            for text in variants:
+                self.assertTrue(hr.is_brief(text,native=False),text)
+                self.assertTrue(hr.is_brief(text),text)
+            self.assertFalse(hr.is_brief('Please show the complete result here.',native=False))
+
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
@@ -111,6 +121,41 @@ class NativeStandingTest(unittest.TestCase):
                     self.assertIsNone(hr._standing_frame(json.dumps(bad).encode(),path,sid,project,old,{}))
                 path.unlink()
                 self.assertFalse(hr.verify_standing_event(event, project))
+
+    def test_folder_opt_out_does_not_loosen_standing_grants(self):
+        import decision_ledger
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            project, moved = home / "repo", home / "moved"
+            project.mkdir()
+            moved.mkdir()
+            sid = str(uuid.uuid4())
+            path = home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(project)) / (sid + ".jsonl")
+            path.parent.mkdir(parents=True)
+            def frame(text, cwd, stamp):
+                return dict(type="user", uuid=str(uuid.uuid4()), sessionId=sid, cwd=str(cwd),
+                            timestamp=stamp, turnOrigin="human", promptSource="typed", origin={"kind":"human"},
+                            isSidechain=False, message=dict(role="user", content=text))
+            rows = [frame("work on the feature", project, "2001-01-01T00:00:00Z"),
+                    frame("Always merge SRE bot fixes.", moved, "2001-01-01T00:00:01Z")]
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with patch.object(hr.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))), \
+                    patch.dict(os.environ, {"DECISION_LEDGER_HOME": str(home / ".agents/state")}):
+                strict = hr.standing_events(path, sid, project)
+                self.assertEqual([row["message"] for row in strict], ["work on the feature"])
+                relaxed = hr.standing_events(path, sid, project, same_project=False)
+                self.assertEqual([row["message"] for row in relaxed], ["work on the feature", "Always merge SRE bot fixes."])
+                first, event = relaxed
+                self.assertFalse(hr.verify_standing_event(first, project, same_project=False))
+                self.assertTrue(hr.verify_standing_event(event, project, same_project=False))
+                self.assertFalse(hr.verify_standing_event(event, project))  # Existing callers remain strict.
+                policies = decision_ledger.policy_rows(event)
+                self.assertTrue(policies)
+                self.assertTrue(all(not decision_ledger.standing_verified({**event, **row}, project) for row in policies))
+                self.assertEqual(decision_ledger.capture_standing(project, {"session_id": sid, "transcript_path": str(path)}), [])
+                sdk = frame("merge #17", moved, "2001-01-01T00:00:02Z")
+                sdk.update(origin={"kind":"sdk"}, promptSource="sdk", turnOrigin="sdk")
+                self.assertIsNone(hr._standing_frame(json.dumps(sdk).encode(), path, sid, project, 0, {}, same_project=False))
 
 
 if __name__ == "__main__":

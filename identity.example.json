@@ -41,6 +41,9 @@
     }
   ],
   "configHomeHost": "your-mac",
+  "ticketUrls": {
+    "ABC": "https://tracker.example/issue"
+  },
   "selfSlackDm": "U00000000",
   "profiles": {
     "personal": {
