@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
         asks = mock.patch.object(sv, "asks_pass", return_value="isolated fixture")
         asks.start()
         self.addCleanup(asks.stop)
-        self.tmp = Path(tempfile.mkdtemp(prefix="sup-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="sup-")).resolve()
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
             "AGENT_ORCHESTRATOR_LOG": str(self.tmp / "pass-events.jsonl"),
