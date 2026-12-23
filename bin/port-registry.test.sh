@@ -80,5 +80,33 @@ OUT_RC="$(cd "$TMP" && AGENT_PORT_SESSION=explicit GIT_CEILING_DIRECTORIES="$TMP
 check 'an explicit session label still claims outside a worktree' "0" "$OUT_RC"
 check 'the explicit claim is recorded' "47999" "$(ports)"
 
+# The SessionStart hook that reads this registry (hooks/port-registry-sweep.sh) has ONE time budget. Recorded
+# 2026-12-22: 48 starts killed at the 10 s cap, because a slow port read ran first and the capacity wait after it.
+SWEEP="$HERE/../hooks/port-registry-sweep.sh"
+FAKE="$TMP/home"; WEB="$TMP/web"
+mkdir -p "$FAKE/bin" "$FAKE/state/session-start" "$WEB"
+fake() { printf '#!/bin/sh\n%s\n' "$2" > "$FAKE/bin/$1"; chmod +x "$FAKE/bin/$1"; }
+sweep() { ( cd "$WEB" && AGENT_HOME="$FAKE" CLAUDE_PROJECT_DIR="$WEB" bash "$SWEEP" </dev/null ); }
+has() { case "$2" in *"$1"*) echo yes ;; *) echo no ;; esac; }
+under() { [ "$1" -lt "$2" ] && echo yes || echo "no, $1 s"; }
+fake port-registry.sh 'case "$1" in list) echo "| 47310 | other |" ;; whoami) echo "session: me" ;; esac'
+fake native-slot.sh 'echo "holder=other pid=42 live"'
+OUT="$(sweep)"
+check 'a quick start reports the port holder' yes "$(has '47310 | other' "$OUT")"
+check 'a quick start reports the capacity holder' yes "$(has 'holder=other' "$OUT")"
+check 'a quick start names this session' yes "$(has "This session is 'me'" "$OUT")"
+# A host with no iOS simulator (Linux) reads no capacity here, so it stops no idle stack either.
+fake local-capacity.py "echo swept >> '$TMP/swept'"
+fake host_platform.py 'echo "not available on this host"; exit 1'
+sweep >/dev/null; sleep 1
+check 'a host without simulators runs no capacity read or stack sweep' no "$([ -e "$TMP/swept" ] && echo yes || echo no)"
+rm -f "$FAKE/bin/host_platform.py" "$FAKE/bin/local-capacity.py"
+fake port-registry.sh 'case "$1" in list) sleep 5; echo "| 47310 | other |" ;; whoami) echo "session: me" ;; esac'
+fake native-slot.sh 'sleep 9; echo "holder=late"'
+T0=$SECONDS; OUT="$(sweep)"; TOOK=$((SECONDS - T0))
+check 'slow port and capacity reads share one budget, well under the 10 s cap' yes "$(under "$TOOK" 8)"
+check 'the last finished capacity read shows, marked' yes "$(has 'the live read was still running' "$OUT")"
+check 'a port read past the budget says so instead of staying silent' yes "$(has 'port registry was still being read' "$OUT")"
+
 [ "$FAILS" -eq 0 ] && echo 'all port-registry checks passed' || echo "$FAILS port-registry check(s) failed"
 [ "$FAILS" -eq 0 ]

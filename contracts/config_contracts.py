@@ -4069,6 +4069,7 @@ CONTRACTS: dict[str, dict] = {
             "On a host where bin/host_platform.py has ios-simulator fails, a native project gets one note that iOS simulator and Xcode builds are not available here and go to a Mac host as named remaining steps, instead of the simulator lease protocol.",
             "Reconciles port claims on session start but never auto-reaps a heavy lease or simulator claim.",
             "Waits at most 6 s (AGENT_CAPACITY_WAIT_TENTHS) for its background capacity read, else shows the last finished read marked with its time, so a slow docker or simctl read never holds the start to the 10 s hook cap.",
+            "Spends ONE budget on the clock from its first line (4 s by default), with the port report and the capacity read side by side; a port read still running then is named with the command to run, so two slow reads never add up past the hook cap (bin/port-registry.test.sh).",
         ],
     },
     "hooks/retro-trigger-log.sh": {
