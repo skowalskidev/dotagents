@@ -756,7 +756,8 @@ class QuestionsGlance(unittest.TestCase):
         facts['history']['1']['questions'] = ps.comment_history(dict(comments=dict(nodes=[
             dict(author=dict(login='OWNER'), body='Should the saved choice stay?', createdAt=NOW.isoformat()),
             dict(author=dict(login='other'), body='Yes. It stays.', createdAt=NOW.isoformat())])))
-        self.assertIn('Should the saved choice stay?', self.table(data, facts))
+        self.assertNotIn('Should the saved choice stay?', self.table(data, facts))
+        self.assertIn('Should the saved choice stay?', ps.split_glance_table(ps.render_orchestrator(data, facts))[1])
 
     def test_question_words_only_shorten_at_sentence_end_and_titles_drop_code_names(self):
         data, facts = self.data()
@@ -896,7 +897,7 @@ class QuestionsGlance(unittest.TestCase):
                     patch.object(ps, 'transcript_turns', side_effect=turns), \
                     patch.object(ps, 'prompt_prs', return_value={'101'}), \
                     patch.object(ps.time, 'monotonic', side_effect=lambda: clock[0]):
-                ps.transcript_history([root], {'101'}, progress=lambda rows, unread: checkpoints.append(
+                ps.transcript_history([root], {'101'}, progress=lambda rows, unread, **info: checkpoints.append(
                     (list(seen), unread, rows['101'][0]['a'])))
             self.assertEqual(checkpoints[0], (['new.jsonl'], 1, 'Yes. The choice is retained.'))
             self.assertEqual(checkpoints[-1][1], 0)
@@ -1165,6 +1166,74 @@ class QuestionsGlance(unittest.TestCase):
         self.assertIn('Account choice', answer)
         self.assertIn('being refreshed', answer)
         self.assertNotIn('keep label', answer)
+
+    def test_original_question_link_targets_and_encoded_queries_are_checked_before_formatting(self):
+        data, facts = self.data()
+        for target in ('https://example.com/?token=fixture', 'https://example.com/?%74oken%3Dfixture'):
+            raw = f'Can #101 retain [this choice]({target})?'
+            self.assertEqual(ps.question_for(raw, '101', verbatim=True), '')
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=raw, a='Yes.', at=1)]
+            answer = ps.render_orchestrator(data, facts)
+            self.assertNotIn(target, answer)
+            self.assertNotIn('token=fixture', answer)
+
+    def test_whitespace_characters_cannot_break_the_questions_or_detail_rows(self):
+        data, facts = self.data()
+        for separator in ('\u2028', '\u0085', '\f'):
+            facts['history']['1']['questions'] = [dict(q='Does'+separator+'this choice stay?', a='Yes.', at=1)]
+            answer = ps.render_orchestrator(data, facts)
+            self.assertNotIn(separator, answer)
+            self.assertIn('Does this choice stay?', answer)
+            ps.verify_answer(data, answer, require_glance=True)
+
+    def test_render_failure_still_starts_one_refresh(self):
+        import argparse, contextlib, io
+        data, facts = self.data()
+        args = argparse.Namespace(root=Path('.'), snapshot=None, repo=None, gh='gh', history_seconds=120)
+        saved = dict(snapshot=data, facts=facts, questions_at=time.time())
+        with patch.object(ps, 'saved_facts', return_value=saved), patch.object(ps, 'collect', return_value=data), \
+                patch.object(ps, 'render_orchestrator', side_effect=ValueError('broken cached row')), \
+                patch.object(ps, 'refresh_facts_in_background') as refresh, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ps.fast_orchestrator(args), 1)
+        refresh.assert_called_once()
+
+    def test_typed_question_survives_same_login_comment_with_the_same_words(self):
+        data, facts = self.data()
+        native = dict(q='Does this choice stay?', a='The native answer.', at=1, source='session')
+        comment = dict(native, a='The comment answer.', at=2, source='PR comment', author='owner')
+        facts['history']['1'] = ps.merge_history(dict(questions=[]), [native], [], [comment])
+        table, details = ps.split_glance_table(ps.render_orchestrator(data, facts))
+        self.assertIn('The native answer.', table)
+        self.assertNotIn('The comment answer.', table)
+        self.assertIn('The comment answer.', details)
+
+    def test_old_open_question_is_shown_beside_two_newest_answered_questions(self):
+        data, facts = self.data()
+        facts['history']['20']['questions'] = [dict(q=f'Can choice {n} stay?', a='Yes.' if n > 1 else '', at=n)
+                                                for n in range(1, 6)]
+        row = self.table(data, facts).splitlines()[2]
+        for n in (1, 4, 5):
+            self.assertIn(f'choice {n}', row)
+        self.assertIn('**open**', row)
+        self.assertIn('+2 more', row)
+
+    def test_question_clock_keeps_actual_read_time_and_adds_date_when_not_today(self):
+        import tempfile
+        data, facts = self.data()
+        stamp = time.time()-86400
+        context = dict(questions=[], findings=[], unread=0, questions_at=stamp)
+        fresh = dict(facts, history={'3': context})
+        def finished(*unused, progress, **options):
+            progress(fresh, 'chats')
+            return fresh
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ps, 'facts_path', return_value=Path(tmp)/'view.json'), \
+                patch.object(ps, 'saved_facts', return_value=None), patch.object(ps, 'orchestrator_facts', side_effect=finished):
+            result = ps.full_orchestrator_facts(Path(tmp), data, 120)
+            saved = json.loads((Path(tmp)/'view.json').read_text())
+        self.assertEqual(saved['questions_at'], stamp)
+        projected = ps.cached_projection(data, saved, live=False)
+        self.assertIn('Questions as of '+datetime.fromtimestamp(stamp).astimezone().strftime('%d %b %H:%M'),
+                      ps.render_orchestrator(data, projected))
 
 
 if __name__ == "__main__":

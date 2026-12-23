@@ -380,7 +380,7 @@ def status(pr, evidence, now):
 
 
 def cell(value):
-    return str(value).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+    return ' '.join(str(value).split()).replace("|", "\\|")
 
 
 def render(snapshot, evidence=None, projection=None):
@@ -710,20 +710,25 @@ def pr_context(roots, numbers, session='', handbacks=None, *, prs=None, history_
     # Every other source of the PR's history: all repository transcripts, signed decisions, PR comments.
     decisions = decision_history(roots, wanted)
     by_number = {str(pr.get('number')): pr for pr in (prs or [])}
-    def joined(sessions, unread):
+    read_clock = [None]
+    def joined(sessions, unread, read_at=None):
+        read_clock[0] = read_at
         result = {}
         for n in contexts:
             result[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
                                       comment_history(by_number.get(n, {})))
             result[n]['unread'] = unread
+            result[n]['questions_at'] = read_at
         return result
-    options = dict(progress=lambda rows, unread: progress(joined(rows, unread))) if progress else {}
+    options = dict(progress=lambda rows, unread, **info: progress(joined(rows, unread, **info))) if progress else {}
     sessions, unread = transcript_history([Path(r) for r in roots], wanted, budget=history_budget,
                                           max_backlog=max_backlog, **options) if history_budget or progress else ({}, 0)
     for n in contexts:
         contexts[n] = merge_history(contexts[n], sessions.get(n, []), decisions.get(n, []),
                                     comment_history(by_number.get(n, {})))
         contexts[n]['unread'] = unread
+        if read_clock[0] is not None:
+            contexts[n]['questions_at'] = read_clock[0]
     return contexts
 
 
@@ -890,6 +895,8 @@ def _mentions(line, n):
 def plain_line(text, limit=240):
     """One readable line: markdown links reduced to their label, PR URLs to #N, emphasis and bullets removed, secrets refused."""
     import decision_ledger, human_record
+    if not raw_history_safe(text):
+        return ''
     text = re.sub(r'\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)', r'\1', text or '')
     text = re.sub(r'https?://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)\S*', r'#\1', text)
     text = re.sub(r'<br>\s*•?', ' · ', text)
@@ -898,6 +905,15 @@ def plain_line(text, limit=240):
     if not text or decision_ledger.sensitive(text) or human_record._SENSITIVE.search(text) or re.search(r'[A-Za-z0-9_-]{40,}', text):
         return ''
     return text if len(text) <= limit else text[:limit - 3].rsplit(' ', 1)[0] + '…'
+
+
+def raw_history_safe(text):
+    """Check original words and URL targets before display formatting removes either."""
+    from urllib.parse import unquote
+    import decision_ledger, human_record
+    text = str(text or '')
+    return all(not decision_ledger.sensitive(raw) and not human_record._SENSITIVE.search(raw)
+               and not re.search(r'[A-Za-z0-9_-]{40,}', raw) for raw in (text, unquote(text)))
 
 
 ANSWER_SKIP = re.compile(r'^\s*(?:\*\*)?(?:#{1,6}\s|\||<|>|```|Still open|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
@@ -960,6 +976,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
         paths = sorted(paths, key=modified, reverse=True)
     unread = 0
     last_published = time.monotonic()
+    last_read_at = None
     for index, path in enumerate(paths):
         if time.monotonic() >= deadline:
             unread += 1
@@ -970,6 +987,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
         except Exception:  # A busy or unreadable index leaves that transcript unread, never the inventory.
             unread += 1
             continue
+        last_read_at = time.time()
         for stamp, cwd, prompt, answers in turns:
             if len(prompt) > BRIEF_MIN_CHARS or BRIEF_MARKERS.search(prompt) or not QUESTION.search(prompt):
                 continue
@@ -989,10 +1007,10 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                                     a=a, later=later, at=obligations_stamp(stamp), corrected=bool(
                     re.search(r'\b(?:correction|corrected|actually)\b', a, re.I)), verified=bool(a), source='session'))
         if progress and time.monotonic()-last_published >= 5:
-            progress(found, unread+len(paths)-index-1)
+            progress(found, unread+len(paths)-index-1, read_at=last_read_at)
             last_published = time.monotonic()
     if progress:
-        progress(found, unread)
+        progress(found, unread, read_at=last_read_at)
     return found, unread
 
 
@@ -1045,7 +1063,7 @@ def comment_history(pr):
     return rows
 
 
-def merge_history(context, sessions, decisions, comments):
+def merge_history(context, sessions, decisions, comments, *, typed=True):
     """Fold every source into one context; questions dedupe by text and keep the latest answer."""
     answered = [s['at'] for s in sessions if s.get('a')]
     questions = {' '.join(q['q'].casefold().split()): dict(q, verified=bool(q.get('a'))) for q in context.get('questions', [])
@@ -1060,6 +1078,12 @@ def merge_history(context, sessions, decisions, comments):
     merged = dict(context)
     merged['questions'] = sorted(questions.values(), key=lambda q: q.get('at', 0))
     merged['decisions'] = sorted(decisions, key=lambda d: d['at'])
+    if typed:
+        # The detail groups keep comments. Their deduplication must not replace a typed question in the table.
+        own = dict(context, questions=context.get('typed_questions', [q for q in context.get('questions', [])
+                           if q.get('source') != 'PR comment']))
+        merged['typed_questions'] = merge_history(own, [q for q in sessions if q.get('source') != 'PR comment'],
+                                                  decisions, [], typed=False)['questions']
     return merged
 
 
@@ -1315,7 +1339,7 @@ def split_glance_table(text):
 
 def sentence_excerpt(text, limit=200):
     """Shorten only between complete sentences, keeping the original words."""
-    sentences = re.split(r'(?<=[.!?])\s+', str(text or '').strip())
+    sentences = re.split(r'(?<=[.!?])\s+', ' '.join(str(text or '').split()))
     kept = []
     for sentence in sentences:
         if not kept and len(sentence) > limit:
@@ -1327,13 +1351,20 @@ def sentence_excerpt(text, limit=200):
 
 
 def glance_question(history, viewer, url):
-    rows = [q for q in history.get('questions', []) if q.get('q') and
-            (q.get('source') != 'PR comment' or q.get('author', '').casefold() == viewer.casefold())]
+    candidates = history.get('typed_questions', history.get('questions', []))
+    rows = [q for q in candidates if q.get('q') and q.get('source') != 'PR comment' and
+            raw_history_safe(q.get('verbatim_q') or q['q'])]
     rows.sort(key=lambda q: q.get('at', 0), reverse=True)
     open_question = any(not q.get('a') or q.get('pending') for q in rows)
     parts = []
-    for q in rows[:3]:
+    selected = rows[:3]
+    opened = next((q for q in rows if not q.get('a') or q.get('pending')), None)
+    if opened and opened not in selected:
+        selected = selected[:2]+[opened]
+    for q in selected:
         answer = '**open**' if not q.get('a') or q.get('pending') else sentence_excerpt(q.get('later') or q['a'])
+        if not raw_history_safe(q.get('later') or q.get('a')):
+            answer = 'answer withheld'
         parts.append(sentence_excerpt(q.get('verbatim_q') or q['q'])+' '+answer)
     if len(rows) > 3:
         parts.append(f"[+{len(rows)-3} more]({url})")
@@ -1557,7 +1588,9 @@ def render_orchestrator(snapshot, facts):
                        f'| {glance_heading(pr)} | {link_pr_mentions(questions, urls)} | {reply} |'))
     lines = [GLANCE_HEADER, '|---|---|---|'] + [row for _, _, row in sorted(glance)]
     stamp = facts.get('questions_at')
-    questions_age = ('Questions as of '+datetime.fromtimestamp(stamp).astimezone().strftime('%H:%M')
+    read_at = datetime.fromtimestamp(stamp).astimezone() if stamp is not None else None
+    clock_format = '%H:%M' if read_at and read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
+    questions_age = ('Questions as of '+read_at.strftime(clock_format)
                      if stamp is not None else ('Questions not read yet' if facts.get('cached') else 'Questions just read'))
     unread = max([h.get('unread', 0) for h in facts.get('history', {}).values()] or [0])
     lines.extend(['', questions_age+'.'])
@@ -1637,21 +1670,27 @@ def fast_orchestrator(args):
             print('PR list not read yet. Questions not read yet. Being refreshed.', flush=True)
             refresh_facts_in_background(root, args.history_seconds)
             return 1
-    changed = local_changes_since_save(root, saved, snapshot)
-    facts = cached_projection(snapshot, saved, live=live, changed=changed)
-    snapshot['glance_required'] = True
-    if args.snapshot:
-        args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
-    print(render_orchestrator(snapshot, facts), flush=True)
-    record_qa(snapshot, facts)
-    refresh_facts_in_background(root, args.history_seconds)
-    return 0
+    try:
+        changed = local_changes_since_save(root, saved, snapshot)
+        facts = cached_projection(snapshot, saved, live=live, changed=changed)
+        snapshot['glance_required'] = True
+        if args.snapshot:
+            args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
+        print(render_orchestrator(snapshot, facts), flush=True)
+        record_qa(snapshot, facts)
+        return 0
+    except (ValueError, TypeError, KeyError):
+        print('PR questions are being refreshed; the saved view could not be rendered.', flush=True)
+        return 1
+    finally:
+        refresh_facts_in_background(root, args.history_seconds)
 
 
 def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
     started = time.time()
     saved = saved_facts(root)
     previous = cached_projection(snapshot, saved, live=True)
+    last_questions_at = previous['questions_at']
     save_failed = False
     def store(facts, phase, questions_at=...):
         nonlocal save_failed
@@ -1664,6 +1703,7 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
             print('PR facts could not be saved; the answer is still shown.', file=sys.stderr)
     store(previous, 'list', previous['questions_at'])
     def publish(facts, phase):
+        nonlocal last_questions_at
         wanted = {str(pr['number']) for pr in snapshot['prs']}
         history = {n: h for n, h in previous.get('history', {}).items() if n in wanted}
         for number, fresh in facts.get('history', {}).items():
@@ -1672,10 +1712,18 @@ def full_orchestrator_facts(root, snapshot, history_seconds, *, deadline=None):
             if fresh.get('unread') and number in history:
                 questions = merge_history(dict(questions=history[number].get('questions', [])),
                                           fresh.get('questions', []), [], [])['questions']
-                fresh = dict(fresh, questions=questions)
+                old_typed = history[number].get('typed_questions', [q for q in history[number].get('questions', [])
+                                                                  if q.get('source') != 'PR comment'])
+                new_typed = fresh.get('typed_questions', [q for q in fresh.get('questions', [])
+                                                         if q.get('source') != 'PR comment'])
+                typed_questions = merge_history(dict(questions=old_typed), new_typed, [], [], typed=False)['questions']
+                fresh = dict(fresh, questions=questions, typed_questions=typed_questions)
             history[number] = fresh
         current = dict(facts, history=history)
-        store(current, phase, previous['questions_at'] if phase == 'actions' or not facts.get('history') else ...)
+        stamps = [h['questions_at'] for h in facts.get('history', {}).values() if h.get('questions_at') is not None]
+        if stamps:
+            last_questions_at = max(stamps)
+        store(current, phase, last_questions_at)
         return current
     facts = orchestrator_facts(root, snapshot, history_seconds, progress=publish, history_deadline=deadline)
     return publish(facts, 'complete')
