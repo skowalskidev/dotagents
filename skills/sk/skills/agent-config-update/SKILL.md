@@ -469,9 +469,7 @@ DO follow `references/testing-strategy.md` § Double tap.
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
 - **DO name `Outcome:` and `Observe:` before implementation and include them in the commit body.**
-  Apply `references/planning-and-tracking.md` § Runtime asks: landing and passing tests leave the
-  repair landed, unverified until its intended outcome holds in real use; fix, deploy and observe
-  again on a miss until the declared consecutive clean observations pass.
+  DO follow `references/planning-and-tracking.md` § Runtime asks.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing

@@ -1023,6 +1023,9 @@ TEST: every runtime row reads `observed` with a run that started after its deplo
 deployed bot whose auto-merge, PR-structure and no-false-alarm asks were marked done at merge, then
 failed in its next production runs until Simon spotted it).
 
+**DON'T accept a
+`file:line`, a merged PR or a green test for one:** the best those earn is Awaiting production run.
+
 ## Verify foundation pillars before building
 - Identify the foundational assumptions the plan rests on (especially third-party platform capabilities) and do detailed research on each before building anything — building around a false assumption is the worst failure mode.
 - Verify what's possible three ways: (1) the codebase itself — read the actual branches, git diffs, and source, never descriptions of them; (2) online — official docs plus how popular production products actually do it; (3) empirically — a small isolated spike (T0) against the real service before anything else.

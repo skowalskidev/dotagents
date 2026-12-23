@@ -1428,11 +1428,7 @@ Keep the same project-instruction policy active before consulting a deploy runbo
    artifact built.
 2. Exercise the actual change against the deployed environment (§ Prod check after every production
    deploy). Hit the endpoint, load the page, check the logs for the error rate after traffic arrives.
-3. **Keep each original PR’s observation open across every merge path:** single, batch,
-   merge queue and external merge detection. Before merge require the acceptance plan, current-head
-   criterion tests, failure-isolated background signals and an armed real-use check with owner,
-   source, cadence and deadline. After deploy, join the promoted SHA to its smoke and separate
-   real-use evidence; report both. A merged GitHub state or deploy success alone cannot close it.
+3. DO follow `references/contracts-and-outcomes.md` § Evidence from plan through real use.
    The verified merge immediately makes the existing post-deploy obligation actionable for the smoke owner.
    The background merged-PR reader also checks authorized repository scopes during quiet periods.
    Read the signed measurements and native production deployment status documented in `references/contracts-and-outcomes.md`.
