@@ -541,7 +541,8 @@ exit 0
     tk = sh(sys.executable, str(REAPER), "tick", env=tick_env)
     git(repo, "remote", "set-url", "origin", str(origin))
     entries = [json.loads(l) for l in rlog.read_text().splitlines()[n0:]]
-    tick_rep = next((e for e in entries if e.get("event") == "Timer"), {})
+    # A host with a Docker firewall logs that step first, so pick this repo's own line.
+    tick_rep = next((e for e in entries if e.get("event") == "Timer" and e.get("repo") == str(repo)), {})
     calls = hclog.read_text() if hclog.exists() else ""
     killed = {l.split()[-1] for l in calls.splitlines() if l.startswith("hc kill")}
     check("tick sweeps the machine's repos with no session event and logs it", tk.returncode == 0
