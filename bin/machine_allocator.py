@@ -528,7 +528,7 @@ def sleep_verdict_intent(verdict):
 
 
 def sleep_judge(words, machines, budget=None):
-    """Persist a three-call budget per captured message; cache only definite verdicts."""
+    """Ask at zero, one and five minutes per message; cache only definite verdicts."""
     import haiku_judge
     def ask():
         return haiku_judge.judge('sleep-words', {'message':words,'machines':list(machines)},timeout=15)
@@ -537,21 +537,23 @@ def sleep_judge(words, machines, budget=None):
     directory, generation = budget
     with (directory/'sleep-judge.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        path = directory/'sleep-judge.json'
+        path = directory/f'sleep-judge-{generation}.json'
         state = read_quiet(path)
-        if state.get('generation') != generation:
-            state = dict(generation=generation,calls=0)
+        if not state:
+            state = dict(generation=generation,calls=0,first_at=time.time())
         if 'verdict' in state:
             return state['verdict']
         if state['calls'] >= 3:
-            return dict(ok=None,source='budget',reason='message model-call budget exhausted')
+            return dict(ok=None,source='budget',exhausted=True,reason='message model-call budget exhausted')
+        if time.time() < state['first_at'] + (0,60,300)[state['calls']]:
+            return dict(ok=None,source='budget',reason='waiting for the next message reading')
         state['calls'] += 1
         _write_rows(path,state)
         verdict = ask()
         if sleep_verdict_intent(verdict) is not None:
             state['verdict'] = verdict
             _write_rows(path,state)
-        return verdict
+        return dict(verdict,exhausted=state['calls'] == 3)
 
 
 def sleep_intent(text, at, zone=None, machines=None, budget=None):
@@ -572,7 +574,7 @@ def sleep_intent(text, at, zone=None, machines=None, budget=None):
         return None
     log_rows([dict(t='sleep-intent-fallback', at=now(), source=verdict.get('source','error'),
                    reason='shared reader gave no valid verdict; using sentence list')])
-    return sentence_sleep_intent(words, at, zone) or {'pending':True}
+    return sentence_sleep_intent(words, at, zone) or ({'unread':True} if verdict.get('exhausted') else {'pending':True})
 
 
 def native_sleep_words(frame, transcript):
@@ -733,7 +735,8 @@ def sleep_order(session, transcript, cwd, reference=None, zone=None, machines=()
     at = datetime.datetime.fromisoformat(frame['ts'].replace('Z','+00:00')).timestamp()
     if reference is not None:
         root, directory = event_session(cwd,session)
-        if (reference != read_quiet(directory/'sleep-submit.json') or reference.get('session') != session
+        sleep_references(directory)  # Migrate a pending pre-queue receipt before checking its exact proof.
+        if (reference != read_quiet(sleep_reference_path(directory,reference)) or reference.get('session') != session
                 or reference.get('cwd') != str(root) or not reference.get('terminal')
                 or not reference.get('terminal_birth') or at * 1000 < reference['terminal_birth']
                 or reference.get('transcript') and reference['transcript'] != str(transcript)):
@@ -801,7 +804,7 @@ def retry_quiet_delivery(data):
 
 def cmd_sleep_evidence(args):
     """Verify only on the source host. Give the fleet leader the decision and native timestamp."""
-    reference = getattr(args,'reference',None) or read_quiet(event_session(args.cwd,args.session)[1]/'sleep-submit.json')
+    reference = getattr(args,'reference',None) or next_sleep_reference(event_session(args.cwd,args.session)[1])
     order = sleep_order(args.session,args.transcript,args.cwd,reference,args.zone,
                         getattr(args,'quiet_sources',()),acknowledge=True) if reference else None
     print(json.dumps(order))
@@ -813,7 +816,7 @@ def read_sleep_source(args, data):
     if args.source_machine and source is None:
         raise ValueError('unknown native input machine')
     if not source or source.get('local'):
-        reference = getattr(args,'reference',None) or read_quiet(event_session(args.cwd,args.session)[1]/'sleep-submit.json')
+        reference = getattr(args,'reference',None) or next_sleep_reference(event_session(args.cwd,args.session)[1])
         return sleep_order(args.session,args.transcript,args.cwd,reference,args.zone,
                         getattr(args,'quiet_sources',()),acknowledge=True) if reference else None
     argv = ['sleep-evidence', '--session', args.session, '--transcript', args.transcript, '--cwd', args.cwd]
@@ -845,6 +848,13 @@ def cmd_sleep_order(args):
     args.zone = aliases['timeZone']
     args.quiet_sources = sleep_machine_aliases(data,aliases['source'])
     order = read_sleep_source(args, data)
+    prior = read_quiet(quiet_order_path())
+    if order and prior.get('ordered_at',0) > order.get('ordered_at',float('inf')):
+        print('A newer native placement order already superseded this input.')
+        return 0
+    if order and order.get('unread'):
+        print(SLEEP_UNREAD_NOTICE)
+        return 0
     if order and order.get('ignored'):
         print('Native input needs no sleep placement change.')
         return 0
@@ -4222,6 +4232,57 @@ def trigger_event(payload):
 
 
 EVENT_DRAIN_SECONDS = 15 * 60
+SLEEP_UNREAD_NOTICE = "couldn't read whether you want the machine quiet; say 'sleep' or 'wake'"
+
+
+def sleep_reference_path(directory, reference):
+    generation = reference.get('generation','')
+    if not isinstance(generation,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}',generation):
+        raise ValueError('invalid sleep reference generation')
+    return directory/f'sleep-submit-{generation}.json'
+
+
+def sleep_references(directory):
+    """Migrate the former single slot once; read only immutable per-generation references."""
+    if not directory.is_dir():
+        return []
+    legacy = directory/'sleep-submit.json'
+    with sleep_reference_lock(directory):
+        if legacy.exists():
+            ref = read_quiet(legacy)
+            if ref:
+                ref.setdefault('generation',uuid.uuid4().hex)
+                path = sleep_reference_path(directory,ref)
+                if path.exists() and read_quiet(path) != ref:
+                    raise ValueError('sleep reference generation collision')
+                _write_rows(path,ref)
+                legacy.unlink()
+        return sorted(directory.glob('sleep-submit-*.json'),
+                      key=lambda path:(read_quiet(path)['submitted'],path.name))
+
+
+def next_sleep_reference(directory):
+    paths = sleep_references(directory)
+    return read_quiet(paths[0]) if paths else {}
+
+
+def notice_sleep_unread(directory, ref):
+    """Send one accepted notice to the captured native terminal incarnation, never another owner."""
+    import worker_liveness
+    with (directory/f"sleep-notice-{ref['generation']}.lock").open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)  # Native probes must never hold the foreground capture lock.
+        marker = directory/f"sleep-notice-{ref['generation']}.json"
+        if marker.exists():
+            return True
+        terminal = worker_liveness.hc_json(['get',ref['terminal']])
+        if (terminal.get('address') != ref['terminal'] or terminal.get('created_ms') != ref['terminal_birth']
+                or terminal.get('state') != 'live'):
+            return False
+        receipt = worker_liveness.hc_json(['send','--json',ref['terminal'],'[from sleep-placement] '+SLEEP_UNREAD_NOTICE])
+        if receipt.get('error') or not isinstance(receipt.get('turn'),int):
+            return False
+        _write_rows(marker,dict(at=now(),terminal=ref['terminal'],turn=receipt['turn']))
+        return True
 
 
 def capture_sleep_reference(payload):
@@ -4268,7 +4329,7 @@ def capture_sleep_reference(payload):
     ref['expect'] = ('sleep' if fallback['quiet'] else 'awake') if fallback else ''
     ref['generation'] = uuid.uuid4().hex
     with sleep_reference_lock(directory):
-        _write_rows(directory / 'sleep-submit.json', ref)
+        _write_rows(sleep_reference_path(directory,ref), ref)
     start_event_drainer(root, sid, directory)
     return 'Sleep placement received; the fleet reconciler is verifying this native input.'
 
@@ -4281,11 +4342,16 @@ def sleep_reference_lock(directory):
 
 
 def sleep_submit_status(root, sid, directory):
-    """Deliver an exact verified source reference, using the existing Herdr route to the fleet lead."""
-    path = directory / 'sleep-submit.json'
-    if not path.exists():
-        return 0
+    """Attempt each captured input oldest first; one pending proof cannot hide a later wake."""
+    codes = [submit_sleep_reference(root,sid,directory,path) for path in sleep_references(directory)]
+    return next((code for code in codes if code not in (0,BUSY)),BUSY if BUSY in codes else 0)
+
+
+def submit_sleep_reference(root, sid, directory, path):
+    """Deliver one exact verified source reference through the existing fleet-lead route."""
     ref = read_quiet(path)
+    if not ref:
+        return 0  # Another successful drainer already acknowledged this immutable reference.
     data = read_registry()
     source = machine_alias(data, 'here')
     leads = [m for m in data['machines'] if m.get('role') == 'orchestrator']
@@ -4308,6 +4374,8 @@ def sleep_submit_status(root, sid, directory):
     _write_rows(directory / 'sleep-result.json', dict(at=now(), status=result.returncode,
                 outcome=result.stdout[-1200:], source=source['name']))
     if result.returncode == 0:
+        if SLEEP_UNREAD_NOTICE in result.stdout.splitlines() and not notice_sleep_unread(directory,ref):
+            return BUSY
         with sleep_reference_lock(directory):
             if read_quiet(path) == ref:
                 path.unlink(missing_ok=True)
@@ -4317,12 +4385,15 @@ def sleep_submit_status(root, sid, directory):
 def drain_sleep_reference(root, sid, directory, budget=EVENT_DRAIN_SECONDS):
     deadline = time.monotonic() + budget
     delay = 1
-    while (directory / 'sleep-submit.json').exists() and time.monotonic() < deadline:
+    while sleep_references(directory) and time.monotonic() < deadline:
         try:
             rc = sleep_submit_status(root,sid,directory)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             _write_rows(directory / 'sleep-result.json', dict(at=now(), status=BUSY, outcome=type(exc).__name__))
             rc = BUSY
+        if rc == 0:
+            delay = 1
+            continue  # A successful receipt removes only itself; drain the next oldest input.
         if rc != BUSY:
             return
         time.sleep(min(delay, max(0, deadline-time.monotonic())))
@@ -4330,11 +4401,13 @@ def drain_sleep_reference(root, sid, directory, budget=EVENT_DRAIN_SECONDS):
 
 
 def recover_sleep_references():
-    for path in (registry_path().parent / 'fleet-event-sessions').glob('*/sleep-submit.json'):
-        ref = read_quiet(path)
+    home = registry_path().parent / 'fleet-event-sessions'
+    directories = {path.parent for pattern in ('*/sleep-submit-*.json','*/sleep-submit.json') for path in home.glob(pattern)}
+    for directory in directories:
+        ref = next_sleep_reference(directory)
         session = event_session(ref['cwd'], ref['session'])
-        if session and session[1] == path.parent:
-            start_event_drainer(session[0],ref['session'],path.parent)
+        if session and session[1] == directory:
+            start_event_drainer(session[0],ref['session'],directory)
 
 
 def start_event_drainer(root, sid, directory):
@@ -4461,14 +4534,13 @@ def cmd_event(args):
                     return 1
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    original_ref = read_quiet(directory / 'sleep-submit.json')
+                    original_refs = set(sleep_references(directory))
                     drain_sleep_reference(root,args.session,directory)
                     if event_leader() and (directory / 'subscription').is_file():
                         drain_events(root, args.session, directory, fd)
                 finally:
                     os.close(fd)
-                remaining_ref = read_quiet(directory / 'sleep-submit.json')
-                if remaining_ref and remaining_ref != original_ref:
+                if set(sleep_references(directory)) - original_refs:
                     start_event_drainer(root,args.session,directory)
                 return 0
             native_ids = {os.environ.get(k) for k in ('CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CLAUDE_CODE_SESSION_ID')} - {None, ''}
