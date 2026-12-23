@@ -947,6 +947,11 @@ Show every authored open PR once. Lead with verified actions, then merges under 
 Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
 Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
 
+**DO keep every open ask for Simon in the newest `~/.local/state/agents/worker-reports/questions-*.md`:** `pr_status.py` reads
+its `Your reply now` column there and in your own replies. Write a table row (Reply, Question, Pick) or a line with the PR
+number, then each reply word in backticks and `(rec)` behind your pick. Put a PR that needs nothing from him under a heading
+that says "nothing needed yet". TEST: `Actionable (N)` equals the number of table rows with reply words.
+
 **DO answer an explicit all-PR inventory request with every open PR authored by Simon in the current repo, plus PRs
 requesting his review and PRs this session pushed, deduplicated by repo and number.** An explicit
 subset ("status of #101") narrows only that answer. Session scope never narrows "all PRs".

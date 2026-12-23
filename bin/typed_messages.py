@@ -53,7 +53,8 @@ WORKER_REPORT_RE = re.compile(r"\A\W*(?:REPORT TO ORCHESTRATOR\b|(?:READY|BLOCKE
 # A replay of 14,334 messages from three weeks: 65 distinct openers of this shape, none typed by Simon.
 # "pr-2706: merge" stays his own shorthand. The name may carry its terminal or its state: "simcheck-2661 (t18z): ...",
 # "dropped-tests-learnings done: ..." (23 Dec 2026: ten of these stood in the list of his asks).
-AGENT_NAME_RE = re.compile(r"\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator"
+# "From t17y: ..." and "From t3c on #12 (head ...): ..." name the sending terminal (24 Dec 2026: shown as his question).
+AGENT_NAME_RE = re.compile(r"\A\W*from (?:[\w.-]+/)?t\d+[a-z0-9]*\b[^\n:,]{0,60}[:,]\s|\A\W*(?:(?!prs?-)(?=[\w.-]*\d)[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+|t\d+[a-z0-9]*|orchestrator"
                            r"|[a-z][a-z0-9.]*(?:-[a-z0-9.]+)+(?=\s+(?:done|ready|blocked|status|report)\b|\s*\(t\d+[a-z0-9]*\)))"
                            r"(?:\s+(?:done|ready|blocked|status|report))?(?:\s*\([^)\n]{1,30}\))?\s*:\s", re.I)
 
