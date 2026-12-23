@@ -79,6 +79,15 @@ def main():
         check(r.returncode == 0 and not r.stdout, "broken input changed the reply")
         (Path(tmp) / "newest" / "acme_app.json").unlink()
         check(show("#2043 is next.\n") == f"[#2043]({PR}2043) is next.\n", "with no saved newest number the session's own repository lost its link")
+        # Ten commits in a slow repository: their links share one second, and the PR link still shows.
+        slow = Path(tmp) / "slow"
+        slow.mkdir()
+        (slow / "git").write_text("#!/bin/sh\ncase \"$*\" in *rev-parse*|*for-each-ref*) sleep 0.6;; esac\nexec /usr/bin/git \"$@\"\n")
+        (slow / "git").chmod(0o755)
+        listed = " ".join(f"{pushed[:8 + i]}" for i in range(10))
+        began = time.monotonic()
+        shown = show(f"#1200 holds {listed}.\n", PATH=f"{slow}:{env['PATH']}")
+        check(f"[#1200]({PR}1200)" in shown and time.monotonic() - began < 4, f"slow git took {time.monotonic() - began:.1f} s: {shown[:80]}")
         # Every batch waits for the hook: one without a reference must not start Python.
         fake = Path(tmp) / "bin"
         fake.mkdir()
