@@ -53,6 +53,9 @@ DO test a premise stated as a fact about the money ("first day we were down", "r
 the deploy") against the daily table before building on it, and open the reply with the correction
 when it is false (e.g. three earlier losing days in the same fortnight).
 
+DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.
+TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.
+
 ## 1b · A loss or a regression rather than a test
 DO answer "why did we lose money on day X" with `kpi_verdict.py decompose <case.json>`: per day new
 sales, renewals, app-store revenue, disputes and real ad spend; a baseline of at least 14 days; per

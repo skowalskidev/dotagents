@@ -40,7 +40,7 @@ and Attributing a defect to a change to each claim on another product, applied p
 or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
 library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
-DO decide every revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
+DO decide every product, revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
 (`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
 and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
