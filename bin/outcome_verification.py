@@ -280,7 +280,34 @@ def scan(now=None):
         for r in rows if r['state']=='reopened')+'\n'
     if not lessons.exists() or lessons.read_text()!=text:
         atomic_file.write_text(lessons, text, mode=0o600)
+    own_misses(rows, now)
     return rows
+
+
+def own_misses(rows, now, root=None):
+    """A landed config change that missed its real-use check gets one open row with an owner, closed when it holds. Until
+    23 Dec 2026 a miss was only a line in a file: 35 sat there up to eight days."""
+    import obligations
+    root = Path(root or os.environ.get('AGENT_HOME') or Path.home()/'.agents')
+    if 'AGENT_OUTCOME_STATE' in os.environ and 'AGENT_HOME' not in os.environ:
+        return  # a test store never writes into the live config
+    try:
+        have = obligations.store_state(root)[0]
+        for r in rows:
+            ident = 'outcome-'+r['id']
+            live = have.get(ident,{}).get('state') in ('open','blocked')
+            if r.get('session') != 'config' or r.get('staged'):
+                continue
+            if r['state'] == 'reopened' and not live:
+                missed = next((h['reason'] for h in reversed(r['history']) if h.get('reason')), 'no reading')
+                obligations.store_add(root,dict(t='open',id=ident,ts=now,source='real-use',owner='config-orchestrator',
+                    item='landed '+r['sha'][:8]+' does not hold in real use: '+missed+'. Promised: '+r['outcome'][:240],
+                    next='find the cause, repair it at its source, land it, then outcome_verification.py reset '+r['id']),blocking=False)
+            elif r['state'] == 'observed' and live:
+                obligations.store_add(root,dict(t='close',id=ident,ts=now,evidence='holds in real use since the reading at '
+                    +datetime.datetime.fromtimestamp(r.get('observed_at') or now).astimezone().strftime('%d %b %H:%M %Z')),blocking=False)
+    except (OSError, ValueError, KeyError) as error:
+        print('outcome_verification: misses not written down ('+type(error).__name__+')',file=sys.stderr)
 
 
 def verdict(session, ask, before=None, records=None):

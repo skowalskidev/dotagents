@@ -3904,6 +3904,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
         "criteria": [
+            "A landed config change that misses its real-use check gets one open row owned by config-orchestrator, naming what missed; the row closes only when the outcome is observed. A test store never writes into the live rows (bin/outcome_verification.test.py MissesHaveAnOwner).",
             "Arm acceptance criteria before landing with named tests, isolated signals and bounded native read-only checks. Consume fresh source-offset events; fixtures, rotation, missing signals and late checks never establish successful real use.",
             "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
             "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",

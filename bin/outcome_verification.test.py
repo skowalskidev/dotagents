@@ -379,6 +379,44 @@ def stamp(offset):
     return datetime.datetime.fromtimestamp(ASK_TS+offset,datetime.timezone.utc).isoformat().replace('+00:00','Z')
 
 
+class MissesHaveAnOwner(unittest.TestCase):
+    """23 Dec 2026: 35 landed changes had missed their real-use check, for up to eight days, and nobody had them."""
+
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+
+    def row(self,**kw):
+        return dict(id='r1',session='config',sha='abcdef1234',state='reopened',outcome='cards are read',
+                    history=[dict(result='fail',at=1,reason='criterion failed: cards')],**kw)
+
+    def rows(self):
+        import obligations
+        return obligations.store_state(self.root)[0]
+
+    def test_a_miss_is_one_owned_row_until_it_holds(self):
+        outcome.own_misses([self.row()],100,self.root)
+        outcome.own_misses([self.row()],200,self.root)
+        import obligations
+        self.assertEqual(len(obligations.store_rows(self.root)),1)
+        held=self.rows()['outcome-r1']
+        self.assertEqual((held['state'],held['owner']),('open','config-orchestrator'))
+        self.assertIn('criterion failed: cards',held['item'])
+        outcome.own_misses([dict(self.row(),state='pending')],250,self.root)
+        self.assertEqual(self.rows()['outcome-r1']['state'],'open','a new attempt is no proof yet')
+        outcome.own_misses([dict(self.row(),state='observed',observed_at=290)],300,self.root)
+        self.assertEqual(self.rows()['outcome-r1']['state'],'closed')
+
+    def test_only_landed_config_changes_and_never_from_a_test_store(self):
+        outcome.own_misses([dict(self.row(),session='a-chat'),self.row(staged=True)],100,self.root)
+        self.assertEqual(self.rows(),{})
+        with mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(self.root/'o.json')):
+            os.environ.pop('AGENT_HOME',None)
+            with mock.patch('obligations.store_add') as add:
+                outcome.own_misses([self.row()],100)
+            add.assert_not_called()
+
+
 class RecordedDependencies(unittest.TestCase):
     """The Stop check counts forwards and live dependencies already in the transcript (2026-12-21 Reviewer incident)."""
     ASK=dict(id='ask-fwd',session='session',verdict='none',ts=ASK_TS,ask='also reply to the client and investigate the two DMs')
