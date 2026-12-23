@@ -270,3 +270,5 @@ Extra ship context for this run (if any): $ARGUMENTS
    DO complete the result-receipt protocol in `references/testing-strategy.md` after each required stage.
    OPENED proves invocation only; new-generation completed receipts bind verdict, saved bytes and head.
    Preserve the existing Light path and verified pre-publication migration notes.
+
+DO write the matrix and each reader line in the form of `references/testing-strategy.md` § Fixed result form.

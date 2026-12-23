@@ -1943,4 +1943,10 @@ on a head, then the newest eligible carried result per stage and branch, decides
 For a newly opened sensitive PR the hook and gate both apply Standard requirements to a Light label;
 verified already-open PRs retain their previous tier. Small monitoring-only changes retain Light.
 
-DO name the result column `Verdict` in the Test matrix; open GAP and ownerless NEEDS-DRIVING cells block under any header.
+### Fixed result form
+
+A PR opened after this form went live is read by it alone; no other sentence, count or cell counts as a result.
+DO use exactly one matrix summary: `Matrix: covered=5 gap=0 needs-driving=1 skipped=2`.
+DO use `| Case | Verdict | Owner | Fails without the change | Evidence |`; Verdict is COVERED, GAP, NEEDS-DRIVING or SKIPPED, counts match the summary, gap is zero, NEEDS-DRIVING has a named Owner and SKIPPED its reason in Evidence.
+A tier that skips the matrix writes its skip line instead; the `### Price match` table is read by its own rule.
+DO write each completed reviewer as `Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or OpenAI); use FIX for an open blocker.

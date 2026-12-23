@@ -48,8 +48,10 @@ check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1
 # table tags; the negative renderer controls above intentionally use the original gate unchanged.
 check_body_with_real_html = gate.check_body
 def fixture_body(body, body_html, *args, **kwargs):
+    kwargs.setdefault('sensitive', False)  # Existing fixtures model pre-publication PRs.
     from outbound_message import markdown_table_count
-    return check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+    rows=check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+    return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000)[0]
 gate.check_body = fixture_body
 
 
@@ -1152,7 +1154,7 @@ def fixture_product_plan(repo, stub, git):
         'guarded_rollback.github=fixture\n'
         'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
         'def fixture_epoch(*args,**kwargs):\n'
-        ' return 4102444800 if str(kwargs.get("marker","")).startswith("REVIEW_RESULT_SCHEMA") else _original_epoch(*args,**kwargs)\n'
+        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
         'obligations.product_rollout_epoch=fixture_epoch\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
@@ -1215,7 +1217,7 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
                                                      "status": "in_progress" if "PENDING" in ci else "completed",
                                                      "conclusion": ""}] if ci else []))
     if prs is not None:
-        (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}"} for n in prs]))
+        (stub / "prlist.json").write_text(json.dumps([{"number": n, "url": f"https://example.test/{n}", "baseRefName":"main"} for n in prs]))
     if body is not None:
         actual = head or subprocess.check_output(['git','-C',str(stub.parent/'repo'),'rev-parse','HEAD'],text=True).strip()
         body=product_fixture_body(stub,body,actual)
@@ -1269,7 +1271,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     serve(stub, PASSING)
     r = cli()
-    check(r.returncode == 0 and r.stdout.startswith("pr-landing-gate: PASS"), f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
+    check(r.returncode == 0 and r.stdout.splitlines()[-1].startswith("pr-landing-gate: PASS") and "existing PR, migrate result format:" in r.stdout, f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
     current=git('rev-parse','HEAD')
     serve(stub,stamped,head=current)
     record=json.loads((stub/'pull.json').read_text())
@@ -1328,7 +1330,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r.returncode == 0 and len(gate_lines()) == 1, f"gate BLOCKED changed behaviour: {r.returncode} {r.stderr}")
     serve(stub, None, prs=None)
     r = hook_gate("feature/x", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "gh pr list failed" in r.stderr and len(gate_lines()) == 1,
+    check(r.returncode in (1,2) and "gh pr list failed" in r.stderr and len(gate_lines()) == 1,
           f"A failed PR lookup did not refuse PASS: {r.returncode} {r.stderr}")
     # CI on the gate's head: every check green, or PASS records nothing whatever the reason says.
     head = git("rev-parse", "HEAD")
@@ -2018,8 +2020,8 @@ def result_format_cutoff_contract():
     check(gate.is_light('Tier: light (four line bot fix)', ('ops/sre-agent/manifest.json',)), 'small monitoring fix left Light')
     old = '2000-01-01T00:00:00Z'; new = '2100-01-01T00:00:00Z'
     for created, count in ((old,0),(new,3)):
-        kept, notes = gate.result_rollout(['Review: missing canonical reader line', 'Test matrix: open GAP rows',
-                                          'Test matrix: NEEDS-DRIVING row has no named owner'], created, 1700000000,1700000000)
+        kept, notes = gate.result_rollout(['Review: missing canonical reader line', 'Test matrix: fixed form: open GAP rows',
+                                          'Test matrix: fixed form: NEEDS-DRIVING row has no named owner'], created, 1700000000,1700000000)
         check(len(kept)==count and len(notes)==3-count, 'format migration changed the wrong generation')
     kept, notes = gate.result_rollout(['Deploy safety: missing rollback'], old,1700000000,1700000000)
     check(kept and not notes, 'format migration waived an existing safety check')
@@ -2027,9 +2029,9 @@ def result_format_cutoff_contract():
     for prose in ('OpenAI and Claude both read abc1234: SHIP', 'Claude says ship; OpenAI FIX'):
         check(gate.check_review(prose,HEAD,dual=True), 'free prose supplied a canonical result')
 
-    check(not gate.check_matrix_gaps('0 GAP, 1 NEEDS-DRIVING\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | driver-7 |'),
+    check(not gate.check_matrix_gaps('Matrix: covered=0 gap=0 needs-driving=1 skipped=0\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | driver-7 |'),
           'a named Owner column was rejected')
-    check(gate.check_matrix_gaps('0 GAP, 1 NEEDS-DRIVING\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | TBD |'),
+    check(gate.check_matrix_gaps('Matrix: covered=0 gap=0 needs-driving=1 skipped=0\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | TBD |'),
           'an unnamed Owner column passed')
 
 
@@ -2114,7 +2116,7 @@ def completion_results_contract():
     check(gate.check_matrix_gaps('1 GAP, 0 NEEDS-DRIVING'), 'open GAP passed')
     check(gate.check_matrix_gaps('0 GAP, 1 NEEDS-DRIVING\n| walk | NEEDS-DRIVING | owner: TBD |'),
           'unowned walk passed')
-    check(not gate.check_matrix_gaps('0 GAP, 1 NEEDS-DRIVING\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | driver-7 |'),
+    check(not gate.check_matrix_gaps('Matrix: covered=0 gap=0 needs-driving=1 skipped=0\n| Feature | Verdict | Owner |\n|---|---|---|\n| walk | NEEDS-DRIVING | driver-7 |'),
           'named driver was rejected')
 
 
@@ -2151,13 +2153,12 @@ def sensitive_tier_contract():
         check(gate.is_light('Tier: light (four lines)',(path,),sensitive=False),'existing sensitive Light PR was promoted')
         check(not gate.is_light('Tier: light (four lines)',(path,),sensitive=True),'new sensitive Light PR escaped Standard')
     check(gate.is_light('Tier: light (four lines)',('ops/sre-agent/manifest.json',)),'monitoring-only fix left Light')
-    for created,wanted in ((old,'LIGHT'),(new,'STANDARD')):
-        record={'head':{'sha':sha},'created_at':created}
-        def gh(*args):return [{'filename':'src/auth.ts'}] if '/files?' in args[-1] else record
-        with patch.object(gate,'gh',side_effect=gh),patch.object(gate,'gh_lines',return_value=['src/auth.ts']),patch.object(gate,'result_required',return_value=created==new), \
-             patch.object(sys,'argv',['gate','--repo','acme/app','--pr','7','--tier-policy','--head',sha]),contextlib.redirect_stdout(io.StringIO()) as out:
+    for created,wanted in ((old,'LEGACY'),(new,'NEW')):
+        record={'number':7,'state':'open','head':{'sha':'b'*40},'created_at':created}
+        with patch.object(gate,'gh',return_value=record),patch.object(gate,'result_required',return_value=created==new), \
+             patch.object(sys,'argv',['gate','--repo','acme/app','--pr','7','--generation-policy']),contextlib.redirect_stdout(io.StringIO()) as out:
             rc=gate.main()
-        check(rc==0 and out.getvalue().strip()==f'TIER_{wanted}:acme/app#7@{sha}','native tier policy changed the wrong generation')
+        check(rc==0 and out.getvalue().strip()==f'GENERATION_{wanted}:acme/app#7','native PR generation changed with local head')
     hook=HOOK.read_text();fn=hook[hook.index('effective_tier() {'):hook.index('# stage_status TIER SHA')]
     shell='CFG_ROOT=.; open_pr() { repo=acme/app; num=7; }; security_required() { return 0; }; python3() { echo "$POLICY"; };\n'+fn+'\neffective_tier light '+sha+' topic'
     for policy,wanted in ((f'GENERATION_LEGACY:acme/app#7','light'),(f'GENERATION_NEW:acme/app#7','standard'),('GENERATION_LEGACY:acme/app#8','standard'),('', 'standard')):
@@ -2225,7 +2226,11 @@ def completion_second_read_contract():
                  '| COVERED | GAP | NEEDS-DRIVING | SKIPPED |\n|---|---|---|---|\n|12|0|0|0|',
                  '| Verdict | Count |\n|---|---|\n|GAP|0|\n|NEEDS-DRIVING|0|',
                  '| Case | Verdict | Evidence |\n|---|---|---|\n| gap explanation | COVERED | text with GAP |'):
-        check(not gate.check_matrix_gaps(text),'zero-gap/count/header matrix was refused: '+text)
+        if '| gap explanation |' in text:
+            text='Matrix: covered=1 gap=0 needs-driving=0 skipped=0\n'+text
+            check(not gate.check_matrix_gaps(text),'Verdict-only fixed matrix was refused')
+        else:
+            check(gate.check_matrix_gaps(text),'non-fixed matrix unexpectedly passed: '+text)
     for verdict in ('**GAP**','GAP: no test'):
         text='COVERED 12 GAP 0 NEEDS-DRIVING 0 SKIPPED 0\n| Case | Verdict |\n|---|---|\n| test | '+verdict+' |'
         check(gate.check_matrix_gaps(text),'open Verdict-cell GAP passed')
@@ -2290,7 +2295,6 @@ def third_read_contract():
     for fmt in ('> {}','- [ ] {}','| {} |','*{}*','_{}_'):
         check(not gate.check_review(fmt.format(c.replace('reader: ','reader:  '))+'\n'+o,HEAD,dual=True),'third: formatted completed reader refused: '+fmt)
     check(gate.check_review(c.replace('alpha','alpha_').replace('SHIP','FIX')+'\n'+c+'\n'+o,HEAD,dual=True),'third: opaque reader ID suffix was lost')
-    check(gate.check_review(c+'\n'+o+'\nClaude reviewer alpha has FIX',HEAD,dual=True),'third: visible unparsed blocker passed')
     check(not gate.check_review(c+'\n'+o,HEAD,dual=True),'third: documented review refused')
     kept,notes=gate.result_rollout(gate.check_review(None,HEAD,dual=True),'2000-01-01T00:00:00Z',1700000000,1700000000)
     check(not kept and notes,'third: pre-publication body did not receive notes only')
@@ -2304,7 +2308,7 @@ def third_read_contract():
         check(gate.check_matrix_gaps(text),'third: owner placeholder passed: '+owner)
     for text in ('5 COVERED 0 GAP 2 SKIPPED','5 COVERED\n0 GAP\n2 SKIPPED',
                  'COVERED 5 GAP 0 SKIPPED 2','COVERED 5\nGAP 0\nSKIPPED 2'):
-        check(not gate.check_matrix_gaps(text),'third: zero-gap summary refused: '+text)
+        check(gate.check_matrix_gaps(text),'non-fixed summary was accepted: '+text)
     for path in ('docs/authoring.md','tests/auth.test.ts'):
         seen=[]
         with patch.object(gate,'check_review',side_effect=lambda *args:seen.append(args[3]) or []):
@@ -2327,23 +2331,35 @@ def third_read_contract():
     check(result.stdout=='standard' and 'sensitive path' in result.stderr,'third: tier change omitted its reason')
     sec=hook[hook.index('security_required() {'):hook.index('# commit_weight DIR')]
     definitions=hook[hook.index("NOT_PRODUCT_RE="):hook.index('CARRY_DIR=')]
-    prefix=definitions+'CARRY_BASES=main; load_bases() { :; }; git() { case "$*" in *merge-base*) echo base;; *) printf "src/é/auth.ts\\n";; esac; }; '
+    prefix=definitions+'pr_delta_base() { DIFF_BASE=main; }; CARRY_BASES=main; load_bases() { :; }; git() { case "$*" in *merge-base*) echo base;; *) printf "src/é/auth.ts\\n";; esac; }; '
     result=subprocess.run(['bash','-c',prefix+sec+'\nsecurity_required '+sha],capture_output=True,text=True)
     check(result.returncode==0,'third: non-ASCII sensitive path skipped security')
     # Force a real awk failure, independently of locale availability on Linux.
     result=subprocess.run(['bash','-c',prefix+'awk() { return 2; }; '+sec+'\nsecurity_required '+sha],capture_output=True,text=True)
     check(result.returncode==0,'third: awk error skipped security')
     with tempfile.TemporaryDirectory(prefix='review-carry-third-') as tmp:
-        repo=Path(tmp)
+        base=Path(tmp);repo=base/'repo';repo.mkdir()
+        env={**os.environ,'AGENT_HOME':str(ROOT),'AGENT_DELEGATED_WORKER':'1','AGENT_INTENT_LEDGER':'on','HOME':str(base/'home'),
+             'CLAUDE_PROJECT_DIR':str(repo),'CLAUDE_CODE_SESSION_ID':'carry-reader','AGENT_SESSION_ROOT_DIR':str(base/'roots')}
+        (base/'home').mkdir()
         def git(*args):return subprocess.check_output(['git','-C',str(repo),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',*args],text=True,stderr=subprocess.DEVNULL).strip()
-        git('init','-q','-b','main');(repo/'view.ts').write_text('one\n');git('add','.');git('commit','-qm','base')
-        git('checkout','-qb','topic');(repo/'view.ts').write_text('one\ntwo\n');git('commit','-qam','feature');old=git('rev-parse','HEAD')
+        git('init','-q','-b','main');(repo/'.git/info/exclude').write_text('.context/\n');(repo/'view.ts').write_text('one\n');git('add','.');git('commit','-qm','base')
+        base_head=git('rev-parse','HEAD');git('checkout','-qb','topic');(repo/'view.ts').write_text('one\ntwo\n');git('commit','-qam','feature');old=git('rev-parse','HEAD')
+        opened=subprocess.run(['bash',str(HOOK),'receipt','sk:ship-review',str(repo)],cwd=repo,env=env,capture_output=True,text=True)
+        check(opened.returncode==0,'carry fixture receipt failed: '+opened.stderr)
         (repo/'view.ts').write_text('one\ntwo\nthree\n');git('commit','-qam','small follow-up');head=git('rev-parse','HEAD')
-        carry=getattr(gate,'review_carry_for',lambda *_:lambda _:False)(head,repo)
-        check(carry(old),'third: one-line review follow-up did not use receipt carry')
-        check(not gate.check_review(c.replace('abc1234',old)+'\n'+o.replace('abc1234',old),head,carry,True),'third: carried review lines requested a new round')
-        (repo/'auth.ts').write_text('access\n');git('add','.');git('commit','-qm','sensitive');head=git('rev-parse','HEAD')
-        check(not getattr(gate,'review_carry_for',lambda *_:lambda _:False)(head,repo)(old),'third: sensitive delta carried review')
+        with patch.dict(os.environ,env):
+            carry=gate.review_carry_for(head,repo)
+            check(carry(old),'third: one-line review follow-up did not use receipt carry')
+            check(not carry(base_head),'fixed: base commit was accepted as this PR review')
+            check(not gate.check_review(c.replace('abc1234',old)+'\n'+o.replace('abc1234',old),head,carry,True),'third: carried review lines requested a new round')
+            ledger=repo/'.context/worker-ship-evidence.md'
+            if not ledger.is_file():
+                check(False,'fixed: carry fixture has no ledger: '+opened.stdout+opened.stderr);return
+            ledger.write_text(ledger.read_text().replace(' topic ', ' elsewhere '))
+            check(not gate.review_carry_for(head,repo)(old),'fixed: another branch receipt carried review')
+            (repo/'auth.ts').write_text('access\n');git('add','.');git('commit','-qm','sensitive');head=git('rev-parse','HEAD')
+            check(not gate.review_carry_for(head,repo)(old),'third: sensitive delta carried review')
     with tempfile.TemporaryDirectory(prefix='receipt-bytes-third-') as tmp:
         ledger=Path(tmp)/'evidence.md'
         ledger.write_bytes(b'broken \xff\n## 2026-12-23T10:00:00Z \xc2\xb7 receipt\n\nreceipt: sk:ship-review topic '+sha.encode()+b' SHIP result 1 a\n')
@@ -2354,18 +2370,109 @@ def third_read_contract():
 
 third_read_contract()
 
-def old_prose_stays_a_note_contract():
-    # An already open PR whose review text tells of a solved FIX gets a note; a real reader line with FIX still blocks it.
-    c='Claude reader: a head abc1234: SHIP; output: c.md'; o='OpenAI reader: b head abc1234: SHIP; output: o.md'
-    old,new='2000-01-01T00:00:00Z','2100-01-01T00:00:00Z'
-    prose=gate.check_review(c+'\n'+o+'\nCodex said FIX in round one, solved in round two.',HEAD,dual=True)
-    check(prose and not gate.result_rollout(prose,old,1700000000,1700000000)[0],'old review prose blocked an already open PR')
-    check(gate.result_rollout(prose,new,1700000000,1700000000)[0],'an unreadable FIX line passed on a new PR')
-    real=gate.check_review(c.replace('SHIP','FIX')+'\n'+o,HEAD,dual=True)
-    check(gate.result_rollout(real,old,1700000000,1700000000)[0],'a real open FIX became a note')
+def fixed_form_contract():
+    matrix='Matrix: covered=2 gap=0 needs-driving=1 skipped=1\n| Case | Verdict | Owner | Evidence |\n|---|---|---|---|\n| Gap | COVERED | | passed |\n| Open gap | COVERED | | needs-driving earlier, driven on abc |\n| Walk | NEEDS-DRIVING | driver-7 | pending |\n| Device | SKIPPED | | no device |'
+    check(not gate.check_matrix_gaps(matrix),'fixed: documented exact matrix refused')
+    for prefix in ('- ','**','`'):
+        decorated=matrix.splitlines();decorated[0]=prefix+decorated[0]+(prefix if prefix!='- ' else '')
+        check(not gate.check_matrix_gaps('\n'.join(decorated)),'fixed: summary Markdown refused')
+    wrong=('Counts: 5 COVERED, 1 GAP','- 5 COVERED, 1 GAP','Tier: standard. 5 COVERED, 1 GAP',
+           '5 COVERED | 1 GAP | ...','COVERED: 5 | GAP: 0 | NEEDS-DRIVING: 0',
+           '| Result | Rows |\n|---|---|\n| GAP | 0 |')
+    for summary in wrong:
+        errors=gate.check_matrix_gaps(summary+'\n'+matrix.split('\n',1)[1])
+        check(errors and 'Matrix: covered=5 gap=0 needs-driving=1 skipped=2' in errors[0] and '| Case | Verdict | Owner | Fails without the change | Evidence |' in errors[0], 'fixed: alternate summary accepted or copy form missing: '+summary)
+    for change in (matrix+'\n'+matrix.splitlines()[0],matrix.replace('covered=2','covered=3'),matrix.replace('Verdict','Result'),matrix.replace('COVERED','DONE',1),matrix.replace('|---|---|---|---|','')):
+        check(gate.check_matrix_gaps(change),'fixed: duplicated/invalid/mismatched matrix accepted')
+    for verdict in ('GAP','GAP (no test)','GAP - no test','GAP, see #3'):
+        bad=matrix+'\n| last | '+verdict+' | | no test |\n---'
+        check(gate.check_matrix_gaps(bad),'fixed: final GAP before horizontal rule passed: '+verdict)
+    for owner in ('','123','---','???','TBD','TBC','TODO','unknown','not yet','TBD (ask)','later today','no owner'):
+        check(gate.check_matrix_gaps(matrix.replace('driver-7',owner)),'fixed: owner placeholder passed: '+owner)
+    c='Claude reader: alpha head abc1234: SHIP; output: c.md';o='OpenAI reader: beta head abc1234: SHIP; output: o.md'
+    for prose in ('Claude and OpenAI: no open FIX, no FAIL.','Claude confirmed the fix in abc1234.',
+                  'Security: Claude read head abc1234, no fail-open path.','| KEPT | Claude fix |',
+                  'Codex said FIX in round one, solved in round two.'):
+        check(not gate.check_review(c+'\n'+o+'\n'+prose,HEAD,dual=True),'fixed: non-reader prose was interpreted: '+prose)
+    check(not gate.check_review('one-provider: Codex unavailable (blocked by quota)\n'+c+'\n'+c.replace('alpha','second'),HEAD,dual=True),'fixed: outage line was interpreted as a blocker')
+    for fmt in ('> {}','- [ ] {}','| {} |','*{}*','{}'):
+        bad=fmt.format(c.replace('SHIP','FIX')).replace('reader: ','reader:  ')
+        check(gate.check_review(c+'\n'+o+'\n'+bad,HEAD,dual=True),'fixed: formatted canonical FIX was ignored')
+    body='## Test matrix\nTier: standard\n'+matrix+'\n## Review\n'+c+'\n'+o
+    with patch.object(gate,'check_fails_without',return_value=[]):
+        errors=gate.check_body(body,'<table></table>',0,head=None,sensitive=True)
+    check(not any(e.startswith(('Review:','Test matrix: fixed form:','Test matrix: no count')) for e in errors),'fixed: canonical documented body failed its result rows: '+repr(errors))
+    old_errors=gate.check_matrix_gaps('5 COVERED, 0 GAP')
+    kept,notes=gate.result_rollout(old_errors,'2000-01-01T00:00:00Z',1700000000,1700000000)
+    check(not kept and notes,'fixed: old PR missing fixed form was blocked')
+    kept,_=gate.result_rollout(gate.check_review(c.replace('SHIP','FIX')+'\n'+o,HEAD,dual=True),'2000-01-01T00:00:00Z',1700000000,1700000000)
+    check(kept,'fixed: old PR canonical FIX was reduced to a note')
+    hook=HOOK.read_text();start=hook.find('pr_delta_base() {');start=start if start>=0 else hook.index('security_required() {');end=hook.index('# commit_weight DIR',start)
+    definitions=hook[hook.index('NOT_PRODUCT_RE='):hook.index('CARRY_DIR=')]
+    with tempfile.TemporaryDirectory(prefix='fixed-stacked-') as tmp:
+        repo=Path(tmp)
+        def git(*args):return subprocess.check_output(['git','-C',str(repo),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',*args],text=True,stderr=subprocess.DEVNULL).strip()
+        git('init','-q','-b','main');(repo/'view.ts').write_text('one\n');git('add','.');git('commit','-qm','base')
+        git('checkout','-qb','parent');(repo/'db').mkdir();(repo/'db/é.txt').write_text('stored\n');(repo/'auth.ts').write_text('access\n');git('add','.');git('commit','-qm','parent data')
+        git('checkout','-qb','topic');(repo/'view.ts').write_text('two\n');git('commit','-qam','child ordinary');head=git('rev-parse','HEAD')
+        for base,wanted in (('parent',False),('unknown',True),('main',True)):
+            setup='open_pr() { repo=acme/app; num=7; pr_base='+base+'; open_pr_error=; }; load_bases() { CARRY_BASES=main; }; '
+            result=subprocess.run(['bash','-c',definitions+setup+hook[start:end]+'\nsecurity_required '+head+' topic'],cwd=repo,capture_output=True,text=True)
+            check((result.returncode==0)==wanted,'fixed: stacked/unknown/non-ASCII PR base mishandled: '+base+' '+result.stderr)
+            if base=='unknown':check('unknown PR base' in result.stderr,'fixed: unknown PR base omitted its reason')
+        git('rm','auth.ts');git('commit','-qm','only non-ASCII db path remains');head=git('rev-parse','HEAD')
+        setup='open_pr() { repo=acme/app; num=7; pr_base=main; open_pr_error=; }; load_bases() { CARRY_BASES=main; }; '
+        result=subprocess.run(['bash','-c',definitions+setup+hook[start:end]+'\nsecurity_required '+head+' topic'],cwd=repo,capture_output=True,text=True)
+        check(result.returncode==0,'fixed: top-level quoted db/é.txt skipped security')
 
 
-old_prose_stays_a_note_contract()
+fixed_form_contract()
+
+
+def fixed_good_body_contract():
+    matrix=gate.sections(PASSING)[0]['Test matrix']
+    matrix='Matrix: covered=1 gap=0 needs-driving=1 skipped=0\n'+matrix
+    matrix=matrix.replace('| Verdict |','| Verdict | Owner |').replace('|---|---|---|---|---|','|---|---|---|---|---|---|',1)
+    matrix=matrix.replace('| COVERED |','| COVERED | |').replace('| NEEDS-DRIVING |','| NEEDS-DRIVING | test-driver |')
+    body=section(PASSING,'Test matrix','## Test matrix\n'+matrix+'\n')
+    errors=gate.check_body(body,HTML,0,sensitive=True)
+    check(not errors,'fixed: complete documented new-generation body refused: '+repr(errors))
+
+
+fixed_good_body_contract()
+
+
+def fixed_form_as_written_contract():
+    """The form is copied from the reference itself, so a gap between the text and the gate shows here."""
+    text=(HOOK.parent.parent/'references/testing-strategy.md').read_text().split('### Fixed result form',1)[1]
+    line=re.search(r'`(Matrix: [^`]+)`',text)[1];header=re.search(r'`(\| Case \|[^`]+)`',text)[1]
+    check(line+'; table: '+header in (gate.check_matrix_gaps('')+[''])[0],'written: the refusal and the reference show two forms')
+    cell={'Case':'saves','Owner':'driver-7','Fails without the change':'red on base: `old value kept`','Evidence':'not on this surface'}
+    names=[c.strip() for c in header.strip('|').split('|')]
+    row=lambda verdict,**other:'| '+' | '.join({**cell,'Verdict':verdict,**other}[n] for n in names)+' |'
+    counts=dict(re.findall(r'([a-z-]+)=(\d+)',line))
+    rows=[row(v) for v in ('COVERED','GAP','NEEDS-DRIVING','SKIPPED') for _ in range(int(counts[v.lower()]))]
+    table='\n'.join([header,'|'+'---|'*len(names)]+rows)
+    verdicts='\n## Review\nClaude reader: a head abc1234: SHIP; output: c.md\nOpenAI reader: b head abc1234: SHIP; output: o.md'
+    def errors(matrix,tier='standard'):
+        found=gate.check_body('## Test matrix\nTier: '+tier+'\n'+matrix+verdicts,'<table></table>',0,sensitive=True)
+        return [e for e in found if e.startswith(('Review:','Test matrix: fixed','Test matrix: no count','Test matrix: the results'))]
+    for tier in ('standard','deep (payment)'):
+        check(not errors(line+'\n'+table,tier),'written: the documented form is refused on '+tier+': '+repr(errors(line+'\n'+table,tier)))
+    price='\n\n### Price match\n| Cohort and arm | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| plain | $5 | $5 | 500 | PASS |'
+    check(not gate.check_matrix_gaps(line+'\n'+table+price),'written: the Price match table was read as results')
+    for title in ('### 💳 Price match','### **Price match**'):
+        check(not gate.check_matrix_gaps(line+'\n'+table+price.replace('### Price match',title)),'written: a decorated Price match table was read as results: '+title)
+    check(gate.check_matrix_gaps(line+'\n'+table+price+'\n\n### More results\n'+table),'written: a second results table after Price match was not seen')
+    skip='Skipped (tier standard): no user-visible change'
+    check(not errors(skip),'written: the documented skip line still owes a Matrix line: '+repr(errors(skip)))
+    check(errors(skip+'\n'+line+'\n'+table.replace('COVERED','GAP',1)),'written: a skip line hid an open GAP')
+    check(errors('5 COVERED, 0 GAP'),'written: a matrix without the form and without a skip line passed')
+    empty=[row('SKIPPED',Evidence=e) for e in ('','-')]
+    for r in empty:check(gate.check_matrix_gaps('Matrix: covered=0 gap=0 needs-driving=0 skipped=1\n'+'\n'.join(table.split('\n')[:2]+[r])),'written: SKIPPED without a reason passed')
+
+
+fixed_form_as_written_contract()
 
 if FAILS:
     print("pr-landing-gate.test: FAIL\n  " + "\n  ".join(FAILS))

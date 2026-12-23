@@ -680,44 +680,55 @@ def product_producers(criteria):
 PRODUCT_GENERATION_SCHEMA = 2
 
 
+def marked_commits(config, shas, path, marker):
+    """{commit: True/False whether its file holds the marker, None when the commit is unreadable}; two git calls for all of them."""
+    shas=sorted(set(shas))
+    def batch(mode, names):
+        return subprocess.run(['git','--no-replace-objects','-C',str(config),'cat-file',mode],input='\n'.join(names).encode()+b'\n',
+                              capture_output=True,timeout=20,check=True).stdout
+    if not shas:
+        return {}
+    rows=batch('--batch-check',[name for sha in shas for name in (sha+'^{commit}',sha+':'+path)]).decode().splitlines()
+    blob={sha:(None if rows[2*i].endswith(' missing') else '' if rows[2*i+1].endswith(' missing') else rows[2*i+1].split()[0])
+          for i,sha in enumerate(shas)}
+    wanted=sorted({b for b in blob.values() if b}); data=batch('--batch',wanted) if wanted else b''
+    held,at={},0
+    for name in wanted:
+        end=data.index(b'\n',at); size=int(data[at:end].split()[2])
+        held[name]=marker.encode() in data[end+1:end+1+size]; at=end+size+2
+    return {sha:None if b is None else held.get(b,False) for sha,b in blob.items()}
+
+
 def product_rollout_epoch(config=None, *, marker=None, path="bin/obligations.py", allow_fetch=False):
     """Require the native publication transition; an authored date or an environment flag cannot grant migration."""
     import feature_criteria as fc
     config=Path(config or Path.home()/'.agents')
     marker=marker or 'PRODUCT_GENERATION_SCHEMA = '+str(PRODUCT_GENERATION_SCHEMA)
-    commits=fc.git(config,'log','--first-parent','--reverse','--format=%H','-S'+marker,'refs/remotes/origin/main',
-                   '--',path).splitlines()
-    if not commits:
-        raise ValueError('product requirement has no confirmed production publication')
-    first=commits[0]
     log=fc.common(config)/'logs/refs/remotes/origin/main'
     server_fetch=False
     if allow_fetch:
         import config_home
         server_fetch=not config_home.is_home()[0]
-    commit_time=None
-    if server_fetch:
-        commit_time=int(fc.git(config,'show','-s','--format=%ct',first))
     with log.open() as stream:
         entries=[re.fullmatch(r'([0-9a-f]{40}) ([0-9a-f]{40}) .+ (\d+) [+-]\d{4}\t(.+)',line.rstrip()) for line in stream]
-        for m in sorted((m for m in entries if m), key=lambda m:int(m[3])):
-            if m[1]=='0'*40:
-                continue
-            pushed=m[4]=='update by push'
-            fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])
-            if not pushed and not fetched:
-                continue
-            if fetched and not 0 <= int(m[3])-commit_time <= 24*3600:
-                continue
-            if allow_fetch:
-                if subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',m[1],m[2]],
-                                  capture_output=True,timeout=3).returncode != 0:
-                    continue
-            def contains(sha):
-                return subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',first,sha],
-                                      capture_output=True,timeout=3).returncode
-            if contains(m[2])==0 and contains(m[1])==1:
-                return int(m[3])
+    moves=[]
+    for m in sorted((m for m in entries if m and m[1]!='0'*40), key=lambda m:int(m[3])):
+        fetched=server_fetch and re.match(r'^(?:fetch|pull)(?:[ :]|$)',m[4])
+        if m[4]=='update by push' or fetched:
+            moves.append((m,fetched))
+    has=marked_commits(config,{sha for m,_ in moves for sha in (m[1],m[2])},path,marker)
+    for m,fetched in moves:
+        if None in (has[m[1]],has[m[2]]):
+            raise ValueError('publication file could not be read')
+        if has[m[1]] or not has[m[2]]: continue
+        if allow_fetch and subprocess.run(['git','--no-replace-objects','-C',str(config),'merge-base','--is-ancestor',m[1],m[2]],
+                                         capture_output=True,timeout=3).returncode!=0: continue
+        if fetched:
+            commits=fc.git(config,'log','--reverse','--format=%H','-S'+marker,m[2],'--',path).splitlines()
+            marked=marked_commits(config,commits,path,marker)
+            times=[int(fc.git(config,'show','-s','--format=%ct',sha)) for sha in commits if marked[sha]]
+            if not times or not 0 <= int(m[3])-min(times) <= 24*3600: continue
+        return int(m[3])
     raise ValueError('recover the verified config publication transition before migrating a product PR')
 
 

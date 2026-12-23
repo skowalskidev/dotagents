@@ -1182,8 +1182,7 @@ def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None
     kept, notes = [], []
     for row in missing:
         new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
-        new_matrix = row.startswith(('Test matrix: open GAP', 'Test matrix: NEEDS-DRIVING',
-                                     'Test matrix: an open GAP'))
+        new_matrix = row.startswith('Test matrix: fixed form:')
         (notes if (new_review and not review) or (new_matrix and not completion) else kept).append(row)
     return kept, notes
 
@@ -1210,15 +1209,12 @@ def check_review(text, head=None, carry=None, dual=False):
         line = re.sub(r"\s+", ' ', line)
         lines.append(line)
         if not re.match(r"^(Claude|OpenAI|Codex) reader:", line, re.I):
-            # A visible blocking result is never silently lost to a formatting error.
-            if re.search(r"\b(Claude|OpenAI|Codex)\b", line, re.I) and re.search(r"\b(FIX|FAIL|BLOCKED)\b", line, re.I):
-                malformed[('unparsed',line)]='Review: a line names a reader and FIX, FAIL or BLOCKED but is no reader line; write it as one: '+line
             continue
         prefix = re.match(r"^(Claude|OpenAI|Codex) reader:\s*(\S+)?",line,re.I)
         key = (provider(prefix[1]), prefix[2] or '<missing>')
         match = canonical.fullmatch(line)
         if not match:
-            malformed[key]='Review: malformed reader line; missing reader id, head sha, verdict or output: '+line
+            malformed[key]="Review: malformed reader line; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>': "+line
             if re.search(r"\b(FIX|FAIL|BLOCKED)\b",line,re.I):blocked[key]=True
             continue
         who, reader, named, verdict, output = match.groups()
@@ -1257,60 +1253,42 @@ def check_review(text, head=None, carry=None, dual=False):
         "; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>'; timed-out, empty, skipped and stale reviews remain missing"]
 
 
+# A tier that skips the matrix owes no results; one that shows results has them read.
+RESULT_FORM = re.compile(r"^\W*Matrix:|^\s*\|.*\bVerdict\b", re.M)
+PRICE_TABLE = re.compile(r"^#{3,6}\W*Price match\b.*?(?=^#{1,6}\s|\Z)", re.M | re.S | re.I)
+
+
 def check_matrix_gaps(matrix):
-    """Read result cells under any header and summary counts by their declared columns."""
-    clean = lambda value: re.sub(r"[*`_]", '', value).strip()
-    counts, out, pending = {}, [], []
-    header = None
-    lines = matrix.splitlines()
-    def cells_of(line):
-        return [clean(c.replace(r"\|", '|')) for c in re.split(r"(?<!\\)\|", line.strip().strip('|'))]
-    for i, line in enumerate(lines):
-        text = clean(line)
-        if '|' not in line:
-            header = None
-            # Each summary chooses its own direction; never read a following count as this label's count.
-            if re.match(r"^\d+\b", text):
-                pairs = re.findall(r"\b(\d+)\s+(GAP|NEEDS-DRIVING)\b", text, re.I)
-                for number, label in pairs: counts[label.upper()] = int(number)
-            elif re.match(r"^(?:COVERED|GAP|NEEDS-DRIVING|SKIPPED)\b", text, re.I):
-                for label, number in re.findall(r"\b(GAP|NEEDS-DRIVING)\s*[:=]?\s*(\d+)\b", text, re.I):
-                    counts[label.upper()] = int(number)
+    """Only the fixed summary and the exact Verdict/Owner columns are result data."""
+    form = 'Matrix: covered=5 gap=0 needs-driving=1 skipped=2; table: | Case | Verdict | Owner | Fails without the change | Evidence |'
+    clean = lambda cell: cell.replace('**','').replace('`','').strip()
+    results = PRICE_TABLE.sub('', prose_mask(matrix, False))  # its Verdict column has its own rule, check_price_match
+    lines = [clean(re.sub(r"^\s*(?:[-*+] |\d+[.)] )", '', line)) for line in results.splitlines()]
+    summaries = [line for line in lines if line.startswith('Matrix:')]
+    match = re.fullmatch(r'Matrix: covered=(\d+) gap=(\d+) needs-driving=(\d+) skipped=(\d+)', summaries[0]) if len(summaries)==1 else None
+    expected = list(map(int,match.groups())) if match else None
+    counts = dict.fromkeys(('COVERED','GAP','NEEDS-DRIVING','SKIPPED'),0)
+    header, tables, bad = None, 0, not bool(match)
+    for index,line in enumerate(lines):
+        if not line.startswith('|'): header=None; continue
+        cells = [clean(c.replace(r"\|", '|')) for c in re.split(r'(?<!\\)\|', line.strip('|'))]
+        if all(re.fullmatch(r':?-+:?',c) for c in cells): continue
+        if 'Verdict' in cells:
+            tables+=1; header=cells; bad |= cells.count('Verdict')!=1
+            bad |= index+1==len(lines) or not re.fullmatch(r'\|(?:\s*:?-+:?\s*\|)+',lines[index+1])
             continue
-        cells = cells_of(line)
-        lower = [cell.lower() for cell in cells]
-        if all(re.fullmatch(r":?-+:?", cell or ' ') for cell in cells): continue
-        if i+1 < len(lines) and all(re.fullmatch(r":?-+:?", c or ' ') for c in cells_of(lines[i+1])):
-            header = lower
-            continue
-        if header:
-            if 'count' in header:
-                for cell in cells:
-                    if cell.upper() in ('GAP','NEEDS-DRIVING'):
-                        n = cells[header.index('count')] if header.index('count') < len(cells) else ''
-                        if n.isdigit(): counts[cell.upper()] = int(n)
-                continue
-            count_columns = [(j,c.upper()) for j,c in enumerate(header) if c.upper() in ('GAP','NEEDS-DRIVING')]
-            if count_columns:
-                for j,label in count_columns:
-                    if j<len(cells) and cells[j].isdigit(): counts[label]=int(cells[j])
-                continue
-        for cell in cells:
-            verdict = re.sub(r"^(?:[^A-Za-z0-9]+|open\b\s*)+", '', cell, flags=re.I)
-            if re.fullmatch(r"GAP(?:\s*:.*)?", verdict, re.I):
-                out.append('Test matrix: an open GAP row remains: '+line.strip())
-            if not re.match(r"^NEEDS-DRIVING(?:\b|:)", verdict, re.I): continue
-            pending.append(line)
-            inline = re.search(r"\bowner\s*:\s*([^|]+)", clean(line), re.I)
-            j = header.index('owner') if header and 'owner' in header else len(cells)
-            owner = inline[1].strip() if inline else cells[j] if j<len(cells) else ''
-            if not re.search(r"[A-Za-z0-9]", owner) or owner.lower() in (
-                    'none','unknown','tbd','tbc','todo','unassigned','pending','n/a','nobody','nobody yet',
-                    'no one','someone','not assigned','later','to be decided','no owner'):
-                out.append('Test matrix: NEEDS-DRIVING row has no named owner: '+line.strip())
-    if counts.get('GAP',0)>0: out.append('Test matrix: open GAP rows must be closed before landing')
-    if counts.get('NEEDS-DRIVING',0)>len(pending): out.append('Test matrix: NEEDS-DRIVING count has no corresponding owned rows')
-    return out
+        if header is None: continue
+        verdict = cells[header.index('Verdict')] if len(cells)==len(header) else ''
+        if verdict not in counts: bad=True; continue
+        counts[verdict]+=1
+        if verdict=='SKIPPED':
+            bad |= 'Evidence' not in header or not any(c.isalpha() for c in cells[header.index('Evidence')])
+        if verdict=='NEEDS-DRIVING':
+            owner = cells[header.index('Owner')] if 'Owner' in header else ''
+            bad |= not any(c.isalpha() for c in owner) or bool(re.match(
+                r'^(?:none|unknown|tbd|tbc|todo|unassigned|pending|n/a|nobody|no one|someone|not assigned|not yet|later|to be decided|no owner)\b', owner, re.I))
+    bad |= tables!=1 or counts['GAP']!=0 or list(counts.values())!=expected
+    return ['Test matrix: fixed form: missing, doubled, invalid or mismatched results; copy '+form] if bad else []
 
 
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
@@ -1371,13 +1349,13 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     else:
         if not TIER_NAMED.search(matrix):
             missing.append("Test matrix: no tier named (hotfix, light, standard or deep, with its trigger)")
-        if not TIER_SKIP.search(matrix):
+        if not TIER_SKIP.search(matrix) and (not sensitive or light):
             absent = [label for label in MATRIX_COUNTS if not count_of(matrix, label)]
             if absent:
                 missing.append("Test matrix: no count for " + ", ".join(absent))
             if not has_table(matrix):
                 missing.append("Test matrix: no results table")
-        if not light:
+        if not light and (not TIER_SKIP.search(matrix) or RESULT_FORM.search(PRICE_TABLE.sub('', matrix))):
             missing += check_matrix_gaps(matrix)
         walk = WALK.findall(matrix)
         if not walk:
@@ -1841,7 +1819,7 @@ def fetch(repo, pr):
     installed = reaches_installed_builds(changed, roots, ignore)
     head = (data.get("head") or {}).get("sha") or ""
     return (data.get("body") or "", data.get("body_html") or "", unresolved, files, installed, head,
-            ships_native_app(roots), changed, data.get("title") or "")
+            ships_native_app(roots), changed, data.get("title") or "", data.get("created_at"))
 
 
 COMMENTS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
@@ -1899,7 +1877,6 @@ def main():
     ap.add_argument("--class-evidence-waiver", action="store_true",
                     help="check the evidence-only stage waiver for an exact current class-policy head")
     ap.add_argument("--generation-policy", action="store_true", help="read the native PR opening generation independently of local commits")
-    ap.add_argument("--tier-policy", action="store_true", help="read the current PR generation sensitive-tier policy")
     ap.add_argument("--security-policy", action="store_true", help="read the existing-PR security-stage cutoff")
     ap.add_argument("--completion-policy", action="store_true", help="read the existing-PR completion-format cutoff")
     ap.add_argument("--head", help="full current PR commit for --class-evidence-waiver")
@@ -1918,17 +1895,6 @@ def main():
             print(f'GENERATION_{"LEGACY" if legacy else "NEW"}:{args.repo}#{args.pr}')
             return 0
         except (RuntimeError,ValueError,KeyError,TypeError): return 1
-    if args.tier_policy:
-        if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):return 2
-        try:
-            record=gh('api',f'repos/{args.repo}/pulls/{args.pr}')
-            if record.get('head',{}).get('sha')!=args.head:return 1
-            paths=gh_lines('api',f'repos/{args.repo}/pulls/{args.pr}/files','--paginate','--jq',
-                           '.[] | .filename, (.previous_filename // empty)')
-            due=result_required(record.get('created_at')) and any(deep_path(p) for p in paths if not NOT_SERVED.search(p) and not NATIVE_TEST.search(p))
-            print(f'TIER_{"STANDARD" if due else "LIGHT"}:{args.repo}#{args.pr}@{args.head}')
-            return 0
-        except (RuntimeError,ValueError,KeyError,TypeError):return 1
     if args.security_policy:
         if not re.fullmatch(r"[0-9a-f]{40}", args.head or ''):
             return 2
@@ -1980,7 +1946,7 @@ def main():
         print(f"CLASS_EVIDENCE_WAIVER:{args.repo}#{args.pr}@{args.head}")
         return 0
     try:
-        body, body_html, unresolved, modified, installed, head, native, changed, title = fetch(args.repo, args.pr)
+        body, body_html, unresolved, modified, installed, head, native, changed, title, created_at = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
         pr_commits = gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", ".[].sha")
         ours = viewer() or author
@@ -1992,10 +1958,6 @@ def main():
         print(f"pr-landing-gate: FETCH FAILED {args.repo}#{args.pr}: body empty or under 200 chars",
               file=sys.stderr)
         return 2
-    try:
-        created_at = gh_out('api', f'repos/{args.repo}/pulls/{args.pr}', '--jq', '.created_at').strip()
-    except RuntimeError:
-        created_at = None
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief,
                          sensitive=result_required(created_at), review_carry=review_carry_for(head))

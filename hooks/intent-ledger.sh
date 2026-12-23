@@ -399,7 +399,7 @@ record_pushed_output() {
 # open_pr BRANCH — set repo (owner/name of a GitHub origin, else empty) and num (BRANCH's open PR
 # there, else empty). 1 when gh is missing or its lookup failed, with the reason in open_pr_error.
 open_pr() {
-  repo=""; num=""; open_pr_error=""
+  repo=""; num=""; pr_base=""; open_pr_error=""
   url="$(git remote get-url origin 2>/dev/null)" || return 0
   repo="$(printf '%s' "$url" | sed -nE 's#^(https://([^@/]+@)?|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\3#p')"
   repo="${repo%/}"; repo="${repo%.git}"
@@ -407,9 +407,10 @@ open_pr() {
   if ! command -v gh >/dev/null 2>&1; then
     open_pr_error="gh is missing, so open PRs for $1 on $repo cannot be checked"; return 1
   fi
-  prs="$(gh pr list --repo "$repo" --head "$1" --state open --json number,url 2>/dev/null)" || {
+  prs="$(gh pr list --repo "$repo" --head "$1" --state open --json number,url,baseRefName 2>/dev/null)" || {
     open_pr_error="gh pr list failed for $1 on $repo (a fetch failure never passes)"; return 1; }
   num="$(printf '%s' "$prs" | jq -r '.[0].number // empty' 2>/dev/null)"
+  pr_base="$(printf '%s' "$prs" | jq -r '.[0].baseRefName // empty' 2>/dev/null)"
   return 0
 }
 
@@ -887,11 +888,29 @@ load_bases() { # set CARRY_BASES to the default-branch refs in the carry checkou
   CARRY_BASES_DIR="$d"; CARRY_BASES="$out"
 }
 
+# pr_delta_base BRANCH: an actual open PR uses its own base; failed native reads stay unknown.
+pr_delta_base() {
+  local branch="${1:-}" candidate
+  DIFF_BASE=""
+  if [ -n "$branch" ]; then
+    open_pr "$branch" || { echo "stages: unknown PR base: $open_pr_error" >&2; return 1; }
+    if [ -n "$num" ]; then
+      if [ -z "${pr_base:-}" ]; then echo "stages: unknown PR base: native base branch is missing" >&2; return 1; fi
+      for candidate in "refs/remotes/origin/$pr_base" "refs/heads/$pr_base"; do
+        if git rev-parse --verify -q "$candidate^{commit}" >/dev/null 2>&1; then DIFF_BASE="$candidate"; return 0; fi
+      done
+      echo "stages: unknown PR base: $pr_base is not available locally" >&2; return 1
+    fi
+  fi
+  load_bases; DIFF_BASE="${CARRY_BASES%% *}"
+  [ -n "$DIFF_BASE" ] || { echo "stages: unknown PR base: no verified local default branch" >&2; return 1; }
+}
+
 # security_required HEAD — inspect the PR delta in this checkout, sharing carry's real-path matcher.
 security_required() {
   local d="${CARRY_DIR:-$PWD}" base paths rc
-  load_bases
-  base="${CARRY_BASES%% *}"
+  pr_delta_base "${2:-}" || return 0
+  base="$DIFF_BASE"
   if [ -n "$base" ]; then
     base="$(git -C "$d" merge-base "$base" "$1" 2>/dev/null)" || return 0
     paths="$(git -c core.quotepath=true -C "$d" diff --no-renames --name-only "$base" "$1" 2>/dev/null)" || return 0
@@ -899,6 +918,7 @@ security_required() {
     return 0  # An unknown PR base cannot prove that earlier sensitive paths are absent.
   fi
   printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" LC_ALL=C awk "$DEEP_PATH_AWK"'
+    { sub(/^"/,"",$0) }
     $0 ~ ENVIRON["NP"] { next }
     deep_path($0) { found=1 }
     END { exit !found }'
@@ -995,7 +1015,7 @@ completion_required() {
 # A security stage also uses its own verified native publication cutoff.
 SECURITY_RESULT_SCHEMA=1
 security_stage_required() {
-  security_required "$1" || return 1
+  security_required "$1" "${2:-}" || return 1
   local policy
   if [ -n "${2:-}" ] && open_pr "$2"; then
     policy="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --security-policy --head "$1" 2>/dev/null)" || return 0
@@ -1069,7 +1089,7 @@ effective_tier() {
       fi
     fi
   fi
-  if security_required "$2"; then
+  if security_required "$2" "${3:-}"; then
     echo "stages: Light becomes Standard: local diff touches a sensitive path; PR generation is new or unknown" >&2
     printf standard
   else printf light; fi
@@ -1313,11 +1333,18 @@ ledger_context() {
 run_mode() {
 case "$MODE" in
 receipt-carries)
-  # Read-only entry for the body gate; all delta policy remains in delta_carries.
+  # Current checkout, own PR commits exclusive of its base, and the same receipt branch as the gate.
   [ -n "${2:-}" ] && [ -n "${3:-}" ] || exit 1
   [ "$(git rev-parse HEAD 2>/dev/null)" = "$3" ] || exit 1
-  [ -n "$(git symbolic-ref -q --short HEAD 2>/dev/null)" ] || exit 1
-  delta_carries "$2" "$3" "$CARRY_MAX_LINES" || exit 1
+  branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)"; [ -n "$branch" ] || exit 1
+  pr_delta_base "$branch" || exit 1
+  base="$(git merge-base "$DIFF_BASE" "$3" 2>/dev/null)" || exit 1
+  from="$(git rev-parse --verify -q "$2^{commit}" 2>/dev/null)" || exit 1
+  git rev-list "$3" "^$base" | grep -Fx "$from" >/dev/null || exit 1
+  QUIET=1; resolve || exit 1
+  rows="$(receipt_sources)"
+  printf '%s\n' "$rows" | awk -v h="$from" -v b="$branch" '$2 == h && $3 == b { found=1 } END { exit !found }' || exit 1
+  delta_carries "$from" "$3" "$CARRY_MAX_LINES" || exit 1
   echo CARRY
   exit 0
   ;;

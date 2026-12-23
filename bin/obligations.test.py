@@ -2568,5 +2568,36 @@ def result_publication_fetch_contract():
 result_publication_fetch_contract()
 
 
+
+def publication_two_push_contract():
+    import subprocess, config_home
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory(prefix='two-real-pushes-') as tmp:
+        root=Path(tmp)/'config';remote=Path(tmp)/'origin.git'
+        subprocess.run(['git','init','--bare','-q',str(remote)],check=True)
+        subprocess.run(['git','init','-q','-b','main',str(root)],check=True)
+        def git(*args):return subprocess.check_output(['git','-C',str(root),'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',*args],text=True,stderr=subprocess.DEVNULL).strip()
+        (root/'engine.py').write_text('RESULT_SCHEMA=0\n');git('add','.');git('commit','-qm','before');git('branch','late')
+        git('remote','add','origin',str(remote));git('push','origin','main')
+        (root/'engine.py').write_text('RESULT_SCHEMA=1\n');git('commit','-qam','publish');published=git('rev-parse','HEAD');git('push','origin','main')
+        log=root/'.git/logs/refs/remotes/origin/main';lines=log.read_text().splitlines();before=lines[-1].split()[0]
+        git('checkout','late');(root/'other.txt').write_text('late branch\n');git('add','.');git('commit','-qm','late work');git('merge','--no-ff','main','-m','merge published main')
+        merged=git('rev-parse','HEAD');git('checkout','main');git('merge','--ff-only','late');git('push','origin','main')
+        stamp=1700000000
+        log.write_text(f'{before} {published} Fixture <fixture@example.invalid> {stamp} +0000\tupdate by push\n{published} {merged} Fixture <fixture@example.invalid> {stamp+60} +0000\tupdate by push\n')
+        with patch.object(config_home,'is_home',return_value=(True,'fixture home')):
+            got=ob.product_rollout_epoch(root,marker='RESULT_SCHEMA=1',path='engine.py')
+        check(got==stamp,'fixed: actual publish then pre-cut branch merging main moved the publication date')
+        ghost='f'*40
+        got=ob.marked_commits(root,[before,published,merged,ghost],'engine.py','RESULT_SCHEMA=1')
+        check(got=={before:False,published:True,merged:True,ghost:None},'fixed: the batch read mixed up its commits: '+repr(got))
+        check(ob.marked_commits(root,[published],'absent.py','RESULT_SCHEMA=1')=={published:False},'fixed: a missing file read as unreadable')
+        log.write_text(f'{ghost} {published} Fixture <fixture@example.invalid> {stamp} +0000\tupdate by push\n')
+        try: ob.product_rollout_epoch(root,marker='RESULT_SCHEMA=1',path='engine.py');check(False,'fixed: an unreadable commit granted a date')
+        except ValueError: pass
+
+
+publication_two_push_contract()
+
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)
