@@ -567,9 +567,11 @@ class Progress(unittest.TestCase):
 
     def test_documentation_never_retries_a_send(self):
         for command in ('echo hc send box/t7 hello', 'python3 -c "hc send box/t7 hello"', 'cat <<EOF\n; hc send box/t7 hello\nEOF', 'echo ";" hc send box/t7 hello', 'false && hc send box/t7 hello'):
-            with patch.object(wl,'hc_json') as query:
+            with patch.object(wl,'hc_json') as query, patch.object(wl,'dispatch') as send:
                 self.assertEqual(wl.send_hook(dict(session_id='s1',hook_event_name='PreToolUse',tool_input={'command':command})), '')
-                query.assert_not_called()
+                send.assert_not_called()
+                asked = [c.args[0] for c in query.call_args_list]
+                self.assertIn(asked, ([], [['get', 't1']]), 'only the sender itself may be looked up, never the target')
 
     def test_busy_queue_is_unconfirmed_even_after_a_turn_change(self):
         turns=iter([12,13])
