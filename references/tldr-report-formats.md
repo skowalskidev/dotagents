@@ -871,6 +871,9 @@ the repository's checkouts and worktrees (an incremental `bin/transcript_index.p
 the signed decision ledger and the PR's comments. Give one bullet per question with its latest delivered answer
 (an answer is verified when it is in a delivered final reply). Mark corrections. Show an unverified answer when no
 source establishes it. TEST: a fixture transcript question about a PR yields its Q&A row (`bin/pr_status.test.py`).
+**DO answer "what are the questions and answers" for a PR with the questions he typed on it, in his words,** each with the
+answer he got and the later correction, as `pr_status.py` prints them. DON'T write generic questions of your own. TEST: every
+question in the reply is a `Q:` line of that run.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check, conflict or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the

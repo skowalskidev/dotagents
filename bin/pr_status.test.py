@@ -5,6 +5,7 @@ import importlib.util
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 import unittest
@@ -567,6 +568,52 @@ class EverySourceHistory(unittest.TestCase):
             self.assertTrue(lines[0].startswith('Conclusion: Yes: #2408 is green'))
             self.assertTrue(any(l.startswith('Q: 2408 What countdown choice? · A: #2408: the paywall countdown') for l in lines))
             self.assertNotIn('peer says', str(lines))
+
+    def test_a_question_finds_its_answer_past_colleague_messages_and_keeps_the_later_one(self):
+        import tempfile, uuid
+        repo = 'https://github.com/org/repo/pull/'
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = Path(tmp) / 'home', (Path(tmp) / 'repo').resolve()
+            root.mkdir()
+            at = lambda t: f'2026-12-23T{t}:00Z'
+            user = lambda t, x: dict(type='user', timestamp=at(t), message=dict(role='user', content=x))
+            queued = lambda t, x: dict(type='attachment', timestamp=at(t), attachment=dict(type='queued_command', commandMode='prompt', prompt=x))
+            said = lambda t, x: dict(type='assistant', timestamp=at(t), message=dict(role='assistant', stop_reason='end_turn', content=[dict(type='text', text=x)]))
+            self._transcript(home, root, str(uuid.uuid4()), [
+                user('09:44', '#2745 /sk:meta-verify-best-most-popular-approaches-online Okay. Um, does this make sense? Do other apps do this?'),
+                queued('09:45', '<hc from="t9">[from t9] #2745 is pushed, CI runs.</hc>'),
+                queued('09:46', 'show me the new table'),
+                queued('09:48', '#2727 I recall that trials get locked out, so does this not interfere with that'),
+                said('09:57', f'**Your part:** two replies, `merge 2745` and `yes`.\n\n- **[#2745]({repo}2745):** Yay, it makes sense.\n'
+                              f'- **[#2727]({repo}2727):** it does not touch the trial cut-off.\n\n**Your call:** Should I merge #2745 (`merge 2745`)?'),
+                user('10:07', '<hc from="t9">[from t9] #2727 fixed.</hc>'),
+                said('10:18', f'**[#2727]({repo}2727) is ready, with the trial cut-off protected.**'),
+                said('10:19', '#2727 and #2745: trials, cut-off, both in the queue.'),
+                said('10:19', '#2727: all green, waiting for its deploy.'),
+                user('10:20', 'and the weather?'),
+                said('10:22', 'Sunny.\n**Still open with you:** `merge 2727`, `merge 2745` and `picks yes`.'),
+                queued('10:24', "you're still not providing links Still open with you: `merge 2727`, `merge 2745` and `picks yes`."),
+                user('10:30', 'Next: #2745.'),
+                said('10:31', '#2745 is next in line.'),
+            ])
+            with patch('pathlib.Path.home', return_value=home):
+                found, _ = ps.transcript_history([root], {'2745', '2727'}, budget=30)
+        got = {n: [(r['q'], r['a'], r['later']) for r in rows] for n, rows in found.items()}
+        self.assertEqual(got['2745'], [('#2745 Okay. Um, does this make sense? Do other apps do this?', '#2745: Yay, it makes sense.', '')])
+        (q, a, later), = got['2727']
+        self.assertIn('does this not interfere', q)
+        self.assertEqual((a, later), ('#2727: it does not touch the trial cut-off.', '#2727 is ready, with the trial cut-off protected.'))
+        asked = dict(q='Do other apps do this?', a='', at=ps.obligations_stamp(at('09:44')) + 1)
+        context = ps.merge_history(dict(questions=[asked], findings=[]), found['2745'], [], [])
+        self.assertFalse(any('unverified' in l for l in ps.context_lines(context, False, 'x') if l.startswith('Q:')))
+        lines = ps.context_lines(ps.merge_history(dict(questions=[], findings=[]), found['2727'], [], []), False, 'x')
+        self.assertEqual(lines[0], 'Conclusion: #2727 is ready, with the trial cut-off protected.')
+        self.assertTrue(any(' · Later: #2727 is ready' in l for l in lines))
+
+    def test_a_link_typed_with_http_names_its_pr(self):
+        import obligations
+        with patch.object(obligations, 'user_pr_refs', lambda t, r: set(re.findall(r'https://github\.com/org/repo/pull/(\d+)', t))):
+            self.assertEqual(ps.prompt_prs('http://github.com/org/repo/pull/2745 does this make sense?', Path('/r'), {'2745'}), {'2745'})
 
     def test_answer_never_comes_from_a_line_about_another_pr_and_url_questions_dedupe(self):
         reply = 'Action needed: none\n- The replay for #2382 passes.\n- The fixes are in at 86194b653.\nReply ‘merge #2408’.'
