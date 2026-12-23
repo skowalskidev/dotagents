@@ -68,7 +68,7 @@ class Auditor(unittest.TestCase):
     def test_the_auditor_replaces_no_judge(self):
         skill = (ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text()
         self.assertIn("one Claude, one Codex, raw docs, no conclusion", skill)
-        section = (ROOT / "references/parallelization.md").read_text().split("### The auditor")[1].split("\n### ")[0]
+        section = (ROOT / "references/parallelization.md").read_text().split("### The plan check")[1].split("\n### ")[0]
         self.assertIn("replaces none of them", section)
         self.assertNotIn("no longer runs", section)
 
