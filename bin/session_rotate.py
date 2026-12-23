@@ -91,6 +91,7 @@ ROTATE_RSS_MB = 1536
 COOLDOWN_H = 6             # a deferred, stopped or finished rotation is not retried sooner
 STALE_S = 2 * 3600         # an unfinished attempt older than every default wait combined is resumed
 SCAN_EVERY_S = 600         # start-due spawns at most one discovery child per 10 minutes
+TAKEN_S = float(os.environ.get('SESSION_ROTATE_TAKEN_S') or 20)  # a message that was taken starts a turn within seconds
 QUIET_S = 600              # Simon's last typed message must be this old before a send that ends a turn
 TRANSCRIPT_WARN_MB = 1024  # resume reads the whole transcript (anthropics/claude-code#111197): about 1 min per GB here
 SHELLS = {'zsh', 'bash', 'sh', 'fish', 'dash'}
@@ -440,6 +441,27 @@ def settled_after(address: str, sent_ms: int) -> bool:
     return state_of(info) in ('idle', 'done') and (info.get('status_ms') or 0) > sent_ms
 
 
+def send_first_message(address: str, text: str) -> bool:
+    """Codex can swallow the first input after a resume: its prompt is empty and no turn starts (2026-12-24, with a worker
+    page and without). So look once; only an empty prompt gets the same text again, a filled one never does."""
+    before = detail(address).get('turn')
+
+    def taken():
+        now = detail(address)
+        return state_of(now) not in ('idle', 'done') or now.get('turn') != before or (now.get('status_ms') or 0) > sent_ms
+    sent_ms = int(time.time() * 1000)
+    hc('send', address, text)
+    if wait_until(taken, TAKEN_S, address):
+        return True
+    from worker_liveness import prompt_is_empty
+    lines = [line for line in hc('read', address).stdout.splitlines() if line.strip()]
+    if taken() or not prompt_is_empty('\n'.join(lines[-6:])):
+        return False
+    print('rotate %s: the first message was swallowed (empty prompt, no turn); sent once more' % address)
+    hc('send', address, text)
+    return wait_until(taken, TAKEN_S, address)
+
+
 def stop(address: str, why: str, **facts) -> int:
     record(address=address, step='stopped', reason=why, **facts)
     hint = ('; resume by typing in its shell: ' + facts['command']) if facts.get('command') else ''
@@ -542,7 +564,7 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
         if not wait_until(lambda: idle(address), step_wait, address):
             return stop(address, 'the resumed session did not become idle; pickup brief not sent', **facts)
         marker = pickup_marker(note, nonce)
-        hc('send', address, pickup_brief(note, nonce))
+        send_first_message(address, pickup_brief(note, nonce))
         if not wait_until(lambda: file_exists(machine, marker), pickup_wait, address):
             return stop(address, 'the resumed session did not confirm pickup of ' + note, **facts)
         record(address=address, step='confirmed', **facts)

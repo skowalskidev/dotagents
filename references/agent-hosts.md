@@ -363,6 +363,8 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
 - **The five-minute observer** ends with the Orchestrator's old session, so the driver stops the leftover, re-arms it as
   that terminal and waits up to 150 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
 - Codex terminals are listed and left running. Text typed in a prompt box but not sent is lost.
+- **A resumed Codex can swallow its first input** (2026-12-24: 2 sessions side by side, empty prompt, no turn). `rotate`
+  looks once and sends the same brief again only into an empty prompt; a hand-resumed session gets the same look.
 TEST: `bin/session_rotate.test.py`; `restart-all --dry-run` lists every live Claude terminal on every machine.
 
 ## Verification
