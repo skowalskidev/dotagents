@@ -538,7 +538,7 @@ def deployed_reading():
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
     whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
-                  key=lambda why: (not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
+                  key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))
