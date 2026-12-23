@@ -54,7 +54,7 @@ def main():
             "[#1200](https://github.com/other/app/pull/1200/files) and [the fix #1200](https://example.com/x) are read.\n",
             "#2043 and PR 2043 are open there, reply `merge 2043`.\n", f"`run #1200 [x]({PR}1200) #1200` is code.\n",
             f"Not pushed yet: {local[:9]}, unknown: 1a2b3c4d5, number 1234567.\n", f"`git show {pushed[:9]}` prints it.\n",
-            f"[{pushed[:9]}]({page}) is live, see {page}.\n", "PR 12 and PRs are words here.\n",
+            f"[{pushed[:9]}]({page}) is live, see {page}.\n", "PR 12 and PRs are words here.\n", f"[PRs 1200 and 1201]({PR}1200) are live.\n", "`PRs 1200, 1201 and 1202` is code.\n", "> PRs 1200 and 1201\n",
         ]
         for text in same:
             check(show(text) == text, f"changed: {text!r} -> {show(text)!r}")
@@ -63,6 +63,18 @@ def main():
                 (f"Landed in {pushed[:8]}, also `{pushed[:12]}`.\n", f"Landed in [{pushed[:8]}]({page}), also [`{pushed[:12]}`]({page}).\n"),
                 ("PR 1200 waits, [x](https://example.com/1201) and #1201 too.\n",
                  f"[PR 1200]({PR}1200) waits, [x](https://example.com/1201) and [#1201]({PR}1201) too.\n"),
+                # Every number of a list, 2026-12-24: only the first of three was a link.
+                ("PRs 1200, 1201 and 1202 are live.\n", f"[PRs 1200]({PR}1200), [1201]({PR}1201) and [1202]({PR}1202) are live.\n"),
+                ("PRs 1200, 1201, and 1202\n", f"[PRs 1200]({PR}1200), [1201]({PR}1201), and [1202]({PR}1202)\n"),
+                ("PRs 1200 and 1201.\n", f"[PRs 1200]({PR}1200) and [1201]({PR}1201).\n"),
+                ("Pull requests 1200/1201 wait.\n", f"[Pull requests 1200]({PR}1200)/[1201]({PR}1201) wait.\n"),
+                ("PRs 1200-1205, PRs 1200–1205, PRs 1200 to 1205\n",
+                 f"[PRs 1200]({PR}1200)-[1205]({PR}1205), [PRs 1200]({PR}1200)–[1205]({PR}1205), [PRs 1200]({PR}1200) to [1205]({PR}1205)\n"),
+                ("PRs #1200, 1201 and 1202\n", f"[PRs #1200]({PR}1200), [1201]({PR}1201) and [1202]({PR}1202)\n"),
+                (f"PRs [1200]({PR}1200), 1201\n", f"PRs [1200]({PR}1200), [1201]({PR}1201)\n"),
+                ("PRs 1200, 1201 and 2043\n", f"[PRs 1200]({PR}1200), [1201]({PR}1201) and 2043\n"),
+                ("PR 1200 and 300 users, PRs 1200 with 300 tests.\n",
+                 f"[PR 1200]({PR}1200) and 300 users, [PRs 1200]({PR}1200) with 300 tests.\n"),
                 ("other/lib#345 broke it.\n", "[other/lib#345](https://github.com/other/lib/pull/345) broke it.\n"),
                 ("ABC-12 is done, XYZ-9 is not.\n", "[ABC-12](https://tracker.example/issue/ABC-12) is done, XYZ-9 is not.\n"),
                 ("Still open with you: `merge 1200 1201` and `picks yes`.\n",
