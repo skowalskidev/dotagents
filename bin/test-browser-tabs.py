@@ -8,6 +8,12 @@ app on its next render, so Simon saw a window titled only with the app name; and
 open beside the current one, so he could not tell which window to use.
 
 Usage:
+  test-browser-tabs.py open --url URL --task "PR 1272" [--persona "SENDER 0107"] [--size 402x750] [--front]
+      The one way to open a walk window: its own signed-out context, phone size, the label kept across every page
+      load, opened behind the window in use (--front only when Simon asked to see it now). Once it has loaded it
+      closes this owner's earlier windows only, then names unresolved stale windows without blocking the walk.
+  test-browser-tabs.py step --task TASK [--owner NAME] [--port 9222]
+      Print this step's walk labels and any leftover windows; never block the reply.
   test-browser-tabs.py label --task "PR 1272" [--persona "SENDER 0107"] [--owner NAME] [--out FILE]
       Print the label-keeper JavaScript. Pass it as `initScript` to every chrome-devtools
       `navigate_page`, and run it once with `evaluate_script` (format "script", or `sourcePath` of
@@ -41,12 +47,16 @@ import argparse
 import json
 import os
 import re
+import selectors
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import node_playwright
 
 MARK = "▶ "                      # ▶, the label's first characters
 SEP = " · "                      # " · "
@@ -56,6 +66,7 @@ BLANK = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/", "")
 HOME = Path(os.environ.get("HOME", str(Path.home())))
 HEARTBEAT_DIR = Path(os.environ.get("AGENT_TEST_BROWSER_WALKS_DIR", str(HOME / ".agents" / "test-browser-walks")))
 PORT_REGISTRY = Path(__file__).resolve().parent / "port-registry.sh"
+WINDOW = Path(__file__).resolve().parent / "test-browser-window.mjs"
 OWNER_RE = re.compile(r"[^A-Za-z0-9._-]+")
 LABEL_RE = re.compile(r"^" + re.escape(MARK) + r"(?P<body>.*)" + re.escape(SEP) + r"@(?P<owner>[A-Za-z0-9._-]+)$")
 
@@ -206,6 +217,93 @@ def close(port: int, target: str) -> bool:
     return False
 
 
+def leftover_notice(found, owner, task, live):
+    """Name unresolved stale windows without granting permission to close an unknown/foreign owner."""
+    return [p.get("title") or ("unlabelled window " + str(p.get("id", "?"))) for p in found
+            if classify(p, owner, task, live)[0] == "stale"]
+
+
+def open_window(args) -> int:
+    owner = OWNER_RE.sub("-", args.owner).strip("-") if args.owner else owner_of(os.getcwd())
+    size = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", args.size)
+    if not owner or not args.task.strip() or not (size or args.size == "full"):
+        print("test-browser-tabs: name the owner/task and use WIDTHxHEIGHT or full", file=sys.stderr)
+        return 2
+    parts = label_parts(args.task, args.persona, owner)
+    spec = {"port": args.port, "url": args.url, "js": keeper_js(parts), "front": args.front,
+            "width": int(size[1]) if size else 0, "height": int(size[2]) if size else 0}
+    try:
+        pages(args.port)
+    except (urllib.error.URLError, OSError, ValueError):
+        print(f"test-browser-tabs: no browser answers on 127.0.0.1:{args.port}", file=sys.stderr)
+        return 3
+    if not is_test_browser(args.port):
+        print("test-browser-tabs: this port is not Chrome for Testing; nothing opened", file=sys.stderr)
+        return 5
+    found_sdk, groups = node_playwright.find()
+    if not found_sdk:
+        print(node_playwright.not_found_message(groups), file=sys.stderr)
+        return 1
+    spec["playwright"] = found_sdk[0]
+    keeper = subprocess.Popen(["node", str(WINDOW), json.dumps(spec)], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        with selectors.DefaultSelector() as ready:
+            ready.register(keeper.stdout, selectors.EVENT_READ)
+            if not ready.select(timeout=45):
+                raise ValueError("window startup timed out")
+            new = json.loads(os.read(keeper.stdout.fileno(), 65536) or b"{}")
+        if not new.get("id"):
+            raise ValueError(new.get("error", "window startup failed; the existing browser runtime is required"))
+    except (ValueError, OSError) as error:
+        if keeper.poll() is None:
+            keeper.kill()
+        keeper.wait(timeout=5)
+        print(f"test-browser-tabs: {error}", file=sys.stderr)
+        return 1
+    finally:
+        keeper.stdout.close()
+    touch(owner, args.task.strip())
+    live = live_owners()
+    found = pages(args.port)
+    failed = []
+    for page in found:
+        title, target = page.get("title", ""), page.get("id")
+        if target == new["id"]:
+            print(f"Walk window: {title}\nid {target}")
+            continue
+        label = LABEL_RE.match(title)
+        ours = bool(label and label.group("owner") == owner)
+        earlier = title.endswith(parts["suffix"]) and (title[:-len(parts["suffix"])] + SEP).startswith(parts["head"] + SEP)
+        if ours and (earlier or classify(page, owner, args.task.strip(), live)[0] == "stale"):
+            if not close(args.port, target):
+                failed.append(title + " (" + str(target) + ")")
+    for title in dict.fromkeys(failed + leftover_notice(pages(args.port), owner, args.task.strip(), live)):
+        print("Leftover window: " + title)
+    return 0
+
+
+def walk_step(args) -> int:
+    """Print the window labels for this step and name leftovers; no reply gate or matcher."""
+    owner = args.owner or owner_of(os.getcwd())
+    try:
+        found = pages(args.port)
+    except (urllib.error.URLError, OSError, ValueError):
+        print("Window notice unavailable: browser could not be read")
+        return 0
+    if not is_test_browser(args.port):
+        print("Window notice unavailable: this is not Chrome for Testing")
+        return 0
+    touch(owner, args.task)
+    live = live_owners()
+    for page in found:
+        if classify(page, owner, args.task, live)[0] == "own":
+            print("Walk window: " + page.get("title", ""))
+    for title in leftover_notice(found, owner, args.task, live):
+        print("Leftover window: " + title)
+    return 0
+
+
 def survey(args) -> int:
     owner = args.owner or owner_of(os.getcwd())
     try:
@@ -248,7 +346,15 @@ def main(argv=None) -> int:
     lab.add_argument("--persona", default="", help='who the tab is, e.g. "SENDER 0107"; omit for one-persona walks')
     lab.add_argument("--owner", default="", help="the session's workspace folder name (default: from the cwd)")
     lab.add_argument("--out", default="", help="also write the script here, for evaluate_script sourcePath")
-    for name in ("list", "sweep"):
+    new = sub.add_parser("open", help="open one labelled phone-size window and close the previous one")
+    new.add_argument("--url", required=True)
+    new.add_argument("--task", required=True)
+    new.add_argument("--persona", default="")
+    new.add_argument("--owner", default="")
+    new.add_argument("--port", type=int, default=9222)
+    new.add_argument("--size", default="402x750", help='WIDTHxHEIGHT, or "full" for a desktop page')
+    new.add_argument("--front", action="store_true", help="bring it to the front: only when Simon asked to see it now")
+    for name in ("list", "sweep", "step"):
         p = sub.add_parser(name)
         p.add_argument("--port", type=int, default=9222)
         p.add_argument("--owner", default="")
@@ -268,6 +374,10 @@ def main(argv=None) -> int:
         touch(owner, args.task.strip())
         print(js)
         return 0
+    if args.action == "open":
+        return open_window(args)
+    if args.action == "step":
+        return walk_step(args)
     return survey(args)
 
 
