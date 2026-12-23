@@ -1113,7 +1113,17 @@ def sync(root: Path, dry: bool = False) -> list:
         wants, machines = relay_wants(state), relay_machines(root)
         for pr, (action, d) in wants.items():
             typed_hold = action == "hold" and d["action"] == "hold"
-            merge_token = None
+            merge_token, wrong = None, told.get(pr)
+            if (action == "release" and wrong != d["id"] and withdrawn.get(pr) != wrong
+                    and state.get(wrong, {}).get("action") == "merge" and state[wrong]["status"] == "cancelled"):
+                # Another order of his stands: "withdrawn" alone would read as his no.
+                owner = workers.get(pr) or _owner(root, pr)
+                import lost_machine
+                if owner and (dry or lost_machine.tell(owner, f"[from decision ledger] One recorded merge order for #{pr} was "
+                              f"wrong and is withdrawn. His other order stands (\"{str(d.get('quote') or '')[:80]}\"): your "
+                              "parent carries it out, undo nothing.")):
+                    out.append(f"corrected {owner} #{pr}")
+                    withdrawn[pr] = wrong
             if action == "release" and pr not in drafts and not any(
                     (sent.get(m, {}).get(pr) or [""])[0] == "hold" for m in machines):
                 continue
@@ -1154,6 +1164,12 @@ def sync(root: Path, dry: bool = False) -> list:
             prior_merge = state.get(previous, {}).get("action") == "merge"
             if action == "hold" and prior_merge:
                 if withdrawn.get(pr) != previous:
+                    now = queue_state(root, pr)
+                    if now in ("MERGED", "CLOSED"):
+                        withdrawn[pr] = previous  # nothing left to stop; the line made an owner plan a revert (2026-12-24)
+                        continue
+                    if not now and not typed_hold:
+                        continue  # unread: the signed hold is already on the worker's machine; asked again on the next run
                     owner = workers.get(pr) or _owner(root, pr)
                     if owner:
                         import lost_machine

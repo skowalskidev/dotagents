@@ -2066,6 +2066,7 @@ def grounded_binding_and_withdrawal_cases(dl):
         stack.enter_context(patch.object(dl, "relay_machines", return_value=["fixture-box"]))
         stack.enter_context(patch.object(dl, "_owner", return_value="fixture-box/t3"))
         stack.enter_context(patch.object(dl, "_set_draft", return_value=False))
+        stack.enter_context(patch.object(dl, "queue_state", return_value="OPEN"))
         delivered = stack.enter_context(patch.object(dl, "_deliver", return_value=True))
         told = stack.enter_context(patch.object(lost_machine, "tell", return_value=True))
         return stack, delivered, told
@@ -2212,6 +2213,44 @@ def grounded_binding_and_withdrawal_cases(dl):
                 count = told.call_count
                 dl.sync(root)
                 check(told.call_count==count and count==(3 if unreachable else 2), "withdrawal was repeated or not retried")
+
+    # 2026-12-24: one relayed text was bound to four PRs that had merged on another word of his; clearing those rows
+    # told the owners "do not merge it", and one planned a revert.
+    for seen in ("MERGED", "CLOSED", "", "OPEN"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            four = ("720", "727", "745", "760")
+            for n in four:
+                dl.append(root, dict(t="decision", id="false-"+n, action="merge", target=n, quote="merge #"+n, condition="now", kind="explicit"))
+            stack, delivered, told = relay_context(root)
+            with stack:
+                dl.sync(root)
+                check(told.call_count == 4, "the four orders did not reach their owner first")
+                told.reset_mock()
+                for n in four:
+                    dl.append(root, dict(t="cancel", id="false-"+n, reason="bound from a relayed text"))
+                with patch.object(dl, "queue_state", return_value=seen):
+                    dl.sync(root)
+                    dl.sync(root)
+                check(told.call_count == (4 if seen == "OPEN" else 0), f"{seen or 'unread'}: {told.call_count} withdrawal messages")
+                if not seen:
+                    dl.sync(root)
+                    check(told.call_count == 4, "an unread PR was never asked again")
+
+    # Another order of his stands (a parent-only reply): the owner hears that, never a bare withdrawal.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dl.append(root, dict(t="decision", id="false-731", action="merge", target="731", quote="merge #731", condition="now", kind="explicit"))
+        stack, delivered, told = relay_context(root)
+        with stack:
+            dl.sync(root)
+            told.reset_mock()
+            capture(root, "yes merge it", "PR #731 is ready.")
+            dl.append(root, dict(t="cancel", id="false-731", reason="bound from a relayed text"))
+            dl.sync(root)
+            dl.sync(root)
+            check(told.call_count == 1 and "His other order stands" in told.call_args.args[1] and "do not merge" not in told.call_args.args[1],
+                  f"a standing order was not named: {told.call_args_list}")
 
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
