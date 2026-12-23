@@ -37,7 +37,8 @@ CONTEXT = ("REPLY SHAPE (any reply Simon reads): line 1 answers him or states hi
            "`Nothing needed from you.`); if line 1 is the answer, line 2 is his part. Then only what he needs to act or "
            "decide: at most 5 bullets, 5 steps, 120 words. Keep every failure, risk, cost and decision, one line each. An "
            "ask already written in full is one short line now. A long answer opens with this short version; detail goes in a file. "
-           "Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its route.")
+           "Before a new pick or step for him, read its source this turn; before a sign-in or dashboard step, resolve its route. "
+           "A pick on tests, prices, offers, ads: LTV:CAC and revenue per user, or why not yet (KPIS.md 7).")
 
 PART = re.compile(
     r"\baction needed\b|\bno action\b|\byour (?:part|move|turn|call|next step|only step|step)\b|"

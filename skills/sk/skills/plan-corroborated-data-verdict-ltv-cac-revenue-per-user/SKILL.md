@@ -151,6 +151,8 @@ definitions and the date its real outcome can be read.
 DO score each verdict once its outcome is readable: `kpi_verdict.py due` lists them, `outcome <id>
 confirmed|contradicted|too-small --quote '<later reading>'` records it. The end-of-session learning
 reads `score`; a contradicted verdict is a lesson for this skill through `/sk:agent-config-update`.
+DO show both numbers with every business pick, also when this skill was never called: `kpi_verdict.py replies --root <project>` counts
+them once a night (`KPIS.md` 7). Nothing built yet: name the number it should move, the nearest real evidence and the date it is read.
 TEST: the hand-back carries the KPI table, one MATCH/MISMATCH line per source, the second derivation,
 the prior comparison when one exists, the verdict per platform with its deciding number, and the
 ledger id.

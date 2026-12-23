@@ -563,6 +563,41 @@ class LeadsWithLtvToCac(unittest.TestCase):
         self.assertIn('LTV:CAC 1.0 vs 1.5', res['deciding'])
 
 
+class Replies(unittest.TestCase):
+    """KPIS.md 7 over the replies he got: the model says which hold a business pick, the code counts."""
+
+    def run_it(self, texts, answer):
+        import ask_audit
+        asked = []
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_VERDICT_STATE=str(Path(tmp) / 'v.jsonl')), \
+                patch.object(ask_audit, 'read_chats', return_value=([], [{'t': 1e9 + i, 'sid': 'c1', 'text': t} for i, t in enumerate(texts)])):
+            out = k.replies('/shop', now=2e9, ask=lambda text: (asked.append(text), (answer, {}))[1])
+            self.assertEqual([r['kind'] for r in k._rows()], ['replies'])
+            self.assertEqual((k.due(), k.score()['scored']), ([], 0), 'the verdict ledger beside it is untouched')
+        return out, asked
+
+    def test_only_picks_reach_the_model_and_a_pick_without_the_numbers_is_named(self):
+        out, asked = self.run_it(
+            ['Reply `price A` (recommended) to keep the yearly price.', 'The build is green.',
+             'I recommend ending the gift arm: LTV:CAC 1.2 vs 1.6, revenue per user $0.40 vs $0.56.', 'Your part: tap the offer, then reply "done".'],
+            {'replies': [{'n': 1, 'business': True, 'shown': 'missing', 'pick': 'keep the yearly price'}, {'n': 2, 'business': True, 'shown': 'both', 'pick': 'end the gift arm'},
+                         {'n': 3, 'business': False, 'shown': 'missing', 'pick': ''}]})
+        self.assertEqual(len(asked), 1)
+        self.assertNotIn('The build is green', asked[0])
+        self.assertEqual((out['read'], out['unread'], out['decisions'], out['shown'], out['share']), (3, 0, 2, 1, 0.5))
+        self.assertEqual([m['pick'] for m in out['missing']], ['keep the yearly price'])
+
+    def test_a_reply_nobody_judged_is_unread_and_never_fine(self):
+        texts = ['Reply `price A` (recommended).', 'Should we end the trial?']
+        for answer in (None, {'replies': 'none'}, {'replies': [{'n': 7, 'business': False, 'shown': 'both'}, {'n': 1, 'business': 'no', 'shown': 'both'}]}):
+            out, _ = self.run_it(texts, answer)
+            self.assertEqual((out['read'], out['unread'], out['share']), (0, 2, None), answer)
+
+    def test_a_day_without_such_replies_costs_no_model_call(self):
+        out, asked = self.run_it(['The build is green.'], None)
+        self.assertEqual((asked, out['unread'], out['decisions']), ([], 0, 0))
+
+
 def json_copy(obj):
     import json
     return json.loads(json.dumps(obj))

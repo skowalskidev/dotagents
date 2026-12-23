@@ -291,6 +291,7 @@ check("keep-coding-instructions: true" in style, "the style keeps the coding ins
 name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
 check(f"{rs.BODY_WORDS} words" in style and f"{rs.BODY_WORDS} words" in rs.CONTEXT, "style and prompt line state the cap")
+check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
 check(len(rs.CONTEXT) < 700, "the per-prompt line stays small")
 
 print(f"\n{len(FAILS)} failures")

@@ -742,6 +742,9 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    Read the two checks' own mistakes too: `python3 ~/.agents/bin/ask_score.py score` and
    `python3 ~/.agents/bin/auditor.py report --days 1`. Each wrong or missed verdict and each SKIPPED line is evidence for a
    repair of that check; after changing one, run its saved cases (`ask_score.py cases`, `auditor.py cases`).
+   For the project with today's replies about prices, offers, tests or ads, run `python3 ~/.agents/bin/kpi_verdict.py replies
+   --root <project>`: `share` is the part of business picks that showed LTV:CAC and revenue per user or why not (KPIS.md 7, target
+   1.0). Each `missing` one goes to that project's Orchestrator to bring the numbers; `unread` above 0 is no clean day.
    With 2 or more survivors, write them as one plan in landing order and run
    `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
    once; take each finding or write why not.

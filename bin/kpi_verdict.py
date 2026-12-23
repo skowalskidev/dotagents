@@ -20,6 +20,10 @@ that drifted when done by hand:
   compare <case.json> a restarted or redesigned test against its prior, apples to apples: same metric
                       definitions, then confirms / contradicts (by winning arm) / too small per platform.
   outcome <id> confirmed|contradicted|too-small --quote '<later reading>'
+  replies --root DIR [--days 1]
+                      how many business picks in the replies to him showed LTV:CAC and revenue per user, or why
+                      they do not exist yet (KPIS.md 7). One model call decides which replies hold such a pick;
+                      an unread reply is never counted as fine. The nightly learning reads it.
   due | score         verdicts past observe_after with no outcome; accuracy of scored verdicts. The
                       end-of-session learning reads both.
   per_ad <case.json>  per-ad (or ad set) money from the payment ledger: buyers = ledger kind new, upgrades
@@ -77,7 +81,9 @@ import math
 import os
 from pathlib import Path
 from statistics import NormalDist
+import re
 import sys
+import time
 
 ALPHA = 0.05
 TOLERANCE = 0.05  # a second derivation more than 5% (or 1 buyer, or 1 cent) off is a named mismatch
@@ -661,6 +667,46 @@ def due(today: dt.date | None = None) -> list[dict]:
     return [r for r in rows if r.get('kind') == 'verdict' and r['id'] not in scored and r['observe_after'] <= today_s]
 
 
+PICK = re.compile(r'\(recommended|\brecommend|\bmy pick\b|\bshould (?:we|i)\b|\bi(?:\'d|’d| would) \w+|\byour (?:part|call)\b|\breply [`"“\']', re.I)
+SALES = re.compile(r"\b(?:arms?|a/b|variants?|experiments?|test|pric(?:e|es|ing)|paywalls?|offers?|discounts?|trials?|onboarding|ads?|"
+                   r"campaigns?|budgets?|plans?|members?|revenue|sales|ltv|conversion|revert\w*)\b|\$\d", re.I)
+BATCH, TEXT_CAP = 40, 1500
+ASK_WHICH = """You get numbered replies an agent wrote to the owner of an app. For each reply decide two things.
+business: does it recommend, ask for or announce a choice about an A/B test arm (keep, turn off, lock in), a price, an offer, the paywall, onboarding, ads or ad budget, taking a change back because sales moved, or which product work goes first for revenue? No for bugs, repairs, security, legal or store rules, looks with no sales claim, agent tools and settings, sending a message, walking through a test, and merging something whose choice was made before.
+shown: "both" when the reply gives a value for lifetime value against acquisition cost (LTV:CAC) and one for revenue per user; "not yet" when it says why they cannot be measured yet, names the number it should move and the date or sample at which it is read; else "missing".
+Answer with one JSON object: {"replies": [{"n": 1, "business": true, "shown": "missing", "pick": "the choice in at most 12 words"}]}, one entry per reply."""
+
+
+def replies(root: str, days: float = 1, now: float | None = None, ask=None) -> dict:
+    """Score 1 of KPIS.md 7 over the replies he got, kept in the ledger."""
+    import ask_audit
+    import auditor
+    now, ask = now or time.time(), ask or (lambda text: auditor.model(ASK_WHICH, text))
+    found = [r for r in ask_audit.read_chats(root, now - days * 86400, now)[1]
+             if any(PICK.search(p) and SALES.search(p) for p in re.split(r'\n\s*\n', r['text']))]
+    out = {'kind': 'replies', 'root': root, 'at': dt.datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes'), 'days': days,
+           'read': 0, 'unread': 0, 'decisions': 0, 'shown': 0, 'missing': []}
+    for i in range(0, len(found), BATCH):
+        part = found[i:i + BATCH]
+        got = ask('\n\n'.join(f"=== REPLY {n} ===\n{r['text'][:TEXT_CAP]}" for n, r in enumerate(part, 1)))[0]
+        rows = got.get('replies') if isinstance(got, dict) else None
+        by = {r['n']: r for r in rows or [] if isinstance(r, dict) and isinstance(r.get('business'), bool) and r.get('shown') in ('both', 'not yet', 'missing')}
+        for n, reply in enumerate(part, 1):
+            if n not in by:
+                out['unread'] += 1
+                continue
+            out['read'] += 1
+            if by[n]['business']:
+                out['decisions'] += 1
+                out['shown'] += by[n]['shown'] != 'missing'
+                if by[n]['shown'] == 'missing':
+                    out['missing'].append({'at': dt.datetime.fromtimestamp(reply['t']).astimezone().isoformat(timespec='minutes'),
+                                           'chat': reply['sid'], 'pick': str(by[n].get('pick') or '')[:160]})
+    out['share'] = round(out['shown'] / out['decisions'], 3) if out['decisions'] else None
+    _append(out)
+    return out
+
+
 def score() -> dict:
     judged = [r for r in _rows() if r.get('kind') == 'outcome' and r['result'] != 'too-small']
     right = sum(r['result'] == 'confirmed' for r in judged)
@@ -678,6 +724,9 @@ def main(argv=None) -> int:
     o.add_argument('id')
     o.add_argument('result', choices=('confirmed', 'contradicted', 'too-small'))
     o.add_argument('--quote', required=True)
+    r = sub.add_parser('replies')
+    r.add_argument('--root', required=True)
+    r.add_argument('--days', type=float, default=1)
     sub.add_parser('due')
     sub.add_parser('score')
     a = ap.parse_args(argv)
@@ -690,7 +739,8 @@ def main(argv=None) -> int:
            'per_ad': lambda: per_ad(load(a.case)), 'budget': lambda: budget_steps(load(a.case)),
            'steps': lambda: steps(load(a.case)),
            'prior': lambda: prior(a.test),
-           'outcome': lambda: outcome(a.id, a.result, a.quote), 'due': due, 'score': score}
+           'outcome': lambda: outcome(a.id, a.result, a.quote), 'due': due, 'score': score,
+           'replies': lambda: replies(a.root, a.days)}
     print(json.dumps(run[a.cmd](), indent=2))
     return 0
 

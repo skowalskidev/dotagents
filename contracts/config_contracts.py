@@ -730,6 +730,7 @@ CONTRACTS: dict[str, dict] = {
             "Reports bin/config_events.py as a broken config part when its update raises or its freshness line fires.",
             "Finds every com.agents.* launchd job whose last exit status is non-zero; the nightly run's own staleness line stays with bin/nightly_learning.py.",
             "Reports a hook the host killed at its time limit 25+ times in 24 h across 2+ sessions, a LOG_OUTCOMES part with more failures in 24 h than its row allows, and more than 10 queue rows marked running for over a day; the recorded days of 11-22 Dec 2026 replay in the test, each failure named on its first day and load-peak days silent.",
+            "Reports the check on open asks when it had no good run in 12 hours of failures or was started and left no record, and the plan check when 3 or more looks in a day all failed; a free day, a first start and a machine that never runs them stay quiet (check_findings).",
             "Reports the five-minute observer when work was logged over 15 minutes after its newest reading, and stays quiet on a machine that never ran it.",
             "scan also starts the COMMANDS status commands and reports one that exits non-zero, reports an observation part with 24+ samples and no pass or fail in 24 h, and drops an MCP server that `claude mcp get` connects to now unless 10+ sessions failed in 24 h; session-line starts none of these.",
             "Every finding is a repair item: `own` records its owner and next step for 48 h, only a passing check closes it, and one that returns within 14 days is marked recurred with no owner.",
@@ -1985,6 +1986,7 @@ CONTRACTS: dict[str, dict] = {
             "Splits a day's net swing against a baseline into spend, renewals, store, disputes and per-platform traffic, conversion and price, sums the parts to the swing and lists every losing day (bin/kpi_verdict.test.py Decompose).",
             "Computes per-ad money from payment ledger rows since launch beside the recent window, last and first touch, and refuses an enrollment-only buyer count; reads budget steps from edits apart from delivered spend; caps a spend projection at the active budget sum; splits a step claim by step for the same hours and holds a partial day without them (bin/kpi_verdict.test.py MethodReplays).",
             "Writes only to AGENT_VERDICT_STATE or state/verdicts.jsonl; installs no daemon; due and score feed the end-of-session learning.",
+            "replies scores KPIS.md 7 over the replies Simon got: a model says which hold a business pick, code counts those that showed LTV:CAC and revenue per user or why not yet, each one without them is named, and a reply nobody judged is unread, never fine (bin/kpi_verdict.test.py Replies). The per-prompt line of bin/reply_shape.py asks for both numbers before he reads a pick.",
         ],
     },
     "skills/sk/skills/meta-verify-best-most-popular-approaches-online/SKILL.md": {
