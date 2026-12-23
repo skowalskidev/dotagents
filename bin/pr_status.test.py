@@ -1241,11 +1241,11 @@ class QuestionsGlance(unittest.TestCase):
         self.assertIn('being refreshed', answer)
         self.assertNotIn('keep label', answer)
 
-    def test_original_question_link_targets_and_encoded_queries_are_checked_before_formatting(self):
+    def test_question_link_targets_never_enter_displayed_or_checked_words(self):
         data, facts = self.data()
         for target in ('https://example.com/?token=fixture', 'https://example.com/?%74oken%3Dfixture'):
             raw = f'Can #101 retain [this choice]({target})?'
-            self.assertEqual(ps.question_for(raw, '101', verbatim=True), '')
+            self.assertEqual(ps.question_for(raw, '101', verbatim=True), 'Can #101 retain this choice?')
             facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=raw, a='Yes.', at=1)]
             answer = ps.render_orchestrator(data, facts)
             self.assertNotIn(target, answer)
@@ -1350,12 +1350,115 @@ class QuestionsGlance(unittest.TestCase):
                  'https://example.com/tickets/'+'c'*70]
         for target in links:
             question = f'Can #101 retain [this choice]({target})?'
-            self.assertEqual(ps.question_for(question, '101', verbatim=True), question)
+            self.assertEqual(ps.question_for(question, '101', verbatim=True), 'Can #101 retain this choice?')
             answer = ps.answer_for(f'Yes. See [the checked change]({target}).', '101', True)
             self.assertIn('the checked change', answer)
             facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=question, a=answer, at=1)]
-            self.assertIn(target, self.table(data, facts))
+            table = self.table(data, facts)
+            self.assertIn('this choice', table)
+            self.assertNotIn(target, table)
         self.assertEqual(ps.plain_line('x'*45), '', 'the non-link forty-character check remains')
+
+    def test_bare_urls_show_only_their_host_and_pr_urls_keep_the_number(self):
+        data, facts = self.data()
+        targets = ['https://github.com/org/repo/commit/'+'b'*40,
+                   'https://example.com/tickets/'+'c'*70,
+                   'https://example.com/?sig='+'s'*43,
+                   'https://hooks.example.com/services/'+'w'*43,
+                   'https://share.example.com/'+'r'*43]
+        for target in targets:
+            question = 'Can this choice use '+target+'?'
+            facts['history']['1']['questions'] = [dict(q='Can this choice stay?', verbatim_q=question,
+                                                       a='Yes. See '+target, at=1)]
+            table = self.table(data, facts)
+            self.assertIn('Can this choice use ', table)
+            self.assertNotIn(target, table)
+            self.assertNotIn('/services/', table)
+            self.assertNotIn('?sig=', table)
+            self.assertIn(__import__('urllib.parse', fromlist=['urlsplit']).urlsplit(target).hostname, table)
+        self.assertEqual(ps.plain_line('See https://github.com/org/repo/pull/101.'), 'See #101.')
+        for text in ('token=fixture', 'api_key=fixture', 'password=fixture', 'x'*40):
+            self.assertEqual(ps.plain_line(text), '')
+
+    def test_native_ledger_question_with_a_long_link_keeps_its_words_without_the_target(self):
+        import obligations
+        target = 'https://github.com/org/repo/pull/101/files#diff-'+'a'*64
+        with native_ledger_fixture() as (root, write_ask):
+            write_ask(f'Does #3 retain [these files]({target})?')
+            with patch.object(obligations, 'store_state', return_value=({}, {})), \
+                    patch.object(ps, 'history_source', return_value=(None, False)), \
+                    patch.object(ps, 'decision_history', return_value={}):
+                context = ps.pr_context([root], [3])['3']
+            self.assertEqual(context['questions'][0]['q'], 'Does #3 retain these files?')
+            self.assertNotIn(target, json.dumps(context))
+
+    def test_status_questions_preserve_replies_but_an_unnumbered_order_invalidates_them(self):
+        data, facts = self.data()
+        with native_ledger_fixture() as (root, write_ask):
+            for question in ('what can i merge now?', 'ok show my q and as'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(question)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data), set())
+            facts['actions']['2']['replies'] = ['show my chosen label']
+            for order in ('merge the ready changes', 'what can i merge now? then merge all', 'show my chosen label'):
+                saved = dict(snapshot=data, facts=dict(facts, ledger_positions=ps.ledger_positions([root])),
+                             phase='complete', refresh_end_at=time.time())
+                write_ask(order)
+                self.assertEqual(ps.local_changes_since_save(root, saved, data),
+                                 {str(pr['number']) for pr in data['prs']} | {''})
+
+    def test_worker_listing_timeout_is_not_verified_instead_of_nothing_or_a_refresh_loop(self):
+        import obligations, decision_ledger, machine_allocator
+        data, facts = self.data()
+        data['prs'][2]['headRefOid'] = 'abc1234ef'
+        row = dict(id='waiting-merge', pr='3', owner='simon', session='fixture', root='/fixture',
+                   needs_you=dict(kind='merge', head='abc1234ef', ready_at=time.time()-1))
+        reader = obligations.GithubReader(Path('/fixture'), time.monotonic()+20)
+        payload = json.dumps(dict(data=dict(viewer=dict(login='owner'), repository={'p3': data['prs'][2]})))
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                patch.object(obligations, 'ObligationSnapshot', return_value=reader), \
+                patch.object(reader, 'github_read', return_value=payload), \
+                patch.object(decision_ledger, 'policy_states', return_value={}), \
+                patch('monitoring_only.spec_for', return_value=(None, None)), \
+                patch.object(machine_allocator, 'run_hc', side_effect=ps.subprocess.TimeoutExpired('hc ls', 3)) as listing:
+            cache = obligations.needs_observations(Path('/fixture'), 'fixture', [row], inventory=[3])
+        self.assertIsNone(cache['workers'])
+        ready, unknown = obligations.eligible_needs([row], [], cache, [], time.time(), include_head=True)
+        self.assertEqual(ready, [])
+        self.assertTrue(unknown)
+        fresh = dict(facts, actions={}, unknown=unknown, ready={'3': {('report', 'abc1234')}})
+        saved = dict(snapshot=data, facts=fresh, phase='complete', refresh_end_at=time.time())
+        table = self.table(data, ps.cached_projection(data, saved, live=True))
+        output = next(line for line in table.splitlines() if line.startswith('| [PR #3 '))
+        self.assertTrue(output.endswith('| not verified |'))
+        self.assertNotIn('merge #3', output)
+        listing.assert_called_once()
+
+    def test_gone_worktree_keeps_policy_closed_and_prints_its_recovery_without_pruning(self):
+        import tempfile, decision_ledger, obligations
+        data, facts = self.data()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gone = root/'gone-worktree'
+            listing = b'worktree '+os.fsencode(root)+b'\0worktree '+os.fsencode(gone)+b'\0'
+            def origin(path):
+                return 'org/repo' if Path(path) == root else ''
+            with patch.object(ps, 'facts_path', return_value=root/'view.json'), \
+                    patch('monitoring_only.origin_slug', side_effect=origin), \
+                    patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'), \
+                    patch.object(decision_ledger, '_run', return_value=ps.subprocess.CompletedProcess([], 0, listing, b'')) as native:
+                ps.save_facts(root, data, facts)
+                result = ps.full_orchestrator_facts(root, data, 120)
+                saved = ps.saved_facts(root)
+                projected = ps.cached_projection(data, saved, live=True)
+                answer = ps.render_orchestrator(data, projected)
+            self.assertTrue(result['source_unavailable'])
+            self.assertNotEqual(saved['phase'], 'complete')
+            self.assertIn('A worktree folder is gone:', answer)
+            self.assertIn('`git worktree prune`', answer)
+            self.assertIn('`'+str(root)+'`', answer)
+            self.assertTrue(all('prune' not in call.args[0] for call in native.call_args_list))
 
     def test_every_row_says_refreshing_when_fresh_complete_facts_are_unavailable(self):
         data, facts = self.data()

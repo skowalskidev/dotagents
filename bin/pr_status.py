@@ -435,10 +435,7 @@ def render(snapshot, evidence=None, projection=None):
 def safe_history_line(text, number, root):
     """Only compact prose belonging to this PR is eligible for reproduction."""
     import decision_ledger, human_record, obligations
-    text = ' '.join(text.split())
-    if 'github.com/' in text:
-        url = obligations._repo_url(root) + '/pull/' + number
-        text = re.sub(re.escape(url)+r'(?![\w/#?-])', '#'+number, text)
+    text = plain_line(text, len(text)+1)
     if (not text or decision_ledger.sensitive(text) or human_record._SENSITIVE.search(text)
             or re.search(r'`{3}|<[^>]+>|https?://|[A-Za-z0-9_-]{40,}|[\w.-]+/[\w.-]+#\d+', text)
             or obligations.user_pr_refs(text, root) - {number}):
@@ -902,25 +899,24 @@ def _mentions(line, n):
 def plain_line(text, limit=240):
     """One readable line: markdown links reduced to their label, PR URLs to #N, emphasis and bullets removed, secrets refused."""
     import decision_ledger, human_record
-    if not raw_history_safe(text):
-        return ''
+    from urllib.parse import urlsplit
     text = re.sub(r'\[([^\]]+)\]\((?:[^()]|\([^)]*\))*\)', r'\1', text or '')
-    text = re.sub(r'https?://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)\S*', r'#\1', text)
+    def link_label(match):
+        url = match[0].rstrip('.,;:!?)]}')
+        suffix = match[0][len(url):]
+        pr = re.match(r'https?://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)(?:\b|/)', url, re.I)
+        try:
+            label = '#'+pr[1] if pr else urlsplit(url).hostname or 'link'
+        except ValueError:
+            label = 'link'
+        return label+suffix
+    text = re.sub(r'https?://[^\s<>]+', link_label, text, flags=re.I)
     text = re.sub(r'<br>\s*•?', ' · ', text)
     text = re.sub(r'^\s*(?:[-*•]|\d+[.)])\s+', '', text)
     text = ' '.join(text.replace('**', '').replace('`', '').split())
     if not text or decision_ledger.sensitive(text) or human_record._SENSITIVE.search(text) or re.search(r'[A-Za-z0-9_-]{40,}', text):
         return ''
     return text if len(text) <= limit else text[:limit - 3].rsplit(' ', 1)[0] + '…'
-
-
-def raw_history_safe(text):
-    """Check original words and URL targets before display formatting removes either."""
-    from urllib.parse import unquote
-    import decision_ledger, human_record
-    text = str(text or '')
-    return all(not decision_ledger.sensitive(raw) and not human_record._SENSITIVE.search(raw)
-               for raw in (text, unquote(text)))
 
 
 ANSWER_SKIP = re.compile(r'^\s*(?:\*\*)?(?:#{1,6}\s|\||<|>|```|Still open|Action needed|No action needed|Your part|Nothing needed|Priority:|Needs you\b|Questions\b|Your call\b|'
@@ -947,7 +943,7 @@ def question_for(prompt, n, *, verbatim=False):
         pick = named[:1] or parts[:1]
     picked = ' '.join(dict.fromkeys(pick))
     # Keep the typed sentence for the glance view; the older detail view retains its compact label.
-    return picked if verbatim and plain_line(picked, len(picked)+1) else plain_line(picked, 220)
+    return plain_line(picked, len(picked)+1 if verbatim else 220)
 
 
 def answer_for(reply, n, only):
@@ -1064,7 +1060,7 @@ def comment_history(pr):
         answer = plain_line(next((l for l in (reply.get('body') or '').splitlines()
                                   if l.strip() and not ANSWER_SKIP.match(l)), ''), 240) if reply else ''
         if question:
-            rows.append(dict(q=question, verbatim_q=original, author=who,
+            rows.append(dict(q=question, verbatim_q=plain_line(original, len(original)+1), author=who,
                              a=answer, at=obligations_stamp(c.get('createdAt') or ''), corrected=False,
                              verified=bool(answer), source='PR comment'))
     return rows
@@ -1241,8 +1237,11 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
         raise ValueError('checkout and inventory repository differ')
     try:
         sources = decision_ledger.policy_roots(root, snapshot['repo'])
-    except decision_ledger.PolicyStateUnavailable:
-        return dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True, source_unavailable=True)
+    except decision_ledger.PolicyStateUnavailable as error:
+        notice = (f'A worktree folder is gone: `git worktree prune` in `{root}` clears it.'
+                  if str(error) == 'a worktree folder is gone' else '')
+        return dict(actions={}, other_actions=[], owners={}, orders=set(), unknown=True,
+                    source_unavailable=True, source_notice=notice)
     positions = ledger_positions(sources)
     ready, unknown, observations, claims, decisions = obligations.needs_projection(
         root, '', refresh=True, roots=sources, inventory=snapshot)
@@ -1370,10 +1369,11 @@ def glance_question(history, viewer, url):
     if opened and opened not in selected:
         selected = selected[:2]+[opened]
     for q in selected:
-        answer = '**open**' if not q.get('a') or q.get('pending') else sentence_excerpt(q.get('later') or q['a'])
-        if not raw_history_safe(q.get('later') or q.get('a')):
-            answer = 'answer withheld'
-        parts.append(sentence_excerpt(q.get('verbatim_q') or q['q'])+' '+answer)
+        text = q.get('verbatim_q') or q['q']
+        value = q.get('later') or q.get('a') or ''
+        answer = ('**open**' if not q.get('a') or q.get('pending') else
+                  sentence_excerpt(plain_line(value, len(value)+1)) or 'answer withheld')
+        parts.append(sentence_excerpt(plain_line(text, len(text)+1))+' '+answer)
     if len(rows) > 3:
         parts.append(f"[+{len(rows)-3} more]({url})")
     if not rows and (history.get('unread') or 'questions' not in history):
@@ -1450,6 +1450,7 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     same_viewer = before.get('viewer', '').casefold() == snapshot['viewer'].casefold()
     old = (authority or saved)['facts'] if saved and same_viewer else {}
     current = saved['facts'] if saved and saved['snapshot']['viewer'].casefold() == snapshot['viewer'].casefold() else {}
+    facts['source_notice'] = current.get('source_notice', '')
     if not same_viewer:
         facts['questions_at'] = None
     heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
@@ -1548,7 +1549,10 @@ def local_changes_since_save(root, saved, snapshot):
                     return all_changed
                 for _, _, ask in asks:
                     refs = obligations.user_pr_refs(ask, source) & wanted
-                    answer = any(word.startswith(ask.casefold().strip()+' ') or word == ask.casefold().strip() for word in replies)
+                    normalized = ask.casefold().strip()
+                    if obligations.question_only(ask) and normalized not in replies:
+                        continue
+                    answer = any(word.startswith(normalized+' ') or word == normalized for word in replies)
                     control = decision_ledger.DECISION_WORDS.search(ask)
                     feedback = re.search(r'\b(?:change|fix|revise|remove|add|instead|wrong|broken|prefer|choose)\b', ask, re.I)
                     if control or answer or (not obligations.question_only(ask) and (refs or feedback)):
@@ -1587,7 +1591,7 @@ def render_orchestrator(snapshot, facts):
         refresh = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND')
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
-        reported = (not unfinished and n not in facts.get('refreshing', set()) and
+        reported = (not facts['unknown'] and not unfinished and n not in facts.get('refreshing', set()) and
                     live_merge_clean(pr) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry') or n in facts['orders']:
@@ -1632,7 +1636,7 @@ def render_orchestrator(snapshot, facts):
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
         groups[group].append((-(action.get('at') or 0 if group == 'Actionable' else 0), pr['number'], row))
         questions, unanswered = glance_question(history, snapshot['viewer'], pr['url'])
-        reply = 'nothing'
+        reply = 'not verified' if facts['unknown'] and not action else 'nothing'
         if n in facts.get('refreshing', set()):
             reply = 'being refreshed'
         elif group == 'Actionable':
@@ -1649,6 +1653,8 @@ def render_orchestrator(snapshot, facts):
     lines.extend(['', questions_age+'.'])
     if unread:
         lines.append(f'{unread} chats not read yet.')
+    if facts.get('source_notice'):
+        lines.append(facts['source_notice'])
     lines.extend(['',
                   f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"])
     if facts.get('inventory_live') is False:

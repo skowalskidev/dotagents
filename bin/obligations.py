@@ -4454,7 +4454,7 @@ def question_only(text):
         return False
     return bool(re.match(r"(?:what|which|where|why|who|when|how|is|are|was|were|has|have|does|did|"
                          r"do (?:I|we)|(?:can|could|would) you (?:explain|tell|show|summarize)|"
-                         r"tell me|show me|give me|explain|describe|list|summarize|(?:more|another) examples?(?: of| from)?|for context)\b", plain, re.I)
+                         r"tell me|show (?:me|my)|give me|explain|describe|list|summarize|(?:more|another) examples?(?: of| from)?|for context)\b", plain, re.I)
                 or re.search(r"\bright(?:\?|\s+because\b|$)", plain, re.I))
 
 

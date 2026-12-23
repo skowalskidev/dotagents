@@ -847,7 +847,8 @@ def policy_roots(root, repo):
             _budget(2)
             slug=monitoring_only.origin_slug(path)
             if not slug:
-                raise PolicyStateUnavailable('registered worktree origin is unreadable')
+                reason = 'registered worktree origin is unreadable' if path.is_dir() else 'a worktree folder is gone'
+                raise PolicyStateUnavailable(reason)
             if slug.lower()==repo.lower():
                 matching.append(path)
         return matching
