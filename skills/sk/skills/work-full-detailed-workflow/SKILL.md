@@ -123,9 +123,7 @@ current, reconcile against it.
    makes sense, follows the most popular approach or regresses anything.** TEST: every Standard or Deep
    build, adopt or rebuild hand-back and PR body holds the Part verdicts table, re-derived on the final head (the fix for
    a rebuilt PR whose verdicts, mainstream check and second-provider judge ran only after Simon asked).
-4. **Write the plan's `## Reuse` table before any code** (`references/code-best-practices.md` § Reuse table):
-   one row per component, the model-native feature, official SDK or library that covers it, its owner doc
-   read this run, and a verdict; own code only on a `nothing upstream does <X>` row. Brief every builder
+4. **Write the plan's `## Reuse` table before any code** (`references/code-best-practices.md` § Reuse table). Brief every builder
    with it. Plan tree-structured coverage and write needed tests; defer execution to step 9.
 5. Implement the whole authorized task batch, including every feature, on the selected engine; delegate independent edits using the saved setup and inspect the returned diffs on disk.
    Build each new feature or offer to go live on merge, never behind a switch at 0%

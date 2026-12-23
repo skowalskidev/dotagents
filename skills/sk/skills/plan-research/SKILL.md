@@ -48,8 +48,7 @@ DO discount a source in proportion to its stake (`research.md` § "Who benefits 
 vendor is authoritative on how its own product behaves and biased on whether to use its category. A claim
 that survives only on a conflicted vendor with no corroboration does not ship — say that plainly rather
 than laundering it.
-DON'T recommend a fringe or low-adoption option over a proven, widely-adopted one unless the user asked
-for novelty.
+DO follow `references/code-best-practices.md` § Mainstream first: check before you build, add or run.
 
 ## Step 5 · Rank and synthesize
 DO order the surviving options best-to-worst FOR THE ACTUAL USE CASE, each with its one tradeoff and the
