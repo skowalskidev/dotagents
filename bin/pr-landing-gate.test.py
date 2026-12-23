@@ -7,6 +7,7 @@ Use --fixture-env-only for the bounded parallel session-root isolation proof.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1908,6 +1909,7 @@ DEEP_MATCH_CASES = dict.fromkeys((
     'src/payout.ts','src/provider-oauth/page.tsx','src/paywalls/card.ts','src/paypal.ts','src/applepay.ts',
     'src/auth0.ts','src/oauth2.ts','src/authn.ts','src/authz.ts','src/subscriber.ts','src/payable.ts'), True)
 DEEP_MATCH_CASES.update(dict.fromkeys(('app/(auth)/login/page.tsx', 'app/(billing)/plan/page.tsx', 'src/@auth/page.tsx', 'app/[...nextauth]/route.ts', 'nextauth', 'authenticator', 'authorizer', 'reauth', 'SSOAuth', 'HTTPAuth', 'IAPPurchase', 'SKPaymentQueue', 'wallets', 'checkouts', 'unsubscribe', 'entitled', 'pricelist', 'prepay', 'repayment', 'stripe2', 'stripewebhook', 'autopay', 'checkoutpage', 'paymentsheet', 'purchaser', 'unauthorized', 'repricing'), True))
+DEEP_MATCH_CASES.update(dict.fromkeys(('src/webHook.ts','src/checkOut.ts','src/WebHookHandler.ts','src/allowList.ts','src/authorAuth.ts'), True))
 DEEP_MATCH_CASES.update(dict.fromkeys(('src/payload.ts','src/author.ts','src/display.ts',
                                      'src/copyright.ts','src/authorship.ts','src/creditor.ts'), False))
 
@@ -1915,6 +1917,11 @@ DEEP_MATCH_CASES.update(dict.fromkeys(('src/payload.ts','src/author.ts','src/dis
 def security_paths_contract():
     for path, expected in DEEP_MATCH_CASES.items():
         check(gate.deep_path(path)==expected, 'Deep path classification changed: '+path)
+    hook = HOOK.read_text()  # the hook's awk copy of the rule must give the same answer for every path
+    words = {k: re.search(r"^"+k+r"='([^']+)'", hook, re.M)[1] for k in ('DEEP_PATH_RE','DEEP_FALSE_WORDS','DEEP_PATH_AWK')}
+    seen = subprocess.run(['awk', words['DEEP_PATH_AWK']+'{ print (deep_path($0) ? 1 : 0) }'], input='\n'.join(DEEP_MATCH_CASES)+'\n',
+                          env={**os.environ,'DP':words['DEEP_PATH_RE'],'DF':words['DEEP_FALSE_WORDS']}, capture_output=True, text=True)
+    check([x == '1' for x in seen.stdout.split()] == list(DEEP_MATCH_CASES.values()), 'the hook and the gate read a path differently: '+seen.stderr)
 
 
 security_paths_contract()

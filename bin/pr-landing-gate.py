@@ -1150,9 +1150,9 @@ DEEP_FALSE_PATTERN = re.search(r"^DEEP_FALSE_WORDS='([^']+)'", (HERE.parent/"hoo
 
 def deep_path(path):
     """Keep existing substrings; remove only the explicitly named false path words."""
-    norm = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", path)
+    norm = re.sub(r"([a-z0-9])([A-Z])", "\\1\1\\2", path)
     norm = re.sub(r"(?<![a-z0-9])(?:"+DEEP_FALSE_PATTERN+r")(?![a-z0-9])", '_', norm, flags=re.I)
-    return bool(re.search(DEEP_RECEIPT_PATH, norm, re.I))
+    return bool(re.search(DEEP_RECEIPT_PATH, norm.replace("\1", ""), re.I))  # the border marks go: webHook.ts still counts
 
 
 def monitoring_path(path):

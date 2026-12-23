@@ -853,6 +853,20 @@ NOT_PRODUCT_RE='(^|/)(tests?|e2e|__tests__|__snapshots__|fixtures?|docs?)/|[._-]
 # A product file here may hold a Deep trigger (money, auth, stored data, native builds): it never carries.
 DEEP_PATH_RE='(^|/)(migrations?|db|ios|android)/|\.sql$|pay|billing|stripe|checkout|pric|entitle|auth|purchase|subscri|refund|webhook|credit|wallet|tenant|permission|allowlist|injection'
 DEEP_FALSE_WORDS='payload|author|authorship|creditor|copyright|display'
+# deep_path(path): \001 marks a camelCase border so a false word is cut only as a whole word; the marks go before the
+# match, so webHook.ts and checkOut.ts still count (bin/pr-landing-gate.py deep_path is the same rule).
+DEEP_PATH_AWK='function deep_path(path,  norm, prev, c, i, first, last) {
+  for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "\001"; norm=norm c; prev=c }
+  norm=tolower(norm)
+  while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
+    first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
+    if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
+    norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
+  }
+  gsub("\001","",norm)
+  return norm ~ ENVIRON["DP"]
+}
+'
 CARRY_DIR=""   # the checkout whose git answers carry questions; empty means the shell's cwd
 
 # Per-invocation memos, so each commit costs one diff-tree however many candidate heads reach it:
@@ -883,17 +897,9 @@ security_required() {
   else
     return 0  # An unknown PR base cannot prove that earlier sensitive paths are absent.
   fi
-  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk '
+  printf '%s\n' "$paths" | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk "$DEEP_PATH_AWK"'
     $0 ~ ENVIRON["NP"] { next }
-    { path=$0; norm=""; prev=""
-      for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "_"; norm=norm c; prev=c }
-      norm=tolower(norm)
-      while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
-        first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
-        if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
-        norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
-      }
-      if(norm ~ ENVIRON["DP"]) found=1 }
+    deep_path($0) { found=1 }
     END { exit !found }'
 }
 
@@ -910,18 +916,10 @@ commit_weight() {
   else
     git -C "$1" diff-tree --no-renames --no-commit-id --numstat -r "$2" 2>/dev/null | awk -F'\t' '
       { a=($1=="-")?0:$1; r=($2=="-")?0:$2; print a+r "\t" $3 }'
-  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk -F'\t' '
+  fi | NP="$NOT_PRODUCT_RE" DP="$DEEP_PATH_RE" DF="$DEEP_FALSE_WORDS" awk -F'\t' "$DEEP_PATH_AWK"'
     $2 == "" { next }
     $2 ~ ENVIRON["NP"] { next }
-    { path=$2; norm=""; prev=""
-      for(i=1;i<=length(path);i++) { c=substr(path,i,1); if(c ~ /[A-Z]/ && prev ~ /[a-z0-9]/) norm=norm "_"; norm=norm c; prev=c }
-      norm=tolower(norm)
-      while(match(norm,"(^|[^a-z0-9])(" ENVIRON["DF"] ")([^a-z0-9]|$)")) {
-        first=substr(norm,RSTART,1); last=substr(norm,RSTART+RLENGTH-1,1)
-        if(first ~ /[a-z0-9]/) first=""; if(last ~ /[a-z0-9]/) last=""
-        norm=substr(norm,1,RSTART-1) first "_" last substr(norm,RSTART+RLENGTH)
-      }
-      if(norm ~ ENVIRON["DP"]) { deep=1; exit } }
+    deep_path($2) { deep=1; exit }
     { lines += $1 }
     END { if (deep) print "D"; else print lines + 0 }'
 }
