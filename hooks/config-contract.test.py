@@ -5051,7 +5051,7 @@ def kpi_rule_pointers(line: str) -> list[tuple[str, list[str]]]:
 
 
 def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None = None) -> list[str]:
-    """Each instruction has its declared full home on its own goal's pointer line."""
+    """Every instruction/example names an exact section and its rule text, or a reasoned KPI home."""
     if homes is None:
         sys.path.insert(0, str(ROOT / "contracts"))
         from config_contracts import KPI_HOMES
@@ -5066,8 +5066,18 @@ def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None =
         path = canonical(path)
         if path not in texts:
             texts[path] = read(path) if (ROOT / path).is_file() else None
-        return texts[path]
+        return texts[path] or ""
 
+    def section(text, name):
+        heads = list(re.finditer(r"^(#{1,6}) (.+)$", text, re.M))
+        hits = [(i, h) for i, h in enumerate(heads) if h[2] == name]
+        if len(hits) != 1:
+            return None
+        i, head = hits[0]
+        stop = next((h.start() for h in heads[i+1:] if len(h[1]) <= len(head[1])), len(text))
+        return text[head.end():stop]
+
+    norm = lambda value: " ".join(value.split())
     lost, seen = [], set()
     end = re.search(r"^## ", kpis, re.M)
     goals = kpis[:end.start()] if end else kpis
@@ -5078,7 +5088,7 @@ def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None =
         block = goals[hit.end():blocks[index+1].start() if index+1 < len(blocks) else len(goals)]
         full = re.findall(r"^\s+Full rules: (.+)$", block, re.M)
         pointers = kpi_rule_pointers(full[0]) if len(full) == 1 else []
-        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:).+)$", block, re.M))
+        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:|EXAMPLE:).+)$", block, re.M))
         declared = homes.get(goal, {})
         if len(full) != 1:
             lost.append(f"{goal}: needs its own one Full rules line")
@@ -5088,18 +5098,28 @@ def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None =
                 lost.append(f"{goal}: instruction has no home: {words}")
                 continue
             for entry in entries:
-                if entry == "KPIS.md":
+                if not isinstance(entry, dict):
+                    lost.append(f"{goal}: home needs its phrase or KPI reason: {words}")
                     continue
-                parsed = kpi_rule_pointers(entry)
+                target = entry.get("home", "")
+                if target == "KPIS.md":
+                    if entry.get("reason") not in {"number", "definition", "quote"}:
+                        lost.append(f"{goal}: KPI home needs number, definition or quote reason: {words}")
+                    continue
+                parsed = kpi_rule_pointers(target)
                 path, names = parsed[0] if len(parsed) == 1 else ("", [])
                 if not path or len(names) != 1:
-                    lost.append(f"{goal}: home must name one section: {entry}")
+                    lost.append(f"{goal}: home must name one section: {target}")
                     continue
-                headings = re.findall(r"^#+ (.+)$", document(path) or "", re.M)
-                if names[0] not in headings:
-                    lost.append(f"{goal}: home section does not exist: {entry}")
-                if not any(canonical(p) == canonical(path) and (not sections or any(names[0].startswith(name) for name in sections)) for p, sections in pointers):
-                    lost.append(f"{goal}: home absent from its Full rules: {entry}")
+                body = section(document(path), names[0])
+                if body is None:
+                    lost.append(f"{goal}: home section does not exist: {target}")
+                else:
+                    phrase = entry.get("phrase")
+                    if not isinstance(phrase, str) or not phrase.strip() or norm(phrase) not in norm(body):
+                        lost.append(f"{goal}: home phrase absent from its section: {target}")
+                if not any(canonical(p) == canonical(path) and names[0] in sections for p, sections in pointers):
+                    lost.append(f"{goal}: exact section home absent from its Full rules: {target}")
         lost += [f"{goal}: stale home mapping: {words}" for words in declared if words not in actual]
     lost += [f"stale KPI home: {goal}" for goal in homes if goal not in seen]
     return lost

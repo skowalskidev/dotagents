@@ -247,6 +247,9 @@ physical core (https://pytest-xdist.readthedocs.io/en/stable/distribution.html);
 `--onlyFailures`, `--bail` and `--maxWorkers` (https://jestjs.io/docs/cli); Vitest `--bail` defaults
 to 0 (run everything) and `--changed` runs the tests changed files affect (https://vitest.dev/guide/cli).
 
+Running the suite, fixing everything it surfaces, and running it
+once more is what converts a written rule into one that actually holds.
+
 ## Resource preflight
 
 **DEFAULT: before the first heavy run of a tool on a box in a session (a test suite with workers, a

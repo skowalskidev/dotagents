@@ -610,8 +610,7 @@ case: the route is declared with its mint as the only Simon step, and the rule t
 A finding that improves speed and worsens ask coverage or quality is a TRADE-OFF for Simon,
 never a repair.
 
-- **DON'T report a change that improves a local metric while working against the mission as an
-  improvement.** Label it a TRADE-OFF and leave the call to Simon.
+A change that worsens ask coverage or quality is a TRADE-OFF: it needs Simon's yes.
 
 Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 
@@ -1038,9 +1037,6 @@ TEST: every runtime row reads `observed` with a run that started after its deplo
 `blocked` with a Simon-only reason; zero `open` rows at a hand-back that says done (the fix for a
 deployed bot whose auto-merge, PR-structure and no-false-alarm asks were marked done at merge, then
 failed in its next production runs until Simon spotted it).
-
-**DON'T accept a
-`file:line`, a merged PR or a green test for one:** the best those earn is Awaiting production run.
 
 ## Verify foundation pillars before building
 - Identify the foundational assumptions the plan rests on (especially third-party platform capabilities) and do detailed research on each before building anything — building around a false assumption is the worst failure mode.

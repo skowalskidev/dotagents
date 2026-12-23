@@ -67,6 +67,20 @@ and its evidence is under `state/remote-evidence/<host>/` here.
 On go, or unasked once the session is finished and nothing needs Simon (`references/planning-and-tracking.md`
 § Close the session), invoke `/sk:agent-config-self-optimize-analysis-after-run`, which runs these steps:
 
+Before step 1, in this order:
+
+**DO read `KPIS.md` first and rank every finding by its KPI: ask coverage, then quality of results,
+then speed of delivery.**
+
+Run `bin/outcome_verification.py scan`, `bin/kpi.py units` and `bin/kpi_verdict.py due` and `score` first (score each due data verdict against its real outcome; a contradicted one is a lesson for its skill);
+repair missed intended-outcome and recurrence SLOs before other findings.
+
+Resume each reopened lesson
+in `state/outcome-lessons.md` through its follow-up fix and real-use observation loop.
+
+Start from `bin/kpi.py trend`: the SLO furthest from target is the first
+repair.
+
 1. **Read every message Simon typed this session:** the `ask` entries of `.context/intent-ledger.md`
    after its last `· learning` heading, and the transcript's user turns. Skip
    `peer` entries, relayed session messages, `<task-notification>`, `<system-reminder>` and other
@@ -108,15 +122,10 @@ On go, or unasked once the session is finished and nothing needs Simon (`referen
    (§ Register and record, § Finish without waiting): the run's evidence, its findings, the SLO table
    and the learnings applied.
    DON'T judge speed by the clock alone, because a busy computer distorts it.
-   TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
-   Session wall-clock time swings with machine load (other sessions' builds and simulators share the CPU) and is
-   mostly model latency, so it is reported and never decides the session effort score. Counts decide: turns, tool calls, output
-   tokens, repeated checks.
+   Session effort scoring: `KPIS.md` § Format.
 
-   Each automated unit keeps its own record; `python3 ~/.agents/bin/kpi.py units [--days 7] [--with-gh]`
-   reads them all into one view, so the end-of-session learning judges every unit and the whole together and
-   never trades one unit's SLI for another's.
+   Per-unit and whole-system scoring: `KPIS.md` § Units.
 
 5. **Report one line per learning:** `<learning> -> <file> § <section>` or `no change: <why>`, and one
    line per gated candidate with its class and deciding words (the classifier's own line), so Simon can
@@ -145,15 +154,6 @@ pending. TEST: no cleanup removes a session's leftovers without a record, and `p
 sessions this go learned from.
 TEST: every message Simon typed this session has a learning line or a `no change` / `one-off`
 verdict; the archive line follows the learning note.
-
-Start from `bin/kpi.py trend`: the SLO furthest from target is the first
-repair.
-
-Run `bin/outcome_verification.py scan`, `bin/kpi.py units` and `bin/kpi_verdict.py due` and `score` first (score each due data verdict against its real outcome; a contradicted one is a lesson for its skill);
-repair missed intended-outcome and recurrence SLOs before other findings.
-
-**DO read `KPIS.md` first and rank every finding by its KPI: ask coverage, then quality of results,
-then speed of delivery.**
 
 ## Register and record
 

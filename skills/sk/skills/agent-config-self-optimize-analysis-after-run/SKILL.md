@@ -89,17 +89,16 @@ below time findings on any single run, but above them if the same question has g
 
 ## The bar
 
-**Read KPIs and run scans first**, before other findings: `references/session-performance.md` § End-of-session learning.
-Resume each reopened lesson
-in `state/outcome-lessons.md` through its follow-up fix and real-use observation loop.
-Trade-offs between KPIs: `references/planning-and-tracking.md` § KPI default. TEST: each suggestion names the KPIS.md SLI it moves and its value before.
+**Read KPIs, run scans and resume lessons first**, before other findings: `references/session-performance.md` § End-of-session learning.
+Trade-offs between KPIs: ask him, never land it as a repair (`references/planning-and-tracking.md` § KPI default). TEST: each suggestion names the KPIS.md SLI it moves and its value before.
 
 The failure mode of this skill is inventing plausible improvements, so:
 
 - **DO read the MISSION of every part you propose changing, from `contracts/config_contracts.py`,
   BEFORE proposing — and state how the change serves it.** Rank by mission impact first, seconds
   recoverable second.
-- **DON'T report a mission regression**: `references/planning-and-tracking.md` § KPI default.
+- **DON'T report a change that improves a local metric while working against the mission as an
+  improvement.** `references/config-writing-standard.md` § Missions.
   WHY: two consecutive runs got optimised for wall-clock and report tidiness because nothing above
   those metrics was written down.
 - **Every suggestion names the evidence**: the file, the number, the log line. No evidence, no finding.

@@ -17,7 +17,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".
    - TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.
 
-   Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion"; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice.
+   Full rules: `references/planning-and-tracking.md` §§ Asked-for work ends built, The intent ledger, Every named part on every named target; `rules/process.md` § "Run to completion"; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice; `rules/process.md` § "Run to completion" means DON'T END THE TURN — a progress report is not a deliverable; `references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again.
 
 2. **Quality of results.** The delivered work is right the first time: verified, no regression, no
    rework he has to request.
@@ -34,7 +34,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.
    - TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.
 
-   Full rules: `references/testing-strategy.md` §§ Regression check, Defects first; `rules/engineering-standards.md` § Acceptance criteria and live verification.
+   Full rules: `references/testing-strategy.md` §§ Regression check, Defects first; `rules/engineering-standards.md` § Acceptance criteria and live verification; `references/testing-strategy.md` § Regression check: prove the diff left existing paths alone.
 
 3. **Speed of delivery.** The same result reaches him in fewer model turns, tool calls and repeated
    checks, with no wait the work did not need.
@@ -56,7 +56,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: a new text colour is one edit, one check, one commit.
    - TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.
 
-   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages; `references/session-performance.md` § End-of-session learning.
+   Full rules: `references/testing-strategy.md` §§ Size the checks to the change, Quick path, Verify once, Double tap; `references/parallelization.md` §§ Place tasks across machines, Parallelize across tasks AND stages; `references/session-performance.md` § End-of-session learning; `references/testing-strategy.md` § Verify once, at convergence.
 
 4. **Observability and monitoring.** Read real signals against acceptance criteria on a declared schedule;
    detect failures and missing or late checks, then repair and observe again.
@@ -95,7 +95,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
    - TEST: 100% of new capabilities have a recorded check for a maintained, popular package.
 
-   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table; `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools.
+   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table; `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools; `references/code-best-practices.md` § Mainstream first: check before you build, add or run; `references/code-best-practices.md` § Reuse table: one row per component, model-native first.
 
 6. **Accuracy.** (new, 23 Dec 2026)
 
@@ -108,7 +108,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.
    - TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.
 
-   Full rules: `references/workflow-loops.md` § Build from a supplied design source; `references/testing-strategy.md` § Production source fidelity; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice.
+   Full rules: `references/workflow-loops.md` § Build from a supplied design source; `references/testing-strategy.md` § Production source fidelity; `rules/process.md` § Prove every point of the ask was built, before handing back; `references/planning-and-tracking.md` § Re-check the plan against the original source material, twice; `references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps; `/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again.
 
 7. **Business result.** (new, 23 Dec 2026)
 

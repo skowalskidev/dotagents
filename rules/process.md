@@ -40,7 +40,7 @@ and Attributing a defect to a change to each claim on another product, applied p
 or defect's change; run `/sk:meta-verify-best-most-popular-approaches-online` unasked for each product,
 library, build-vs-library or UX pick and "by design" or "not possible" claim put to Simon, pick first.
 TEST: each cites the owner's page or the identifiers matched.
-DO decide every product, revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
+DO decide every business, revert, A/B, price, ads or regression call on LTV:CAC and revenue per user
 (`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
 and each verdict Simon acts on, to its § Independent judges.
 TEST: each judge's position is listed.
@@ -146,7 +146,7 @@ its gate. Record the result with `intent-ledger.sh gate`.
 TEST: a hand-back naming an open PR from this run cites that PR's landing-gate result.
 
 DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.
-(an exact copy: `references/workflow-loops.md` § Build from a supplied design source)
+For an exact copy: `references/workflow-loops.md` § Build from a supplied design source.
 
 ### Commit when a task is finished (durable authorization)
 **When a task is complete and verified, commit it — you do NOT need to ask first.** This is standing

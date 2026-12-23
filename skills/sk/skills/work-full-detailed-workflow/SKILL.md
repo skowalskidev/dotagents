@@ -16,7 +16,8 @@ DO run this as the spine of every task-bearing request, including one that names
 arrives through `/sk:meta-dotagents-copilot-start-here-for-any-task`: the named or routed skill runs as
 a stage inside it. Scale each stage to the task; a stage with nothing to do gets an N/A and its reason
 in the plan.
-DON'T skip the session record, request reconciliation or stage 10 because the task looks small, and
+DON'T skip the session record or request reconciliation, also on the quick path; for stage 10 and
+other full-flow stages on a Light change, read `references/testing-strategy.md` § Quick path. And
 DON'T cite machine capacity as an N/A reason (`references/dev-server-hygiene.md` § Machine-wide capacity).
 TEST: every task-bearing plan shows each stage with evidence or an N/A reason.
 

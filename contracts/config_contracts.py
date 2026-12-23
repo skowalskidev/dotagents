@@ -3903,6 +3903,7 @@ CONTRACTS: dict[str, dict] = {
             "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
+            "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
             "KPI_HOMES maps every DO, DON'T and TEST line to all full-rule homes, reachable from that KPI's own Full rules; missing mappings, missing pointers and missing sections fail (hooks/kpi-homes.test.py).",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
@@ -4942,140 +4943,177 @@ CONTRACTS: dict[str, dict] = {
 KPI_HOMES = {
     'Ask coverage': {
         'DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.': (
-            '`rules/process.md` § Prove every point of the ask was built, before handing back',
-            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
-            '`references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built',
+            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': 'TEST: every ask clause in the ledger has a verdict against it.'},
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
+            {'home': '`references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built', 'phrase': 'One verdict per clause of each recorded ask'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'Repeat until it comes back with nothing actionable.'},
         ),
         "DON'T stop with a part missing, and don't wait for him to run the skill.": (
-            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
         ),
         'TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.': (
-            'KPIS.md',
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     'Quality of results': {
         'DO check features, quality, quantity and speed of the results against how they were before the change.': (
-            '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone',
-            '`references/testing-strategy.md` § Defects first',
+            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'Prove on the refreshed head that people see only the same or better'},
+            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': 'task batch.'},
         ),
         "DON'T let a change remove a feature, or make results worse, fewer or slower.": (
-            '`rules/engineering-standards.md` § Acceptance criteria and live verification',
+            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': "DON'T let a change remove a feature, or make results worse, fewer or slower."},
         ),
         'TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.': (
-            'KPIS.md',
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.': (
+            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.'},
         ),
     },
     'Speed of delivery': {
         'DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.': (
-            '`references/testing-strategy.md` § Size the checks to the change',
-            '`references/testing-strategy.md` § Quick path',
+            {'home': '`references/testing-strategy.md` § Size the checks to the change', 'phrase': 'DO classify every change into ONE tier before dispatching any check'},
+            {'home': '`references/testing-strategy.md` § Quick path', 'phrase': 'one-surface copy or colour change'},
         ),
         'DO run tests once at the end, fix everything, then run them again to confirm.': (
-            '`references/testing-strategy.md` § Verify once, at convergence',
-            '`references/testing-strategy.md` § Double tap',
+            {'home': '`references/testing-strategy.md` § Verify once, at convergence', 'phrase': 'DEFAULT: build all the fixes first'},
+            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': 'DO fix ALL of them in one batch'},
         ),
         "DO work in parallel, on other machines too, whenever the parts don't depend on each other.": (
-            '`references/parallelization.md` § Place tasks across machines',
-            '`references/parallelization.md` § Parallelize across tasks AND stages',
+            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO read Linux CPU through the shared averaged probe'},
+            {'home': '`references/parallelization.md` § Parallelize across tasks AND stages', 'phrase': 'Parallelize across BOTH tasks and stages'},
         ),
         "DON'T judge speed by the clock alone, because a busy computer distorts it.": (
-            '`references/session-performance.md` § End-of-session learning',
+            {'home': '`references/session-performance.md` § End-of-session learning', 'phrase': "DON'T judge speed by the clock alone"},
         ),
         'TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.': (
-            '`references/session-performance.md` § End-of-session learning',
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
+        'EXAMPLE: a new text colour is one edit, one check, one commit.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     'Observability and monitoring': {
         'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
-            '`references/git-pr-deploy.md` § Prod check after every production deploy',
-            '`references/machine-monitoring.md` § Cadence and findings',
-            '`references/contracts-and-outcomes.md` § Evidence from plan through real use',
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
+            {'home': '`references/machine-monitoring.md` § Cadence and findings', 'phrase': 'two hours after the prior attempt'},
+            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'Capture CPU, load per vCPU, available RAM'},
         ),
         'DO give everything we build logs and tests.': (
-            '`rules/engineering-standards.md` § Acceptance criteria and live verification',
+            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': 'DO give everything we build logs and tests.'},
         ),
         "DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.": (
-            '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable',
-            '`references/planning-and-tracking.md` § Runtime asks',
-            '`references/git-pr-deploy.md` § Shipping is not done until the deploy is verified',
+            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'No reading is not a good reading.'},
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'Tests alone leave a reported fix landed, unverified'},
+            {'home': '`references/git-pr-deploy.md` § Shipping is not done until the deploy is verified', 'phrase': 'A merge is a request to deploy, not a deployment.'},
         ),
         'TEST: 100% of finished changes have their real-use checks read by the deadline.': (
-            '`references/contracts-and-outcomes.md` § Evidence from plan through real use',
+            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'missed deadlines are visible and reopen the repair'},
+        ),
+        "EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.": (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     'Build on giants': {
         'DO search first for a popular, maintained package, before building and before patching our own again.': (
-            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
-            '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools',
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'before writing a new utility'},
+            {'home': '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools', 'phrase': 'DO use the maintained mainstream package, model or service'},
         ),
         "DO still take it when it lacks something small we don't need, and check again whether it really lacks it.": (
-            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'Keep the mainstream option for minor or unrequested gaps.'},
         ),
         'DO let it replace the whole part where it can, and leave to the model what the model can do.': (
-            '`references/code-best-practices.md` § Reuse table: one row per component, model-native first',
+            {'home': '`references/code-best-practices.md` § Reuse table: one row per component, model-native first', 'phrase': 'DO let it replace the whole part where it can'},
         ),
         'TEST: 100% of new capabilities have a recorded check for a maintained, popular package.': (
-            '`references/code-best-practices.md` § Mainstream first: check before you build, add or run',
+            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'each declared new capability has a valid maintained mainstream receipt'},
+        ),
+        'EXAMPLE: the ready-made real-time voice model worked far better than our own handling.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     'Accuracy': {
         'DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.': (
-            '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice',
-            '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build',
-            '`references/testing-strategy.md` § Production source fidelity',
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
+            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
+            {'home': '`references/testing-strategy.md` § Production source fidelity', 'phrase': 'Export the raw records the changed code reads'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
         ),
         "DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.": (
-            '`rules/process.md` § Prove every point of the ask was built, before handing back',
+            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': "DON'T change a point he gave without his OK."},
         ),
         "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.": (
-            '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice',
-            '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build',
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match."},
+            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
+            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
+        ),
+        'EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     'Business result': {
         'DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.': (
-            '`rules/process.md` § Claims about third parties must come from primary sources',
-            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § Corroborated data verdict: one deciding number in the KPI frame',
+            {'home': '`rules/process.md` § Claims about third parties must come from primary sources', 'phrase': 'DO decide every business, revert'},
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § Corroborated data verdict: one deciding number in the KPI frame', 'phrase': 'LTV:CAC decides; revenue per user leads beside it.'},
         ),
         "DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.": (
-            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise',
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': "DON'T invent a number for something that isn't built."},
         ),
         "TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.": (
-            '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise',
+            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': 'TEST: 100% of business decisions carry both numbers'},
+        ),
+        'EXAMPLE: turning off an A/B test arm.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
     "Don't water down the config": {
         'DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.': (
-            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO keep every existing line of a rule, reference, skill or goal word for word'},
         ),
         "DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.": (
-            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO change or remove a line only when it is'},
         ),
         "DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.": (
-            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': "DON'T shorten Simon’s own words."},
         ),
         'TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.': (
-            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'The landing check reads the removed lines and refuses the change.'},
+        ),
+        'EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.': (
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'the loop was gone and nobody noticed.'},
         ),
     },
     "Written in the config's language": {
         'DO write every part of the config, these KPIs included, the way `references/config-writing-standard.md` says. That file owns the language.': (
-            '`references/config-writing-standard.md` § The shape of every instruction',
-            '`references/config-writing-standard.md` § The three things a rule must state',
-            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO write the instruction as a DO line.'},
+            {'home': '`references/config-writing-standard.md` § The three things a rule must state', 'phrase': 'the DEFAULT to apply, the NUMBER or threshold, the TEST'},
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO apply this standard to `KPIS.md` and `CLAUDE.md` too.'},
         ),
         'DO write specific examples and the general advice together.': (
-            '`references/config-writing-standard.md` § The shape of every instruction',
-            '`references/config-writing-standard.md` § Keep the existing words and add to them',
+            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO give a specific example beside the general rule'},
+            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO write the specific example together with the general advice.'},
         ),
         'DO keep the full rule in one place, and point to it from every other place that needs it.': (
-            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
         ),
         "DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.": (
-            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
         ),
         "TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.": (
-            '`references/config-writing-standard.md` § Reference a config part; never re-explain it',
+            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
+        ),
+        'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
         ),
     },
 }

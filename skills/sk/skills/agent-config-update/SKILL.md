@@ -369,14 +369,12 @@ change reaches sync in the same run instead of waiting for a generic approval qu
   stacking both. A skill that doubles in size per correction stops being usable.
 - **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
   leaving a one-line pointer.** Existing instructions, examples and tests: `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
-  home in the diff review. TEST: each line removed from `rules/` reappears in a reference the rule
-  points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
-- **DO extract a shared mechanic**: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
+  home in the diff review. Moved-line preservation test: `references/config-writing-standard.md` § Keep the existing words and add to them.
+- **DO extract a mechanic a NEW skill shares with an existing part**: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
   **DON'T leave a pointer that names a sibling's step by NUMBER** ("its Steps 1-4"): it drifts the moment
   the sibling is re-sectioned. (the fix for a new offshoot skill that first pointed at "hyperspeed's Steps
   1-4"; the shared START+paste-block+poll handoff moved to `references/parallelization.md` and both skills
-  now compose it.) TEST: the new skill names no sibling's step by number, and any mechanic two parts share
-  appears in exactly one file.
+  now compose it.) Shared-mechanic test: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
 - Update the frontmatter `description` ONLY if the new learning changes when the skill should trigger;
   otherwise leave it.
 - **Keep the `~/.agents/CLAUDE.md` index honest.** It carries a one-line summary per `rules/*.md` and
@@ -460,7 +458,7 @@ around with an exception.
 - **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
   (`KPI: speed +, quality =, coverage = (<the SLI it moves>)`), beside the `Evidence:` block and
   `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. Trade-offs between KPIs: `references/planning-and-tracking.md` § KPI default.
+  without any of the three. Trade-offs between KPIs: ask him, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
 - **DO write the two receipts the land check also requires in the first commit body:**
   `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
   (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog

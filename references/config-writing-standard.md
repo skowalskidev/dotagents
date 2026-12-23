@@ -68,6 +68,7 @@ TEST: every cell under "old" or "new" stands word for word in the old or the new
 
 DON'T delete or trim an existing instruction, example or TEST to fit:
   that silently weakens a rule nobody asked to change.
+Here, “to fit” means to fit the `rules/` byte budget.
 
 TEST: each line removed from `rules/` reappears in a reference the rule
   points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
@@ -98,6 +99,8 @@ that file.
   the new skill compose the same section — a legitimate cross-file refactor, not scope-creep.
 
 The following example was moved unchanged from `references/code-best-practices.md` § Single source of truth. “This file” names that source.
+
+Here, “that rule” means the single-source rule.
 
 This file used to carry its own copy of that rule, and by
 2026-08-03 the copy had silently lost two of the owner's bullets — "share BEHAVIOUR, not just values"
