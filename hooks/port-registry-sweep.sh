@@ -21,6 +21,7 @@
 # hooks/orphan-worker-sweep.sh: silent (exit 0, no output) when there is nothing to report; a
 # hookSpecificOutput/additionalContext blob when there is. Wrapped so a slow or erroring registry can
 # never block session start.
+SECONDS=0  # the budget below is counted from here
 REG_SH="${AGENT_HOME:-$HOME/.agents}/bin/port-registry.sh"
 NATIVE_SH="${AGENT_HOME:-$HOME/.agents}/bin/native-slot.sh"
 
@@ -58,8 +59,18 @@ has_native_project() {
 # ran in line and held the 10 s hook cap in 211 session starts this month (config-events, 2026-12-18). The
 # read runs in the background: the start waits up to CAP_WAIT_TENTHS for it, else shows the last finished
 # read marked with its time, and the read still lands in the cache for the next start.
+# The wait is ONE budget for the whole hook, counted on the clock from its first line, with the port report
+# read beside it: a 6 s wait counted in sleeps, started after the port report, still hit the cap in 48 starts
+# in a day (config-events, 2026-12-22).
 CAP_CACHE="${AGENT_HOME:-$HOME/.agents}/state/session-start/capacity.txt"
-CAP_WAIT_TENTHS="${AGENT_CAPACITY_WAIT_TENTHS:-60}"
+CAP_WAIT_TENTHS="${AGENT_CAPACITY_WAIT_TENTHS:-40}"
+# wait_for PID: 0 once it finished, 1 when the hook's budget ran out first. SECONDS counts from the hook's start.
+wait_for() {
+  while kill -0 "$1" 2>/dev/null; do
+    [ $((SECONDS * 10)) -lt "$CAP_WAIT_TENTHS" ] || return 1
+    sleep 0.1
+  done
+}
 refresh_capacity() {
   local swept out
   # Session start is the event that stops idle stacks (no live session in the workspace, quiet 60 min,
@@ -72,11 +83,8 @@ ${swept}"
   printf '%s\n' "$out" > "$CAP_CACHE.$$" && mv -f "$CAP_CACHE.$$" "$CAP_CACHE"
 }
 capacity_body() {
-  mkdir -p "$(dirname "$CAP_CACHE")" 2>/dev/null
   refresh_capacity </dev/null >/dev/null 2>&1 &
-  local pid=$! n=0
-  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$CAP_WAIT_TENTHS" ]; do sleep 0.1; n=$((n + 1)); done
-  kill -0 "$pid" 2>/dev/null && [ -f "$CAP_CACHE" ] && echo "#stale $(date -r "$CAP_CACHE" +%H:%M)"
+  ! wait_for "$!" && [ -f "$CAP_CACHE" ] && echo "#stale $(date -r "$CAP_CACHE" +%H:%M)"
   cat "$CAP_CACHE" 2>/dev/null
 }
 native_report() {
@@ -122,8 +130,21 @@ Protocol: ~/.agents/references/dev-server-hygiene.md § Machine-wide capacity"
 
 run_sweep() {
   set -u
-  ports="$(port_report)"
+  local dir ports_file ports_pid
+  dir="$(dirname "$CAP_CACHE")"
+  mkdir -p "$dir" 2>/dev/null
+  find "$dir" -name 'ports.*' -mmin +60 -delete 2>/dev/null  # left by a start that gave up on its port read
+  ports_file="$dir/ports.$$"
+  port_report </dev/null >"$ports_file" 2>/dev/null &
+  ports_pid=$!
   native="$(native_report)"
+  if wait_for "$ports_pid"; then
+    ports="$(cat "$ports_file" 2>/dev/null)"
+    rm -f "$ports_file"
+  else
+    ports="NOTE: the port registry was still being read when this session started. Run
+~/.agents/bin/port-registry.sh list before binding any port."
+  fi
   [ -n "$ports$native" ] || return 0
   msg="$ports"
   [ -n "$ports" ] && [ -n "$native" ] && msg="$msg
