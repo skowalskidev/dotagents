@@ -312,6 +312,64 @@ class NativeOwnership(unittest.TestCase):
                         content="Pull request acme/app#10 was already merged")]))]
             path.write_text("".join(json.dumps(r)+"\n" for r in rows))
             self.assertEqual(gr.native_merges(str(path)), {})
+
+    def test_a_silent_successful_merge_is_owned(self):
+        """gh prints nothing on a merge outside a terminal: 172 recorded merges, none proven (2026-12-24)."""
+        command = "gh pr merge 10 -R acme/app -s --match-head-commit " + B
+        def claude(ident, text, error=False, ran=command, at="2026-12-24T01:00:05Z"):
+            return [dict(message=dict(content=[dict(type="tool_use", id=ident, name="Bash", input=dict(command=ran))])),
+                    dict(timestamp=at, message=dict(content=[dict(type="tool_result", tool_use_id=ident, is_error=error, content=text)]))]
+        def codex(ident, output, at="2026-12-24T01:00:05Z"):
+            return [dict(payload=dict(type="function_call", name="exec_command", call_id=ident, arguments=json.dumps(dict(cmd=command)))),
+                    dict(timestamp=at, payload=dict(type="function_call_output", call_id=ident, output=output))]
+        original = dict(merged=True, merge_commit_sha=A, merged_at="2026-12-24T01:00:03Z",
+                        base=dict(repo=dict(full_name="acme/app")), head=dict(sha=B))
+        silent = "(Bash completed with no output)"
+        cases = [("claude", claude("n1", silent), True), ("claude list", claude("n1", [dict(type="text", text=silent)]), True),
+                 ("folder first", claude("n1", "", ran="cd ~/dev/app && " + command), True),
+                 ("codex json", codex("n1", json.dumps(dict(exit_code=0, output=""))), True),
+                 ("codex text", codex("n1", "Wall time: 1.2 seconds\nProcess exited with code 0\nOutput:\n"), True),
+                 ("queued, merged later", claude("n1", silent, at="2026-12-24T00:10:00Z"), True),
+                 ("already merged", claude("n1", "! Pull request acme/app#10 was already merged"), False),
+                 ("still running", claude("n1", "Command running in background with ID: b1"), False),
+                 ("codex still running", codex("n1", "Process running with session ID 7\nOutput:\n"), False),
+                 ("codex other output", codex("n1", "Process exited with code 0\nOutput:\nsomething else"), False),
+                 ("failed", claude("n1", "", error=True), False),
+                 ("merged long before", claude("n1", silent, at="2026-12-24T03:00:00Z"), False),
+                 ("hidden failure", claude("n1", silent, ran=command + " || true"), False)]
+        for name, rows, owned in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                path, store = Path(folder) / "owner-session.jsonl", Path(folder) / "merges.jsonl"
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                data = receipt()
+                data["scope"]["session_id"] = "owner-session"
+                with patch.object(gr, "native_path", return_value=True), patch.object(gr, "MERGES", store), \
+                        patch.object(gr, "BEFORE", Path(folder) / "none"):
+                    gr.capture_merges(dict(session_id="owner-session", transcript_path=str(path)), store)
+                    self.assertEqual(gr.owned_merge(data, "/fixture", lambda args: original, store), owned)
+                    self.assertEqual(gr.merge_owner("acme/app", 10, original, A, store), "owner-session" if owned else "")
+                    # The command alone may only have queued it: GitHub must say merged, at this head, with this commit.
+                    for wrong in (dict(merged=False, merged_at=None), dict(merged=False), dict(head=dict(sha=A)), dict(merge_commit_sha=C)):
+                        pull = dict(original, **wrong)
+                        self.assertEqual(gr.merge_owner("acme/app", 10, pull, A, store), "", wrong)
+                        self.assertFalse(gr.owned_merge(data, "/fixture", lambda args: pull, store), wrong)
+
+    def test_another_machine_answers_for_its_own_merges(self):
+        question = dict(repo="acme/app", pr="10", merge_sha=A, pull=dict(merged=True, head=dict(sha=B), merged_at="2026-12-24T01:00:03Z", merge_commit_sha=A))
+        with patch.object(gr, "merge_owner", return_value=""):
+            self.assertEqual(gr.owner_here(question), {})
+        with patch.object(gr, "merge_owner", return_value="far"), patch.object(gr, "rollback_hold", return_value="") as asked:
+            self.assertEqual(gr.owner_here(question), dict(session="far", hold=""))
+            self.assertEqual(asked.call_args.args[-1]["scope"]["session_id"], "far")
+        with patch.object(gr, "merge_owner", return_value="far"), patch.object(gr, "rollback_hold", side_effect=ValueError):
+            self.assertIn("could not be read", gr.owner_here(question)["hold"])
+        answers = {"box-a": Mock(returncode=0, stdout="{}\n"), "box-b": Mock(returncode=0, stdout='{"session": "far", "hold": ""}\n')}
+        with patch.object(gr.dl, "relay_machines", return_value=["down", "box-a", "box-b"]), \
+                patch.object(gr.subprocess, "run", side_effect=lambda cmd, **kw: answers[cmd[3]] if cmd[3] in answers else (_ for _ in ()).throw(OSError())):
+            self.assertEqual(gr.owner_elsewhere("/fixture", question), dict(session="far", hold="", machine="box-b"))
+            answers["box-b"] = Mock(returncode=1, stdout="")
+            self.assertEqual(gr.owner_elsewhere("/fixture", question), {})
+
     def test_native_tool_result_required(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "native.jsonl"

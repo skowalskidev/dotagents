@@ -63,7 +63,7 @@ def filesystem_brief(brief):
     return brief if FILESYSTEM_BRIEF in brief else FILESYSTEM_BRIEF + '\n\n' + brief
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
-                       r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+                       r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
 CATALOG_MARKER = '\n\n<!-- connector-catalog -->'
 PLATFORM_NEEDS = ('macos', 'linux', 'any')
 
@@ -127,7 +127,7 @@ def bare_linux_preference(args):
 def macos_operation(text):
     """One shared recognition of a real native operation, including Swift and device tooling."""
     native = (r'\bxcode(?:build)?\b|\bsimctl\b|\bproject generation\b|'
-              r'\bagent-config-(?:update|sync)\b|\bconfig land(?:ing|s)?\b|'
+              r'\bagent-config-sync\b|\bconfig land(?:ing|s)?\b|'
               # Swift and iPhone work (t17y, 23 Dec 2026): one job too many on the Mac costs less than an iPhone job on a server.
               r'\bxcui\w*|\bxctest\w*|\bswift(?:ui|lint)?\b|\.swift\b|\bstorekit\w*|\.xc(?:odeproj|workspace|config|result|assets)\b|'
               r'(?:^|[\s`\'"(/])ios/|\bpod install\b|\bcocoapods\b|\bfastlane\b|\bcode-?sign\w*|\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
@@ -161,12 +161,35 @@ MACOS_SOURCE = re.compile(
     r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
     r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
 
-CONFIG_JOB = re.compile(r'\bhome[ -]machine config\b|\bagent-config-(?:update|sync)\b', re.I)
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
+CONFIG_DRAFT = re.compile(r'\bagent-config-update\b|\bconfig draft(?:ing)?\b|\bhome[ -]machine config\b', re.I)
+CONFIG_STEP = ('\n\nConfig draft on this server: use an owned config-update/<slug> worktree and run affected checks. '
+               'Review and secret-scan before committing locally. Keep the remote push URL no_push; never push, '
+               'land or activate here. Report the committed branch, exact head and checkout to your Config Orchestrator. '
+               'At home it uses config_land_queue.py adopt, claims the branch, reviews --diff and runs --check '
+               'before the normal reviewed-hash queue. Keep all native approvals and credential boundaries.')
+
 MAC_STEP = ('\n\nComplete the source edits and non-native checks here. The assigned native step remains pending: '
             'preserve the source head and report its exact native command to your parent. '
             'The parent places only that step with `machine_allocator.py place --kind ios --stage native`, '
             'retaining native leases, credentials and existing approval gates. Do not call the whole job verified '
             'until that native result comes back.')
+
+
+def config_draft(args):
+    if CONFIG_DRAFT.search(task_brief(args.brief or '')):
+        return True
+    cwd=getattr(args,'cwd',None)
+    if not cwd:
+        return False
+    def origin(folder):
+        try:
+            p=subprocess.run(['git','-C',str(folder),'remote','get-url','origin'],capture_output=True,text=True,timeout=3)
+            return p.stdout.strip() if p.returncode==0 else ''
+        except (OSError,subprocess.SubprocessError):
+            return ''
+    actual=origin(cwd); expected=origin(Path(__file__).resolve().parent.parent)
+    return bool(actual and expected and same_origin(actual,expected))
 
 
 def native_parts(brief):
@@ -1171,6 +1194,8 @@ def launch_worker(args, run, sleep, placement, before_start):
             return 2, {'name': args.name, 'error': str(exc)}
     if ssh_on and platform_need(args) == 'any' and has_mac_step(args.brief) and MAC_STEP not in args.brief:
         args.brief += MAC_STEP
+    if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
+        args.brief += CONFIG_STEP
     args.brief = connector_brief(args, boundary, profile)
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):

@@ -62,6 +62,10 @@ word and the whole queue is built.
    its final answer. TEST: no multi-stage worker brief lists `/security-review`; each security-review
    verdict names the head it read (the fix for five ship workers that ended their turn after the
    built-in review's report, two after the earlier reference line).
+   DO write the security reader's result as `Claude reader: security head <sha>: SHIP|FIX; output: <saved report path>`
+   with its actual provider (OpenAI when it is the authorized substitute) and verdict. Its required-stage cutoff is the verified publication of SECURITY_RESULT_SCHEMA:
+   a home push or an ancestral server fetch/pull within 24 hours of the marker commit. Already-open PRs
+   retain their earlier stages and receive a migration note; unknown publication proof stays strict.
 5. **`/sk:ship-resolve-pr-comments`** — drive EVERY actionable PR comment to a verdict across all feedback surfaces; never hand back a
    list to chase.
 6. **`/sk:ship-report-and-ensure-correct-user-system-journey`** — the spine, run ONCE on the reviewed and fixed code (stages 3-5 find and fix defects first, per `rules/process.md` § Fan out verification); re-judge criteria whose evidence or inputs those fixes changed, including dependent readers and configuration. Verify the user + system
@@ -140,8 +144,9 @@ word and the whole queue is built.
    `references/testing-strategy.md` § Defects first.
    Record the landing-gate result on the pushed head with
    `~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]`;
-   a Hotfix, Light or Standard PASS carries its trigger and skipped stages. The Stop hook blocks a pushed branch
-   head with no record, and a newer push re-opens it.
+   a Hotfix, Light or Standard PASS carries its trigger and skipped stages. The intake context reports a pushed branch
+   head with no record; the Stop hook exits immediately without blocking the turn.
+   A newer push re-opens the intake report.
    **DO invoke every stage the tier requires as its own skill on the recorded head before recording,
    even when an external blocker already makes the result BLOCKED.** A capacity or resource request
    moves a stage's place and time, never whether it runs: `references/dev-server-hygiene.md`
@@ -261,3 +266,9 @@ design/POC skills) and whole-repo passes (`/sk:maintenance-code-cleanup-repo`) �
 diff-scoped.
 
 Extra ship context for this run (if any): $ARGUMENTS
+
+   DO complete the result-receipt protocol in `references/testing-strategy.md` after each required stage.
+   OPENED proves invocation only; new-generation completed receipts bind verdict, saved bytes and head.
+   Preserve the existing Light path and verified pre-publication migration notes.
+
+DO write the matrix and each reader line in the form of `references/testing-strategy.md` § Fixed result form.
