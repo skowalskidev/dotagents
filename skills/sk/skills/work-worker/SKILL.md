@@ -29,6 +29,7 @@ parent without changing Remote Control, copying credentials or granting broad in
 DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
 reports too; routine base refresh belongs only in the ending FYI, never the report's verdict.
 DO ask the parent for missing authority; perform merges or writes only within the task's existing authorization. Preserve other sessions' files, refs and processes.
+DO stop and ask the parent when a safety check says STOP or refuses a value. DON'T carry the same value or action past it by another setting, tool or file. TEST: the parent's message about it comes before the next step, never first in the end report (the fix for a refused value passed through a second setting and named only at the end).
 
 ## File operations
 
