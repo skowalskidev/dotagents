@@ -492,6 +492,10 @@ def open_prs(root, timeout=20, fresh=False):
             else:
                 unresolved.append(p)
         pr_status.observe_base_failures(route,unresolved,deadline-time.monotonic(),repo=repo)
+        try:
+            observe_merge_waits(route, prs, repo, deadline)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            log_line('merge queue wait read unavailable: %s; retry on the next inventory read' % type(error).__name__)
         held = {'at': time.time(), 'ok': True, 'prs': prs, 'repo':repo,'viewer':route.login}
     except subprocess.TimeoutExpired:
         why, budget = 'timed out after %.1f s' % timeout, {'budget': timeout}
@@ -518,6 +522,82 @@ def prs_unread(root):
     import monitoring_only
     return os.environ.get('WORK_QUEUE_PRS') is None and not read_pr_cache(
         root, monitoring_only.origin_slug(root)).get('ok')
+
+
+def observe_merge_waits(route, prs, repo, deadline):
+    """Read queue removal events and merge-group runs separately from the PR-head check rollup."""
+    owner, name = repo.split('/')
+    for start in range(0, len(prs), 100):
+        batch = prs[start:start+100]
+        fields = ' '.join('p%d:pullRequest(number:%d){timelineItems(last:10,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt reason actor{__typename} beforeCommit{oid}}}}}' % (p['number'],p['number']) for p in batch)
+        query = 'query {repository(owner:%s,name:%s){%s}}' % (json.dumps(owner),json.dumps(name),fields)
+        data = route.graphql(query, timeout=max(.001, deadline-time.monotonic()))['data']['repository']
+        for pr in batch:
+            pr['mergeQueueEvents'] = data['p%d' % pr['number']]['timelineItems']['nodes']
+    if not any(p.get('mergeQueueEntry') or p.get('mergeQueueEvents') for p in prs):
+        return
+    left=deadline-time.monotonic()
+    if left<1:
+        log_line('merge_group read skipped: less than one second remains in the caller budget')
+        return
+    data = route(['api', 'repos/%s/actions/runs?event=merge_group&per_page=100' % repo],timeout=left)
+    for pr in prs:
+        added = max((e.get('createdAt') or '' for e in pr.get('mergeQueueEvents', [])
+                     if e.get('__typename') == 'AddedToMergeQueueEvent'), default='')
+        pattern = r'gh-readonly-queue/.+/pr-%d(?:-|$)' % pr['number']
+        pr['mergeGroupRuns'] = [r for r in data.get('workflow_runs', []) if r.get('event') == 'merge_group'
+                                and re.fullmatch(pattern + r'.*', r.get('head_branch') or '')
+                                and (not added or r.get('created_at', '') >= added)]
+
+
+def latest_queue_removal(pr):
+    events = sorted((e for e in pr.get('mergeQueueEvents') or [] if isinstance(e, dict)),
+                    key=lambda e:e.get('createdAt') or '')
+    if pr.get('mergeQueueEntry') or not events or events[-1].get('__typename') != 'RemovedFromMergeQueueEvent':
+        return None
+    event = events[-1]
+    before = (event.get('beforeCommit') or {}).get('oid')
+    return None if before and before != pr.get('headRefOid') else event
+
+
+def automatic_queue_failure(event):
+    return (event.get('reason') in ('failed_checks','merge_conflict')
+            and (event.get('actor') or {}).get('__typename') == 'Bot')
+
+
+def merge_wait_notice(pr):
+    event = latest_queue_removal(pr)
+    if event and not automatic_queue_failure(event):
+        reason = str(event.get('reason') or 'missing reason').replace('\n',' ')[:100]
+        actor = (event.get('actor') or {}).get('__typename') or 'missing actor'
+        return 'merge queue removal: %s; actor %s; left unchanged, inspect before any repair' % (reason, actor)
+    return None
+
+
+def merge_wait_repair(pr):
+    """Only an identified automation failure starts removal repair; other removals are shown and left alone."""
+    if pr.get('isDraft'):
+        return None
+    removed = latest_queue_removal(pr)
+    if removed:
+        if automatic_queue_failure(removed):
+            return 'removed from merge queue (%s): inspect the failed merge attempt, repair, rerun existing gates and follow the merge_group run' % removed['reason']
+        return None
+    queued = bool(pr.get('mergeQueueEntry'))
+    if (queued or pr.get('autoMergeRequest')) and pr.get('mergeStateStatus') == 'DIRTY':
+        return 'merge-queue conflict: merge the base once at merge prep, resolve and rerun the existing gates'
+    if queued:
+        latest = {}
+        for run in pr.get('mergeGroupRuns') or []:
+            key = run.get('workflow_id') or run.get('name') or run.get('id')
+            rank = lambda r:(r.get('created_at') or '', r.get('run_attempt') or 1, r.get('id') or 0)
+            if key not in latest or rank(run) > rank(latest[key]):
+                latest[key] = run
+        failed = [r for r in latest.values() if r.get('status') == 'completed'
+                  and r.get('conclusion') in ('failure','timed_out','action_required','startup_failure')]
+        if failed:
+            return 'merge_group failed (%s): inspect that queue run, repair and rerun existing gates before requeueing' % ', '.join(str(r.get('id')) for r in failed)
+    return None
 
 
 def check_window(prs):
@@ -571,6 +651,9 @@ def pr_repair(pr):
 
 
 def pr_work(pr):
+    waiting = merge_wait_repair(pr)
+    if waiting:
+        return waiting
     repair = pr_repair(pr)
     if repair:
         return repair
@@ -598,6 +681,12 @@ def human_pr_actions(items):
     return holds
 
 
+def flag_waits(items, prs):
+    """A merge order of a flagged or unjudged pull request waits, as a recorded block; every other ask about it goes on."""
+    held = {str(p['number']) for p in prs if (p.get('finishLineSafety') or {}).get('state') in ('hold', 'review')}
+    return [dict(o, status='blocked') if o.get('merge_order') and str(o.get('pr')) in held else o for o in items]
+
+
 def finish_line_holds(root,prs,items):
     """Read the shared verdict owner once for each open PR; never grant a human merge word."""
     import finish_line_ledger
@@ -621,10 +710,10 @@ def pr_assignment(pr, holds):
         return None
     safety=pr.get('finishLineSafety') or {}
     why = ('Judge this current head through the finish-line flow and record its verdict; '+safety['reason'] if safety.get('state')=='review' else
-           pr_repair(pr) if action == 'repair' else pr_work(pr))
+           (merge_wait_repair(pr) or pr_repair(pr)) if action == 'repair' else pr_work(pr))
     if not why:
         return None
-    if action == 'repair':
+    if action == 'repair' or merge_wait_notice(pr):
         return (f'Repair prerequisites for #{number}', f'Repair PR {pr.get("url") or "#" + number} in its isolated '
                 f'checkout: {why}. Return the repaired head for review. Leave merge and close pending.', why)
     return (('#%s %s' % (number, (pr.get('title') or '')[:60])).strip(),
@@ -2384,6 +2473,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     root = str(root)
     common = project_checkout(root)
     notes = [] if notes is None else notes
+    notes.extend('PR #%s: %s' % (pr['number'], notice) for pr in prs if (notice := merge_wait_notice(pr)))
     def local_row(row):
         return row.get('project_key') == project or (
             not row.get('project_key') and (row.get('project_root') == common or row.get('cwd') in (root, common)
@@ -2450,7 +2540,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         if not assignment:
             continue
         label, brief, why = assignment
-        repair = holds.get(number) == 'repair'
+        repair = holds.get(number) == 'repair' or bool(merge_wait_notice(pr))
         if repair and any(r.get('state') in ('running', 'paused') and
                           (r.get('source_id') == project + '/pr/' + number or
                            ('#' + number) in re.findall(r'#\d+', r['label'])) for r in existing):
@@ -2771,6 +2861,7 @@ def cmd_check(args):
             rows, restarts = restart_ownerless(rows, root, hc_state, None if prs_unread(root) else prs, terms, holds, now_ts())
             bound += restarts
     found = ['FINISH LINE: #%s %s' % (p['number'],p['finishLineSafety']['reason']) for p in prs if (p.get('finishLineSafety') or {}).get('state') in ('hold','review')]
+    found += ['MERGE WAIT: #%s %s' % (pr['number'], notice) for pr in prs if (notice := merge_wait_notice(pr))]
     found += stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
     orders = alloc.merge_orders(root)
@@ -2783,7 +2874,7 @@ def cmd_check(args):
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     watch_state = ask_watch.read_state()
     ask_lines, launches, reclaims, rows, watch_state = ask_watch.watch(
-        [dict(o,status='simon') if str(o.get('pr')) in {str(p['number']) for p in prs if (p.get('finishLineSafety') or {}).get('state') in ('hold','review')} else o for o in items], rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
+        flag_waits(items, prs), rows, prs, now_ts(), lambda w: obligations.owner_alive(w, terms) if terms else None, watch_state,
         apply=args.apply and not hold, ctx={'boundary': boundary, 'cwd': str(root)}, terms=terms)
     found = ask_lines + found
     ask_watch.write_state(watch_state)

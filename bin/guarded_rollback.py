@@ -801,11 +801,11 @@ def github(cwd, capability="github.write", *, deadline=None):
                         raise RuntimeError("Authenticated account changed during the GitHub read")
                 return data
 
-        def run(args):
+        def run(args, *, timeout=30):
             if capability == "github.read" and (len(args) != 2 or args[0] != "api"
                     or not isinstance(args[1], str) or not args[1].startswith("repos/")):
                 raise RuntimeError("the read route accepts only one fixed GET endpoint")
-            return execute(args)
+            return execute(args, timeout)
 
         def graphql(query, *, search=None, timeout=30, verify_viewer=False):
             if not re.match(r"\s*(?:query\b|\{)", query) or re.search(r"\b(?:mutation|subscription)\b", query):
