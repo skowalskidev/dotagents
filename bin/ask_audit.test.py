@@ -3,11 +3,16 @@
 
 Run: python3 bin/ask_audit.test.py
 """
+import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -75,6 +80,7 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
                 ("running", [doc("worker", t=NOW - 25 * 3600)], "do", "missing"), ("running", [doc("reply")], "do", "missing"),
                 ("waiting", [doc("reply", "calendar export button: reply yes to build it")], "do", "waiting"),
                 ("waiting", [doc("reply", "calendar export button is not worth building.")], "do", "missing"),
+                ("waiting", [doc("row", simon=True)], "do", "waiting"), ("waiting", [doc("row")], "do", "missing"),
                 ("answered", [doc("reply")], "question", "answered"), ("answered", [doc("reply")], "do", "claimed"),
                 ("answered", [doc("reply", "calendar export button: not possible, the owner offers no such access")], "do", "answered"),
                 ("dropped", [doc("reply", "calendar export button dropped on our numbers")], "do", "missing"),
@@ -128,6 +134,129 @@ class ProofIsFound(unittest.TestCase):
     def test_a_pull_request_he_names_is_always_a_candidate(self):
         found = aa.Proof([pr(41, "open", "nothing alike")]).candidates({**ask(prs=[41]), "t": T, "sid": "chat"})
         self.assertEqual([d["id"] for d in found], ["PR#41"])
+
+
+class OneListPerMessage(unittest.TestCase):
+    """23 Dec 2026: three runs over one message found 24, 26 and 28 asks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "private" / "asks.json"
+
+    def run_it(self, model, *texts, docs=()):
+        return aa.audit(said(*texts), list(docs), NOW, model, aa.Memory(self.path))
+
+    def test_a_second_run_counts_the_same_asks_without_asking_the_model(self):
+        first, _ = self.run_it(fake([ask()], {1: ("missing", [])}), "add the calendar export button")
+        again, meter = self.run_it(lambda *_: self.fail("the model was asked again"), "add the calendar export button")
+        self.assertEqual([(a["key"], a["state"]) for a in first], [(a["key"], a["state"]) for a in again])
+        self.assertEqual((meter["calls"], meter["kept"], self.path.stat().st_mode & 0o777), (0, 1, 0o600))
+
+    def test_new_proof_brings_an_open_ask_back_to_the_model(self):
+        self.run_it(fake([ask()], {1: ("missing", [])}), "add the calendar export button")
+        asks, _ = self.run_it(fake([], {1: ("done", ["PR#1"])}), "add the calendar export button", docs=[pr(1, "merged")])
+        self.assertEqual([a["state"] for a in asks], ["done"])
+
+    def test_no_verdict_is_asked_again(self):
+        self.run_it(fake([ask()], {}), "add the calendar export button")
+        asks, _ = self.run_it(fake([], {1: ("missing", [])}), "add the calendar export button")
+        self.assertEqual(asks[0]["why"], "because")
+
+    def test_a_long_message_is_read_a_second_time_for_what_was_left_out(self):
+        text = "add the calendar export button. " + "Some background about it. " * 30 + "also fix the login page"
+        shown = []
+
+        def model(system, words, tier):
+            if system is aa.MORE_RULES:
+                shown.append(words)
+                return {"asks": [ask("fix the login page"), ask("the calendar export button")], "nothing": []}, {}
+            return fake([ask()], {1: ("missing", []), 2: ("missing", [])})(system, words, tier)
+        asks, _ = self.run_it(model, text)
+        self.assertEqual([a["quote"] for a in asks], ["add the calendar export button", "fix the login page"])
+        self.assertIn("ALREADY LISTED:\n- add the calendar export button", shown[0])
+
+    def test_newer_instructions_add_asks_and_never_remove_one(self):
+        words = "add the calendar export button and fix the login page"
+        self.run_it(fake([ask()], {1: ("missing", [])}), words)
+        with patch.object(aa, "MORE_RULES", "a newer version"):
+            asks, _ = self.run_it(lambda system, *_: ({"asks": [ask("fix the login page")], "verdicts": []}, {}), words)
+        self.assertEqual([a["quote"] for a in asks], ["add the calendar export button", "fix the login page"])
+
+    def test_an_unreadable_list_stops_the_run(self):
+        self.path.parent.mkdir()
+        self.path.write_text("{")
+        with self.assertRaises(ValueError):
+            self.run_it(fake([ask()], {}), "add the calendar export button")
+
+
+class EveryOpenAskHasAnOwner(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def one(self, state, about="project", docs=()):
+        return aa.audit(said("add the calendar export button"), list(docs), NOW, fake([{**ask(), "about": about}], {1: (state, [d["id"] for d in docs])}))[0]
+
+    def test_a_missing_ask_becomes_one_row_in_his_words_and_closes_on_proof(self):
+        aa.put_down(self.root, self.one("missing"), NOW)
+        self.assertEqual(aa.put_down(self.root, self.one("missing"), NOW + 1), ([], []))
+        row, = aa.obligations.store_state(self.root)[0].values()
+        self.assertEqual((row["state"], row["owner"]), ("open", "orchestrator"))
+        self.assertIn("add the calendar export button", row["item"])
+        self.assertEqual(aa.rows(self.root, NOW + 9), [], "its own open row is no proof")
+        aa.put_down(self.root, self.one("done", docs=[pr(1, "merged")]), NOW + 2)
+        row, = aa.obligations.store_state(self.root)[0].values()
+        self.assertEqual((row["state"], row["reason"]), ("closed", "done: PR#1"))
+
+    def test_a_row_closed_without_proof_opens_again(self):
+        aa.put_down(self.root, self.one("missing"), NOW)
+        rid, = aa.obligations.store_state(self.root)[0]
+        aa.obligations.store_add(self.root, {"t": "close", "id": rid, "ts": NOW + 1, "evidence": "an agent says so"})
+        opened, _ = aa.put_down(self.root, self.one("missing"), NOW + 2)
+        self.assertEqual((len(opened), aa.obligations.store_state(self.root)[0][rid]["state"]), (1, "open"))
+
+    def test_an_ask_about_the_agents_goes_to_the_config_orchestrator(self):
+        aa.put_down(self.root, self.one("missing", about="config"), NOW)
+        self.assertEqual([r["owner"] for r in aa.obligations.store_state(self.root)[0].values()], ["config-orchestrator"])
+
+    def test_waiting_and_running_asks_get_no_second_row(self):
+        self.assertEqual(aa.put_down(self.root, self.one("running", docs=[pr(1, "open")]), NOW), ([], []))
+
+
+class ItRunsByItself(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, value in (("RUNS", Path(tmp.name) / "runs.jsonl"),):
+            p = patch.object(aa, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.a = argparse.Namespace(root="/work/shop", every=2, file=False, days=7)
+
+    def call(self, fn, now, got=None):
+        out = io.StringIO()
+        answer = got if isinstance(got, Exception) else None
+        with patch.object(aa, "one_run", side_effect=answer, return_value=got), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = fn(self.a, now)
+        return code, out.getvalue()
+
+    def test_it_runs_once_per_interval_and_a_failed_run_shows(self):
+        good = aa.audit(said("add the calendar export button"), [], NOW, fake([ask()], {1: ("missing", [])}))
+        self.assertEqual(self.call(aa.report, NOW)[0], 1, "no run at all is a fault")
+        self.assertIn("1 missing", self.call(aa.tick, NOW, good)[1])
+        self.assertIn("last run 60 min ago", self.call(aa.tick, NOW + 3600, good)[1])
+        self.assertEqual(self.call(aa.tick, NOW + 3 * 3600, RuntimeError("gh pr: down"))[0], 3)
+        self.assertIn("1 missing", self.call(aa.tick, NOW + 3 * 3600 + 60, good)[1], "a failed run does not count as one")
+        code, said_ = self.call(aa.report, NOW + 4 * 3600)
+        self.assertEqual(code, 0)
+        self.assertIn("3 runs in 7 days, 1 failed", said_)
+        self.assertIn("gh pr: down", said_)
+
+    def test_a_run_with_failed_calls_is_no_good_run(self):
+        asks, meter = aa.audit(said("add the calendar export button"), [], NOW, lambda *_: (None, {}))
+        self.assertEqual(self.call(aa.tick, NOW, (asks, meter))[0], 3)
 
 
 class TheTable(unittest.TestCase):
