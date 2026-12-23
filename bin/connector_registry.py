@@ -941,9 +941,19 @@ def import_catalogs(documents):
         write_json(catalog_path(doc['boundary']), doc)
 
 
-def catalog_resolved(capability, cwd, boundary, local):
+def catalog_resolved(capability, cwd, boundary, local, roots):
     doc = read_catalog(boundary)
     existing = {r['provider'] + '/' + r['route'] for r in local}
+    # Outcome evidence is local metadata, even when an imported route has no local credentials.
+    # Keep it in the existing boundary health file, never in the exported catalog or an auth record.
+    health = {}
+    own = next((root for root in roots if root['boundary'] == boundary), None)
+    if own:
+        try:
+            data = json.loads((own['path'] / HEALTH).read_text())
+            health = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            pass
     out = []
     chain = doc.get('capabilities', {}).get(capability, [])
     if not chain:
@@ -958,7 +968,8 @@ def catalog_resolved(capability, cwd, boundary, local):
                     'kind': item['kind'], 'scope': item['scope'], 'servesHere': False,
                     'state': 'catalog-only', 'blocker': 'human enablement required' if item['disabled'] else '',
                     'readOnly': item['readOnly'], 'gated': item['gated'], 'related': False,
-                    'registeredUnder': [], 'lastSuccess': None, 'lastFailure': None, 'recipe': None,
+                    'registeredUnder': [], 'lastSuccess': health.get(key, {}).get('lastSuccess'),
+                    'lastFailure': health.get(key, {}).get('lastFailure'), 'recipe': None,
                     'secret': None, 'quietWindow': None, 'root': str(catalog_path(boundary)),
                     'layer': boundary, 'repoFiles': [], 'execution': execution,
                     'rank': len(local) + len(out) + 1})
@@ -1039,7 +1050,7 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
         item['rank'] = rank
         del item['_key']
     if _with_catalog:
-        out.extend(catalog_resolved(capability, cwd, boundary, out))
+        out.extend(catalog_resolved(capability, cwd, boundary, out, roots))
     return out, boundary, project
 
 
@@ -1549,10 +1560,22 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
         manifest, boundary = {}, session_boundary(remote, identity, cwd, roots)
     root = next((item for item in roots if in_session(item, boundary)
                  and provider in item['providers']), None)
-    if root is None:
-        raise RegistryError('no ' + boundary + ' provider named ' + provider)
-    if route_id not in [route['id'] for route in root['providers'][provider].get('routes', [])]:
-        raise RegistryError('provider ' + provider + ' has no route ' + route_id)
+    local = root is not None and route_id in [
+        route['id'] for route in root['providers'][provider].get('routes', [])]
+    if not local:
+        # A route resolve exposes from the same-boundary catalog can record its observed outcome.
+        # This does not install it, provide a recipe/key, or change its catalog-only execution state.
+        doc = read_catalog(boundary)
+        key = provider + '/' + route_id
+        item = doc.get('routes', {}).get(key, {})
+        exposed = any(key in chain for chain in doc.get('capabilities', {}).values())
+        if not (exposed and item.get('provider') == provider and item.get('route') == route_id):
+            if root is None:
+                raise RegistryError('no ' + boundary + ' provider named ' + provider)
+            raise RegistryError('provider ' + provider + ' has no route ' + route_id)
+        root = next((candidate for candidate in roots if candidate['boundary'] == boundary), None)
+        if root is None:
+            raise RegistryError('no configured ' + boundary + ' root for route outcome metadata')
     if outcome not in ('ok', 'fail'):
         raise RegistryError('outcome must be ok or fail')
     if (expires or lifetime) and outcome != 'ok':
