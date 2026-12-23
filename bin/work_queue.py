@@ -2688,6 +2688,28 @@ def cmd_reconcile(args):
     return 75 if result.get('retryable') else 0
 
 
+ACTIONABLE_FINDINGS = ('QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
+                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:')
+
+
+def actionable_findings(lines):
+    """The existing check's fitting-work and stuck-work findings; named human/quota waits stay quiet."""
+    return [line for line in lines if line.startswith(ACTIONABLE_FINDINGS)]
+
+
+def actionable_keys(lines,rows,machines,workers):
+    """Identify a finding by its rule and known entities, never its elapsed time or aggregate counts."""
+    keys=[]
+    for line in lines:
+        rule=line.partition(':')[0]
+        labels=sorted({r['label'] for r in rows if r.get('label') and r['label'] in line})
+        hosts=sorted({name for name in machines if re.search(r'(?<![\w.-])'+re.escape(name)+r'(?![\w.-])',line)})
+        agents=sorted({address for address in workers if address in line})
+        prs=sorted(set(re.findall(r'(?:#|/pull/)([1-9]\d*)',line)))
+        keys.append([rule,hosts,agents,labels,prs])
+    return sorted(keys)
+
+
 def cmd_check(args):
     rows, workers = alloc.read_parked(), read_workers()
     work = None
@@ -2741,7 +2763,7 @@ def cmd_check(args):
         ask_watch.run_actions(launches, reclaims)
         alloc.kick_cleanup('Wake')  # the fleet cleanup pass rides the same cadence, detached and debounced
     if args.json:
-        print(json.dumps({'findings': found, 'summary': summary(rows)}, indent=2))
+        print(json.dumps({'findings': found, 'actionable': actionable_findings(found), 'actionable_keys': actionable_keys(actionable_findings(found),rows,machines_by_name(),workers), 'summary': summary(rows)}, indent=2))
     else:
         print('\n'.join(found + [summary(rows)]))
     return 1 if found else 0

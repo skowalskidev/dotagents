@@ -349,6 +349,25 @@ class FleetDispatch(unittest.TestCase):
         self.assertEqual([r['state'] for r in rows], ['queued', 'queued'])
 
 
+class AuditFindings(unittest.TestCase):
+    def test_audit_keys_keep_entities_and_ignore_elapsed_values(self):
+        rows=[row('run portable tests')]
+        first=['NOT LAUNCHED: run portable tests was handed to box 15 min ago and no worker took it']
+        later=[first[0].replace('15 min','85 min')]
+        self.assertEqual(wq.actionable_keys(first,rows,MACHINES,{}),wq.actionable_keys(later,rows,MACHINES,{}))
+        moved=[later[0].replace('to box','to mac')]
+        self.assertNotEqual(wq.actionable_keys(first,rows,MACHINES,{}),wq.actionable_keys(moved,rows,MACHINES,{}))
+
+    def test_read_only_check_exposes_fitting_and_stuck_work_but_not_human_or_quota_waits(self):
+        with patch.object(wq,'provider_hold',return_value=False):
+            lines,_,_=wq.findings([row('portable work')],{},ts=100,machines=MACHINES,apply=False,
+                                  loads={'mac':LOAD,'box':LOAD},active={'box':0})
+        self.assertTrue(wq.actionable_findings(lines),lines)
+        self.assertEqual(wq.actionable_findings(['HELD: subscription quota','WAITING HUMAN: approval',
+                                                'queue: empty','OTHER PROJECT: 2 rows']),[])
+        self.assertEqual(wq.actionable_findings(['STALLED: worker has failed checks']),['STALLED: worker has failed checks'])
+
+
 class DurablePlatform(unittest.TestCase):
     def test_a_stored_native_constraint_is_not_a_new_cli_preference(self):
         native = dict(row('native validation'), platform='macos', brief='Perform its queued validation')

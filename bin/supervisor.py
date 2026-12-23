@@ -68,10 +68,12 @@ never arguments. Standard library only; Python 3.9+.
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
 import signal
+import shlex
 import subprocess
 import sys
 import time
@@ -136,9 +138,9 @@ def projects_dir() -> Path:
 
 
 # ------------------------------------------------------------------------------------------ observation
-def run(cmd, timeout=20):
+def run(cmd, timeout=20, **kwargs):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **kwargs)
         return r.returncode, r.stdout
     except (OSError, subprocess.TimeoutExpired):
         return -1, ""
@@ -780,27 +782,94 @@ CHAT_IDENTITY = ("HC_TERMINAL_ID", "AGENT_DELEGATED_WORKER", "CLAUDE_CODE_SESSIO
 ASKS_EVERY_S = 30 * 60  # how often this pass offers the check a run; the check itself runs at most every 2 h
 
 
-def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen) -> str:
-    """Start the check on Simon's open asks and the plan check for this project, in the background and on the home machine only."""
+QUEUE_AUTO_START = False  # Enable only in a later reviewed commit after the first ten launches are checked manually.
+
+
+def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
+    """Offer an existing detached project check after the machine-wide pass lock is released; home only."""
     import config_home
     top = "" if dry or not cwd or not config_home.is_home()[0] else run(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()
     root = Path(top).parent if top.endswith("/.git") else None
-    if not root or root.resolve() == (HOME / ".agents").resolve():
-        return "not here"  # the config chats are read with every project
-    stamp = state_dir() / "asks-pass.json"
-    kept = read_json(stamp) or {}
-    if 0 <= t - kept.get(str(root), 0) < ASKS_EVERY_S:
-        return "not due"
+    if not root or kind == 'asks' and root.resolve() == (HOME / ".agents").resolve():
+        return "not here"
+    stamp = state_dir() / ('asks-pass.json' if kind == 'asks' else 'queue-pass.json')
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(json.dumps({**kept, str(root): t}))
+    with stamp.with_suffix('.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 'not due'
+        kept = read_json(stamp) or {}
+        if 0 <= t - kept.get(str(root), 0) < ASKS_EVERY_S:
+            return "not due"
+        checks=('ask_audit.py','auditor.py') if kind=='asks' else ('supervisor.py',)
+        env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
+        try:
+            for check in checks:
+                command=[sys.executable,str(HERE/check),'tick' if kind=='asks' else 'queue-check']
+                start(['nice','-n','15',*command,'--root',str(root)],stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,env=env,cwd=str(root))
+        except OSError as error:
+            return type(error).__name__
+        atomic_file.write_text(stamp,json.dumps({**kept,str(root):t}))
+    return 'started'
+
+
+def queue_result_path(root):
+    return state_dir() / 'queue-results' / (hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()+'.json')
+
+
+def queue_result(root):
+    """Read the queue in a detached child, then notify its live Orchestrator about changed actionable work only."""
+    import config_home
+    if not config_home.is_home()[0]:
+        return {'status':'not here'}
+    import agent_roles
+    import worker_liveness
+    root = str(Path(root).resolve())
+    path = queue_result_path(root)
+    previous = read_json(path) or {}
+    env = {k:v for k,v in os.environ.items() if k != 'HC_TERMINAL_ID'}
+    rc, output = run([sys.executable,str(HERE/'work_queue.py'),'check','--json','--root',root],
+                     timeout=120,env=env,cwd=root)
+    row = dict(root=root,at=now(),status='error', **{k:previous[k] for k in ('last_told','last_target','last_birth','last_version','generation') if k in previous})
     try:
-        for check in ("ask_audit.py", "auditor.py"):
-            start(["nice", "-n", "15", sys.executable, str(HERE / check), "tick", "--root", str(root)], stdin=subprocess.DEVNULL,
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                  env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY})
-    except OSError as error:
-        return type(error).__name__
-    return "started"
+        report = json.loads(output)
+        if rc not in (0,1) or not isinstance(report.get('findings'),list) or not isinstance(report.get('actionable'),list) or not isinstance(report.get('actionable_keys'),list):
+            raise ValueError('invalid read-only queue report')
+        row.update(report=report, **{k:previous[k] for k in ('last_told','last_target','last_birth','generation') if k in previous})
+        actionable = report['actionable']
+        if not actionable:
+            row['status']='idle'
+        else:
+            generation = previous.get('generation',0) + int(previous.get('status')=='idle')
+            row['generation']=generation
+            version = hashlib.sha256(json.dumps([generation,QUEUE_AUTO_START,report['actionable_keys']],sort_keys=True).encode()).hexdigest()[:12]
+            mode = ('From your own native Orchestrator terminal, run `'+shlex.join([sys.executable,str(HERE/'work_queue.py'),'check','--apply','--root',root])+'`; retain every existing hold.' if QUEUE_AUTO_START else
+                    'Automatic starts are off. Check the first ten launches manually before a later reviewed enablement.')
+            body = ('[from supervisor queue audit] Review the changed queue audit for '+Path(root).name+'.\n- '+str(actionable[0])[:200]+
+                    '\n- '+str(len(actionable))+' actionable finding(s); full report '+str(path)+' (version '+version+').\n- '+mode)
+            profile,owner = agent_roles.profile_here(root)
+            target = agent_roles.find(agent_roles.load(),'orchestrator',profile=profile,owner=owner,cwd=root)
+            import scheduled_tasks
+            if target:
+                target = scheduled_tasks.native_parent(target['address'],target.get('created_ms'))
+            if not target:
+                row.update(status='waiting',waiting='No live project Orchestrator for '+root+'; queue stays unchanged and no worker starts.')
+            elif previous.get('last_version')==version and previous.get('last_target')==target['address'] and previous.get('last_birth')==target['created_ms']:
+                row['status']='unchanged'
+            else:
+                result = worker_liveness.dispatch(target['address'],body)
+                if result.get('delivered'):
+                    row.update(status='told',last_told=body,last_target=target['address'],last_birth=target['created_ms'],last_version=version)
+                else:
+                    row.update(status='pending' if result.get('pending') else 'waiting',
+                               waiting='Project Orchestrator '+target['address']+' has not received this queue audit; retry next pass.')
+    except (OSError,ValueError,KeyError,TypeError) as error:
+        row.update(waiting='Queue audit could not be read or delivered: '+type(error).__name__)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    atomic_file.write_text(path,json.dumps(row))
+    return row
 
 
 def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = False, terminal: str = "") -> dict:
@@ -838,7 +907,6 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         result["actions"] += stalled_workers(t, dry, beacons, procs, session, terminal)
         result["actions"] += landers(t, session, live, procs, dry)
         result["cleanup"] = reaper_turn(cwd, session) if event == "turn" and not dry else "reaper tick"
-        result["asks"] = asks_pass(t, cwd, dry)
         over = [x for x in result["stale"] if x["age_min"] >= KPI_STALE_H * 60]
         result["kpi_stale_over_1h"] = len(over)
         if dry:
@@ -863,7 +931,9 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         (state_dir() / "kpi.json").write_text(json.dumps({"ts": t, "event": event, "stale_over_1h": len(over),
                                                           "items": over[:10]}))
         trim_log()
-        return result
+    result["asks"] = asks_pass(t, cwd, dry)
+    result["queue_check"] = asks_pass(t, cwd, dry, kind="queue")
+    return result
 
 
 def apply(pid_: str, t: float = None, observe=None, stop=None, kill_term=None) -> tuple:
@@ -955,9 +1025,12 @@ def summary(t: float = None) -> str:
             closed += len((e.get("spaces") or {}).get("closed") or [])
     k = kpi_state()
     over = k.get("stale_over_1h", 0) if k else "unknown"
+    waits = [read_json(p) or {} for p in (state_dir()/'queue-results').glob('*.json')]
+    pending = ' '.join(row.get('waiting','') for row in waits if row.get('status') in ('waiting','pending','error'))
     return (f"Supervisor (24 h): {proposed} stop(s) proposed, {applied} applied by their owner, {due} left for their "
             f"live owner, {orphans} orphan(s) reported, {requeued} worker(s) re-queued, {dead} in the dead set, {ended} "
-            f"finished worker(s) ended, {closed} space(s) closed; stale items over 1 h now: {over} (SLO 0).")
+            f"finished worker(s) ended, {closed} space(s) closed; stale items over 1 h now: {over} (SLO 0)."
+            + (" Queue audit: " + pending if pending else ""))
 
 
 def kpi_state() -> dict:
@@ -993,6 +1066,8 @@ def main(argv=None) -> int:
     p.add_argument("--event", default="tick")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
+    q = sub.add_parser("queue-check")
+    q.add_argument("--root",required=True)
     sub.add_parser("hook")
     ap_ = sub.add_parser("apply")
     ap_.add_argument("id")
@@ -1003,6 +1078,9 @@ def main(argv=None) -> int:
     k.add_argument("--json", action="store_true")
     sub.add_parser("session-line")
     a = ap.parse_args(argv)
+    if a.cmd == "queue-check":
+        print(json.dumps(queue_result(a.root)))
+        return 0
     if a.cmd == "hook":
         try:
             payload = json.loads(sys.stdin.read() or "{}")

@@ -91,6 +91,124 @@ class AsksCadence(Base):
             self.assertEqual(offer(1e6, cwd=str(self.tmp / ".agents")), "not here")
 
 
+class QueueAudit(Base):
+    def report(self, actionable=True):
+        lines=['CAPACITY: box; queued job fits'] if actionable else ['HELD: waits on a named human step']
+        return json.dumps(dict(findings=lines,actionable=lines if actionable else [],actionable_keys=[['CAPACITY',['box'],['job'],[]]] if actionable else [],summary='queue status'))
+
+    def invoke(self, actionable=True, delivered=None, orchestrator=True):
+        import config_home
+        import agent_roles
+        import worker_liveness
+        target=dict(address='t-project',state='live',created_ms=1) if orchestrator else None
+        with mock.patch.object(config_home,'is_home',return_value=(True,'home')), \
+                mock.patch.object(agent_roles,'profile_here',return_value=('work',False)), \
+                mock.patch.object(agent_roles,'find',return_value=target) as find, \
+                mock.patch('scheduled_tasks.native_parent',return_value=target), \
+                mock.patch.object(worker_liveness,'dispatch',return_value=delivered or {'delivered':True}) as send, \
+                mock.patch.object(sv,'run',return_value=(1,self.report(actionable))) as run, \
+                mock.patch.dict(os.environ,HC_TERMINAL_ID='random-worker'):
+            result=sv.queue_result(str(self.tmp))
+        self.assertNotIn('--apply',run.call_args.args[0])
+        self.assertNotIn('HC_TERMINAL_ID',run.call_args.kwargs['env'])
+        return result,send,find
+
+    def test_queue_audit_is_read_only_before_and_after_the_later_switch(self):
+        self.assertFalse(sv.QUEUE_AUTO_START)
+        result,send,_=self.invoke()
+        self.assertEqual(send.call_args.args[0],'t-project')
+        import worker_liveness
+        with mock.patch.dict(os.environ,clear=True):
+            self.assertEqual(worker_liveness.untagged_sender(send.call_args.args[1]),[])
+        self.assertIn('off',send.call_args.args[1].lower())
+        with mock.patch.object(sv,'QUEUE_AUTO_START',True):
+            result,send,_=self.invoke()
+        self.assertIn('check --apply',send.call_args.args[1])
+        self.assertEqual(send.call_args.args[0],'t-project')
+
+    def test_idle_and_unchanged_results_cost_no_orchestrator_turn(self):
+        _,send,find=self.invoke(actionable=False)
+        send.assert_not_called();find.assert_not_called()
+        self.invoke()
+        _,send,_=self.invoke()
+        send.assert_not_called()
+
+    def test_pending_and_failed_deliveries_are_not_told_and_retry_next_pass(self):
+        for delivery in ({'pending':True},{'delivered':False}):
+            # Keep each result's state distinct while exercising the same durable reader.
+            report=sv.queue_result_path(str(self.tmp))
+            if report.exists(): report.unlink()
+            result,send,_=self.invoke(delivered=delivery)
+            self.assertNotEqual(result['status'],'told')
+            _,send,_=self.invoke()
+            send.assert_called_once()
+
+    def test_elapsed_minutes_and_counts_do_not_send_the_same_finding_again(self):
+        first=self.report()
+        with mock.patch.object(self,'report',return_value=first):self.invoke()
+        changed=json.loads(first);changed['findings']=['CAPACITY: box; queued job fits; waited 85 min, 4 pending']
+        changed['actionable']=changed['findings']
+        with mock.patch.object(self,'report',return_value=json.dumps(changed)):
+            result,send,_=self.invoke()
+        send.assert_not_called()
+
+    def test_failed_read_keeps_delivery_identity_and_does_not_repeat_after_recovery(self):
+        self.invoke()
+        with mock.patch.object(self,'report',return_value='invalid json'):
+            result,send,_=self.invoke()
+        self.assertIn('last_told',result)
+        result,send,_=self.invoke()
+        send.assert_not_called()
+
+    def test_no_live_project_orchestrator_is_a_named_persistent_wait(self):
+        result,send,_=self.invoke(orchestrator=False)
+        send.assert_not_called()
+        self.assertIn('Orchestrator',result['waiting'])
+        stored=json.loads(sv.queue_result_path(str(self.tmp)).read_text())
+        self.assertEqual(stored['waiting'],result['waiting'])
+        self.assertIn('Orchestrator',sv.summary())
+
+    def test_shared_helper_canonicalizes_worktrees_and_starts_only_after_the_pass_lock(self):
+        import config_home
+        repo=self.tmp/'repo';repo.mkdir()
+        subprocess.run(['git','init','-q',str(repo)],check=True)
+        (repo/'a').write_text('a');(repo/'message').write_text('test: seed')
+        subprocess.run(['git','-C',str(repo),'add','a'],check=True)
+        subprocess.run(['git','-C',str(repo),'-c','user.name=t','-c','user.email=t@example.invalid',
+                        '-c','commit.gpgsign=false','commit','-q','-F',str(repo/'message')],check=True)
+        worktree=self.tmp/'worktree'
+        subprocess.run(['git','-C',str(repo),'worktree','add','-q','--detach',str(worktree)],check=True)
+        calls=[]
+        with mock.patch.object(config_home,'is_home',return_value=(True,'home')):
+            first=ASKS_PASS(10000,str(repo),False,start=lambda argv,**kw:calls.append((argv,kw)),kind='queue')
+            second=ASKS_PASS(10001,str(worktree),False,start=lambda *a,**kw:None,kind='queue')
+        self.assertEqual((first,second),('started','not due'))
+        self.assertEqual(calls[0][0][-1],str(repo))
+        self.assertNotIn('HC_TERMINAL_ID',calls[0][1]['env'])
+        import contextlib
+        held=[]
+        @contextlib.contextmanager
+        def lock():
+            held.append(True)
+            try: yield True
+            finally: held.pop()
+        def detached(*a,**kw):
+            self.assertFalse(held,'deferred checks started while the machine-wide pass lock was held')
+            return 'started'
+        with mock.patch.object(sv,'pass_lock',side_effect=lock),mock.patch.object(sv,'asks_pass',side_effect=detached), \
+                mock.patch.object(sv,'task_files',return_value=[]),mock.patch.object(sv,'ps_table',return_value={}), \
+                mock.patch.object(sv,'live_sessions',return_value={}),mock.patch.object(sv,'lease_guard',return_value=(set(),set())), \
+                mock.patch.object(sv,'stalled_workers',return_value=[]),mock.patch.object(sv,'landers',return_value=[]):
+            sv.run_pass(cwd=str(repo))
+
+    def test_no_check_starts_off_home(self):
+        import config_home
+        with mock.patch.object(config_home,'is_home',return_value=(False,'server')),mock.patch.object(sv,'run') as run:
+            result=sv.queue_result(str(self.tmp))
+        run.assert_not_called()
+        self.assertEqual(result['status'],'not here')
+
+
 class Classify(Base):
     def test_phases(self):
         t = time.time()
