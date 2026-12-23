@@ -551,6 +551,58 @@ def test_one_set(tmp: Path):
     body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)
     engine("one-set", str(body), "--new", str(fresh))
     check(body.read_text() == top + evidence_set("ddd4444") + foot, f"one-set --new did not replace in place:\n{body.read_text()}")
+
+
+def test_live_body_safety():
+    """A missing/empty fetch or a concurrent edit cannot be used for a live replacement."""
+    from unittest import mock
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("pr_evidence_live_body", ENGINE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = SimpleNamespace(body=None, repo="example/repo", pr="7", repin="a" * 40, apply=True)
+    endpoint = "repos/example/repo/pulls/7"
+    initial = {"body": "## TLDR\n\nKeep the original description.\n"}
+    for bad in ({}, {"body": None}, {"body": ""}, {"body": "  \n"}):
+        with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(bad))) as api:
+            try:
+                mod.cmd_evidence_base(args)
+            except SystemExit:
+                pass
+            else:
+                check(False, "evidence-base accepted an empty or missing live body")
+            check(len(api.call_args_list) == 1, "empty fetch reached a mutation or extra API call")
+    replies = [SimpleNamespace(stdout=json.dumps(initial)),
+               SimpleNamespace(stdout=json.dumps({"body": "A concurrent author edit."}))]
+    with mock.patch.object(mod.subprocess, "run", side_effect=replies) as api:
+        try:
+            mod.cmd_evidence_base(args)
+        except SystemExit:
+            pass
+        else:
+            check(False, "evidence-base overwrote a concurrent body edit")
+        check(all("PATCH" not in call.args[0] for call in api.call_args_list),
+              "concurrent edit reached PATCH")
+    with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(initial))) as api:
+        mod.cmd_evidence_base(args)
+        calls = [call.args[0] for call in api.call_args_list]
+        check(len(calls) == 3 and "PATCH" in calls[-1], "unchanged valid body did not reach one PATCH")
+        check(all(endpoint in call for call in calls), "live body operation omitted its repository")
+    one_args = SimpleNamespace(body=None, repo="example/repo", pr="7", new=None, head=None, apply=True)
+    fake_gate = mod.landing_gate()
+    with mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps({"body": "", "head": {"sha": "b" * 40}}))) as api, \
+         mock.patch.object(mod, "landing_gate", return_value=fake_gate), \
+         mock.patch.object(fake_gate, "fetch_comments", return_value=("tester", [])), \
+         mock.patch.object(fake_gate, "viewer", return_value="tester"):
+        try:
+            mod.cmd_one_set(one_args)
+        except SystemExit:
+            pass
+        else:
+            check(False, "one-set accepted an empty live body")
+        check(len(api.call_args_list) == 1, "one-set empty fetch reached mutation/comment deletion")
+
+
 def test_evidence_base(tmp: Path):
     """BEFORE is the base the PR was opened on, recorded once and reused across iterations and merges of main
     (Simon, 15 Dec 2026: "BEFORE must mean before this PR came about, not the previous iteration")."""
@@ -643,6 +695,7 @@ def main() -> int:
         test_size_images(tmp)
         test_one_set(tmp)
         test_evidence_base(tmp)
+        test_live_body_safety()
         test_fold_comment()
         test_fails_fast(tmp)
         test_visible(tmp)
