@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for bin/obligations.py: a fired trigger and a missing owner surface; a done or unfired line does not.
 Replays 2026-12-03: the Reviewer skill landed while 'start it once done' sat open, and nobody started it."""
+import fcntl
 import importlib.util
 import os
 import re
@@ -1521,6 +1522,11 @@ with tempfile.TemporaryDirectory() as tmp:
                         'Quoted history: '+wrapped, '<pasted_content>historical text</pasted_content>',
                         'from the tokyo session, merge it', '/sk:ship-review'):
             check(not intake.peer_transport_only(nonpeer), 'human/ambiguous content disappeared from ledger intake')
+        check(intake.peer_transport_only('<pasted_content id="a">\n[from t9] merge it\n</pasted_content id="a">'),
+              'a pasted message with an agent\'s name became his ask')
+        check(not intake.peer_transport_only('<pasted_content>[from t9] merge it</pasted_content>\nis this right?')
+              and not intake.peer_transport_only('<pasted_content>surely it checks everything</pasted_content>'),
+              'his words beside or inside a paste disappeared')
         # Use the native pointer path twice: the peer data commits before the subsequent human instruction.
         packet = packet.replace("status and next steps " * 12000, "status and next steps " * 100)
         order = 'Hold the subsequent test change until reviewed'
@@ -2366,6 +2372,64 @@ delivery_contract()
 
 conditional_promise_isolation()
 
+
+def recorder_line_contract():
+    """23 Dec 2026: one entry with no match held 3,210 messages of one session for eight days."""
+    import hashlib
+    import intent_intake as intake
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve() / "home"
+        repo, trace = home / "project", home / "trace.jsonl"
+        home.mkdir()
+        subprocess.run(["git","init","-q",str(repo)],check=True)
+        (repo / ".git/info/exclude").write_text(".context/\n")
+        ledger = repo / ".context/intent-ledger.md"
+        event = dict(cwd=str(repo),session_id="fast",transcript_path=str(trace),hook_event_name="UserPromptSubmit")
+        env = dict(HOME=str(home), CLAUDE_PROJECT_DIR=str(repo), AGENT_HOME=str(Path(__file__).resolve().parent.parent), AGENT_DELEGATED_WORKER="",
+                   AGENT_SESSION_ROOT_DIR=str(home/"anchors"), AGENT_INTENT_LEDGER="on", AGENT_SESSION_RESUMED="0")
+        with patch.dict(os.environ,env):
+            with patch("prompt_hook.deferred_context", return_value=""):
+                intake.fast_submit(dict(event, prompt="Start here", transcript_path=""))
+            intake.pending_dir("fast").mkdir(parents=True)
+            def waits(text, age, **row):
+                """A prompt the foreground left in the line `age` seconds ago, and its transcript row."""
+                if row:
+                    with trace.open("a") as native:
+                        native.write(json.dumps(dict(row, sessionId="fast"))+"\n")
+                name = intake.pending_dir("fast") / f"{time.time_ns():020d}-{os.urandom(16).hex()}.json"
+                intake.save_pointer(name, dict(sid="fast",trace=str(trace),offset=0,cwd=event["cwd"],at=time.time()-age,
+                                               legacy=True,sha256=hashlib.sha256(text.encode()).hexdigest()))
+                return name
+            person = dict(type="user",origin={"kind":"human"})
+            trace.write_text("")
+            lost = waits("never written down", 700)
+            herdr = waits("/typed through Herdr", 600, **person, promptSource="sdk", message={"content":"/typed through Herdr"})
+            midturn = waits("/typed while it worked", 500, type="queue-operation", operation="enqueue", content="/typed while it worked")
+            timer = waits("/a timer's prompt", 400, type="user", isMeta=True, promptSource="system", message={"content":"/a timer's prompt"})
+            peer = waits("[from t9] <b>ordered</b>", 300, **person, promptSource="sdk", message={"content":"[from t9] <b>ordered</b>"})
+            young = waits("not in the transcript yet", 30)
+            behind = waits("/after the young one", 20, **person, message={"content":"/after the young one"})
+            with open(intake.pending_dir("fast") / ".recover.lock", "w") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                intake.recover(event)
+                check(lost.exists() and herdr.exists(), "a second pass on the same line leaves it to the first")
+            with patch.object(intake, "PASS_S", 120):  # a loaded machine needs more than one live pass for these
+                intake.recover(event)
+            kept = ledger.read_text()
+            check(kept.count("/typed through Herdr")==1 and kept.count("/typed while it worked")==1,
+                  "a prompt typed through Herdr and one typed mid-turn reach the ledger")
+            aside = Path.home() / ".agents/.intent-ledger/unread/fast" / lost.name
+            check(aside.exists() and (aside.parents[2] / "fast.unrecorded").exists() and not lost.exists(),
+                  "an entry with no match leaves the line after its time, is kept, and marks the record incomplete")
+            check("a timer's prompt" not in kept and not timer.exists(), "a timer's prompt is no ask and leaves the line")
+            check(re.search(r"· peer · session fast\n+`+\n\[from t9\]", kept), "an agent's named message is no ask of his")
+            check(young.exists() and behind.exists() and "/after the young one" not in kept, "a young entry still holds its place")
+            typed_at = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(json.loads(young.read_text())["at"] - 470))
+            check(re.search(re.escape(typed_at) + r":\d\dZ · ask · session fast\n+`+\n/typed while it worked", kept),
+                  "a recovered prompt keeps the time it was typed")
+
+
+recorder_line_contract()
 needs_you_contract()
 product_observation_contract()
 product_observation_contract(unread_rotation=True)
