@@ -183,6 +183,113 @@ class ProofIsFound(unittest.TestCase):
         found = aa.Proof([pr(41, "open", "nothing alike")]).candidates({**ask(prs=[41]), "t": T, "sid": "chat"})
         self.assertEqual([d["id"] for d in found], ["PR#41"])
 
+    def test_open_pr_brings_its_two_newest_question_paragraphs_without_shared_words(self):
+        replies = [{"t": T + t, "sid": "other", "text":
+                    "An unrelated status paragraph on something else.\n\n"
+                    + f"#4242: Your call: reply `wording ok` for revision {t}."} for t in (60, 240, 120)]
+        questions = aa.reply_docs(replies)
+        distractors = [doc("reply", "#42420: reply yes for this other change.", t=T + 300, sid="other", id="REPLY other number"),
+                       doc("reply", "#4242 has a green check and is still being prepared.", t=T + 360, sid="other", id="REPLY no question"),
+                       doc("reply", "#4242: reply yes to an old copy.", t=T, sid="other", id="REPLY before ask")]
+        found = aa.Proof([pr(4242, "open"), *questions, *distractors]).candidates({**ask(), "t": T, "sid": "chat"})
+        got = [d for d in found if d["kind"] == "reply"]
+        self.assertEqual([d["t"] for d in got], [T + 240, T + 120])
+        self.assertTrue(all(d["text"].startswith("#4242:") and "unrelated status" not in d["text"] for d in got))
+
+    def test_each_open_candidate_gets_questions_and_closed_candidates_do_not(self):
+        docs = [pr(4242, "open"), pr(4343, "open"), pr(4444, "merged"), pr(4545, "closed, not merged")]
+        replies = aa.reply_docs([{"t": T + 60, "sid": f"other-{n}", "text":
+                                 f"https://example.test/o/app/pull/{n}: reply yes to this wording."} for n in (4242, 4343, 4444, 4545)])
+        found = aa.Proof(docs + replies).candidates({**ask(prs=[4242, 4343, 4444, 4545]), "t": T, "sid": "chat"})
+        self.assertEqual([d["text"] for d in found if d["kind"] == "reply"], [d["text"] for d in replies[:2]])
+
+
+class WaitingAndHoldRegressions(unittest.TestCase):
+    """Synthetic transport and prompt contracts; saved cases still judge the real model's decisions."""
+
+    WAIT_RULE = ('When the next step is his answer to a question a reply put to him, use "waiting" even with an open pull request '
+                 'or a live worker, and name the question; when our own work comes first, use "running".')
+    HOLD_RULE = ('For "kept", name only proof that belongs to the hold, in both proof and reason; '
+                 'a merged pull request named there counts as a breach.')
+
+    def check(self, docs, state, proof, why, kind="do", required=None, shown=()):
+        quote = "hold the calendar export button" if kind == "hold" else "add the calendar export button"
+
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": [ask(quote, kind)]}, {}
+            if required:
+                self.assertIn(required, system)
+            for item in shown:
+                self.assertIn(item, text)
+            return {"verdicts": [{"id": "a1", "state": state, "proof": proof, "why": why}]}, {}
+
+        got, _ = aa.audit(said(quote), docs, NOW, model)
+        return got[0]
+
+    def test_unanswered_pr_question_wins_over_open_pr_and_live_worker(self):
+        question, = aa.reply_docs([{"t": T + 60, "sid": "other", "text": "#4242: Your call: reply `wording ok` to approve this wording."}])
+        docs = [pr(4242, "open"), doc("worker", t=NOW - 60), question]
+        got = self.check(docs, "waiting", [d["id"] for d in docs], "Waiting for his wording approval.",
+                         required=self.WAIT_RULE, shown=[question["text"]])
+        self.assertEqual(got["state"], "waiting")
+        self.assertIn(question["id"], got["proof"])
+
+    def test_our_work_first_stays_running_with_a_future_question(self):
+        question, = aa.reply_docs([{"t": T + 60, "sid": "other", "text":
+                                  "#4242: I must fix the failing checks first; after that, reply `wording ok`."}])
+        docs = [pr(4242, "open"), doc("worker", t=NOW - 60), question]
+        got = self.check(docs, "running", [d["id"] for d in docs], "Fix the failing checks before asking for his approval.")
+        self.assertEqual(got["state"], "running")
+
+    def test_his_later_answer_ends_waiting(self):
+        question, = aa.reply_docs([{"t": T + 60, "sid": "other", "text": "#4242: Your call: reply `wording ok` to approve this wording."}])
+        answer = doc("his", "calendar export button: wording ok", t=T + 120)
+        docs = [pr(4242, "open"), question, answer]
+        got = self.check(docs, "running", [d["id"] for d in docs], "He approved the wording; the agent can finish.", shown=[answer["text"]])
+        self.assertEqual(got["state"], "running")
+        self.assertIn(answer["id"], got["proof"])
+
+    def test_an_unrelated_merge_is_not_named_as_hold_proof_or_reason(self):
+        held = pr(4242, "open")
+        unrelated = {**pr(4343, "merged", "A separate account settings repair"), "made": T + 60}
+        got = self.check([held, unrelated], "kept", [held["id"]], "The held pull request remains open.", kind="hold",
+                         required=self.HOLD_RULE, shown=["PR#4343 | merged | A separate account settings repair"])
+        self.assertEqual((got["state"], got["proof"]), ("kept", [held["id"]]))
+
+    def test_a_held_merge_still_breaks_the_hold_in_proof_or_reason(self):
+        held = pr(4242, "merged")
+        for proof, why in (([held["id"]], "The held change merged."), ([], "PR#4242 merged."), ([], "The held #4242 merged.")):
+            with self.subTest(proof=proof, why=why):
+                got = self.check([held], "kept", proof, why, kind="hold")
+                self.assertEqual(got["state"], "missing")
+                self.assertIn("merged after it", got["why"])
+
+    def test_waiting_still_needs_a_question_or_his_open_row(self):
+        got = self.check([pr(4242, "open")], "waiting", ["PR#4242"], "The model assumes he must approve.")
+        self.assertEqual(got["state"], "missing")
+        self.assertIn("no question to him", got["why"])
+
+    def test_added_pr_questions_keep_the_existing_judge_batch_size(self):
+        docs = [pr(n, "open") for n in range(4242, 4248)]
+        docs += aa.reply_docs([{"t": T + t, "sid": f"other-{n}", "text": f"#{n}: reply yes to this wording. " + "Details. " * 70}
+                               for n in range(4242, 4248) for t in (60, 120)])
+        messages = said(*(f"add the calendar export button for group {i}" for i in range(12)))
+        listed = [ask(m["text"], prs=range(4242, 4248), at=m["id"]) for m in messages]
+        shown = []
+
+        def model(system, text, tier):
+            if system is aa.LIST_RULES:
+                return {"asks": listed}, {}
+            shown.append(text)
+            for n in range(4242, 4248):
+                self.assertIn(f"#{n}: reply yes", text)
+            return {"verdicts": []}, {}
+
+        aa.audit(messages, docs, NOW, model)
+        self.assertGreater(len(shown), 1)
+        self.assertTrue(all(len(text) <= 45_000 for text in shown), [len(text) for text in shown])
+
 
 class OneListPerMessage(unittest.TestCase):
     """23 Dec 2026: three runs over one message found 24, 26 and 28 asks."""
