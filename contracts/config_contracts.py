@@ -1684,6 +1684,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The suite proves the thing works and spends nothing doing it.",
         "purpose": "Test structure, the edge-case hunt before every walkthrough, the pre-merge end-to-end walk on a local stack, the old app build walk against the new backend, production compatibility gates, local time-driven simulations, production-data preview fidelity and the no-billable-calls guarantee.",
         "criteria": [
+            "Money and access verification reads through the real database policy as each scenario's actual user, records role and observed rows, and proves another-user refusal; privileged or stubbed entitlement reads do not prove client access.",
             "Owns the resource preflight: before a session's first heavy run, the worker cap comes from the tool's documented default, available memory and measured per-worker peak, keeping 25% free; an oversubscription OOM or timeout is a missed preflight.",
             "Local load tests prove process-wide egress isolation before startup; native transports and persisted settings are covered, and unguarded arms stay blocked.",
             "Benchmark arms record declared host-contention ceilings and samples; contaminated or incomparable arms are INVALID, excluded from verdicts and rerun under matched clean conditions.",
