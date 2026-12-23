@@ -51,15 +51,14 @@ def brief(words, plan, evidence, moment):
     return "\n\n".join([role()["moments"][moment]] + [f"=== {name} ===\n{text.strip()}" for name, text in parts])
 
 
-def call(text):
-    """(answer, {seconds, tokens}); the answer is None when no usable one came back."""
-    stub = os.environ.get("AGENT_AUDITOR_STUB")
+def model(system, text, tier=None, stub=None):
+    """(the answer's JSON object or None, {seconds, tokens}); one fresh call with no tools and no chat."""
     started = time.monotonic()
     if stub is not None:  # tests
         raw, usage = stub, {}
     else:
-        argv = [str(HERE / "claude-launch.py"), "-p", "--safe-mode", *agent_setup.launch_flags("anthropic", role()["model_role"]),
-                "--tools", "", "--no-session-persistence", "--output-format", "json", "--system-prompt", role()["instructions"]]
+        argv = [str(HERE / "claude-launch.py"), "-p", "--safe-mode", *agent_setup.launch_flags("anthropic", tier or role()["model_role"]),
+                "--tools", "", "--no-session-persistence", "--output-format", "json", "--system-prompt", system]
         try:
             p = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=tempfile.gettempdir(),
                                env={**os.environ, "AGENT_DELEGATED_WORKER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
@@ -70,10 +69,19 @@ def call(text):
     meta = {"seconds": round(time.monotonic() - started), "tokens": sum(v for v in usage.values() if isinstance(v, int))}
     try:
         got = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+        return (got, meta) if isinstance(got, dict) else (None, {**meta, "error": "unreadable"})
+    except ValueError:
+        return None, {**meta, "error": "unreadable"}
+
+
+def call(text):
+    """(findings and advice, {seconds, tokens}); the answer is None when no usable one came back."""
+    got, meta = model(role()["instructions"], text, stub=os.environ.get("AGENT_AUDITOR_STUB"))
+    try:
         findings = [{k: str(f[k]).strip() for k in ("kind", "step", "why", "fix")} for f in got["findings"]]
         advice = [str(a).strip() for a in got.get("advice") or []]
-    except (ValueError, KeyError, TypeError):
-        return None, {**meta, "error": "unreadable"}
+    except (KeyError, TypeError, AttributeError):
+        return None, {"error": "unreadable", **meta}
     return {"findings": [f for f in findings if f["kind"] in KINDS],
             "advice": advice + [f"{f['step']}: {f['why']}" for f in findings if f["kind"] not in KINDS]}, meta
 
