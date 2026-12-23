@@ -4950,6 +4950,7 @@ KPI_HOMES = {
             {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
             {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
             {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'Repeat until it comes back with nothing actionable.'},
+            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
         ),
         "DON'T stop with a part missing, and don't wait for him to run the skill.": (
             {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},

@@ -58,7 +58,8 @@ class KpiHomeTests(unittest.TestCase):
         text = (ROOT / 'KPIS.md').read_text()
         pointer = required("Written in the config's language", '`references/config-writing-standard.md` § Reference a config part')
         self.assertIn('Full rules: `references/config-writing-standard.md`;', text)
-        problems = suite.kpi_home_problems(text.replace('; '+pointer, '', 1))
+        self.assertIn(', Reference a config part', text)
+        problems = suite.kpi_home_problems(text.replace(', Reference a config part', '', 1))
         self.assertTrue(any("Written in the config's language: exact section home absent" in p and 'Reference a config part' in p for p in problems), problems)
 
     def test_deleted_rule_text_under_an_unchanged_heading_is_red(self):
@@ -99,6 +100,18 @@ class KpiHomeTests(unittest.TestCase):
         homes = copy.deepcopy(KPI_HOMES)
         next(iter(homes['Ask coverage'].values()))[0].pop('phrase')
         self.assertTrue(any('home phrase absent from its section' in p for p in suite.kpi_home_problems((ROOT / 'KPIS.md').read_text(), homes)))
+
+    def test_an_ambiguous_short_section_pointer_is_red(self):
+        text = (ROOT / 'KPIS.md').read_text()
+        self.assertIn('§§ Phase 2, Phase 3, Phase 5, Phase 6', text)
+        changed = text.replace('§§ Phase 2, Phase 3, Phase 5, Phase 6', '§§ Phase, Phase 3, Phase 5, Phase 6', 1)
+        self.assertTrue(any('ambiguous section pointer' in p for p in suite.kpi_home_problems(changed)))
+        self.assertTrue(any('Phase' in p for p in suite.kpi_pointers_lost(changed)))
+
+    def test_a_unique_short_start_resolves_to_the_whole_heading(self):
+        text = '## Regression check: prove existing paths\nA rule.\n## Other\nAnother rule.\n'
+        self.assertEqual([hit[2] for hit in suite.kpi_section_matches(text, 'Regression check')],
+                         ['Regression check: prove existing paths'])
 
     def test_a_comma_in_one_section_is_not_a_section_list(self):
         value = '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools'
