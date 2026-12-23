@@ -1303,6 +1303,9 @@ TEST: the PR's `## Regression check` table has one row per modified pre-existing
 base-vs-head result (the fix for a reused sign-in screen whose buttons floated mid-screen at its new
 call site while every automated suite passed; a human found it on a walk).
 
+Prove on the refreshed head that people see
+   only the same or better: no lost path, no slower load, no fewer or worse results.
+
 ## Prove each test fails without the change
 
 **DO show every COVERED row's test failing without the change, on every Standard and Deep PR, on the
