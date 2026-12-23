@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Pins bin/decision_ledger.py and its native decision journal. The first case replays the 28 Nov 2026
-incident with generic names: "when you're done, auto merge" typed while the PR did not exist, "not A, the
-one you're working on now", "ie the new rule after the split"; the PR B opened later. The order binds to B,
-the guard allows B and denies A, a later hold blocks, and the ledger survives a restart (each hook call is a
-new process). No model call: the Haiku step runs on CLAUDE_HAIKU_JUDGE_STUB."""
+"""Pins bin/decision_ledger.py and its native decision journal: an order binds only through his own words or the one PR
+in the message he answered, only a named order reaches a worker, a withdrawn one is taken back. The 28 Nov 2026 words
+("when you're done, auto merge" typed while the PR did not exist, "not A, the one you're working on now") now stay open and
+ask once: a model's guess bound such an order to the wrong PR (24 Dec 2026). The guard allows B and denies A, a later hold
+blocks, and the ledger survives a restart (each hook call is a new process). No model call: the Haiku step runs on
+CLAUDE_HAIKU_JUDGE_STUB."""
 
 from __future__ import annotations
 
@@ -27,9 +28,9 @@ TMP = Path(tempfile.mkdtemp(prefix="decision-ledger-"))
 PROJECT = TMP / "project"
 STUB = TMP / "stub.json"
 PRS = TMP / "prs.json"
-M1 = "ok when you are done auto merge"
-M2 = "no not 1528, the one you are working on now"
-M3 = "ie the new rule after we changed to the split"
+M1 = "merge the banner label PR when its checks pass"
+M2 = "merge the banner label PR after it is ready"
+M3 = "merge the banner label PR once CI passes"
 A, B = "1528", "1556"
 
 
@@ -93,6 +94,14 @@ def hook(env: dict, payload: dict) -> str:
 
 def prompt(env: dict, text: str) -> str:
     return hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1"})
+
+
+def replied(env: dict, text: str, reply: str) -> str:
+    """His prompt under a message that is already in the transcript."""
+    path = TMP / "answered.jsonl"
+    path.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
+                                                                "content": [{"type": "text", "text": reply}]}}) + "\n")
+    return hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1", "transcript_path": str(path)})
 
 
 def decision(action, quote, target="", text="", exclude=(), condition="when_done", supersedes=()):
@@ -263,7 +272,7 @@ def order_survives_timeouts(env: dict, dl) -> None:
     os.environ["CLAUDE_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(PROJECT)  # an earlier case points it elsewhere
     prs(("2043", "Backfill missed upgrades to Meta", "poi-2043-backfill"), ("2044", "Other fix", "poi-2044"))
     stub({"decision-extract": "timeout", "decision-bind": "timeout"})
-    prompt(env, said)
+    replied(env, said, "The backfill in PR #2043 is ready. Merge it when its checks pass, or do you want to look first?")
     check(not any(d.get("pr") == "2043" for d in dl.replay(PROJECT).values()),
           "fixture: a timed-out extraction logged a decision")
     check('"t": "unextracted"' in (PROJECT / ".context" / "decisions.jsonl").read_text(),
@@ -1399,7 +1408,7 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
                              "target_text": "", "exclude": [], "condition": "now", "supersedes": [], "open_before": [], "head": "",
                              "ts": at, **row})
         add("old", 25), add("fresh", 23), add("named", 400, target="12"), add("yes", 400, action="approve"), add("again", 400)
-        add("bound", 400), add("work", 30, condition="when_done", target_text="the gift copy change", open_before=["5"])
+        add("bound", 400), add("work", 30, condition="when_done", target_text="banner label", quote="merge the banner label PR", open_before=["5"])
         add("stale", 24 * 8, condition="when_done", target_text="the other change")
         dl.append(root, {"t": "bind", "id": "bound", "pr": "9"})
         def state():
@@ -1409,10 +1418,10 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
         check(state() == want, f"only an order that names no PR lapses: {state()}")
         check(not dl.carriable(dl.replay(root)["old"]), "a lapsed order never comes back on its own")
         shown = dl.lapsed_rows(dl.replay(root))
-        check([d["id"] for d, _ in shown] == ["old", "stale"] and '"merge this"' in shown[0][1],
+        check([d["id"] for d, _ in shown] == ["old", "fresh", "work", "stale"] and '"merge this"' in shown[0][1],
               f"a lapsed order is shown with his words, one from long ago is not: {shown}")
         dl.append(root, {"t": "lapse-shown", "id": "old"})
-        check([d["id"] for d, _ in dl.lapsed_rows(dl.replay(root))] == ["stale"], "it is shown once")
+        check([d["id"] for d, _ in dl.lapsed_rows(dl.replay(root))] == ["fresh", "work", "stale"], "it is shown once")
         offered = []
         def judge(kind, data, **_):
             offered.append([c["number"] for c in data["candidates"]])
@@ -1420,8 +1429,8 @@ def test_an_unnamed_merge_order_lapses_after_a_day(dl):
         with patch.object(dl, "_haiku", judge):
             dl.bind(root, [{"number": "5", "title": "older"}])
             check(state()["work"] == ("pending", "") and not offered, "a day later a PR that was open already is not its work")
-            dl.bind(root, [{"number": "5", "title": "older"}, {"number": "7", "title": "gift copy"}])
-        check(offered[0] == ["7"] and state()["work"] == ("pending", "7"), f"the PR its own work opens still binds: {offered}")
+            dl.bind(root, [{"number": "5", "title": "older"}, {"number": "7", "title": "Banner label"}])
+        check(not offered and state()["work"] == ("pending", "7"), "its own description binds without a model guess")
         lines = (root / dl.STORE).read_text().splitlines()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()), \
                 patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
@@ -1758,17 +1767,193 @@ def test_an_empty_git_folder_is_no_checkout(dl) -> None:
             check(dl.checkout_of(top / path) == top / want, f"{path} was read as {dl.checkout_of(top / path)}")
 
 
+def grounded_binding_and_withdrawal_cases(dl):
+    """Invented fixtures: human scope is code-bound; only named orders travel; withdrawals are delivered once."""
+    import monitoring_only
+    import lost_machine
+    candidates = [dict(number="731", title="Banner label controls", branch="feature/banner-label", head="a" * 40),
+                  dict(number="732", title="Trace console update", branch="feature/trace", head="b" * 40)]
+
+    def capture(root, words, previous="", target="732", description="the assistant's banner-label summary", inventory=None, excluded=()):
+        verdict = {"data": {"decisions": [dict(action="merge", target=target, target_text=description,
+                                                quote=words, condition="when_ready", exclude=list(excluded))]}}
+        with patch.object(dl, "_extract", return_value=(verdict, False)), patch.object(dl, "not_his", return_value=""), \
+                patch.object(monitoring_only, "origin_slug", return_value="example/tooling"):
+            dl.record(root, {"session_id": "fixture", "prompt": words, "prior_reply": previous[-1500:], "binding_reply": previous}, prs=candidates if inventory is None else inventory, captured=True)
+        return next((d for d in dl.replay(root).values() if d["action"] == "merge" and d["quote"] == words), None)
+
+    def relay_context(root):
+        stack = __import__('contextlib').ExitStack()
+        stack.enter_context(patch.object(monitoring_only, "origin_slug", return_value="example/tooling"))
+        stack.enter_context(patch.object(dl, "relay_machines", return_value=["fixture-box"]))
+        stack.enter_context(patch.object(dl, "_owner", return_value="fixture-box/t3"))
+        stack.enter_context(patch.object(dl, "_set_draft", return_value=False))
+        delivered = stack.enter_context(patch.object(dl, "_deliver", return_value=True))
+        told = stack.enter_context(patch.object(lost_machine, "tell", return_value=True))
+        return stack, delivered, told
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        words = "please merge it after checks pass"
+        row = capture(root, words, "The review is finished.")
+        with patch.object(dl, "_haiku", return_value={"data":{"pr":"732"}}) as model:
+            dl.bind(root, candidates)
+        state = dl.replay(root)
+        check(not state[row["id"]]["pr"] and not model.called, "a capture/bind model guess selected an unnamed PR")
+        check(not dl.relay_wants(state), "an unnamed order produced a relay")
+        try:
+            dl.forward(root, row["id"], "example/tooling")
+            check(False, "an unnamed order produced a signed token")
+        except SystemExit:
+            pass
+        stack, delivered, told = relay_context(root)
+        with stack:
+            dl.sync(root)
+            check(not delivered.called and not told.called, "the wrong binding reached a worker")
+        notices = dl.lapsed_rows(dl.replay(root))
+        check(len(notices)==1 and 'merge #N' in notices[0][1] and words in notices[0][1], "unbound question missing its exact reply")
+        dl.append(root, dict(t="lapse-shown", id=row["id"]))
+        check(not dl.lapsed_rows(dl.replay(root)), "the unbound question repeated")
+        dl.append(root, dict(t="decision", id="legacy-unbound", action="merge", target="", target_text="banner label",
+                             quote=words, condition="when_ready", session="fixture"))
+        dl.bind(root, candidates)
+        check(not dl.replay(root)["legacy-unbound"]["pr"], "legacy target_text supplied words missing from his quote")
+
+    for words, previous, choices, expected in (
+            ("merge the banner label PR when green", "", candidates, "731"),
+            ("merge it after checks pass", "PR #731 is ready.", candidates, "731"),
+            ("yes merge it and deploy", "PR #731 is ready.",
+             [candidates[0], {**candidates[1], "title": "And deploy"}], "731"),
+            ("merge it to main", "PR #731 is ready.", candidates, "731"),
+            ("merge this and deploy", "PR #731 is ready.", candidates, "731"),
+            ("merge that to main", "PR #731 is ready.", candidates, "731"),
+            ("merge the banner label PR", "PR #732 is ready.", candidates, ""),
+            ("merge it after checks pass", "https://github.com/example/tooling/pull/731", candidates, "731"),
+            ("merge it after checks pass", "https://github.com/elsewhere/tooling/pull/731", candidates, ""),
+            ("merge all the housekeeping PRs", "PR #731 is ready.", candidates, ""),
+            ("merge the banner label PR", "", [candidates[0], {**candidates[1],"title":"Banner label spacing"}], ""),
+            ("merge the banner label PR", "", [{**candidates[0],"title":"DO NOT MERGE: Banner label"}], ""),
+            ("merge it after checks pass", "PR #731 and PR #732 are ready.", candidates, ""),
+            ("ok when you are done auto merge", "", candidates, ""),  # his words of 28 Nov 2026: no PR, no guess
+            ("ok when you are done auto merge", "PR #731 is ready.", candidates, "731"),
+            ("no not 731, the one you are working on now", "PR #731 is ready.", candidates, ""),
+            ("ok so do that ie automerge", "PR #731 is ready.", candidates, "731"),
+            ("merge it after checks pass", "PR #731. " + "details " * 300 + "PR #732 is ready.", candidates, "")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if words.startswith("no not"):  # a correction is read only after an order that named no PR
+                capture(root, "please merge it after checks pass", "The review is finished.", inventory=choices)
+            row = capture(root, words, previous, inventory=choices)
+            check(row, f"no order recorded for invented quote {words!r}")
+            if not row:
+                continue
+            dl.bind(root, choices)
+            bound = dl.replay(root)[row["id"]]
+            check(bound["pr"]==expected, f"code-grounded binding mismatch for invented quote {words!r}")
+            if expected:
+                check(expected in dl.surface_text(dl.ready(root,"fixture",prs=choices)), "parent lost a grounded order")
+                check(not dl.relay_wants(dl.replay(root)), "descriptive/reply binding became worker authority")
+                stack, delivered, told = relay_context(root)
+                with stack:
+                    dl.sync(root)
+                    check(not delivered.called and not told.called, "parent-only authority was sent to a worker")
+                try:
+                    dl.forward(root, bound["id"], "example/tooling")
+                    check(False, "parent-only authority produced a merge token")
+                except SystemExit:
+                    pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        two = [candidates[0], {**candidates[1], "title": "Banner label spacing"}]
+        row = capture(root, "merge the banner label PR", inventory=two, excluded=["732"])
+        dl.bind(root, two)
+        check(not dl.replay(root)[row["id"]]["pr"], "a model exclusion manufactured a unique match")
+
+    for words in ("#731 looks good. Merge it when ready.",
+                  "https://github.com/example/tooling/pull/731\nmerge it when ready"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl, "not_his", return_value=""):
+                dl.record(root, {"session_id": "fixture", "prompt": words}, prs=candidates, captured=True)
+            row = next((d for d in dl.replay(root).values() if d.get("kind") == "explicit" and d["pr"] == "731"), {})
+            check(bool(row), "the whole typed message lost its explicit numbered order")
+            stack, delivered, told = relay_context(root)
+            with stack:
+                dl.sync(root)
+            check(delivered.called and delivered.call_args.args[1]["action"] == "merge" and told.called,
+                  "a proven explicit order with a short pronoun quote lost its worker token/message")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dl.append(root, dict(t="decision", id="held-parent-fixture", action="hold", target="731", quote="hold #731"))
+        stack, delivered, told = relay_context(root)
+        with stack, patch.object(dl, "_set_draft", return_value=True) as draft:
+            delivered.side_effect = lambda machine, token: bool(dl.receive(token))
+            dl.sync(root)
+            check(draft.call_args.args[-1] is True and delivered.call_args.args[1]["action"] == "hold",
+                  "the fixture hold did not reach the worker and draft the PR")
+            told.reset_mock()
+            row = capture(root, "yes merge it", "PR #731 is ready.")
+            dl.sync(root)
+            check(draft.call_args.args[-1] is False, "a parent-only reply did not ready its held draft")
+            check(delivered.call_args.args[1]["action"] == "release" and not told.called,
+                  "lifting the hold lost the release token or sent a merge instruction")
+            check(dl.relayed_for("731", "example/tooling") is None,
+                  "a parent-only hold release granted worker merge authority")
+            before = delivered.call_count
+            dl.sync(root)
+            check(delivered.call_count == before, "an acknowledged hold release repeated")
+
+    for unreachable in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl,"not_his",return_value=""):
+                dl.record(root, {"session_id":"fixture","prompt":"merge #731","prior_reply":""}, prs=candidates, captured=True)
+            row = next(iter(dl.replay(root).values()))
+            stack, delivered, told = relay_context(root)
+            with stack:
+                dl.sync(root)
+                check(delivered.call_count==1 and delivered.call_args.args[1]["action"]=="merge" and told.call_count==1,
+                      "typed numbered merge lost its token or worker message")
+                owner = told.call_args.args[0]
+                dl.append(root, dict(t="cancel", id=row["id"], reason="fixture withdrawal"))
+                if unreachable:
+                    delivered.return_value = False
+                    told.return_value = False
+                    dl.sync(root)
+                    delivered.return_value = True
+                    told.return_value = True
+                dl.sync(root)
+                check(delivered.call_args.args[1]["action"]=="hold", "cancel did not replace the merge token by a hold")
+                check(told.call_args.args==(owner, "[from decision ledger] The merge order for #731 is withdrawn: do not merge it."),
+                      "withdrawal did not reach the same worker with the exact line")
+                count = told.call_count
+                dl.sync(root)
+                check(told.call_count==count and count==(3 if unreachable else 2), "withdrawal was repeated or not retried")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        dl.append(root, dict(t="decision",id="never-told",action="merge",target="731",quote="merge #731",condition="now"))
+        dl.append(root, dict(t="cancel",id="never-told",reason="fixture"))
+        stack, delivered, told = relay_context(root)
+        with stack:
+            dl.sync(root)
+            check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
     test_an_empty_git_folder_is_no_checkout(dl)
+    grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open
     prs((A, "Older unrelated work", "poi-9-older"))
-    stub({"decision-extract:auto merge": decision("merge", M1),
-          "decision-extract:no not 1528": decision("merge", M2, text="the one the agent is working on now", exclude=[A]),
-          "decision-extract:ie the new rule": decision("merge", M3, text="the new rule after the split", exclude=[A]),
+    stub({"decision-extract:" + M1: decision("merge", M1),
+          "decision-extract:" + M2: decision("merge", M2, text="untrusted paraphrase", exclude=[A]),
+          "decision-extract:" + M3: decision("merge", M3, text="untrusted paraphrase", exclude=[A]),
           "decision-bind": {"ok": True, "reason": "match", "data": {"pr": B}}})
     for m in (M1, M2, M3):
         out = prompt(env, m)
@@ -1778,7 +1963,7 @@ def main() -> int:
     check((PROJECT / ".context" / "decisions.jsonl").exists(), "decisions.jsonl was not written")
 
     # 2. Stop does no ledger work; the next prompt binds PR B and receives its context.
-    prs((A, "Older unrelated work", "poi-9-older"), (B, "Alert rule for the split test", "poi-1-alert-rule"))
+    prs((A, "Older unrelated work", "poi-9-older"), (B, "Banner label controls", "feature/banner-label"))
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
     check(not out, f"Stop visibly acknowledged the bound merge: {out[:200]}")
     context=json.loads(prompt(env,"thanks"))["hookSpecificOutput"]
@@ -1813,7 +1998,9 @@ def main() -> int:
 
     # 3b. relay: the merge Simon typed in the Orchestrator reaches a worker (another session, another machine)
     # as a verified token, never as relayed text (2026-12-03: an order repeated 4 times across machines).
-    pending = [d for d in dl.replay(PROJECT).values() if d["status"] == "pending" and d["pr"] == B]
+    dl.append(PROJECT, dict(t="decision", id="named-relay-fixture", action="merge", target=B, kind="explicit",
+                           quote="merge #" + B, condition="when_ready", session="s1"))
+    pending = [d for d in dl.replay(PROJECT).values() if d["id"] == "named-relay-fixture"]
     check(bool(pending), "no pending merge bound to B to relay")
     if pending:
         token = dl.forward(PROJECT, pending[0]["id"], "o/r")
@@ -1855,9 +2042,9 @@ def main() -> int:
     check(prompt(env, "wait") == "", "a superseded decision was surfaced")
 
     # 6. executed after the merge runs
-    prs((B, "Alert rule for the split test", "poi-1-alert-rule"))
+    prs((B, "Banner label controls", "feature/banner-label"))
     stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
-    check(f"#{B}" in prompt(env,"yes merge it"), "a new bound merge was not delivered quietly")
+    check(f"#{B}" in replied(env, "yes merge it", f"PR #{B} is ready. Merge it?"), "a new bound merge was not delivered quietly")
     check(not prompt(env,"ok go"), "an unchanged merge reminder repeated on the next prompt")
     other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
                        "and ready for me to do the final human review tomorrow", "session_id": "s2"})
@@ -1907,7 +2094,7 @@ def main() -> int:
     prompt(env, "merge #1848 #1649 #1857")
     prompt(env, "merge if ready https://github.com/o/r/pull/1595")
     prompt(env, "1656 Add the logging to the other paywalls. And when you're done, merge this in.")
-    got = {d["pr"]: d["condition"] for d in dl.replay(PROJECT).values() if d.get("kind") == "explicit"}
+    got = {d["pr"]: d["condition"] for d in dl.replay(PROJECT).values() if d.get("kind") == "explicit" and d["id"] != "named-relay-fixture"}
     check(got == {"1848": "now", "1649": "now", "1857": "now", "1595": "when_ready", "1656": "when_ready"},
           f"explicit orders were not logged one per PR with their condition: {got}")
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
