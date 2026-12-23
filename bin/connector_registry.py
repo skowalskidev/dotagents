@@ -1241,6 +1241,29 @@ def sed_executes(words):
     return False
 
 
+def registry_wait(words):
+    """Prove one registry run --wait invocation, with only the observed timeout/loop prefixes."""
+    words=list(words)
+    if words[:1]==['do']:
+        words=words[1:]
+    if words and Path(words[0]).name=='timeout':
+        if len(words)<3 or not re.fullmatch(r'[1-9][0-9]*(?:[smhd])?',words[1]):
+            return False
+        words=words[2:]
+    if not words:
+        return False
+    if Path(words[0]).name in {'python','python3'}:
+        words=words[1:]
+    if len(words)<2 or Path(words[0]).name!='connector_registry.py' or words[1]!='run' or '--' not in words[2:]:
+        return False
+    prefix=words[2:words.index('--',2)]
+    if (len(prefix)==3 and prefix.count('--wait')==1 and
+            all(re.fullmatch(r'[A-Za-z0-9_.-]+',word) and not word.startswith('-')
+                for word in prefix if word!='--wait')):
+        return ('registry-wait', *(word for word in prefix if word!='--wait'))
+    return False
+
+
 def quiet_commands(command):
     """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
     # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
@@ -1287,12 +1310,22 @@ def quiet_commands(command):
             if not words:
                 continue
             executable = Path(words[0]).name
-            # Only this invocation delegates its window check; text mentioning run cannot exempt a sibling.
-            registry_run = ((executable in {'python', 'python3'} and len(words) > 2 and
-                             Path(words[1]).name == 'connector_registry.py' and words[2] == 'run') or
-                            (executable == 'connector_registry.py' and len(words) > 1 and words[1] == 'run'))
-            if registry_run and len(segments) == 1 and not any(
-                    token and all(char in '<>' for char in token) for token in words):
+            # Only the guarded invocation delegates its window check. Unknown pipeline consumers
+            # keep the producer text, so a pipe cannot move a second service call outside the wait.
+            guarded = registry_wait(words)
+            offline_pipe = all(other is words or
+                               (other and Path(other[0]).name in OFFLINE_COMMANDS and
+                                not (Path(other[0]).name=='rg' and any(w.startswith('--pre') for w in other[1:])))
+                               for other in segments)
+            if guarded and segments[0] is words and offline_pipe:
+                result.append((' '.join(assignments+[pipeline_text]),guarded))
+                continue
+            if words[:1]==['do']:
+                words=words[1:]
+                executable=Path(words[0]).name if words else ''
+            if executable=='cd' and len(words)==2 and not any(c in words[1] for c in '<>'):
+                continue
+            if words==['done']:
                 continue
             if executable in OFFLINE_COMMANDS and not (
                     executable == 'rg' and any(word.startswith('--pre') for word in words[1:])):
@@ -1309,7 +1342,8 @@ def quiet_commands(command):
             # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
             # marker merely because its producer is offline; entirely offline pipelines still pass.
             result.append((' '.join(assignments + [pipeline_text]), executable))
-    if result and any(token and all(char in '<>' for char in token) for token in tokens):
+    if any(executable!='for' and not isinstance(executable,tuple) for _,executable in result) and any(
+            token and all(char in '<>' for char in token) for token in tokens):
         # Redirections can write an offline producer's text to a script a later command executes.
         # Without a shell dataflow proof, preserve the whole command when it has an unknown consumer.
         return [(command, None)]
@@ -1390,7 +1424,8 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
     """The deny message for a shell COMMAND that reaches a route inside its quietWindow, else ''.
 
     The routes are this session's boundary's (the project's own and same-boundary shared ones). A
-    `connector_registry.py run` call is left to `run`, which enforces the window itself (--wait sleeps it out).
+    A proved `connector_registry.py run --wait` call for this exact route delegates to `run`;
+    other service calls and unknown consumers keep the quiet-window check.
     """
     if not command:
         return ''
@@ -1414,7 +1449,8 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
                 continue
             hosts = window.get('hosts') or []
             for kind, text in command_marks(route):
-                hit = any(mark_reaches(kind, text, candidate, hosts) for candidate, _ in commands)
+                hit = any(mark_reaches(kind, text, candidate, hosts) for candidate, wrapper in commands
+                          if wrapper != ('registry-wait',route['provider'],route['route']))
                 if hit:
                     return quiet_message('This command reaches %s (its %s %s)' % (
                         route.get('_label') or route['id'], kind, text), window, resume, at,
@@ -1983,6 +2019,11 @@ def run(args):
         print('recorded ' + args.outcome + ' for ' + args.provider + '/' + args.route + ' at ' + note['at'])
         return 0
     if args.command == 'run':
+        # REMAINDER owns the child's flags, so consume only the wrapper's exact --wait -- prefix.
+        # A child's own --wait after the separator remains a child argument.
+        if args.child[:2] == ['--wait','--']:
+            args.wait=True
+            args.child=args.child[1:]
         child = args.child[1:] if args.child[:1] == ['--'] else args.child
         return run_with_key(args.provider, args.route, child, args.cwd, wait=args.wait)
     if args.command == 'validate':

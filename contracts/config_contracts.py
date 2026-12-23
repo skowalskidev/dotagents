@@ -4297,6 +4297,7 @@ CONTRACTS: dict[str, dict] = {
             "minute, or with --wait sleep until every window (its own and a vault pointer's reader's) has ended and then run; "
             "guard-facts --tool and quiet-check report it for an MCP tool; AGENT_QUIET_NOW stands in for now. No window, no change.",
             "quiet-command distinguishes offline hostname text from network-capable invocations, retains unknown-script and substitution checks, and never exempts a compound sibling merely because another command invokes registry run.",
+            "Delegate only an exact-route run --wait producer to its own wait; allow its output filters, timeout wrapper and simple loop body while bare sibling/consumer calls, other-route wrappers, env, Python -c and substitutions retain quiet checks. Parse --wait before or immediately after the route and before -- without taking a child's flag (bin/connector_registry.test.py).",
             "validate DIR exits 1 unless this engine reads every file of a candidate root, so a record shape is staged and checked by the live engine before it reaches a live root.",
             "Migration keeps every legacy project and connector field reachable; check-migration fails on any missing value.",
             "Python 3.9 standard library only, so the /usr/bin/python3 guard can import nothing else.",
