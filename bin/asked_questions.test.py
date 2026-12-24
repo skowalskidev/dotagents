@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for bin/asked_questions.py: a question put to him leaves the list only by his answer, its own end or a reason."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -123,6 +125,25 @@ class Keeping(unittest.TestCase):
         ob.store_add(self.root, dict(t="close", id=ident, ts=T0 + 70, evidence="withdrawn: the check is gone"))
         self.replies = []
         self.assertEqual(aq.daily(self.root, T0 + 2 * DAY), [])
+
+    def shown(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            aq.main(["show", "--root", str(self.root)])
+        return out.getvalue()
+
+    def test_a_question_closed_with_a_reason_is_on_no_list_until_it_is_put_again(self):
+        ask = '"keep the bar" or "drop the bar"'
+        self.replies = [reply([ask])]
+        aq.keep(self.root, now=T0 + 10)
+        self.assertIn("keep the bar", self.shown())
+        ident = next(i for i, r in ob.store_state(self.root)[0].items() if r.get("source") == aq.SOURCE)
+        ob.store_add(self.root, dict(t="close", id=ident, ts=T0 + 20, evidence="withdrawn: the bar is gone"))
+        self.assertNotIn("keep the bar", self.shown(), "24 Dec: two closed questions still stood in the list as open")
+        self.replies = [reply([ask + ', and "red" or "dark blue"'])]
+        self.assertEqual(aq.keep(self.root, now=T0 + 30)[2], ["red / dark blue"], "closed, so not asked for alone")
+        self.replies = [reply([ask], T0 + DAY)]
+        self.assertIn("keep the bar", self.shown(), "put to him again after it was closed")
 
     def test_the_first_read_leaves_the_judged_past_alone_and_a_missed_day_is_read_later(self):
         old, new = reply(['"keep the bar" or "drop the bar"'], T0), reply(['"big font" or "small font"'], T0 + 3 * DAY)
