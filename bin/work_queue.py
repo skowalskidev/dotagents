@@ -409,33 +409,41 @@ def order_line(order):
 
 
 def first_items(ts=None, known=None):
-    """The up to three open pull requests that go before all other work, best first: [{pr, branch, head, why}]. A production break
+    """The up to three open pull requests that go before all other work, best first: [{pr, branch, head, why}], with ordered when his
+    merge word for it is logged. A production break
     or money fault, then the lead's written order (what he named first stands there), then the largest known effect on buyers.
     One without a number is never first by itself."""
     ts = now_ts() if ts is None else ts
     known, order, found = known_prs() if known is None else known, lead_order(ts), []
-    def add(number, pr, why):
-        if number and all(x['pr'] != number for x in found):
-            found.append(dict(pr=number, branch=str(pr.get('headRefName') or ''), head=str(pr.get('headRefOid') or ''), why=why))
-    for row in alloc.read_parked():
+    said, roots, parked = {}, {}, alloc.read_parked()
+    def add(number, pr, why, root):
+        if number and len(found) < 3 and all(x['pr'] != number for x in found):
+            if root and root not in said:
+                said[root] = alloc.merge_order_prs(root)
+            found.append(dict(pr=number, branch=str(pr.get('headRefName') or ''), head=str(pr.get('headRefOid') or ''), why=why,
+                              **({'ordered': True} if number in said.get(root, ()) else {})))
+    for root in [order.get('root'), *(r.get('project_root') for r in parked)]:
+        if root:
+            roots.setdefault(repo_at(root, known), root)
+    for row in parked:
         if row.get('past_queue') in BREAKS:
             number = job_pr(row, known)
             pr = (prs_of(row.get('cwd') or row.get('project_root'), known) or {'prs': {}})['prs'].get(number)
             if pr:
-                add(number, pr, str(row['past_queue']))
+                add(number, pr, str(row['past_queue']), row.get('project_root'))
     got = known.get('') or known.get(order.get('repo')) or {'at': 0, 'prs': {}}
     for number in order.get('prs', ()):
         if number in got['prs'] or not fresh(got, ts):  # a fresh list without it: merged or closed, so the next one is first
-            add(number, got['prs'].get(number) or {}, 'the written order')
+            add(number, got['prs'].get(number) or {}, 'the written order', order.get('root'))
     values, ranked = written_values(), []
     for repo, r in known.items():
         for number, p in r['prs'].items():
             kind, n, words = sales_effect({}, p, number, repo, values)
             if kind in ('measured', 'estimate'):
-                ranked.append((n >= 0, -abs(n), number, p, words))
-    for _, _, number, pr, words in sorted(ranked, key=lambda x: x[:3]):
-        add(number, pr, words)
-    return found[:3]
+                ranked.append((n >= 0, -abs(n), number, p, words, roots.get(repo)))
+    for _, _, number, pr, words, root in sorted(ranked, key=lambda x: x[:3]):
+        add(number, pr, words, root)
+    return found
 
 
 def tell_machines():
@@ -467,7 +475,7 @@ def cmd_order(args):
         print('order needs pull request numbers, --reason "<why>" and a checkout of their repository (--root)')
         return 2
     atomic_file.write_text(order_path(), json.dumps(dict(
-        prs=list(dict.fromkeys(prs)), repo=repo, folder=repo_name(Path(root).resolve()).lower(),
+        prs=list(dict.fromkeys(prs)), repo=repo, root=str(Path(root).resolve()), folder=repo_name(Path(root).resolve()).lower(),
         reason=' '.join(args.reason.split())[:200], at=now_ts(), until=now_ts() + ORDER_H * 3600, by=os.environ.get('HC_TERMINAL_ID') or 'a session')))
     log_line(order_line(lead_order()))
     tell_machines()

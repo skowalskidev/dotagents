@@ -40,11 +40,8 @@ def kind_of(command):
 NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|::\w+)')
 
 
-def on_github(command, cwd):
-    """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
-    a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
-    script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
-    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
+def said_by(command, cwd):
+    """The words of a command and, one level down, of the shell script it starts."""
     words = [str(w) for w in command if w != '--']
     text = ' '.join(words)
     for word in words[:4]:
@@ -53,6 +50,25 @@ def on_github(command, cwd):
                 text += '\n' + Path(cwd, os.path.expanduser(word)).read_text(errors='replace')[:20000]
             except OSError:
                 pass
+    return text
+
+
+# Films and picture sets show a change to a person; they prove nothing a test or a walk does not.
+SHOWS = re.compile(r'\bpr-evidence\.py\s+(?:shots|video|run|compare)\b|(?:^|[\s/])(?:record|film|screenshots?)(?:-[\w-]+)?\.(?:mjs|js|ts|sh|py)\b')
+
+
+def only_shows(command, cwd):
+    """Whether a step makes nothing but a film or pictures: it starts a recorder and no test."""
+    text = said_by(command, cwd)
+    return bool(SHOWS.search(text)) and kind_of([text]) == 'other'
+
+
+def on_github(command, cwd):
+    """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
+    a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
+    script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
+    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
+    text = said_by(command, cwd)
     kinds = {kind for kind, pattern in KINDS if re.search(pattern, text)}
     if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(text)) <= 3:
         return ''
