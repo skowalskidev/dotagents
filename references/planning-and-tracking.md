@@ -304,6 +304,10 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   thread counts as progress. The next-input digest uses the per-item evidence below.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
+- DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source
+  `his-question` (`bin/asked_questions.py`) until he types one of them, or you close it with `--evidence "withdrawn: <why>"`. A
+  merged or closed PR settles only a question about merging, closing or holding that PR. TEST: the daily list names zero open
+  questions that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
 - A worker's report closes by itself once its PRs ended, never when it holds what a merge does not settle: a promise for
   after it, a ticket to file, a choice of his, work that was not pushed. A row somebody gave a next step stays with its
   owner. TEST: `bin/supervisor.test.py` (24 Dec 2026: 13 of 78 reports closed on their merge held such a point).

@@ -2560,19 +2560,22 @@ def typed_daily(root, send, now=None):
         if not last.get('unconfirmed'): return 0
         text, count, at = last['unconfirmed'], last['count'], last['ts']
     else:
+        import asked_questions
         from config_events import scrub
         from shlex import quote
         since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
         rows = sorted((r for r in store_state(root)[0].values() if r['state'] == 'open' and only_typed(r) and now - since(r) >= 86400),
                       key=since, reverse=True)
-        if not rows: return 0
-        at, count = now, len(rows)
-        text = '\n'.join([f'[from obligation safety net] Daily list: {count} asks he typed are open for over 24 hours and nobody wrote a next step. '
+        asked = asked_questions.daily(root, now)
+        if not rows and not asked: return 0
+        at, count = now, len(rows) + len(asked)
+        text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
-                         + ([f'- and {count - TYPED_NAMED} older ones, named once these are done'] if count > TYPED_NAMED else []))
+                         + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                         + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     got = send(root, text)
     if got is not False:
         store_add(root, dict(t='typed-list', ts=at, count=count, **({'unconfirmed': text} if got != True else {})))  # noqa: E712

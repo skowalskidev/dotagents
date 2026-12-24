@@ -4112,6 +4112,17 @@ CONTRACTS: dict[str, dict] = {
             "Its worked example passes bin/reply_shape.py (bin/reply_shape.test.py).",
         ],
     },
+    "bin/asked_questions.py": {
+        "mission": "No question put to Simon is lost before he answers it.",
+        "purpose": "Reads the closing block of each reply he got once a day, writes each choice that stood alone with its own reply words down as a row, and tells the Orchestrator which open ones its newest list of questions leaves out.",
+        "criteria": [
+            "One step, paragraph or table row with one choice is a question put to him; several choices in one step are bundled and named to be put again alone (test_one_choice_in_one_step_is_a_question_and_several_are_bundled).",
+            "A row closes on one of its reply words typed by him after it, never on a question, a refusal or a message that repeats every choice (test_only_his_own_clear_words_answer).",
+            "The end of a pull request closes only a question about merging, closing, holding, shipping or landing it (test_the_end_of_a_pull_request_settles_only_the_question_about_that_end).",
+            "Silence closes nothing, a question put again reopens its row, and a failed read is tried again on the next pass (bin/asked_questions.test.py).",
+            "No worker is started on a question (test_no_worker_is_started_on_a_question).",
+        ],
+    },
     "bin/noticed.py": {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
         "purpose": "Counts once a day the six results he complained about: replies over the length he set, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, and workers started on his Mac for work any machine can do.",
