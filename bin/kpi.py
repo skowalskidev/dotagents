@@ -209,7 +209,7 @@ def session_metrics(path, own_text=None, start=0):
     except OSError:
         return None
     own_text, upto = own_text or _typed_reader(), start
-    requests, cur = [], None
+    requests, cur, began = [], None, None
     last_run, last_edit, step, seen_ids = {}, 0, 0, set()
     for line in lines:
         at, upto = upto, upto + len(line)
@@ -218,12 +218,13 @@ def session_metrics(path, own_text=None, start=0):
         except ValueError:
             continue
         stamp = _parse_ts(e.get("timestamp", "")) if e.get("timestamp") else None
+        before, began = began, began or stamp
         typed = _is_typed(e, own_text)
         if typed and _sent_by_agent(typed, stamp):
             continue
         if typed:
             later = bool(requests or start)
-            cur = {"at": at, "key": hashlib.sha256(typed.encode()).hexdigest()[:16], "start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
+            cur = {"at": at, "brief": not later and _module("typed_messages").launched_opener(e, typed, before), "key": hashlib.sha256(typed.encode()).hexdigest()[:16], "start": stamp, "end": stamp, "turns": set(), "tools": 0, "repeats": 0, "stops": 0,
                    "polls": 0, "agents": 0, "edits": 0, "tokensOut": 0,
                    "correction": bool(later and CORRECTION.search(typed)), "reask": bool(later and REASK.search(typed)),
                    "answerCorrected": bool(later and CHALLENGE.search(typed)), "stepUnneeded": False}
@@ -275,7 +276,7 @@ def session_metrics(path, own_text=None, start=0):
     lines.close()
     out = []
     for r in requests:
-        out.append({"at": r["at"], "t": r["start"], "key": r["key"], "turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
+        out.append({"at": r["at"], "brief": r["brief"], "t": r["start"], "key": r["key"], "turns": len(r["turns"]), "tools": r["tools"], "repeats": r["repeats"], "stops": r["stops"],
                     "polls": r["polls"], "agents": r["agents"], "edits": r["edits"], "correction": r["correction"],
                     "reask": r["reask"], "answerCorrected": r["answerCorrected"], "stepUnneeded": r["stepUnneeded"],
                     "tokensOut": r["tokensOut"],
@@ -464,15 +465,17 @@ def _measured(paths):
             out[path] = done
             continue
         start = done[-AGAIN]["at"] if len(done) >= AGAIN else 0
-        stale.append((stat.st_size - start, path, start, [r for r in done if r["at"] < start], kept, stat))
+        stale.append((stat.st_size - start, path, start, [r for r in done if r["at"] < start], kept, stat, done))
     if not stale:
         return out
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(READERS_AT_ONCE) as pool:  # each thread waits on a process of its own for a large read
         reads = [(size, path, start, what) for size, path, start, *_ in stale for what in ("requests", "routing")]
         got = dict(pool.map(_read_one, sorted(reads, key=lambda r: -r[0])))
-    for _, path, _, before, kept, stat in stale:
+    for _, path, start, before, kept, stat, done in stale:
         fresh, routing = got[path, "requests"], got[path, "routing"]
+        if fresh and not before and done and start:
+            fresh[0]["brief"] = done[0]["brief"]  # read on from the chat's first message: its start was not read again
         out[path] = None if fresh is None else before + [dict(r, routing=routing.get(str(r["at"]), [0, 0])) for r in fresh]
         try:
             CACHE.mkdir(parents=True, exist_ok=True)
@@ -510,7 +513,7 @@ def trend(days, now=None):
     briefed, seen, mine = _briefed(), set(), []
     windows = {"current": [], "previous": []}
     routed = {name: {"matched": 0, "honored": 0} for name in windows}
-    excluded = {"delegatedOrAutomated": 0, "unreadableOrOverCap": 0}
+    excluded = {"delegatedOrAutomated": 0, "unreadableOrOverCap": 0, "agentBriefs": 0}
 
     def window(stamp):
         age = now - (stamp or 0)
@@ -526,7 +529,10 @@ def trend(days, now=None):
         if reqs is None:
             excluded["unreadableOrOverCap"] += 1
             continue
-        for r in reqs[1:] if path.stem in briefed else reqs:
+        for n, r in enumerate(reqs):
+            if n == 0 and (path.stem in briefed or r["brief"]):  # an agent wrote it; all he types later in that chat counts
+                excluded["agentBriefs"] += window(r["t"]) is not None
+                continue
             once = (round(r["t"] or 0), r["key"])
             if window(r["t"]) and once not in seen:
                 seen.add(once)

@@ -4,7 +4,8 @@
   ask_score.py mark KEY STATE [--by WHO] [--note TEXT] [--keep]   the true state of an ask the check judged; a wrong verdict becomes a case; --keep also saves a right one
   ask_score.py miss [--known] --words FILE "HIS EXACT WORDS"       an ask the check did not list; --known saves without a missed mark
   ask_score.py cases                                     run every saved case on this version; exit 1 when it got worse
-  ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day
+  ask_score.py score [--days N]                          right, wrong, false alarm, missed and called-done-but-open, per day,
+                                                         then both kinds of error apart: open called settled (must be 0), settled called open
 
 KEY is the end of the row name ask-KEY. Cases are only ever added: a changed or removed one stops the run. A version passes when no
 open ask is called done and no case the last passing version got right is lost. bin/config-land-check.py refuses a changed
@@ -27,6 +28,8 @@ import ask_audit  # noqa: E402
 
 STATE = ask_audit.auditor.STATE
 OPEN = ("missing", "claimed", "unread")
+SETTLED = ("done", "answered", "dropped", "kept")
+LOST, NOISE = "open called settled", "settled called open"  # the first loses his ask and must stay 0; the second costs a look
 TRIES = 3   # a case that fails is run twice more; two of three decide, so one odd answer neither passes nor fails a version,
             # except an open ask called done, which fails it
 
@@ -52,10 +55,20 @@ def save_case(case):
     return path
 
 
+def error(was, should):
+    """Which of the two kinds of error this is; '' when both sides agree on finished or not."""
+    return "" if (was in SETTLED) == (should in SETTLED) else LOST if was in SETTLED else NOISE
+
+
+def both(kinds):
+    """The two numbers, always both."""
+    return ", ".join(f"{sum(k == name for k in kinds)} {name}" + (" (must be 0)" if name == LOST else "") for name in (LOST, NOISE))
+
+
 def result(was, should):
     if was == should or was in OPEN and should in OPEN:
         return "right"
-    if should in (*OPEN, "landed", "running", "waiting") and was in ("done", "answered", "dropped", "kept"):
+    if error(was, should) == LOST:
         return "called done, was open"
     return "false alarm" if was in OPEN else "wrong"
 
@@ -113,18 +126,17 @@ def late_proof(rows=None):
 
 
 def run_case(case, model):
-    """(passed, an open ask was called done)"""
+    """(passed, which kind of error)"""
     if case["kind"] == "list":
         said = [{"id": "m1", "t": 1.0, "sid": "case", "text": case["text"]}]
         asks, _ = ask_audit.list_asks(said, model, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0), ask_audit.Memory())
         want = ask_audit.flat(case["must_list"])
-        return any(want in ask_audit.flat(a["quote"]) or ask_audit.flat(a["quote"]) in want for a in asks), False
+        return any(want in ask_audit.flat(a["quote"]) or ask_audit.flat(a["quote"]) in want for a in asks), ""
     ask, meter = {**case["ask"], "id": "a1"}, dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept"), 0)
     got = ask_audit.judge([ask], ask_audit.Proof(case["docs"]), case["until"], model, meter, ask_audit.Memory())[0]["state"]
     if meter["failed"]:
         raise RuntimeError("no usable answer from the model")
-    said = result(got, case["should"])
-    return said == "right", said == "called done, was open"
+    return result(got, case["should"]) == "right", error(got, case["should"])
 
 
 def version(root=HERE.parent):
@@ -150,16 +162,17 @@ def cases(a, model=ask_audit.auditor.model):
     if not every:
         print("no saved cases yet: add known answers first (mark --keep, miss --known)")
         return 1
-    right, wrong, worst = [], [], []
+    right, wrong, worst, kinds = [], [], [], []
     for name, case in every.items():
         tries = [run_case(case, model)]
         if not tries[0][0]:
             tries += [run_case(case, model) for _ in range(TRIES - 1)]
-        called_done = any(t[1] for t in tries)  # in any try: two good ones never outvote it
+        called_done = any(t[1] == LOST for t in tries)  # in any try: two good ones never outvote it
         ok = sum(t[0] for t in tries) * 2 > len(tries) and not called_done
         (right if ok else wrong).append(name)
         if called_done:
             worst.append(name)
+        kinds.append("" if ok else LOST if called_done else next((t[1] for t in tries if t[1]), ""))
         print(f"{'ok   ' if ok else 'WRONG'} {name} {case.get('should') or 'must list'}: {(case.get('ask') or {}).get('quote', case.get('must_list', ''))[:90]}")
     before = next((r["right"] for r in reversed(lines("ask-case-runs.jsonl")) if r["passed"]), [])
     lost = sorted(set(before) & set(wrong))
@@ -171,6 +184,7 @@ def cases(a, model=ask_audit.auditor.model):
     except OSError: pass
     print(f"{len(right)} of {len(right) + len(wrong)} right; {len(lost)} lost since the last passing version; {len(worst)} open asks called done: "
           + ("PASSED" if passed else "NOT PASSED"))
+    print(both(kinds))
     return 0 if passed else 1
 
 
@@ -200,14 +214,16 @@ def problem(root):
 
 def score(a, now=None):
     since, days = (now or time.time()) - a.days * 86400, {}
-    marks = [(m["judged"], m["result"]) for m in lines("ask-marks.jsonl")] + [(t, "false alarm") for t, _ in late_proof()]
-    for t, said in sorted(m for m in marks if m[0] >= since):
+    marked = lines("ask-marks.jsonl")
+    seen = {(m["judged"], m["key"]) for m in marked if m["result"] == "false alarm"}  # found by hand and by itself is one alarm
+    marks = [(m["judged"], m["result"], error(m["was"], m["should"]) if "was" in m else "") for m in marked]
+    marks = sorted(m for m in marks + [(t, "false alarm", NOISE) for t, key in late_proof() if (t, key) not in seen] if m[0] >= since)
+    for t, said, _ in marks:
         day = days.setdefault(time.strftime("%d %b", time.localtime(t)), {})
         day[said] = day.get(said, 0) + 1
     for day, got in days.items():
         print(f"{day}: {round(100 * got.get('right', 0) / sum(got.values()))}% right of {sum(got.values())} known; " + ", ".join(f"{n} {s}" for s, n in got.items()))
-    if not days:
-        print("no verdict was checked against the truth yet")
+    print(both([k for *_, k in marks]) if days else "no verdict was checked against the truth yet")
     return 0
 
 

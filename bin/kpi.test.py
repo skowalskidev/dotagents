@@ -537,6 +537,17 @@ def test_a_request_is_one_message_he_typed_counted_once_on_its_day():
             kpi._read_one = read
             chat("resumed", *asks, user("and the header", at(0.2)))
             check(kpi.trend(7, now=now)["current"]["requests"] == 11, "a chat that was rewritten is read again")
+            second = 1 / 86400
+            start = {"type": "attachment", "timestamp": at(0.3), "attachment": {"type": "hook_additional_context"}}
+            brief = "Read the plan and build the calendar export button. " * 5
+            chat("launched", start, user(brief, at(0.3 - 3 * second)), *(user(f"later ask {n}", at(0.2)) for n in range(kpi.AGAIN - 1)))
+            chat("opened", start, user(brief + "by hand", at(0.3 - 60 * second)))
+            got = kpi.trend(7, now=now)
+            check((got["current"]["requests"], got["excludedSessions"].get("agentBriefs")) == (11 + kpi.AGAIN, 2),
+                  f"a launcher's brief without a receipt is left out and counted: {got['current']['requests']}, {got['excludedSessions']}")
+            with open(kpi.PROJECTS / "p" / "launched.jsonl", "a") as more:
+                more.write(json.dumps(user("one more", at(0.1))) + "\n")
+            check(kpi.trend(7, now=now)["current"]["requests"] == 12 + kpi.AGAIN, "the brief stays left out when its chat is read on")
             kept = "".join(f.read_text() for f in kpi.CACHE.iterdir())
             check("footer" not in kept, "none of his words are kept")
         finally:

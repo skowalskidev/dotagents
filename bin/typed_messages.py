@@ -290,6 +290,29 @@ def _epoch(stamp):
         return None
 
 
+def stamped(line):
+    """The time of one raw transcript line, or None."""
+    try:
+        return _epoch(json.loads(line).get("timestamp") or "")
+    except (ValueError, AttributeError):
+        return None
+
+
+LAUNCH_S, TYPING_CPS = 30, 5
+
+
+def launched_opener(row: dict, text: str, began) -> bool:
+    """True when the FIRST message of a chat came from a launcher: Claude Code marks an agent's brief as typed by a human.
+    `text` is that message as the caller reads it, `began` the time of the chat's first stamped row before it. Over 146 chats of
+    7 days (24 Dec 2026) such briefs came 0 to 22 s after that row, faster than anyone types; the one chat he opened himself had
+    its first message after 60 s. With no row before it nothing was measured, and a pasted block is quick by nature: both stay his."""
+    at = _epoch(row.get("timestamp") or "")
+    raw = _content_text((row.get("attachment") or {}).get("prompt") or (row.get("message") or {}).get("content") or "")
+    if at is None or began is None or "<pasted_content" in raw:
+        return False
+    return 0 <= at - began <= LAUNCH_S and len(text) > TYPING_CPS * (at - began)
+
+
 def _typed_init() -> dict:
     return {"merge": [], "fresh": True, "handbacks": 0, "replied": True}
 

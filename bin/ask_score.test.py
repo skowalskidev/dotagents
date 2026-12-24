@@ -215,6 +215,22 @@ class Scores(unittest.TestCase):
         out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)[1]
         self.assertIn("50% right of 2 known", out)
 
+    def test_the_two_kinds_of_error_are_counted_apart(self):
+        for was, should, want in (("dropped", "waiting", "open called settled"), ("kept", "missing", "open called settled"), ("missing", "done", "settled called open"),
+                                  ("running", "answered", "settled called open"), ("missing", "running", ""), ("answered", "done", ""), ("done", "done", "")):
+            self.assertEqual(sc.error(was, should), want, (was, should))
+        for was, should in (("dropped", "waiting"), ("missing", "done"), ("claimed", "done"), ("done", "done")):
+            self.judged(was)
+            self.mark(should)
+        out = self.quiet(sc.score, argparse.Namespace(days=14), T + 9000)[1]
+        self.assertIn("1 open called settled (must be 0), 2 settled called open", out)
+
+    def test_a_run_of_the_cases_prints_both_numbers(self):
+        self.judged("missing")
+        self.mark("done")
+        self.assertIn("0 open called settled (must be 0), 1 settled called open", self.cases(judge("missing", ()))[1])
+        self.assertIn("0 open called settled (must be 0), 0 settled called open", self.cases(judge("done"))[1])
+
     def test_work_finished_later_is_no_false_alarm(self):
         self.judged("missing", proof=())
         self.judged("done", docs=[{**MERGED, "t": T + 5000}], at=T + 7200, until=T + 7200)

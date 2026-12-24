@@ -12,6 +12,10 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   4. VERDICT, by a model: done, running, waiting, answered, dropped or missing, naming its proof.
   5. CHECK, by code: an ask starts as missing and only proof of the right kind changes that. Done needs a merged pull request,
      a commit on main or a row closed with evidence; dropped needs his own later words; an agent's sentence is never proof.
+     A message he asked to be sent is proven by the link to it, when that message is younger than the ask. "Wait" or "hold" drops nothing.
+
+  5b. SECOND LOOK: an ask left without proof is judged once more with the later replies of its chat, the pull requests named there
+     and the worker reports that carry a link. A search by words alone stopped before them.
 
      A merged pull request whose check on production is still open is "landed", never done; that check is its row, so it gets no
      second one. An open ask names the last step that has a receipt.
@@ -66,6 +70,9 @@ STATES = ("done", "running", "waiting", "answered", "dropped", "kept", "missing"
 # its merge, its check on production. "landed" is given by code only, when the last of them is still open.
 STEPS = ("asked", "owned", "briefed", "in work", "landed", "seen working")
 OPEN_STATES = ("missing", "claimed", "unread")
+DAY = 86400
+LATER_CHARS = 15_000        # of one ask's second look, shared by the later replies that belong to it
+ROOM, LEAST = 420, 80       # characters of one proof on the first look, and what a reply that shares one word keeps on the second
 HEAD, TAIL = 2400, 800      # of one long message: his ask opens or closes it, a pasted document fills the middle
 BATCH_CHARS, BATCH_ASKS = 14_000, 10
 TITLES = 150                # pull requests made after the ask, shown by title: a search by words misses some
@@ -85,6 +92,16 @@ TYPED_COMMAND = re.compile(r"<command-name>\s*(/[\w:.-]+)\s*</command-name>(?=[\
 PASTE_TAG = re.compile(r"</?pasted_content\b[^<>]*>")
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9'-]{2,}|\d{3,}")
 IMPOSSIBLE = re.compile(r"\b(?:not possible|impossible|can(?:no|')t be done|won't (?:help|work)|does(?:n't| not) (?:exist|offer|allow|support|share)|only (?:enrolls?|signs|works for))\b", re.I)
+LINK = re.compile(r"https?://(?!(?:www\.)?github\.com)")  # GitHub's own state is read there, not in a report
+MESSAGE_LINK = re.compile(r"https://[\w-]+\.slack\.com/archives/\w+/p(\d{10})\d{5,6}\b")  # the link holds the second it was sent
+SENT = re.compile(r"\b(?:sent|posted|replied|answered|told|messaged|delivered)\b", re.I)
+TO_SEND = re.compile(r"\b(?<!the )(?<!a )(?<!an )(?<!this )(?<!that )(?<!error )(?:reply|respond|answer|send|message|dm|ping|post|inform|write (?:to|back)|tell (?!me\b)\w+|let (?!me\b|us\b)\w+ know)\b", re.I)
+TO_REPORT = re.compile(r"(?:let me know|tell me)\b", re.I)
+OPENER = re.compile(r"\A\W*(?:(?:so|ok|okay|and|also|then|please|pls|just)\W+)*", re.I)
+CANCELS = re.compile(r"\b(?:no longer|not needed|no need|(?:don't|dont|do not|didn't|did not) (?:need|want|build|bother)|never ?mind|nvm|forget|drop|skip|cancel|"
+                     r"scrap|abandon|ignore|remove|delete|undo|revert|replace|instead|rather than|not worth|(?:leave|take)\b.{0,60}\bout)\b", re.I)
+UNCANCELS = re.compile(r"\b(?:don't|dont|do not|never(?! ?mind)|didn't (?:say|ask|tell|want)|did not (?:say|ask|tell|want))\b[^.!?\n]{0,30}\b(?:forget|drop|skip|cancel|scrap|abandon|ignore|remove|delete|undo|revert|replace)\b", re.I)
+PUTS_OFF = re.compile(r"\b(?:wait|hold|pause|not yet|yet|later|first|before|until|till|for now|after(?:wards)?(?! all)|for me to (?:test|try|check|see|look))\b", re.I)
 ASKS_HIM = re.compile(r"\byour (?:part|call)\b|\breply\b|\baction needed\b|\?", re.I)
 
 LIST_RULES = """You list what one person asked for. Below are messages the person typed to their agents, oldest first, each with an id.
@@ -107,6 +124,10 @@ When the next step is his answer to a question a reply put to him, use "waiting"
 Start from "missing"; only proof changes it. A proof must be about this ask, not only share words with it. Part of an ask done is "missing" with the open part named.
 An agent that decided not to do it, for whatever good reason, is "waiting" only if a reply put that choice to him; without that it is "missing". An agent's sentence that something is done, planned or not worth it is never proof.
 A hold is "kept" until something shown breaks it; name what broke it. A standing rule is "done" when a rule in the configuration (a commit) or a row keeps it.
+"Wait", "hold", "not yet", "then ... for me to test" or another order of work never drop an ask: it is "waiting" until he answers, and a standing hold stays "kept". An agent that closed a pull request dropped nothing: "dropped" needs his own later words that he no longer wants it.
+A link to the sent message, in a reply or a worker's report, proves that the message he asked for was sent: "done".
+When a reply names the pull request in which his ask was built, that pull request is the proof, whatever its title says and also when it is older than the ask; its listed state decides.
+Read later replies to the end: a newer one may show what an older one only promised. When you are unsure between an open and a finished state, choose the open one.
 For "kept", name only proof that belongs to the hold, in both proof and reason; a merged pull request named there counts as a breach.
 Under the candidates stand the titles of all pull requests made since; name one as proof when its title is clearly this ask.
 When he names pull requests, "done" needs every one of them.
@@ -156,6 +177,15 @@ def short(text, head=HEAD, tail=TAIL):
     return text if len(text) <= head + tail else text[:head] + f"\n[... {len(text) - head - tail} characters left out ...]\n" + text[-tail:]
 
 
+def report_of(row):
+    """What an agent wrote into this chat, when it carries a link: '' for everything else."""
+    att = row.get("attachment") or {}
+    if row.get("isCompactSummary") or row.get("isSidechain") or not (row.get("origin") or att.get("origin")):
+        return ""
+    text = text_of(att.get("prompt") or "") if att else text_of((row.get("message") or {}).get("content"))
+    return text if LINK.search(text) else ""
+
+
 def worker_chats():
     """Chats a launcher started: their first message is a brief written by an agent."""
     out = set()
@@ -174,7 +204,8 @@ def sub_brief():
 
 
 def read_chats(root, since, until):
-    """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first."""
+    """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
+    stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
     name = Path(root).name
     config = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (CONFIG, CONFIG.with_name(".claude"))}  # he asks for config work in both
     dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name in config)]
@@ -182,10 +213,13 @@ def read_chats(root, since, until):
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
-        mine, answers, first = [], [], True
+        mine, answers, briefs, first, began = [], [], [], True, None
         origin_root = str(CONFIG if path.parent.name in config else root)
         with open(path, "rb") as f:
             for line in f:
+                before = began
+                if began is None:
+                    began = typed_messages.stamped(line)
                 reply = b'"end_turn"' in line
                 if not reply and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
                     continue
@@ -201,13 +235,18 @@ def read_chats(root, since, until):
                     continue
                 text = his_words(row)
                 if not text:
+                    sent = report_of(row) if since <= t <= until else ""
+                    if sent:
+                        answers.append({"t": t, "sid": path.stem, "text": sent, "kind": "report"})
                     continue
-                brief, first = first and (path.stem in workers or text.startswith(sub_brief())), False
+                brief, first = first and (path.stem in workers or text.startswith(sub_brief()) or typed_messages.launched_opener(row, text, before)), False
+                if brief and since <= t <= until:
+                    briefs.append({"t": t, "sid": path.stem, "text": text, "kind": "brief"})
                 if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
                     seen.add((round(t), text))
                     mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root})
         said += mine
-        replies += answers if mine else []
+        replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
     said.sort(key=lambda m: m["t"])
     return [{"id": f"m{i}", **m} for i, m in enumerate(said, 1)], sorted(replies, key=lambda m: m["t"])
 
@@ -280,6 +319,24 @@ def workers(until):
     return out
 
 
+def named_prs(text):
+    return [int(n) for n in re.findall(r"(?:#|/pull/)(\d{3,})\b", text)]
+
+
+def excerpt(text, about, room):
+    """At most `room` characters of a reply: the paragraphs that share most words with the ask, in their own order."""
+    parts = [" ".join(p.split()) for p in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)", text) if p.strip()]
+    if sum(map(len, parts)) <= room:
+        return " / ".join(parts)
+    out, left = {}, room
+    for n in sorted(range(len(parts)), key=lambda n: -len(about & set(WORD.findall(parts[n].lower())))):
+        if left < 40:
+            break
+        out[n] = parts[n] if len(parts[n]) <= left else parts[n][:left - 3] + "..."
+        left -= len(out[n])
+    return " / ".join(out[n] for n in sorted(out))
+
+
 class Proof:
     """Everything that can prove or disprove, searchable."""
 
@@ -288,6 +345,16 @@ class Proof:
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
         self.db.execute("create virtual table docs using fts5(id unindexed, kind unindexed, text, tokenize='porter unicode61')")
         self.db.executemany("insert into docs values (?,?,?)", [(d["id"], d["kind"], d["text"]) for d in docs])
+        self.chats = {}  # chat -> its replies in time order, each as its paragraphs; and his own messages there
+        turns = {}
+        for d in docs:
+            if d.get("sid") and d["kind"] in ("reply", "his"):
+                turns.setdefault((d["sid"], d["kind"], d["id"].partition(".")[0]), []).append(d)
+        for (sid, kind, _), parts in turns.items():
+            whole = parts[0].get("whole") or "\n\n".join(d["text"] for d in parts)
+            self.chats.setdefault((sid, kind), []).append({"t": parts[0]["t"], "parts": parts, "whole": whole, "words": set(WORD.findall(whole.lower()))})
+        for got in self.chats.values():
+            got.sort(key=lambda r: r["t"])
 
     def search(self, words, kind, after, limit):
         query = " OR ".join('"%s"' % w.replace('"', "") for w in dict.fromkeys(words) if w.strip())
@@ -301,8 +368,50 @@ class Proof:
         got = [self.docs[f"PR#{n}"] for n in ask["prs"] if f"PR#{n}" in self.docs]
         for kind, limit in (("pr", 5), ("commit", 4), ("row", 3), ("worker", 2), ("reply", 7), ("his", 3)):
             got += self.search(words, kind, ask["t"] + (1 if kind == "his" else -60), limit)
-        got += [d for d in self.docs.values() if d["kind"] == "reply" and d["sid"] == ask["sid"] and d["t"] > ask["t"]][:2]
+        got += [self.nearest(r, ask) for r in self.after(ask)[:2]]  # two replies, not two paragraphs of the first one
         return self.context(got, ask)
+
+    def after(self, ask, span=float("inf")):
+        """The replies in the chat of the ask, later than it."""
+        return [r for r in self.chats.get((ask["sid"], "reply"), ()) if ask["t"] < r["t"] <= ask["t"] + span]
+
+    @staticmethod
+    def subject(ask):
+        return set(WORD.findall(" ".join(ask["words"]).lower())) or set(WORD.findall(ask["quote"].lower()))
+
+    def nearest(self, reply, ask):
+        """The paragraph of a reply that shares most words with the ask; the first one when none does."""
+        about = self.subject(ask)
+        return max(reply["parts"], key=lambda d: len(about & set(WORD.findall(d["text"].lower()))))
+
+    def second_look(self, ask):
+        """(the proof the search by words did not reach, what is still left out). His next message on the same subject ends the
+        reading, never within a day of the ask. Too much text makes every reply shorter; none is cut off without a word."""
+        about, chat = self.subject(ask), self.chats.get((ask["sid"], "reply"), ())
+        about = {w for w in about if sum(w in r["words"] for r in chat) * 3 <= len(chat)} or about  # a word most replies use finds nothing
+        ours = lambda r: len(about & r["words"]) >= min(2, len(about)) or bool(set(ask["prs"]) & set(named_prs(r["whole"])))  # noqa: E731
+        end = next((r["t"] for r in self.chats.get((ask["sid"], "his"), ()) if r["t"] > ask["t"] + 1 and ours(r)), float("inf"))
+        later = [r for r in self.after(ask) if r["t"] <= max(end, ask["t"] + DAY)]
+        kept = [r for n, r in enumerate(later) if n < 5 or ours(r) or r["t"] <= ask["t"] + DAY and about & r["words"]]
+        close = [r for n, r in enumerate(kept) if n < 5 or ours(r)]
+        if len(kept) * LEAST > LATER_CHARS:  # so many that a share says nothing: those that share one word only stay out
+            kept = close
+        earlier = [r for r in chat if r["t"] <= ask["t"]][-3:]
+        said = [r for r in self.chats.get((ask["sid"], "his"), ()) if earlier and earlier[0]["t"] <= r["t"] <= (later[0]["t"] if later else ask["t"] + 1)]
+        share = max(LEAST, min(1500, (LATER_CHARS - LEAST * (len(kept) - len(close))) // max(1, len(close) + len(earlier))))
+        room = lambda r: share if r in close or r in earlier else LEAST  # noqa: E731
+        got = [{**self.nearest(r, ask), "text": excerpt(r["whole"], about, room(r)), "room": room(r)} for r in earlier + kept]
+        reports = self.search([*about, *WORD.findall(ask["ask"])], "report", ask["t"], 6)
+        if TO_SEND.search(alone(ask["quote"])):  # the link is the proof: the first few stand there in full, not a share of the text
+            linked = sorted((d for d in self.docs.values() if d["kind"] in ("reply", "report") and d["t"] > ask["t"]
+                             and MESSAGE_LINK.search(d["text"]) and was_sent({"text": d["text"]}, ask)), key=lambda d: d["t"])
+            reports = linked[:8] + reports
+        got = [d for d in got if d["id"] not in {r["id"] for r in reports}] + sorted(({**d, "room": 900} for d in {d["id"]: d for d in reports}.values()), key=lambda d: d["t"])
+        texts = [r["whole"] for r in earlier + said + kept] + [d["text"] for d in got if d["kind"] == "report"]
+        prs = dict.fromkeys(f"PR#{n}" for text in texts for n in named_prs(text))
+        got += [{**self.docs[p], "room": 110} for p in prs if p in self.docs]
+        left = len(later) - len(kept)
+        return got, f"{left} of the {len(later)} later replies in this chat share too few words with this ask and are not shown." if left else ""
 
     def questions(self, pr, after):
         number = re.compile(r"(?:#|/pull/)" + str(pr["number"]) + r"\b")
@@ -436,6 +545,41 @@ def list_asks(said, model, meter, memory):
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
 
+def alone(quote):
+    """The ask without its opening filler; '' when it holds a second one, which a message or a reply would not prove."""
+    rest = OPENER.sub("", quote)
+    return "" if re.search(r"\b(?:and|then|also)\b", rest, re.I) else rest
+
+
+def was_sent(d, ask):
+    """A link to a message that was sent after the ask, next to the word that says so and to what the ask is about."""
+    text = d.get("whole") or d["text"]
+    about = {w for w in Proof.subject(ask) if not TO_SEND.search(w) and w not in ("slack", "once", "done")}
+    near = (text[max(0, m.start() - 200):m.end() + 100].lower() for m in MESSAGE_LINK.finditer(text) if int(m[1]) > ask["t"])
+    return any(SENT.search(part) and (not about or about & set(WORD.findall(part))) for part in near)
+
+
+def cancels(text):
+    """His words that he no longer wants a thing. A question, a hold or another order of work cancels nothing; in doubt it stays open."""
+    for part in typed_messages.SENTENCE_SPLIT_RE.split(text.translate(typed_messages.APOSTROPHES)):
+        if CANCELS.search(part) and not (UNCANCELS.search(part) or PUTS_OFF.search(part) or part.rstrip().endswith("?") or typed_messages.QUESTION_RE.match(part)):
+            return True
+    return False
+
+
+def puts_off(proof, after):
+    return any(d["kind"] == "his" and d["t"] > after and PUTS_OFF.search(d["text"]) for d in proof)
+
+
+def fallback(ask, state, proof, until):
+    """The open state of an ask whose claimed state has no proof."""
+    if state != "dropped":
+        return "claimed" if state in ("done", "answered") else "missing"
+    if ask["type"] == "hold" and not holds(ask, "kept", proof, until):
+        return "kept"
+    return "waiting" if puts_off(proof, ask["t"]) else "missing"
+
+
 def holds(ask, state, proof, until):
     """'' when this proof carries this state, else what is wrong with it. The model points, this decides."""
     later = [d for d in proof if d["t"] > ask["t"]]
@@ -447,22 +591,25 @@ def holds(ask, state, proof, until):
             return ""
         if ask["type"] in ("rule", "hold") and any(d["kind"] == "row" for d in later):
             return ""  # a row keeps it; a reply that says so is an agent's sentence
+        if ask["type"] == "do" and TO_SEND.search(alone(ask["quote"])) and any(d["kind"] in ("reply", "report") and was_sent(d, ask) for d in later):
+            return ""
         return "called done, no merged pull request, commit or closed row proves it"
     if state == "running":
         ok = any(d["kind"] == "pr" and d["state"] == "open" or d["kind"] == "worker" and until - d["t"] < STALE_S for d in proof)
         return "" if ok else "called running, nothing alive works on it"
     if state == "waiting":
-        ok = any(d["kind"] == "reply" and ASKS_HIM.search(d.get("whole") or d["text"]) or d["kind"] == "row" and not d["closed"] and d.get("simon") for d in later)
+        ok = puts_off(proof, ask["t"]) or any(d["kind"] == "reply" and ASKS_HIM.search(d.get("whole") or d["text"]) or d["kind"] == "row" and not d["closed"] and d.get("simon") for d in later)
         return "" if ok else "called waiting on Simon, no question to him shows it"
     if state == "answered":
-        if ask["type"] == "do" and not any(d["kind"] == "reply" and IMPOSSIBLE.search(d["text"]) for d in later):
+        if ask["type"] == "do" and not TO_REPORT.match(alone(ask["quote"])) and not any(d["kind"] == "reply" and IMPOSSIBLE.search(d["text"]) for d in later):
             return "a reply is no proof that something was done"
         return "" if any(d["kind"] == "reply" for d in later) else "no reply after the ask"
     if state == "kept":
         broken = [d["id"] for d in later if d["kind"] == "pr" and d["state"] == "merged"]
         return "only a hold can be kept" if ask["type"] != "hold" else f"called kept, but {', '.join(broken)} merged after it" if broken else ""
     if state == "dropped":
-        return "" if any(d["kind"] == "his" for d in later) else "dropped, but not in his own words"
+        his = [d for d in later if d["kind"] == "his"]
+        return "" if any(cancels(d["text"]) for d in his) else "his later words do not say that he no longer wants it" if his else "dropped, but not in his own words"
     return ""
 
 
@@ -472,14 +619,19 @@ def seen(found, until):
 
 
 def judge(every, proof, until, model, meter, memory):
-    asks, found = [], {}
+    asks, found, left_out = [], {}, {}
     for a in every:
         kept = memory.verdicts.get(a["key"])
-        if not (kept and kept["state"] in SETTLED):
+        settled = kept and kept["state"] in SETTLED
+        if settled and kept["state"] == "dropped":  # kept from a time when a "wait" could pass as one
+            settled = not holds(a, "dropped", [proof.docs[i] for i in kept["proof"] if i in proof.docs], until)
+        if not settled:
             found[a["id"]] = proof.candidates(a)
             if kept and kept.get("context"):
                 found[a["id"]] = proof.context(found[a["id"]] + [proof.docs[i] for i in kept["context"] if i in proof.docs], a)
-            if not kept or kept["seen"] != seen(found[a["id"]], until):
+            again = [proof.docs[i] for i in (kept or {}).get("again", ()) if i in proof.docs]
+            if (not kept or kept["seen"] != seen({d["id"]: d for d in [*again, *found[a["id"]]]}.values(), until)
+                    or kept.get("day", len(proof.after(a, DAY))) != len(proof.after(a, DAY))):
                 asks.append(a)
                 continue
         a.update({k: kept[k] for k in ("state", "proof", "why", "said", "step") if k in kept})
@@ -487,7 +639,8 @@ def judge(every, proof, until, model, meter, memory):
 
     def show(a):
         lines = [f"=== {a['id']} | {a['type']} | {local(a['t'])} ===\nHIS WORDS: {a['quote']}\nASK: {a['ask']}"]
-        return "\n".join(lines + [f"- {d['id']} | {d['state']} | {local(d['t'])} | {' '.join(d['text'].split())[:420]}" for d in found[a["id"]]])
+        return "\n".join(lines + [f"- {d['id']} | {d['state']} | {local(d['t'])} | {' '.join(d['text'].split())[:d.get('room', ROOM)]}" for d in found[a["id"]]]
+                         + [x for x in [left_out.get(a["id"])] if x])
     made = sorted((d for d in proof.docs.values() if d["kind"] == "pr"), key=lambda d: d["made"])
 
     def titles(group):
@@ -508,7 +661,7 @@ def judge(every, proof, until, model, meter, memory):
         ids = [*(p if p in shown or len(bare.get(p, ())) != 1 else bare[p][0] for p in map(str, v.get("proof") or [])), *(i for i in shown if re.search(re.escape(i) + r"\b", why)), *(f"PR#{n}" for n in re.findall(r"#(\d{3,})", why))]
         named = [shown[p] for p in dict.fromkeys(ids + [f"PR#{n}" for n in a["prs"]]) if p in shown]
         about = [f"PR#{n}" for d in named if d["kind"] in ("row", "worker") for n in re.findall(r"(?:#|/pull/)(\d{3,})", d["text"])]
-        named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and proof.docs[p] not in named]
+        named += [proof.docs[p] for p in dict.fromkeys(about) if p in proof.docs and p not in {d["id"] for d in named}]
         return named
 
     # One additional round, only when title-only proof hid an open PR's question.
@@ -520,25 +673,48 @@ def judge(every, proof, until, model, meter, memory):
         if prs:
             found[a["id"]] = proof.context([*found[a["id"]], *named], a)
             follow.append(a)
-    groups = batches([(a, len(show(a))) for a in follow], 45_000, BATCH_ASKS)
-    for group, got in zip(groups, ask_all(JUDGE_RULES, ["\n\n".join(map(show, g)) for g in groups], "lead", model, meter)):
-        ids = {a["id"] for a in group}
-        verdicts.update({str(v.get("id")): v for v in (got or {}).get("verdicts") or []
-                         if isinstance(v, dict) and v.get("id") in ids and v.get("state") in STATES})
-    for a in asks:
+
+    def once_more(some):
+        groups = batches([(a, len(show(a))) for a in some], 45_000, BATCH_ASKS)
+        for group, got in zip(groups, ask_all(JUDGE_RULES, ["\n\n".join(map(show, g)) for g in groups], "lead", model, meter)):
+            ids = {a["id"] for a in group}
+            verdicts.update({str(v.get("id")): v for v in (got or {}).get("verdicts") or []
+                             if isinstance(v, dict) and v.get("id") in ids and v.get("state") in STATES})
+    once_more(follow)
+
+    def decide(a):
         v = verdicts.get(a["id"]) or {}
-        named = named_proof(a, v)
-        state = v.get("state") if v.get("state") in STATES else "missing"
+        named, state = named_proof(a, v), v.get("state") if v.get("state") in STATES else "missing"
         wrong = holds(a, state, named, until)
+        return v, named, state, wrong, fallback(a, state, named, until) if wrong else state
+
+    # The second look: only for what the first one left without proof, and only when there is more to show.
+    short_of = []
+    for a in asks:
+        v, *_, state = decide(a)
+        if v and state in OPEN_STATES:
+            known = {d["id"] for d in found[a["id"]]}
+            more, left_out[a["id"]] = proof.second_look(a)
+            more = [d for d in more if d["id"] not in known]
+            if more:
+                found[a["id"]] = [*found[a["id"]], *more]
+                short_of.append(a)
+    meter["second looks"] = meter.get("second looks", 0) + len(short_of)
+    once_more(short_of)
+    for a in asks:
+        v, named, state, wrong, ends = decide(a)
         waits = [f"{d['id']} is merged, its check on production is still open ({d['unseen']})" for d in named if d.get("unseen")] if state == "done" and not wrong else []
         state = "landed" if waits else state
+        ends = "landed" if waits else ends
         why = str(v.get("why") or "no verdict came back") + "".join(f" ({w})" for w in waits)
-        a.update(state=("claimed" if state in ("done", "answered") else "missing") if wrong else state, step=step(named), proof=[d["id"] for d in named],
+        a.update(state=ends, step=step(named), proof=[d["id"] for d in named],
                  why=why + (f" ({wrong})" if wrong else ""), said=state)
         if v:  # no answer is no verdict: the next run asks again
             near = {d["id"]: d for d in [*found[a["id"]], *named]}
-            memory.show({k: x for k, x in a.items() if k != "id"}, list(near.values()), until)
-            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if d["kind"] == "pr"],
+            memory.show({k: x for k, x in a.items() if k != "id"}, [{**d, "whole": d["text"]} if "room" in d and "whole" in d else d for d in near.values()], until)
+            looked = a in short_of
+            memory.verdicts[a["key"]] = {"seen": seen(list(near.values()), until), "context": [d["id"] for d in near.values() if d["kind"] == "pr" and "room" not in d],
+                                          **({"again": [d["id"] for d in near.values() if "room" in d], "day": len(proof.after(a, DAY))} if looked else {}),
                                           **{k: a[k] for k in ("state", "proof", "why", "said", "step")}}
     return every
 
@@ -553,13 +729,14 @@ def audit(said, docs, until, model=auditor.model, memory=None):
     memory.save()
     docs_by_id = {d["id"]: d for d in docs}
     for a in asks:
-        named = [docs_by_id[i] for i in a["proof"] if i in docs_by_id and docs_by_id[i]["kind"] != "reply"]
+        named = [docs_by_id[i] for i in a["proof"] if i in docs_by_id and docs_by_id[i]["kind"] not in ("reply", "report")]
         a["not compared"] = [o for o in a["originals"] if a["state"] == "done" and a["type"] == "do"
                              and not any(o in d.get("names", ()) or o in d["text"].lower() for d in named)]
     meter["not compared"] = sum(bool(a["not compared"]) for a in asks)
     by_id = {m["id"]: m for m in said}
     asks += [{"id": f"u{i}", "key": digest(round(by_id[i]["t"]), by_id[i]["text"]), "config": False, "t": by_id[i]["t"], "sid": by_id[i]["sid"], "origin_root": by_id[i].get("origin_root"), "from": i, "quote": by_id[i]["text"][:200], "ask": "a message no check could read",
               "type": "do", "again": False, "state": "unread", "proof": [], "why": "no usable answer for this message", "said": ""} for i in unread]
+    meter["briefs"] = sum(d["kind"] == "brief" for d in docs)  # left out of his words, never without a count
     return sorted(asks, key=lambda a: a["t"]), {**meter, "seconds": round(time.monotonic() - started), "messages": len(said)}
 
 
@@ -586,10 +763,17 @@ def step(proof):
 
 
 def reply_docs(replies):
-    """Replies by paragraph: the answer to one ask often stands far down in a long reply."""
+    """Replies by paragraph: the answer to one ask often stands far down in a long reply. Of a report only those with a link."""
     out = []
     for r in replies:
-        i = digest(r["sid"], r["t"])
+        i, kind = digest(r["sid"], r["t"]), r.get("kind", "reply")
+        if kind == "brief":
+            out.append({"id": f"BRIEF {i}", "kind": kind, "state": "an agent's brief", "t": r["t"], "sid": r["sid"], "text": short(r["text"], 200, 0)})
+            continue
+        if kind == "report":
+            parts = [p.strip() for p in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)", r["text"]) if LINK.search(p)]
+            out += [{"id": f"REPORT {i}.{k}", "kind": kind, "state": "an agent's report", "t": r["t"], "sid": r["sid"], "text": short(p, 700, 200)} for k, p in enumerate(parts, 1)]
+            continue
         parts = [p for p in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)", r["text"]) if len(p.strip()) > 20] or [r["text"]]
         out += [{"id": f"REPLY {i}.{k}", "kind": "reply", "state": "an agent's reply to him", "t": r["t"], "sid": r["sid"], "text": short(p.strip(), 900, 300), "whole": r["text"]}
                 for k, p in enumerate(parts, 1)]
@@ -609,6 +793,7 @@ def table(asks, meter):
         counts[a["state"]] = counts.get(a["state"], 0) + 1
     out = [f"{len(asks)} asks in {meter['messages']} messages: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda kv: -kv[1])),
            f"{meter['seconds']} s, {meter['calls']} calls, {meter['tokens']} tokens, {meter['failed']} failed, {meter['not his words']} refused as not his words, "
+           f"{meter.get('second looks', 0)} looked at twice, {meter.get('briefs', 0)} agent briefs left out, "
            f"{meter['not compared']} done but never shown compared with the original he supplied", loops_line(meter.get("loops")), "",
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
