@@ -5050,6 +5050,7 @@ CONTRACTS: dict[str, dict] = {
             "Fast-forwards only with git merge --ff-only, only on the origin/HEAD default branch, with no tracked changes, no operation in progress and no local commits missing from origin; never stashes, resets or rebases.",
             "Every skipped behind checkout gets one SessionStart line naming N behind and the reason; UserPromptSubmit prints only a move.",
             "The hook does no network I/O and returns within 2 s; fetch runs detached with a 60 s timeout, at most every REPO_FRESHNESS_INTERVAL (300 s) per repo.",
+            "A repo named in the private after-update.json of one computer has its own command run by the background child after each refresh that leaves it on the remote default commit; exit 0 records that commit as live, 75 waits for the next refresh, anything else is told once per commit; no file, another branch or a skipped checkout runs nothing (bin/repo_freshness.test.py).",
             "Leaves ~/.agents to bin/settings_split.py; AGENT_REPO_FRESHNESS=off disables it; any error exits 0. bin/repo_freshness.test.py replays the 8 Dec 2026 behind Herdr main and covers dirty, feature-branch, diverged, Herdr-worktree, non-main default, unreachable-remote and kill-switch cases.",
         ],
     },
