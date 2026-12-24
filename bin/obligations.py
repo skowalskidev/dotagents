@@ -4928,6 +4928,8 @@ def hook(payload):
         payload = dict(payload, question_input_at=_now())
     if ev == "PostToolUse":
         return needs_post_tool(payload)
+    if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
+        return ""  # a judge's last message IS its verdict: a held stop replaced a DO NOT SHIP with "Nothing needed from you."
     if ev == "Stop":
         import outcome_verification
         said = payload.get('last_assistant_message') or ''
