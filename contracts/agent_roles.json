@@ -1,5 +1,5 @@
 {
-  "_doc": "The one source of agent roles: who owns what, where a message outside a role's scope goes, the Herdr tab name per role (`space`) and where that tab lives (`home`: 'profile' = the profile's space, opened at Simon's home folder for his own profile; 'repo' = the space of the repo the work is in). Read by the Orchestrator and Reviewer skills, references/parallelization.md § Agent roles and the Herdr mods (dotfiles/herdr-app). Test: bin/agent_roles.test.py.",
+  "_doc": "The one source of agent roles: who owns what, where a message outside a role's scope goes, the Herdr tab name per role (`space`) and where that tab lives (`home`: 'profile' = the profile's space, opened at Simon's home folder for his own profile; 'repo' = the space of the repo the work is in, except for personal agents with a login of their own, who stand in their profile's space). Read by the Orchestrator and Reviewer skills, references/parallelization.md § Agent roles and the Herdr mods (dotfiles/herdr-app). Test: bin/agent_roles.test.py.",
   "roles": [
     {
       "role": "orchestrator",

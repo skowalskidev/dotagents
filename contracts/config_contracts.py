@@ -111,6 +111,7 @@ CONTRACTS: dict[str, dict] = {
             "When subscriptions carry billing labels only, offer recorded work login addresses. Choose an already trusted config checkout or matching current or registered project that permits ordinary instruction loading. Missing evidence holds the host.",
             "Report one account verdict per host. Close a verified login space only with its native creation ID, unchanged contents, and an idle or finished login-only terminal receipt.",
             "Each key requires an exact reported native auth picker, unchanged foreground and birth, both accounts in one declared work profile, and a fresh target-account probe in the worker checkout and home. Uncertain outcomes remain pending.",
+            "`profile <name>` signs one profile in, in this terminal and its own login folder, with no key or token that would stand in for the login; a signed-in profile is left alone and another profile's account is refused.",
         ],
     },
     "bin/deps_update.py": {
@@ -492,6 +493,8 @@ CONTRACTS: dict[str, dict] = {
             "prepare links CLAUDE.md, rules, settings.json, skills and plugins from ~/.claude into a declared Claude home, moving a real file to <name>.pre-profile; worker_launch.py refuses a local Claude worker on a home missing any of them (bin/boundaries.test.py, bin/worker_launch.test.py).",
             "Is the only profile-match test: connector_registry.session_profile, connector_fallback, agent_runtime.own_root (matching, case-folded as before), hooks/session-identity.sh and hooks/work-resource-guard.sh (`which`) all call it; none re-reads workOrgMatch (bin/boundaries.test.py).",
             "A profile's `cloudProjects` are foreign to every other profile and never to a profile that declares the same id; `foreign-projects --cwd DIR` prints them for the repo's profile, and none with no `profiles` key (bin/boundaries.test.py).",
+            "start_env starts an agent on its profile's login and no other: the declared home, else the default one with an inherited login folder removed, and never with an API key or token from the environment (bin/boundaries.test.py).",
+            "A profile's own Claude login folder on this machine counts as a login here even when the machine's registry entry lists only another boundary; the account read in that folder still decides, a named machine keeps to its entry, and a Codex login is never added this way (bin/worker_launch.test.py).",
         ],
     },
     "bin/worker_launch.py": {
@@ -2206,6 +2209,7 @@ CONTRACTS: dict[str, dict] = {
             "machine_stop judges a machine by the account it is signed in to (told apart by its weekly reset), so a fleet-wide order never puts a worker on a machine whose own account is at its floor; the reserve role passes until 95%; an unknown or ended reading refuses nothing (test_a_machine_is_judged_by_its_own_account).",
             "A sub at its floor leaves the order and keeps its reserve role; with every sub at its floor the order is kept and the next reset is named.",
             "apply writes only workerProviderOrder and only on a change, logged to state/quota/balance-log.jsonl; stop-pct gives quota_resume.py 100 - floor. bin/subscription_balance.test.py replays Simon's 2026-12-11 numbers.",
+            "A subscription naming a `profile` with its own Claude folder is read and stopped on that folder's meter, and never moves the worker order.",
         ],
     },
     "bin/session_rotate.py": {
@@ -2222,6 +2226,7 @@ CONTRACTS: dict[str, dict] = {
             "A restarted or rotated Orchestrator is OK only once its five-minute fleet observer is re-armed and has written a new reading: the observer its ended session left behind is stopped, then machine_allocator.py event --enable and scheduled_tasks.py fleet-notify run as that terminal (bin/session_rotate.test.py test_observer_counts_as_live_only_after_a_new_reading).",
             "Slash and shell commands are sent without HC_TERMINAL_ID, so hc types them unwrapped; while restart_running() holds, work_queue.py hands out nothing and worker_launch.py returns 75.",
             "due selects live agents whose launcher is ROTATE_AGE_H old or whose agent process holds ROTATE_RSS_MB, skips in-flight attempts younger than STALE_S and a COOLDOWN_H window; start_due spawns discovery at most every SCAN_EVERY_S and never acts in an isolated home or fixture environment.",
+            "A session is looked for in the default login folder and every profile's own, and resumes on the folder it was found in; a default session drops a folder its shell runs on.",
         ],
     },
     "skills/sk/skills/meta-restart-all-sessions/SKILL.md": {
@@ -2406,6 +2411,7 @@ CONTRACTS: dict[str, dict] = {
             "repoint --from <old> --to <new> sends every live agent child of the old orchestrator terminal, remote ones included and shells and finished terminals excluded, the new address to hc send its reports to, and reports each failed send with exit 1 (bin/agent_roles.test.py).",
             "send <role> reaches the live role agent (by its role label first, then its name or tab, a Sub-orchestrator by label only; never a shell or remote row), or starts the Top/Reviewer parentless in their own role tabs and a Sub-orchestrator as a native child with its canonical page; it exits 3 and types nothing into a blocked one, naming its tab. No path moves Simon's view: a hand-off and a blocked role issue no select or focus command (bin/agent_roles.test.py).",
             "forward <role> --quote <his words> [--guess <subject>] sends bin/ask_binding.py forward_text through send: his words verbatim, verified typed in this session, the guess on its own marked line; words he did not type exit 1 (bin/agent_roles.test.py).",
+            "A role agent starts on its profile's own login: start reads that login in the environment the start will have and starts nobody without it; a personal profile with a login of its own keeps every role tab in its profile's space, a Reviewer included (bin/agent_roles.test.py).",
         ],
     },
     "bin/routing_check.py": {
@@ -4719,6 +4725,7 @@ CONTRACTS: dict[str, dict] = {
             "Paused workers retain their machine, project boundary, agent and required capabilities. Unassigned resumes share placement ranking; queued dispatch belongs to work_queue. Unknown required ownership or billing keeps a row parked.",
             "register refuses a herdr name missing from `hc machine ls`, and status and place correct a registry herdr name to the one Herdr machine with the same ssh host, printing a herdr: line for a name with no match (bin/machine_allocator.test.py HerdrNames).",
             "hold-sync, run inside every fill, writes a hold on each machine over its CPU budget, overloaded or thrashing whose floor is the top priority in flight (set-priority and worker_launch rows, held placements, parked rows; a label naming a PR with a live merge order classifies high) and lifts it under the line; a heavy step below the floor waits at admission with a wait beacon and goes when the hold lifts, lapses after HOLD_TTL_S or its machine's own load falls under the release line, exiting 75 after HOLD_MAX_WAIT_S; nothing running is signalled; each top-priority worker on a capped machine gets an offload: line naming a machine free with its reserve slot (bin/machine_allocator.test.py PriorityHeavyHolds).",
+            "A profile's own Claude login folder on this machine counts as that boundary's login here only; the default login's meter never judges it.",
         ],
     },
     "bin/port-registry.sh": {
@@ -4970,6 +4977,7 @@ CONTRACTS: dict[str, dict] = {
             "read takes both meters with zero model calls (claude -p /usage, Codex app-server account/rateLimits/read), sends no other app-server method, and never uses a reset credit or buys credits; prompts refresh meters older than 30 minutes in a detached child.",
             "A pending subscription switch shows to the Orchestrator at once, then every 30 minutes until the migration removes it; a changed one shows at once, a prompt with no reminder still gets the soft stop, and a failed fleet read keeps the switch pending (bin/quota_resume.test.py test_a_pending_switch_is_named_every_half_hour_until_it_is_done, bin/subscription_switch.test.py test_a_failed_fleet_read_keeps_the_pending_switch).",
             "SessionStart shows the last resume report once, one line per machine, and tells a resumed session to re-read its checkpoint, plan and obligations and re-check PRs and CI. bin/quota_resume.test.py covers each of these with no scheduler or hc call.",
+            "Each login folder has its own meter, soft stop, checkpoint record and resume: use on one never stops or resumes work on another.",
         ],
     },
     "bin/scheduled_tasks.py": {

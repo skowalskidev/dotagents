@@ -487,6 +487,13 @@ def profile_env(profile, agent, on, ident, run):
     return pairs
 
 
+def default_login(provider):
+    """The `env` arguments for a start on this machine's default login: a login folder the caller itself runs on is not
+    passed on, so work started from a personal session is not billed there, nor the other way round."""
+    variable = boundaries.LOGIN_ENV['claude']
+    return ['-u', variable] if provider == 'anthropic' and os.environ.get(variable) else []
+
+
 def login_boundary(email, ident):
     email = (email or '').strip().lower()
     work = {e.lower() for e in [ident.get('workEmail')] + list(ident.get('workClaudeLogins') or []) if e}
@@ -531,6 +538,10 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
     machine = registry_machine(on)
     if machine is not None:
         logins = {s.get('boundary') for s in machine.get('subscriptions', []) if s.get('agent') == agent}
+        # 24 Dec 2026: this machine's entry listed the Claude login as work only, so personal work could not start on
+        # the personal one kept beside it. Only Claude: its account is read below; a Codex account is not.
+        if not on and provider == 'anthropic' and profile and boundaries.own_login_here(profile, ident):
+            logins.add(boundaries.profiles(ident)[profile]['class'])
         if boundary not in logins:
             return f'{where} registers no {boundary} {agent} login; {boundary} work never runs on another boundary\'s subscription'
     if provider != 'anthropic':
@@ -539,7 +550,8 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
     if missing:
         return (f'the Claude home for profile {profile} lacks the shared config ({", ".join(missing)}); '
                 f'run `boundaries.py prepare {profile}`')
-    env = ' '.join(shlex.quote(pair) for pair in profile_env(profile, 'claude', on, ident, run)) if profile else ''
+    pairs = profile_env(profile, 'claude', on, ident, run) if profile else []
+    env = ' '.join(shlex.quote(pair) for pair in (pairs if pairs or on or not profile else default_login('anthropic')))
     r = on_machine(on, (f'env {env} ' if env else '') + 'claude auth status', run)
     try:
         status = json.loads(r.stdout) if r else None
@@ -1356,7 +1368,9 @@ def launch_worker(args, run, sleep, placement, before_start):
             cmd += ['--parent', args.parent]
         import agent_door
         scope = ['--label', 'scope=config'] if agent_door.who(os.environ.get('HC_TERMINAL_ID', '')).get('scope') == 'config' else []
-        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', 'AGENT_DELEGATED_WORKER=1',
+        named = any(pair.startswith(boundaries.LOGIN_ENV['claude'] + '=') for pair in environment)
+        unset = [] if ssh_on or named else default_login(provider)
+        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', *unset, 'AGENT_DELEGATED_WORKER=1',
                 'AGENT_WORKER_LAUNCH_ID=' + args.launch_id,
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),

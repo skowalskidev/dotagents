@@ -28,6 +28,7 @@ os.environ['AGENT_ALLOCATOR_HERDR_FIXTURE'] = str(_HERDR)
 os.environ["AGENT_HEAVY_HOLD_FILE"] = os.path.join(tempfile.mkdtemp(), "heavy-hold.json")  # never this machine's hold
 os.environ['AGENT_ORCHESTRATOR_LOG'] = str(_HERDR.with_name('orchestrator-log.jsonl'))  # never the real state log
 os.environ['AGENT_ADMISSION_PACING'] = 'off'  # AdmissionPacing turns it on against a temp registry
+os.environ['AGENT_IDENTITY_FILE'] = '/nonexistent/identity.local.json'  # no fixture reads this machine's profiles
 
 MAC_CAPS = {'macos': True, 'ios-simulator': True, 'android-emulator': True}
 LINUX_CAPS = {'macos': False, 'ios-simulator': False, 'android-emulator': False, 'apt': True}
@@ -1974,6 +1975,24 @@ class HardFilters(unittest.TestCase):
     def test_runs_never_widens_a_work_machine_to_personal(self):
         widened = machine('w', 'linux', LINUX_CAPS, 8, 32, 'work', [PERSONAL_CLAUDE], runs=['personal'])
         self.assertIn('does not run personal', alloc.place([widened], {'w': IDLE_LINUX}, task('personal'))['refused']['w'])
+
+    def test_a_profiles_own_login_on_this_machine_places_its_work_here_only(self):
+        import boundaries
+        hub = machine('hub', 'linux', LINUX_CAPS, 8, 32, 'shared', [WORK_CLAUDE], local=True)
+        away = machine('away', 'linux', LINUX_CAPS, 8, 32, 'shared', [WORK_CLAUDE])
+        spent = {'claude': {'seven_day': {'pct': 100.0, 'resets_at': 4102444800}}}
+        with mock.patch.object(boundaries, 'own_login_classes', return_value=['personal']):
+            result = alloc.place([hub, away], {'hub': IDLE_LINUX, 'away': IDLE_LINUX}, task('personal'))
+            self.assertEqual([p['name'] for p in result['placements']], ['hub'])
+            self.assertIn('no personal claude login', result['refused']['away'])
+            self.assertIn('no personal codex login', alloc.place([hub], {'hub': IDLE_LINUX},
+                          task('personal', agent='codex'))['refused']['hub'])
+            with mock.patch('subscription_balance.machine_stop', return_value='spent'):
+                load = dict(IDLE_LINUX, accounts=spent)
+                self.assertIsNone(alloc.account_reason(load, task('personal'), hub),
+                                  'the default login\'s meter says nothing about the profile\'s own login')
+                self.assertEqual(alloc.account_reason(load, task('work'), hub), 'spent')
+                self.assertEqual(alloc.account_reason(load, task('personal'), away), 'spent')
 
     def test_placement_names_the_login_to_start_with(self):
         result = alloc.place([MAC], {'mac': IDLE_MAC}, task(boundary='work'))

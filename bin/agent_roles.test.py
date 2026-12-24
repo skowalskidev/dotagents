@@ -172,6 +172,97 @@ with _tf.TemporaryDirectory() as plain:  # no git origin: the owner's profile
         check(False, "start opened a second Reviewer for a profile that has a live one")
     except SystemExit as e:
         check("is live at t7" in str(e) and "--handover" in str(e), f"start's refusal names the live Reviewer and --handover: {e}")
+from unittest.mock import patch
+import worker_launch as _launch
+# Each profile's role agent runs on that profile's own login. 24 Dec 2026: a restarted personal role named no login
+# folder, so it would have opened on the work one, which is the default.
+_KEYS = [a for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
+                     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY") for a in ("-u", v)]
+
+
+def _logins(folder):
+    own = {"claude": folder + "/claude-own", "codex": folder + "/codex-own"}
+    os.makedirs(own["claude"])
+    return {"profiles": {"personal": {"label": "Personal", "class": "personal", "owner": True,
+                                      "emails": ["me@home.test"], "logins": own},
+                         "acme": {"label": "Acme", "class": "work", "match": ["AcmeOrg/"],
+                                  "emails": ["me@acme.test"]}}}
+
+
+def test_a_role_starts_only_on_its_profiles_own_login():
+    _td = _tf.mkdtemp()
+    atexit.register(_state_shutil.rmtree, _td, True)
+    _LOGINS = _logins(_td)
+    _own = _LOGINS["profiles"]["personal"]["logins"]
+    for _name, _class, _env in (("personal", "personal", {
+            "claude-launch.py": _KEYS + ["CLAUDE_CONFIG_DIR=" + _own["claude"]],
+            "codex-launch.py": ["CODEX_HOME=" + _own["codex"]]}),
+            ("acme", "work", {"claude-launch.py": _KEYS + ["-u", "CLAUDE_CONFIG_DIR"],
+                              "codex-launch.py": ["-u", "CODEX_HOME"]})):
+        for _program, _provider in (("claude-launch.py", "anthropic"), ("codex-launch.py", "openai")):
+            with patch.object(_launch, "login_problem", return_value="") as _asked:
+                _got = ar.own_login(_name, ["/x/bin/" + _program, "--flag"], _LOGINS)
+            check(_got == ["env", *_env[_program], "/x/bin/" + _program, "--flag"],
+                  f"{_name} starts {_program} on its own login and no other: {_got}")
+            _call = _asked.call_args[0]
+            check(_call[:3] == (_provider, _class, None) and _call[5] == _name,
+                  f"{_name}'s own {_provider} login is checked: {_call[:3]}")
+    check(ar.own_login("personal", ["fixture-agent"], _LOGINS) == ["fixture-agent"], "another program takes no login")
+    # The login is read in the environment the start will have: none of the caller's login folder or keys.
+    _seen = []
+
+    def _read(provider, boundary, on, ident, run, profile):
+        run(["true"], capture_output=True)
+        return ""
+
+    with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/elsewhere", "ANTHROPIC_API_KEY": "fixture"}), \
+            patch.object(_launch, "login_problem", side_effect=_read), \
+            patch.object(ar.subprocess, "run", side_effect=lambda cmd, **kw: _seen.append(kw.get("env"))):
+        ar.own_login("acme", ["claude"], _LOGINS)
+    check(len(_seen) == 1 and _seen[0] is not None and "PATH" in _seen[0]
+          and not {"CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"} & set(_seen[0]),
+          "the check drops the inherited login folder and key")
+    with patch.object(ar.boundaries, "profiles", return_value=ar.boundaries.profiles(_LOGINS)), \
+            patch.object(_launch, "login_problem", return_value="signed out"), \
+            patch.object(ar, "_terminals", return_value=[]), patch.object(ar, "_spaces", return_value=[]), \
+            patch.object(ar, "_herdr") as _opened, patch.object(ar, "_run") as _ran, \
+            patch.object(ar, "profile_here", return_value=("personal", True)), \
+            patch("machine_allocator.quiet_active", return_value=False), patch.object(ar, "sub_parent", return_value="t1"):
+        for _role, _more in (("orchestrator", {}), ("sub-orchestrator", {"area": "billing"})):
+            try:
+                ar.start(roles, _role, "/tmp", "brief", argv=["/x/bin/claude-launch.py"], ident=_LOGINS, terminals=[], **_more)
+                check(False, f"a {_role} without its profile's login was started")
+            except SystemExit as e:
+                check("signed out" in str(e) and "personal" in str(e) and not _opened.called and not _ran.called,
+                      f"without its login nobody is started, and the refusal says why: {e}")
+    # A restart puts the tab on that login, in the personal agents' own space, though the Reviewer's home is the repo.
+    _made, _live = [], []
+    with patch.object(_launch, "login_problem", return_value=""), patch.object(ar, "_spaces", return_value=[]), \
+            patch.object(ar, "_terminals", side_effect=lambda *a: list(_live)), patch.object(ar, "_run"), \
+            patch.object(ar, "_herdr", side_effect=lambda c, a: _made.append((c, a)) or _live.append(
+                {"address": "t8", "state": "live"})), \
+            patch.object(ar, "profile_here", return_value=("personal", True)), \
+            patch("machine_allocator.quiet_active", return_value=False):
+        ar.start(roles, "reviewer", _td, "brief", ident=_LOGINS, terminals=[])
+    check(len(_made) == 1 and _made[0][1]["name"] == "Personal" and _made[0][1]["tab"] == "Reviewer"
+          and "CLAUDE_CONFIG_DIR=" + _own["claude"] in _made[0][1]["argv"],
+          f"the personal Reviewer comes back in the personal space on the personal login: {_made}")
+    check(ar.space_for(roles, "reviewer", "personal", _LOGINS, cwd=_td) == "Personal",
+          "the personal agents stand in their own area")
+    check(ar.space_for(roles, "reviewer", "acme", _LOGINS, cwd=_td) == ar.repo_name(_td),
+          "a work Reviewer still sits with the work it reviews")
+
+
+def test_a_login_count_that_cannot_be_written_never_stops_a_start():
+    import orchestrator_log
+    with _tf.TemporaryDirectory() as folder, patch.object(_launch, "login_problem", return_value=""), \
+            patch.object(orchestrator_log, "_append", side_effect=OSError("disk full")) as written:
+        _got = ar.own_login("acme", ["claude"], _logins(folder))
+    check(written.called and _got[-1] == "claude", f"the start goes on when its count cannot be written: {_got}")
+
+
+test_a_role_starts_only_on_its_profiles_own_login()
+test_a_login_count_that_cannot_be_written_never_stops_a_start()
 calls = []
 moved = ar.move_labels("t1", "t9", label=lambda a, *pairs: calls.append((a, pairs)),
                        labelled={"t1": {"role": "orchestrator", "profile": "acme"}})
@@ -270,6 +361,7 @@ for _name, _found in (('live', {'address': 't7', 'status': 'idle', 'where': 'sho
     with patch.object(ar, 'profile_here', return_value=('work', True)), patch.object(ar, 'find', return_value=_found), \
             patch.object(ar, '_run', side_effect=_herdr_run), patch.object(ar, '_terminals', side_effect=lambda *a: list(_live)), \
             patch.object(ar, 'space_for', return_value='shop'), patch.object(ar, 'home_folder', return_value='/repo'), \
+            patch.object(ar, 'own_login', side_effect=lambda profile, argv, ident=None: argv), \
             patch.object(_wl, 'dispatch', return_value={'delivered': True}):
         code, address = ar.send(roles, 'reviewer', '/repo', 'review #1')
     check((code, address) == (0, 't7' if _found else 't8') and _view == {'space': 'sp-his', 'tab': 'tab-his'},
@@ -506,6 +598,17 @@ def test_one_resolver_says_who_is_handed_a_row():
           f"a row no area holds, or two hold, comes up: {top}")
     check(top.get('asked') == '' and top.get('timer') == '', f"his own asks and the session's timers stay: {top}")
     check(not {'merged-pay', 'merged-none', 'config', 'mine', 'far'} & set(top), f"an area's row is not handed to the top: {top}")
+    def here(me, rows):  # the same rows in the config repository's own ledger
+        with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
+            live = ar.seats(me)
+        return {r['id']: r.get('up', '') for r in ar.handed(rows, live, True)}
+    own = [row('held-pr', pr=700), row('held', 't11', 'handoff'), row('loose', 't60', 'handoff'),
+           row('gone', 't99', 'handoff'), row('nobody'), row('marked', scope='config'),
+           row('project', source='ask', scope='project')]
+    check(set(here('t30', own)) == {'gone', 'nobody', 'marked'}, f"only a row nothing else owns is config: {here('t30', own)}")
+    check(set(here('t20', own)) == {'held-pr'} and set(here('t10', own)) == {'held'},
+          f"an area keeps its rows in the config repository: {here('t20', own)} {here('t10', own)}")
+    check({'loose', 'project'} <= set(here('t1', own)), f"its Orchestrator hears the rest: {here('t1', own)}")
     other = [row('w', pr=800)]
     check(set(given('t51', other)) == {'w'} and not given('t50', other) and set(given('t10', other)) == {'w'},
           'each profile gets its own rows from its own areas')

@@ -1085,7 +1085,9 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   space named by the profile's label (`Personal`, `Acme`): Simon's own opens at his home folder, because that
   Orchestrator drives Herdr itself and opens spaces on every machine, by agent (he never uses the palette or
   hunts through the UI); a client's opens at its repo, or at the profile's `home` when set. The Reviewer is a
-  tab in the space of the repo it reviews, so it sits with the work, never in the home space. Remote machines
+  tab in the space of the repo it reviews, so it sits with the work, never in the home space. Personal agents with
+  a login of their own (class personal, a `logins` home) stand together in their profile's space, the Reviewer
+  too (Simon, 2026-12-24: "personal agents eg orchestrator reviewer etc in their own area"). Remote machines
   get no role agent: an Orchestrator opens their spaces. In Herdr a
   space is a place, one project folder on one machine, and agents are tabs in it
   ([Herdr concepts](https://herdr.dev/tui/docs/0.7.5/concepts/)), so no space is named for a role and no row

@@ -431,6 +431,47 @@ echo '{"loggedIn":true,"email":"new@example.test","authMethod":"claude.ai"}'
         trust.write_text(json.dumps({'projects':{str(checkout):{'hasTrustDialogAccepted':False}}}))
         self.assertIsNone(probe(B))
 
+    def test_a_worker_started_from_another_login_is_still_read_as_on_the_default_one(self):
+        launcher=str(Path(login.__file__).parent/'claude-launch.py')
+        detail=dict(labels={'profile':'work'},cwd='/repo',foreground=dict(cwd='/repo',pid=1,name='claude',argv=['claude']),
+                    argv=['env','-u','CLAUDE_CONFIG_DIR','AGENT_DELEGATED_WORKER=1',launcher,'the task'])
+        ident=dict(IDENT,profiles={'work':{'class':'work','emails':[A,B]}})
+        self.assertEqual(login.worker_context(detail,(A,B,1),ident),('/repo','work','',launcher))
+
+    def test_one_profile_signs_in_in_its_own_folder_with_no_key(self):
+        own=str(self.dir/'personal login')
+        ident={'profiles':{'mine':{'emails':['me@home.test'],'logins':{'claude':own},'class':'personal'},
+                           'work':{'emails':[A],'class':'work'}}}
+        caller={'CLAUDE_CONFIG_DIR':'/elsewhere','ANTHROPIC_API_KEY':'fixture','CLAUDE_CODE_OAUTH_TOKEN':'fixture'}
+        def fake(accounts,rc=0):
+            seen=[]
+            def run(cmd,**kw):
+                seen.append((cmd,kw.get('env')))
+                if cmd[2]=='login':
+                    return subprocess.CompletedProcess(cmd,rc)
+                email=accounts.pop(0)
+                return subprocess.CompletedProcess(cmd,0,json.dumps({'loggedIn':bool(email),'email':email}),'')
+            return run,seen
+        def sign(name,*accounts,rc=0):
+            run,seen=fake(list(accounts),rc)
+            with patch.dict(os.environ,caller), contextlib.redirect_stdout(io.StringIO()):
+                return login.sign_in(name,ident,run),seen
+        code,seen=sign('mine','','me@home.test')
+        self.assertEqual((code,[c[1:3] for c,_ in seen]),(0,[['auth','status'],['auth','login'],['auth','status']]))
+        for _,env in seen:
+            self.assertEqual(env['CLAUDE_CONFIG_DIR'],own)
+            self.assertNotIn('ANTHROPIC_API_KEY',env)
+            self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN',env)
+        code,seen=sign('work',A)
+        self.assertEqual((code,len(seen)),(0,1),'a signed-in profile is left as it is')
+        self.assertNotIn('CLAUDE_CONFIG_DIR',seen[0][1])
+        self.assertEqual(sign('mine','',A)[0],1,'a work account in the personal folder is not accepted')
+        self.assertEqual(sign('mine','',rc=1)[0],1)
+        self.assertEqual(sign('nobody')[0],2)
+        with patch.object(login,'sign_in',return_value=0) as signed:
+            self.assertEqual(login.main(['profile','mine']),0)
+        signed.assert_called_once_with('mine')
+
     def test_remote_probe_redacts_and_requires_trust(self):
         home=self.dir.resolve()
         (home/'.agents').mkdir()

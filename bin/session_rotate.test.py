@@ -137,7 +137,8 @@ mine = [t for t in d['terminals'] if (t['address'].split('/')[0] if '/' in t['ad
 d['probes'] = d.get('probes', []) + [[machine, q]]
 if q['mode'] == 'facts':
     out = {'installed': '2.1.355', 'home': '/home/x', 'update': 'ok', 'outside': d.get('outside', []) if not machine else [],
-           'sessions': {str(t['pid']): {'pid': t['pid'], 'session': t['session'], 'version': '2.1.331', 'busy': t.get('busy', False)}
+           'sessions': {str(t['pid']): {'pid': t['pid'], 'session': t['session'], 'version': '2.1.331', 'busy': t.get('busy', False),
+                                         'home': t.get('home')}
                         for t in mine if t['fg'] != ['/bin/zsh'] and t['pid'] in q['pids']}}
 elif q['mode'] == 'stop':
     t = next(t for t in mine if (t['session'] == q['session'] if q.get('again') else t['pid'] == q['root']))
@@ -226,7 +227,8 @@ def env_for(tmp):
                 SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
                 SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
                 SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
-                SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'))
+                SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'),
+                AGENT_IDENTITY_FILE=str(tmp / 'identity.local.json'))  # never this machine's own profiles
 
 
 def run(tmp, *args):
@@ -438,6 +440,9 @@ def restart(tmp, *args):
 def test_restart_all_covers_every_machine_in_place():
     tmp, _ = setup()
     fleet_state(tmp)
+    found = json.loads((tmp / 'state.json').read_text())
+    next(t for t in found['terminals'] if t['address'] == 't17n')['home'] = '/home/x/.claude-side'
+    (tmp / 'state.json').write_text(json.dumps(found))
     r, state, by = restart(tmp, '--foreground', '--grace', '30')
     check(r.returncode == 1 and '5 of 5 Claude terminals' in r.stdout.splitlines()[0] and 'down: machine needs_login'
           in r.stdout.splitlines()[0], 'all five verified, the gap in the headline: ' + r.stdout + r.stderr[-400:])
@@ -446,6 +451,8 @@ def test_restart_all_covers_every_machine_in_place():
           in typed['t1'], 'the Orchestrator resumes its session with its role skill: ' + typed['t1'][:200])
     check('AGENT_DELEGATED_WORKER=1' in typed['t17n'] and '--model sonnet ' in typed['t17n'] and 'the brief' not in
           typed['t17n'], 'a worker keeps its tier on the current release and drops its old prompt: ' + typed['t17n'][:200])
+    check('CLAUDE_CONFIG_DIR=/home/x/.claude-side ' in typed['t17n'] and 'CLAUDE_CONFIG_DIR' not in typed['box/t9'],
+          'a session resumes on the login folder it was found in: ' + typed['t17n'][:200])
     check('PROFILE=a' in typed['box/t9'] and 'FIRST_TASK' not in typed['box/t9'] and '/r/claude-launch.py' in typed['box/t9'],
           'a remote worker keeps its own environment and launcher: ' + typed['box/t9'][:200])
     check(by['t17n']['stopped'] and by['t17n']['at_stop'] == {'status': 'idle', 'keep': True} and not by['t17n']['keep'],
@@ -760,7 +767,8 @@ def test_machine_probe_reads_only_lines_written_after_the_restart():
 
         def ask(**q):
             r = subprocess.run([sys.executable, '-I', '-', json.dumps(q)], input=session_rotate.PROBE, text=True,
-                               capture_output=True, env=dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp)), timeout=60)
+                               capture_output=True, timeout=60,
+                               env=dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp), HOME=str(tmp / 'home')))
             return json.loads(r.stdout) if r.returncode == 0 else {'crash': r.stderr[-300:]}
         stale = tmp / 'sessions' / ('%d.json' % child.pid)
         os.utime(stale, (time.time() - 900, time.time() - 900))
@@ -797,8 +805,49 @@ def test_machine_probe_reads_only_lines_written_after_the_restart():
         check(ask(**since) == {}, 'an error notice or a subagent never verifies a restart')
         say(time.time() + 1, 'claude-opus-5-6')
         check(ask(**since).get('model') == 'claude-opus-5-6', 'the new reply does')
+        # A session on a profile's own login keeps its records in that folder, outside the two this probe knows.
+        side = tmp / 'side'
+        (side / 'sessions').mkdir(parents=True)
+        (side / 'projects' / 'p').mkdir(parents=True)
+        kept = subprocess.Popen(['sleep', '60'])
+        try:
+            (side / 'sessions' / ('%d.json' % kept.pid)).write_text(json.dumps(
+                {'sessionId': 'own', 'kind': 'interactive', 'cwd': '/x'}))
+            row = ask(mode='facts', pids=[os.getpid()], homes=[str(side)]).get('sessions', {}).get(str(os.getpid()), {})
+            check(row.get('session') == 'own' and row.get('home') == str(side), 'found in its own folder: %s' % row)
+            check(ask(mode='facts', pids=[os.getpid()]).get('sessions') == {}, 'an unnamed folder is not searched')
+            path = side / 'projects' / 'p' / 'own.jsonl'
+            say(time.time() + 1, 'claude-opus-5-6')
+            check(ask(mode='verify', session='own', since=0, size=0, wait=1, homes=[str(side)]).get('model')
+                  == 'claude-opus-5-6', 'its restart is verified from that folder')
+        finally:
+            kept.kill()
     finally:
         child.kill()
+
+
+def test_a_restart_resumes_on_the_login_folder_the_session_was_found_in():
+    import session_rotate as rot
+    info = dict(argv=['env', '-u', 'CLAUDE_CONFIG_DIR', 'AGENT_DELEGATED_WORKER=1', 'CLAUDE_CONFIG_DIR=/old',
+                      '/r/claude-launch.py', 'brief'])
+    with patch.object(rot, 'login_homes', return_value=['~/.claude-side']):
+        side, default = (rot.restart_plan(info, {}, home=h)['env'] for h in ('/h/.claude-side', ''))
+        check(side == ['AGENT_DELEGATED_WORKER=1', 'CLAUDE_CONFIG_DIR=/h/.claude-side'], 'its folder replaces: %s' % side)
+        check(default == ['-u', 'CLAUDE_CONFIG_DIR', 'AGENT_DELEGATED_WORKER=1'],
+              'a default session drops what the shell runs: %s' % default)
+    with patch.object(rot, 'login_homes', return_value=[]):
+        check(rot.restart_plan(info, {}, home='')['env'] == ['AGENT_DELEGATED_WORKER=1'], 'one login: no unset')
+    check(rot.restart_plan(info, {})['env'] == ['-u', 'CLAUDE_CONFIG_DIR', 'AGENT_DELEGATED_WORKER=1',
+                                                'CLAUDE_CONFIG_DIR=/old'], 'a folder not read is left as started')
+    tmp = Path(tempfile.mkdtemp(prefix='homes-test-'))
+    for folder, sid in (('.claude-side', 'abc'), ('.claude', 'def')):
+        (tmp / folder / 'projects' / 'p').mkdir(parents=True)
+        (tmp / folder / 'projects' / 'p' / (sid + '.jsonl')).write_text('{}')
+    with patch.dict(os.environ, {'HOME': str(tmp)}), patch.object(rot, 'login_homes', return_value=['~/.claude-side']):
+        os.environ.pop('SESSION_ROTATE_TRANSCRIPTS', None)
+        check(rot.transcript('abc') == tmp / '.claude-side' / 'projects' / 'p' / 'abc.jsonl', 'found outside ~/.claude')
+        check([rot.home_of(s) for s in ('abc', 'def', 'nobody')] == [str(tmp / '.claude-side'), '', None],
+              'the folder each session runs from')
 
 
 def main() -> int:
@@ -821,12 +870,14 @@ def main() -> int:
              test_restart_all_keeps_its_results_when_the_second_scan_fails,
              test_observer_counts_as_live_only_after_a_new_reading,
              test_restart_all_dry_run_touches_nothing_and_a_restart_holds_launches,
-             test_machine_probe_reads_only_lines_written_after_the_restart]
+             test_machine_probe_reads_only_lines_written_after_the_restart,
+             test_a_restart_resumes_on_the_login_folder_the_session_was_found_in]
     check({fn.__name__ for fn in tests} == {name for name in globals() if name.startswith('test_')}, 'main() runs every test')
     alone = [test_a_stop_whose_answer_is_lost_is_never_called_left_running,
              test_an_error_after_the_relaunch_never_says_it_did_not_happen,
              test_observer_counts_as_live_only_after_a_new_reading,
-             test_restart_all_keeps_its_results_when_the_second_scan_fails]  # these patch shared modules
+             test_restart_all_keeps_its_results_when_the_second_scan_fails,
+             test_a_restart_resumes_on_the_login_folder_the_session_was_found_in]  # these patch shared modules
     for fn in alone:
         fn()
     with ThreadPoolExecutor(6) as pool:  # each test owns its temp home and mostly waits on timeouts
