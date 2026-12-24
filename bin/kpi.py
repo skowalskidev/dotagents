@@ -668,6 +668,12 @@ def first_item_line(now=None):
         said = f"first item waited {round(waited / 60)} min, top 3 used {round(100 * top / every)}% of machine time" if every else "first item: no step seen"
     except Exception as e:  # noqa: BLE001 - one unreadable log never hides the other numbers
         said = f"first item: unread ({type(e).__name__})"
+    try:
+        kept = [r["kept_here"] for r in {r["machine"]: r for r in noticed.machine_reads(1, now) if r.get("kept_here")}.values()]
+        here, long = (sum(v[i] for v in kept) for i in range(2))
+        said += "".join(f", {n} {words}" for n, words in ((here, "test runs kept off GitHub"), (long, "steps over an hour")) if n)
+    except Exception:  # noqa: BLE001 - the part above already says what is unread
+        pass
     far, promises = finish_time.far_promises(now - DAY, now)
     return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
 

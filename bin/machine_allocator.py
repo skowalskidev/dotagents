@@ -2655,36 +2655,45 @@ def first_step(cwd, hold=None):
             pass
 
 
-def first_here(hold, now_ts):
+def first_here(hold, now_ts, gap=None):
     """Why lower work waits for the first item on this machine, or None: its step waits or runs here, or ended just now. A
     machine the first item doesn't use stays open to the rest."""
     items = (hold or {}).get('first') or ()
     if not items or (hold.get('first_until') or 0) <= now_ts:
         return None
+    if hold.get('home'):  # its worker lives here: no second heavy step beside it
+        return '#%s goes first (%s) and its worker lives on this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
     try:
         mark = json.loads(first_step_file().read_text())
         if str(mark['pr']) != str(items[0]['pr']):
             return None
         if mark.get('ended') is None:
             os.kill(int(mark['pid']), 0)
-        elif now_ts - mark['ended'] >= FIRST_GAP_S:
+        elif now_ts - mark['ended'] >= (gap or FIRST_GAP_S):
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return '#%s goes first (%s) and uses this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
 
 
-def with_first(machines, plans, items, now_ts):
+def lives_on(item, workers):
+    """The machines where a worker of this item is at work: its number in the folder or label, or its branch as the folder."""
+    number = re.compile(r'(?<!\d)%s(?!\d)' % re.escape(str(item['pr'])))
+    return {w.get('machine') for w in workers if number.search('%s %s' % (os.path.basename(str(w.get('cwd') or '').rstrip('/')), w.get('label') or ''))
+            or item.get('branch') and str(w.get('cwd') or '').rstrip('/').endswith('/' + item['branch'].rsplit('/', 1)[-1])}
+
+
+def with_first(machines, plans, items, now_ts, workers=()):
     """The plans with the first items added on every machine that may be contacted now."""
     if not items:
         return plans
-    out = dict(plans)
+    out, homes = dict(plans), lives_on(items[0], workers)
     for m in machines:
         if is_ruled_out(m) or quiet_active(m.get('_quiet_order')):
             continue
         out[m['name']] = dict(plans.get(m['name']) or {'v': 1, 'machine': m['name'], 'floor': None, 'reason': '', 'since': int(now_ts),
                                                        'until': int(now_ts), 'release': {}, 'workers': []},
-                              first=items, first_until=int(now_ts + FIRST_KEEP_S))
+                              first=items, first_until=int(now_ts + FIRST_KEEP_S), home=m['name'] in homes)
     return out
 
 
@@ -2709,12 +2718,12 @@ def step_priority(explicit, hold, cwd, terminal, env):
     return 'normal', 'default'
 
 
-def hold_reason(hold, level, now_ts, loadavg, cores):
+def hold_reason(hold, level, now_ts, loadavg, cores, gap=None):
     """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
     machine whose own load fell under the hold's release line all mean go."""
     if quiet_active(hold, now_ts):
         return 'machine quiet by verified sleep order'
-    first = first_here(hold, now_ts) if level != 'live' else None
+    first = first_here(hold, now_ts, gap) if level != 'live' else None
     if first:
         return '%s heavy step held: %s' % (level, first)
     if not hold or hold.get('quiet') is not None or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
@@ -2750,7 +2759,7 @@ def _beacon(what, until):
 
 
 def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
-              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None):
+              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None, gap=None):
     """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
     A cooperative wait at the step boundary: nothing running is signalled or stopped."""
     import time
@@ -2758,7 +2767,7 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
     cores = cores or os.cpu_count() or 1
     log = log or (lambda line: print(line, file=sys.stderr))
     start = clock()
-    reason = hold_reason(read(), level, start, loadavg(), cores)
+    reason = hold_reason(read(), level, start, loadavg(), cores, gap)
     if not reason:
         return 0, None
     b = beacon(what or 'heavy step', start + max_wait_s)
@@ -2772,7 +2781,7 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
                 return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
             log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
             sleep(recheck_s)
-            reason = hold_reason(read(), level, clock(), loadavg(), cores)
+            reason = hold_reason(read(), level, clock(), loadavg(), cores, gap)
         log('heavy-release: %s step goes ahead after %ds' % (level, int(clock() - start)))
         return 0, None
     finally:
@@ -2912,7 +2921,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
             continue
         same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
                 and (plan['floor'] is None or last.get('until', 0) - now_ts > HOLD_REFRESH_S)
-                and last.get('first') == plan.get('first')
+                and last.get('first') == plan.get('first') and bool(last.get('home')) == bool(plan.get('home'))
                 and (not plan.get('first') or last.get('first_until', 0) - now_ts > FIRST_KEEP_S / 2))
         if same:
             continue
@@ -2924,7 +2933,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
             pushed.pop(name, None)
             lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
         else:
-            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until', 'first', 'first_until') if k in plan}
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'until', 'first', 'first_until', 'home') if k in plan}
             if plan.get('first') and (last or {}).get('first') != plan['first']:
                 lines.append('first item on %s: #%s (%s); lower heavy steps wait while it uses the machine' % (
                     name, plan['first'][0]['pr'], plan['first'][0].get('why')))
@@ -2949,7 +2958,7 @@ def run_hold_sync(data, loads, now_ts, dry_run=False, push=push_hold):
     plans, offloads = hold_plan(data['machines'], loads, workers, _held(now_ts), read_parked(), now_ts)
     try:
         import work_queue
-        plans = with_first(data['machines'], plans, work_queue.first_items(now_ts), now_ts)
+        plans = with_first(data['machines'], plans, work_queue.first_items(now_ts), now_ts, workers)
     except Exception as why:  # noqa: BLE001 - an unreadable order never stops the holds by load
         print('first item not read: %s' % type(why).__name__, file=sys.stderr)
     try:
@@ -3054,6 +3063,7 @@ def capacity_rows(machines, loads, parked, now_iso=None):
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
                      'waiting': len([r for r in parked if startable(r) and r.get('machine') in (None, m['name'])]),
                      'slow': (load.get('heavy') or {}).get('slow'), 'first': (load.get('heavy') or {}).get('first'),
+                     'kept_here': (load.get('heavy') or {}).get('day'),
                      'first_wait_s': ((load.get('heavy') or {}).get('first') or [None])[0],
                      'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent'),
                      'util': load.get('pace_util'), 'zone': load.get('pace_zone'),

@@ -37,6 +37,40 @@ def kind_of(command):
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
 
 
+NAMED_TEST = re.compile(r'\S+(?:\.test\.\w+|_test\.\w+|\.spec\.\w+|::\w+)')
+
+
+def on_github(command, cwd):
+    """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
+    a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
+    script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
+    its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8."""
+    words = [str(w) for w in command if w != '--']
+    text = ' '.join(words)
+    for word in words[:4]:
+        if word.endswith('.sh'):
+            try:
+                text += '\n' + Path(cwd, os.path.expanduser(word)).read_text(errors='replace')[:20000]
+            except OSError:
+                pass
+    kinds = {kind for kind, pattern in KINDS if re.search(pattern, text)}
+    if not kinds or kinds - {'unit-test', 'build'} or 0 < len(NAMED_TEST.findall(text)) <= 3:
+        return ''
+    try:
+        import subprocess
+        top = subprocess.run(['git', '-C', str(cwd), 'rev-parse', '--show-toplevel'], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    for flow in sorted(Path(top, '.github/workflows').glob('*.y*ml')):
+        said = flow.read_text(errors='replace')
+        if re.search(r'^\s+pull_request:|^on:.*\bpull_request\b', said, re.M) and any(
+                kind in kinds and re.search(pattern, said) for kind, pattern in KINDS):
+            return (f'{flow.name} runs them for this pull request anyway: finish the work, commit, push once, mark it ready when it is a draft '
+                    '(`gh pr ready <PR>`), and wait in the background with `python3 ~/.agents/bin/pr-ci-wait.py --repo <owner/name> --pr <PR> '
+                    '--sha <pushed head>`. Start no extra run')
+    return ''
+
+
 def rows(path):
     try:
         with open(path, 'rb') as log:
@@ -82,6 +116,7 @@ def summary(path=None, now=None):
         out['first'] = [round(sum(r.get('wait_seconds') or 0 for r in day if r.get('place') == 0)),
                         round(sum(r.get('hold_seconds') or 0 for r in day if r.get('place') is not None)),
                         round(sum(r.get('hold_seconds') or 0 for r in day))]
+    out['day'] = [sum(bool(r.get(k)) for r in day) for k in ('here', 'long')]  # tests kept off GitHub, steps over an hour
     if good:
         out.update(run_s=round(statistics.median(r['hold_seconds'] for r in good), 1), runs=len(good),
                    steps=statistics.median(owners.values()))

@@ -324,6 +324,84 @@ def lead_order(ts=None):
         return {}
 
 
+def values_path():
+    return workers_path().with_name('item-values.json')
+
+
+def written_values():
+    """{repository: {'steps': {step name: {'n', 'why'}}, 'items': {number or label: {'n', 'why'}}}}: the estimates a lead wrote down."""
+    try:
+        kept = json.loads(values_path().read_text())
+        return kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def sales_effect(job, pr, number, repo, values):
+    """(kind, number, words) of one open item. measured: its own Effect line, with proof. estimate: a lead wrote it with a source.
+    step: it touches a step people buy through; the number is who passes that step in a week, never a lift. none: no sales effect.
+    With the same spend and price, buyers a week move LTV:CAC and revenue per user alike, so one number ranks for both."""
+    if pr.get('effect'):
+        n = pr['effect']
+        return 'measured', n, '%s%g buyers a week' % ('loses ' if n < 0 else 'expects +', abs(n))
+    mine = values.get(repo) or {}
+    said = (mine.get('items') or {}).get(number) or (mine.get('items') or {}).get(job.get('label') or '')
+    if said:
+        n = said['n']
+        return ('estimate', n, 'estimate: %s%g buyers a week' % ('loses ' if n < 0 else 'expects +', abs(n))) if n else ('none', 0, 'no sales effect')
+    ours = CONFIG_WORK.search('%s %s' % (job.get('label') or '', job.get('cwd') or '')) or repo_name(job.get('cwd') or '') in ('.agents', 'dotagents')
+    place = len(STEP_NAMES) if ours else pr_status.effect_rank({'title': pr.get('title') or job.get('label') or ''})[1]
+    if place == len(STEP_NAMES):
+        return 'none', 0, 'no sales effect'
+    step = STEP_NAMES[place]
+    seen = (mine.get('steps') or {}).get(step)
+    return 'step', seen['n'] if seen else 0, 'estimate: %s step%s' % (step, ', %g people pass it a week' % seen['n'] if seen else ', no number')
+
+
+def cmd_value(args):
+    """Write one estimate down, or show every open item with its number."""
+    import monitoring_only
+    root = args.root or os.getcwd()
+    if not args.what:
+        known, ts, values = known_prs(), now_ts(), written_values()
+        jobs = [r for r in alloc.read_parked() if r.get('state', 'queued') in alloc.FILLABLE]
+        named = {job_pr(r, known) for r in jobs}
+        jobs += [dict(label='#%s %s' % (n, p.get('title') or ''), pr=n, cwd=got.get('folder') or repo, at=ts)
+                 for repo, got in known.items() for n, p in got['prs'].items() if n not in named]
+        kinds = []
+        for job, _, why in by_value(jobs, ts, known):
+            number = job_pr(job, known)
+            repo = repo_at(job.get('cwd') or job.get('project_root'), known)
+            pr = (prs_of(job.get('cwd') or job.get('project_root'), known) or {'prs': {}})['prs'].get(number) or {}
+            kinds.append(sales_effect(job, pr, number, repo, values)[0])
+            print('%s: %s' % ((job.get('label') or '')[:60], why))
+        print('%d open: %d measured, %d estimated, %d on a sales step without a number, %d no sales effect' % (
+            len(kinds), *(kinds.count(k) for k in ('measured', 'estimate', 'step', 'none'))))
+        return 0
+    if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
+        import agent_roles
+        if ((agent_roles.area_seats() or {}).get('me') or {}).get('role') not in ('orchestrator', agent_roles.SUB):
+            print('only a lead writes a value; ask your parent')
+            return 2
+    repo = monitoring_only.origin_slug(root).lower()
+    try:
+        n = 0.0 if args.number == 'none' else float(args.number)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != n or abs(n) == float('inf') or not (args.why or '').strip() or not repo or (args.step and (args.what not in STEP_NAMES or n <= 0)):
+        print('value needs an item and its buyers a week (+6, -4 or none), or --step with one of %s and who passes it a week; '
+              'and --why "<where the number comes from>"' % ', '.join(STEP_NAMES))
+        return 2
+    values = written_values()
+    group = values.setdefault(repo, {}).setdefault('steps' if args.step else 'items', {})
+    group[args.what.lstrip('#') if not args.step else args.what] = dict(n=n, why=' '.join(args.why.split())[:300], at=now_ts(),
+                                                                       by=os.environ.get('HC_TERMINAL_ID') or 'a session')
+    atomic_file.write_text(values_path(), json.dumps(values, indent=1))
+    log_line('value %s %s: %s' % (args.what, args.number, args.why))
+    print('%s: %s' % (args.what, args.number))
+    return 0
+
+
 def order_line(order):
     return "the lead's order until %s: %s (%s, by %s)" % (
         time.strftime('%d %b %H:%M %z', time.localtime(order['until'])), ' '.join('#' + n for n in order['prs']),
@@ -349,10 +427,14 @@ def first_items(ts=None, known=None):
     for number in order.get('prs', ()):
         if number in got['prs'] or not fresh(got, ts):  # a fresh list without it: merged or closed, so the next one is first
             add(number, got['prs'].get(number) or {}, 'the written order')
-    ranked = sorted((pr_status.effect_rank(dict(p, title=p.get('title') or '')), number, p)
-                    for r in known.values() for number, p in r['prs'].items() if p.get('effect'))
-    for rank, number, pr in ranked:
-        add(number, pr, '%s%g buyers a week' % ('loses ' if rank[0] == 0 else 'expects +', -rank[1]))
+    values, ranked = written_values(), []
+    for repo, r in known.items():
+        for number, p in r['prs'].items():
+            kind, n, words = sales_effect({}, p, number, repo, values)
+            if kind in ('measured', 'estimate'):
+                ranked.append((n >= 0, -abs(n), number, p, words))
+    for _, _, number, pr, words in sorted(ranked, key=lambda x: x[:3]):
+        add(number, pr, words)
     return found[:3]
 
 
@@ -402,23 +484,25 @@ def nearly_merged(pr):
     return bool(checks) and not pr.get('isDraft') and not pr_status.failed_checks(pr) and len(waiting) <= 1
 
 
-def value_of(job, known, order, ts, aged=True):
-    """(sort key, why in a few words). Key: a production break or money fault, then the lead's written order, then
-    (effect on buyers + time pressure + risk + waiting) / work left, then age. The effect is the status table's own
-    (pr_status.effect_rank); without a number it stays small and is called that. aged False leaves the waiting out."""
+def value_of(job, known, order, ts, aged=True, values=None):
+    """(sort key, why in a few words). Key: a production break or money fault; the lead's written order, then his other words (a
+    merge word, a test he waits for, a date); a known effect on buyers; a sales step without one; no sales effect. Within each:
+    (effect on buyers + time pressure + risk + waiting) / work left, then age. aged False leaves the waiting out."""
     import agent_roles
     number = job_pr(job, known)
     got = prs_of(job.get('cwd') or job.get('project_root'), known) or {'prs': {}}
     pr = got['prs'].get(number) or {}
-    group, place = pr_status.effect_rank({'effect': pr.get('effect'), 'title': pr.get('title') or job.get('label') or ''})
-    if group < 2:
-        points, why = 4 + min(16, -place / 2), ['%s%g buyers a week' % ('loses ' if group == 0 else 'expects +', -place)]
+    values = written_values() if values is None else values
+    kind, n, words = sales_effect(job, pr, number, repo_at(job.get('cwd') or job.get('project_root'), known), values)
+    why, losing = [words], kind in ('measured', 'estimate') and n < 0
+    if kind in ('measured', 'estimate'):
+        points = 4 + min(16, abs(n) / 2)
     else:
-        points = (len(STEP_NAMES) + 1 - place) / 2
-        why = ['no number' + (', %s step' % STEP_NAMES[place] if place < len(STEP_NAMES) else '')]
+        place = pr_status.effect_rank({'title': pr.get('title') or job.get('label') or ''})[1] if kind == 'step' else len(STEP_NAMES)
+        points = (len(STEP_NAMES) + 1 - place) / 2 + min(3, n / 1000)
     level, text = job.get('priority'), '%s. %s' % (job.get('label') or '', (job.get('brief') or '')[:400])
     waited = max(0, ts - (job.get('at') or 0)) / 3600
-    for more, holds, words in ((5, group == 0, ''), (8, job.get('merge_lane'), 'his merge word'),
+    for more, holds, words in ((5, losing, ''), (8, job.get('merge_lane'), 'his merge word'),
                                (8, agent_roles.walk_setup(text), 'a test he waits for'),
                                (8, job.get('past_queue') in ('his-word', 'deadline'), str(job.get('past_queue'))),
                                (5, level == 'high' and not job.get('merge_lane'), 'high priority')):
@@ -432,7 +516,8 @@ def value_of(job, known, order, ts, aged=True):
     if waited >= 24 and job.get('at'):
         why.append('waits %d days' % (waited / 24))
     score = round((points + (min(10, waited / 12) if aged else 0)) / left, 2)
-    lane, spot = 2, 0
+    his = job.get('merge_lane') or job.get('past_queue') in ('his-word', 'deadline') or agent_roles.walk_setup(text)
+    lane, spot = (4 if level == 'low' else 1 if his else 2 if kind in ('measured', 'estimate') else 3 if kind == 'step' else 4), 99 if his else 0
     if level == 'live':
         lane, why = 0, [str(job.get('past_queue') or 'live')] + why
     elif number in order.get('prs', ()) and repo_at(
@@ -444,8 +529,8 @@ def value_of(job, known, order, ts, aged=True):
 
 def by_value(rows, ts, known=None):
     """[(row, key, why)], what goes first on top: the one order every start, reminder and status line uses."""
-    known, order = known_prs() if known is None else known, lead_order(ts)
-    return sorted(((r, *value_of(r, known, order, ts)) for r in rows), key=lambda item: item[1])
+    known, order, values = known_prs() if known is None else known, lead_order(ts), written_values()
+    return sorted(((r, *value_of(r, known, order, ts, values=values)) for r in rows), key=lambda item: item[1])
 
 
 def work_cap():
@@ -4094,6 +4179,13 @@ def main(argv=None):
     p.add_argument('--root', help='a checkout of their repository (default: cwd)')
     p.add_argument('--clear', action='store_true')
     p.set_defaults(fn=cmd_order)
+    p = sub.add_parser('value', help='every open item with its number; or write one estimate: value <PR or label> +6 --why "<source>"')
+    p.add_argument('what', nargs='?')
+    p.add_argument('number', nargs='?')
+    p.add_argument('--step', action='store_true', help='the number is who passes this sales step in a week')
+    p.add_argument('--why')
+    p.add_argument('--root')
+    p.set_defaults(fn=cmd_value)
     p = sub.add_parser('branch-users', help='read-only: the live chats on this machine that work on a branch')
     p.add_argument('repo')
     p.add_argument('branch')
@@ -4104,7 +4196,7 @@ def main(argv=None):
         if args.drain_capacity and not args.event_id:
             ap.error('--drain-capacity requires a stable --event-id')
         return args.fn(args)
-    if args.cmd in ('starts', 'pause', 'resume', 'order'):    # a read of the log, and a stop that must not wait for a running pass
+    if args.cmd in ('starts', 'pause', 'resume', 'order', 'value'):    # a read of the log, and a stop that must not wait for a running pass
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

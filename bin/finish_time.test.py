@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -136,6 +137,28 @@ class Timetable(unittest.TestCase):
         self.assertNotIn('promise', ft.step_times(NOW + 60))
         code, text = self.run_at(25, '--pr', '#601')
         self.assertEqual((code, ft.far_promises(time.time() - 60)), (0, (0, 1)), text)
+
+    def test_tests_github_can_run_go_there(self):
+        top = Path(self.tmp.name) / 'app'
+        flow = top / '.github/workflows/deploy.yml'
+        flow.parent.mkdir(parents=True)
+        for argv in (['init', '-q', '-b', 'fix/a'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x']):
+            subprocess.run(['git', '-C', str(top), *argv], check=True)
+        route = lambda *words: ft.on_github(words, str(top))
+        flow.write_text('on:\n  workflow_dispatch:\njobs:\n  a:\n    run: npm test\n')
+        self.assertEqual(route('npm', 'test'), '', 'an extra run nobody gets anyway was asked for')
+        flow.write_text('on:\n  pull_request:\njobs:\n  a:\n    run: node check-title.mjs\n')
+        self.assertEqual(route('npm', 'test'), '', 'its checks for a pull request hold no test')
+        flow.write_text('on:\n  pull_request:\njobs:\n  a:\n    run: npm test && npx tsc\n')
+        for words in (('npm', 'test'), ('--', 'npx', 'tsc', '--noEmit'), ('deno', 'test', '-A')):
+            self.assertIn('deploy.yml runs them for this pull request anyway', route(*words), words)
+            self.assertNotIn('workflow run', route(*words))
+        (top / 'all.sh').write_text('npx vitest run\n')
+        (top / 'walk.sh').write_text('npx vitest run\nnpx playwright test walk\n')
+        self.assertIn('deploy.yml', route('bash', 'all.sh'))
+        for words in (('bash', 'walk.sh'), ('npx', 'vitest', 'run', 'src/a.test.ts'), ('npm', 'ci'), ('supabase', 'db', 'test'), ('bash', 'gone.sh')):
+            self.assertEqual(route(*words), '', words)
+        self.assertEqual(ft.on_github(('npm', 'test'), self.tmp.name), '', 'a folder without a repository')
 
     def test_the_first_items_are_counted_apart(self):
         rows = [dict(time=NOW - 60, event='result', result=0, wait_seconds=w, hold_seconds=h, **p)

@@ -57,7 +57,11 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.
    - DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.
    - EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.
+   - DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.
+   - DON'T run a check again on content that passed it, in any chat or folder.
+   - DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.
    - TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.
+   - TEST: checks repeated on content that passed = 0.
 
    Added 23 Dec 2026:
    - DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.
@@ -145,6 +149,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    Added 25 Dec 2026:
    - DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.
    - DON'T let an item without a number go first by itself. It ranks last and is called that.
+   - DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.
    - TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.
 
    Added 23 Dec 2026:

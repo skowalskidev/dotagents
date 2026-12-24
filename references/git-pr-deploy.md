@@ -227,6 +227,8 @@ ready (`gh pr ready <n>`), which starts CI, at final merge prep under Simon’s 
 § Deep-tier discovery rounds, and the gate list passed locally in one pass on the head being marked
 (`references/testing-strategy.md` § Defects first). The same local pass on the final head precedes
 a merge-queue enqueue, a `gh pr merge` and a deploy.
+For whole test, type and build rows the pull request's own run on GitHub is that pass
+(`references/testing-strategy.md` § Defects first). Source: 25 Dec 2026, the same tests ran on both sides.
 **DON'T fix CI or mark a PR ready mid-development to see what CI says.** CI fixes belong to merge prep.
 TEST: a PR's first CI run starts at merge prep, on a head carrying a full local gate-list pass (or,
 for a base-merge-only head, the scoped pass of `references/testing-strategy.md` § Defects first).

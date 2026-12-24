@@ -438,6 +438,18 @@ regressions replay a worker at five times its core count beside a cool capable w
     `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
     TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on 10 minutes
     after it; "about 13:00" for 13 minutes of work is refused.
+  - **DO give every open item its number: `work_queue.py value` lists them all, `value <PR> <+n or -n> --why "<source>"` writes an estimate,**
+    `none` says no sales effect, and `value <step> <n> --step --why "<source>"` writes how many people pass a step in a week. The unit is
+    buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
+    a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
+    Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
+  - **DON'T run on our machines what GitHub can run.** `local-capacity.py run` refuses whole test, type and build runs that a
+    workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
+    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker lives, no second heavy step starts.
+    Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
+  - **DO cut a step over 60 minutes into parts.** `--max-min` over 60 needs `--long "<why it cannot be cut>"`. It starts an hour
+    after the first item's last step there. A simulator session he sits at is exempt.
+    Source: his words of 25 Dec 2026, "no redundant day long tasks".
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
   on the chosen machine through its `--on` path. Pass `--needs macos|linux|any` only for a real platform need, never to spare a machine:

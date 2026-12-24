@@ -3468,7 +3468,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         return " ".join((ROOT / rel).read_text().split())
     for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
-                       ("local-capacity.test.py", ["StackTests"])):
+                       ("local-capacity.test.py", ["StackTests", "MisplacedTests", "HeavyHoldTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()

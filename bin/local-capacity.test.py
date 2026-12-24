@@ -4123,6 +4123,35 @@ esac
         self.assertFalse(self.claims.exists())
 
 
+class MisplacedTests(unittest.TestCase):
+    """KPIS.md 3, 25 Dec 2026: tests GitHub can run and steps over an hour kept the first item waiting."""
+
+    def test_a_step_that_belongs_elsewhere_is_refused_before_it_waits(self):
+        import finish_time
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, mock.patch.object(finish_time, "on_github", lambda c, cwd: "gh workflow run x.yml" if "npm" in c else ""):
+            def ran(*argv):
+                err = io.StringIO()
+                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), \
+                        contextlib.redirect_stderr(err):
+                    return gate.main(["--root", tmp, "run", "--owner", "t", *argv]), err.getvalue()
+            calls, holds = [], []
+            for argv, words in ((("--", "npm", "test"), "gh workflow run x.yml"), (("--max-min", "90", "--", "true"), "--long"),
+                                (("--max-min", "90", "--here", "x", "--", "true"), "--long"), (("--here", " ", "--", "npm", "test"), "GitHub runs")):
+                code, said = ran(*argv)
+                self.assertNotEqual(code, 0, argv)
+                self.assertIn(words, said)
+            self.assertEqual((calls, holds), ([], []), "a refused step ran or waited")
+            for argv in (("--", "true"), ("--here", "the red case", "--", "npm", "test"), ("--max-min", "90", "--long", "one film", "--", "true"),
+                         ("--simulator", "u", "--max-min", "960", "--", "npm", "hold")):
+                self.assertEqual(ran(*argv)[0], 0, argv)
+            self.assertEqual(calls, [{}, {"here": "the red case"}, {"long": "one film"}, {}])
+            self.assertEqual(holds, [{}, {}, {"gap": 3600}, {}])
+            with mock.patch.object(finish_time, "on_github", side_effect=OSError):
+                self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
+            rows = [json.loads(line) for line in (Path(tmp) / "telemetry.jsonl").read_text().splitlines()]
+            self.assertEqual([r["reason"] for r in rows], ["github", "long", "long", "github"])
+
+
 class HeavyHoldTests(unittest.TestCase):
     """A capped machine's hold (machine_allocator.py hold-sync) makes a lower-priority run wait before admission and
     lets a priority run through; no hold file admits as before (2026-12-10: server over its CPU budget, priority

@@ -3394,6 +3394,37 @@ class PriorityHeavyHolds(unittest.TestCase):
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-501', None, {}), ('live', 'first item #501'))
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-502', None, {})[0], 'low')
 
+    def test_no_second_heavy_step_where_its_worker_lives(self):
+        worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
+        for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
+                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set())):
+            self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
+        now, box = time.time(), dict(LINUX, name='box')
+        plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
+            why = lambda name, level: alloc.hold_reason(plans[name], level, now, (0, 0, 0), 4)
+            self.assertIn('its worker lives on this machine', why('box', 'normal'))
+            self.assertIsNone(why('box', 'live'))
+            self.assertIsNone(why('mac', 'normal'), 'the other machine was closed too')
+            told = []
+            push = lambda m, plan: told.append(m['name']) or True
+            _, pushed = alloc.sync_holds([MAC, box], plans, {}, now, push)
+            told.clear()
+            alloc.sync_holds([MAC, box], alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now), pushed, now, push)
+            self.assertEqual(told, ['box'], 'its worker left and the machine stayed closed')
+
+    def test_a_long_step_keeps_an_hour_away_from_the_first_item(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, hold = self.first(tmp)
+            with alloc.first_step(str(folder), hold):
+                pass
+            at, slept = time.time() + alloc.FIRST_GAP_S + 1, []
+            self.assertIsNone(alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4))
+            self.assertIn('#501', alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4, 3600))
+            got = alloc.hold_wait('normal', 'x', max_wait_s=30, read=lambda: hold, clock=lambda: at + len(slept) * 30, sleep=slept.append,
+                                  loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
+            self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
+
     def test_every_awake_machine_hears_the_order_once(self):
         asleep = dict(LINUX, name='bed', _quiet_order=dict(quiet=True, until=None))
         gone, box = dict(LINUX, name='gone', runs=['none']), dict(LINUX, name='box')

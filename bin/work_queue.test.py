@@ -3469,7 +3469,7 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(self.order(*rows), ['finish-501', 'finish-502', 'finish-503', 'finish-504'])
         self.assertIn('loses 40 buyers a week', self.why(rows[3]))
         self.assertIn('expects +30 buyers a week', self.why(rows[2]))
-        for r, step in ((rows[1], 'no number, payment step'), (rows[0], 'no number, open')):
+        for r, step in ((rows[1], 'estimate: payment step, no number'), (rows[0], 'no sales effect, open')):
             self.assertIn(step, self.why(r))
         self.assertNotIn('buyers', self.why(rows[1]), 'a guess is never shown as measured')
         self.pr(506, effect=6)
@@ -3537,6 +3537,38 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
         with patch.object(wq.alloc, 'read_parked', return_value=[dict(self.job('finish-504'), past_queue=wq.BREAKS[0])]):
             self.assertEqual(numbers(), ['504', '503', '502'])
+
+    def test_every_item_carries_its_number_or_says_it_has_none(self):
+        self.pr(501, effect=3)
+        self.pr(502, title='Fix the checkout page')
+        self.pr(503, title='Fix the welcome email')
+        self.pr(504, title='Rename a helper')
+        names = lambda: self.order(*[self.job('finish-%d' % n, at=self.ts - 9 * 86400 if n == 504 else self.ts) for n in (504, 503, 502, 501)])
+        self.assertEqual(names(), ['finish-501', 'finish-502', 'finish-503', 'finish-504'], 'waiting lifted one without an effect over a number')
+        self.pr(505, effect=900)
+        old = self.job('finish-502', at=self.ts - 30 * 86400, priority='high')
+        self.assertEqual(self.order(old, self.job('finish-501')), ['finish-501', 'finish-502'], 'a sales step without a number passed one with')
+        self.assertEqual(self.order(self.job('finish-505'), self.job('finish-504', merge_lane=True))[0], 'finish-504', 'a number passed his merge word')
+        del self.prs['505']
+        self.keep()
+        said = lambda *argv: (wq.main(['value', *argv, '--root', APP]))
+        with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()) as out:
+            for bad in (['503'], ['503', '+6'], ['503', 'x', '--why', 'y'], ['503', 'nan', '--why', 'y'], ['payment', '-4', '--step', '--why', 'y'], ['shoes', '9', '--step', '--why', 'y']):
+                self.assertEqual(said(*bad), 2, bad)
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'), patch('agent_roles.area_seats', return_value=None):
+                self.assertEqual(said('503', '+6', '--why', 'y'), 2)
+            self.assertEqual(wq.written_values(), {})
+            self.assertEqual((said('#503', '+6', '--why', 'the funnel of last week'), said('payment', '120', '--step', '--why', 'the same')), (0, 0))
+            self.assertEqual(names(), ['finish-503', 'finish-501', 'finish-502', 'finish-504'])
+            self.assertIn('estimate: expects +6 buyers a week', self.why(self.job('finish-503')))
+            self.assertIn('estimate: payment step, 120 people pass it a week', self.why(self.job('finish-502')), 'a reach was shown as a gain')
+            self.assertEqual([x['pr'] for x in wq.first_items(self.ts)], ['503', '501'])
+            self.assertEqual(said('502', 'none', '--why', 'only its colour'), 0)
+            self.assertIn('no sales effect', self.why(self.job('finish-502')))
+            with patch.object(wq.alloc, 'read_parked', return_value=[self.job('finish-501')]):
+                self.assertEqual(wq.main(['value']), 0)
+        self.assertIn('4 open: 1 measured, 1 estimated, 0 on a sales step without a number, 2 no sales effect', out.getvalue())
+        self.assertIn('no sales effect', self.why(self.job('config-update/pay-words', cwd='/x/.agents')), 'config work took a word for a sales step')
 
     def test_a_test_never_tells_the_real_machines(self):
         with patch.object(wq.subprocess, 'Popen') as started:
