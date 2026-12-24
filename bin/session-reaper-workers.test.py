@@ -340,9 +340,12 @@ class Workers(unittest.TestCase):
             r.finished_workers(self.root, False, 0.5)
         self.assertEqual(seen, [0.5])
         self.assertEqual(r.DONE_IDLE_HOURS, 2.0)
-        with patch.object(session_park, "pressure_reason", return_value="load 3.10 per core at or over 1.5"):
-            import machine_allocator
-            self.assertEqual(r.pressure_idle_hours(), float(machine_allocator.thresholds()["park_idle_min"]) / 60)
+        import machine_allocator
+        # The tuned bar is this machine's own state: read live, the test failed on the one machine where it stands over 2 h.
+        for minutes, hours in ((30, 0.5), (240, 2.0)):
+            with patch.object(session_park, "pressure_reason", return_value="load 3.10 per core at or over 1.5"), \
+                    patch.object(machine_allocator, "thresholds", return_value={"park_idle_min": minutes}):
+                self.assertEqual(r.pressure_idle_hours(), hours)
         with patch.object(session_park, "pressure_reason", return_value=""):
             self.assertIsNone(r.pressure_idle_hours())
 

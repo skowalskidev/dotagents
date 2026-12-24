@@ -173,11 +173,39 @@ def catalog_run(cmd, **kw):
     calls.append((cmd, kw))
     return subprocess.CompletedProcess(cmd, 0, 'old -> new\n', '')
 with patch.object(machine_allocator, 'read_registry', return_value={'machines': [{'name': 'box', 'ssh': 'box'}]}), \
+     patch.object(connector_registry, 'record_delivery'), \
      patch.object(connector_registry, 'export_catalogs', return_value=[{'boundary': 'work'}]):
     rows = ss.remotes(run=catalog_run)
     assert rows == [('box', 'old -> new')], rows
     assert json.loads(calls[0][1]['input']) == [{'boundary': 'work'}]
     assert 'catalog-import' in calls[0][0][-1]
+
+# A machine that has not confirmed the current project settings is named at a home session start and gets them.
+from types import SimpleNamespace
+import config_home
+docs = [{'boundary': 'work', 'projects': {'shop': {'match': ['x/shop'], 'ignoreProjectInstructions': True}}}]
+fleet = {'machines': [{'name': 'mac', 'local': True}, {'name': 'box', 'ssh': 'box-ssh'}, {'name': 'far', 'ssh': 'far'}]}
+sent = []
+def settings_run(cmd, **kw):
+    sent.append((cmd, kw.get('input')))
+    return SimpleNamespace(returncode=int('far' in cmd[0]), stdout='', stderr='')
+with tempfile.TemporaryDirectory() as tmp, \
+     patch.object(connector_registry, 'delivery_path', return_value=Path(tmp) / 'delivered.json'), \
+     patch.object(connector_registry, 'export_catalogs', side_effect=lambda: json.loads(json.dumps(docs))), \
+     patch.object(machine_allocator, 'read_registry', return_value=fleet), \
+     patch.object(machine_allocator, 'is_ruled_out', return_value=False), \
+     patch.object(machine_allocator, 'ssh_argv', side_effect=lambda m, timeout=0: [m['ssh']]), \
+     patch.object(config_home, 'is_home', return_value=(True, '')) as home:
+    behind = lambda: [m['name'] for m in ss.machines_behind_on_settings()]
+    check(behind() == ['box', 'far'], f'both lack the settings: {behind()}')
+    check(ss.send_settings(run=settings_run) == [('box', True), ('far', False)], 'a machine that failed is reported')
+    check(json.loads(sent[0][1]) == docs and behind() == ['far'], f'the one that failed stays behind: {behind()}')
+    docs[0]['projects']['shop']['ignoreProjectInstructions'] = False
+    check(behind() == ['box', 'far'], 'a changed setting makes every machine behind again')
+    connector_registry.record_delivery('box-ssh', docs)   # a worker start delivers by the ssh name
+    check(behind() == ['far'], 'a worker start counts as a delivery')
+    home.return_value = (False, '')
+    check(behind() == [] and ss.send_settings(run=settings_run) == [], 'only the home machine sends')
 print('settings_split catalog sync: PASS')
 
 for f in fails:

@@ -144,6 +144,15 @@ CONTRACTS: dict[str, dict] = {
             "Run on UserPromptSubmit, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
         ],
     },
+    "bin/native_reach.py": {
+        "mission": "A change is tested where it is cheapest to see: the browser, and the iPhone simulator only for what a browser cannot show.",
+        "purpose": "Reads from the changed lines alone whether a change reaches a part only a phone shows, and prints the one line the pass table carries.",
+        "criteria": [
+            "A changed page, backend, API or database file reads `native: not reached`, also when the iPhone app shows that page.",
+            "Each part only a phone shows is named with its file: the app's own code or settings, the bridge, keyboard and safe area, scroll and back gesture, Apple's sheets, push, widget, deep link, camera and share, video and sound.",
+            "Only added and removed lines count, uncommitted and new files included; tests and notes reach nothing; a change that cannot be read gives no answer and exit 2.",
+        ],
+    },
     "bin/scenario_preconditions.py": {
         "mission": "Simon starts every walk step with an account and runtime matching its scenario.",
         "purpose": "Reject mismatched or stale test-account, provider and switch observations before handoff.",
@@ -184,6 +193,7 @@ CONTRACTS: dict[str, dict] = {
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
+            "A simulator run has the machine to itself: it waits for other heavy work, for a load over LOAD_PER_CORE per core and for a macOS update being prepared, and other heavy work waits or goes to another machine meanwhile; a priority Simon named starts beside it.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Gate simulator probes through host_platform: Linux web admission never invokes xcrun, an explicit simulator run or claim requires ios-simulator and names the Mac handoff, and capable Mac admission still reads simulator state (bin/local-capacity.test.py PlatformProbeTests).",
             "Ordinary leases defer below 20% idle, and on Linux above 1.5 load per logical CPU; on macOS load counts disk wait, so load 33-53 at 53% idle admits. Active paging, kernel pressure, Linux memory stalls and short available RAM defer heavy work. A macOS priority run admits at once unless memory pressure is critical, and a deferral with no allowance holder names the line it hit, never an ended run (local-capacity.test.py MacLoadTests).",
@@ -390,6 +400,7 @@ CONTRACTS: dict[str, dict] = {
             "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
+            "The home machine's ignoreProjectInstructions value wins on every other machine, also without a project file there, and a home session start names and serves each machine that lacks the newest value (bin/connector_registry.test.py, bin/settings_split.test.py).",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
             "Expose policy --cwd for workflows and policy-hook for Claude SessionStart; retain connector and credential boundaries under either flag value.",
             "Resolve one registry project per workspace through bin/connector_registry.py and layer its root's shared-account routes of the same boundary under it, project route first on a name clash; two matching projects fail.",
@@ -939,6 +950,16 @@ CONTRACTS: dict[str, dict] = {
             "Preserves owner rules, credentials, paid-call approval and production write boundaries.",
         ],
     },
+    "bin/finish_time.py": {
+        "mission": "Every job goes to the machine that ends it first, and the estimate gets better with every run.",
+        "purpose": "Learns from each machine's own heavy steps what a step waits and runs there per kind, and estimates for bin/machine_allocator.py how long a job would take on each machine.",
+        "criteria": [
+            "The wait is the median of the last 2 hours, or of the last day with under 3 steps; a refused step counts with the time it waited (bin/finish_time.test.py Learned).",
+            "The run time is the machine's own median for that kind of step, else the fleet's median corrected for CPU speed; load over the core count, stolen CPU and a big job stretch it (Estimate).",
+            "A run over twice its estimate and at least 60 seconds late counts as misjudged; a file that cannot be read says nothing and never stops a run or a placement (test_a_missing_or_broken_file_says_nothing).",
+            "Only the kind of a command is stored, never its arguments (test_only_the_kind_of_a_command_is_named).",
+        ],
+    },
     "bin/admission_pacing.py": {
         "mission": "Each machine runs at a steady utilisation instead of swinging between all-queued and all-running.",
         "purpose": "Pure admission-pacing logic for machine_allocator.py: damped CPU signal, target band, AIMD step and overload hysteresis.",
@@ -1031,6 +1052,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
+            "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). It prints N/A with the reason when no plan was ever made for the PR or its branch; an existing plan, accepted criteria on the branch, or an unreadable store or branch keeps it failing (product_unplanned_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
@@ -1810,7 +1832,7 @@ CONTRACTS: dict[str, dict] = {
             "The tester access path retains its five code-link rules and defaults authenticated listed test accounts to the chosen variant at 0/off within the existing server-side deal/flag call, one indexed lookup and zero extra requests or client waits. Measure base/head p50/p95 and drop the automatic path on a measurable latency regression; preserve authorization and entitlement checks.",
             "Own the edge-case hunt: before every walk of a Standard or Deep human-facing change, enumerate entry points x code states x failure modes (permission, data timing, kill/background, network, races, accounts, locale/time, platform, repeated reminders), write each plausible case with its expected behaviour, walk it on the real client or prove it with a fake-clock/fake-platform unit test, fix failures and report every row with counts; a reported bug is one row of its class.",
             "A native change gets a leased compile check on the reviewed head before a review of it counts; swiftc -parse is recorded syntax-only, and the full native suite still runs once at convergence.",
-            "Run iPhone/iOS simulator runtime tests, UI tests, the XCUITest journey walk and screen captures by default for every change the iPhone app reaches, against the local backend; skip only when the diff reaches no native screen or Simon says skip, with the reason recorded. Keep native compile checks and backend payment, auth and data tests; a compile never stands in for a runtime pass.",
+            "Test web pages in the phone-size browser by default, those the iPhone app shows included; run simulator tests, walks and captures only for the parts bin/native_reach.py names from the changed files, seeded, one warmed run per batch, plus one app smoke per release candidate or day with web merges. Keep native compile checks and backend payment, auth and data tests; a compile never stands in for a runtime pass.",
             "Judge test design before final execution; fan out preparation and judgments, deduplicate suite runs, and report native runtime coverage skipped only with an allowed reason.",
             "Keep production export credentials outside the preview runtime; reject production destinations before creating write-capable clients and verify the refusal offline.",
             "Preserve source dates and record persisted-source or recomputed mode; require complete inputs for post-refresh claims and verify API and visible values against the selected mode.",
@@ -1983,7 +2005,7 @@ CONTRACTS: dict[str, dict] = {
             "Enumerates EVERY feature in the diff (git diff + plan criteria + Linear) as a matrix row; "
             "a feature with no row is a hole. Covers the whole diff, never samples down.",
             "Prepare deterministic coverage and independently judge every feature before final execution; the coordinator deduplicates suites, reuses valid proof and runs uncovered checks under the shared policy.",
-            "Report covered, gap, needs-driving and skipped counts; a diff the iPhone app reaches gets default native runtime/UI evidence or an allowed skip reason, and unrun cases never count as covered.",
+            "Report covered, gap, needs-driving and skipped counts; a diff that reaches a phone-only part gets native runtime/UI evidence or an allowed skip reason, and unrun cases never count as covered.",
             "The METHOD lives in references/testing-strategy.md; this skill points at it and does not "
             "restate it. Fans out via /sk:work-hyperspeed.",
             "Include simulation applicability and evidence for each feature under testing-strategy.md; required but unrun cases remain explicit gaps or skips, never N/A or covered.",
@@ -4083,11 +4105,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names five KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names ten KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
-            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
+            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, and All KPIs together stands last; every change is judged against all ten, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
@@ -4159,12 +4181,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/noticed.py": {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
-        "purpose": "Counts once a day the six results he complained about: replies over the length he set, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, and workers started on his Mac for work any machine can do.",
+        "purpose": "Counts once a day the results he complained about: replies over the length he set, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
         "criteria": [
             "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
             "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
+            "A miss of the load balancer opens one item for the config lead by itself and a day that holds closes it; an unreadable count does neither (test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it).",
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
         ],
     },
@@ -4632,7 +4655,7 @@ CONTRACTS: dict[str, dict] = {
             "Every Linux host queues new work when one-minute load exceeds 1.5 per logical CPU, including dedicated, full-budget, native and urgent work; a macOS host whose measured CPU idle is at or over busy_idle_percent is judged by idle and memory instead, because its load counts disk wait (load 33-53 on 8 cores at 53% idle admits). Local heavy admission observes the same rule (machine_allocator.test.py LoadAndCapacity).",
             "Normal and low work is paced by bin/admission_pacing.py on every live read: a machine past its window's admission step, or held by overload hysteresis, is busy with a paced reason; one multi-placement request never exceeds the step; live, high, native and timing work bypass pacing; reserve() records each admission (machine_allocator.test.py AdmissionPacing).",
             "Dedicated heavy capacity equals min(cores, floor((RAM minus max(1 GiB, 10% RAM)) / 2.5 GiB)). Dedicated workers may use full CPU subject to backlog, budget, steal, and memory gates.",
-            "A machine never gets an agent past agent_cap (cores and RAM), at any priority, launched agents included; a machine capped at 2 counts its idle agents too, and a worker replacing one on the same machine keeps its place (AgentCap).",
+            "A machine never gets an agent past agent_cap (cores and RAM), at any priority, launched agents included; a machine capped at 2 counts every second idle agent too and holds 4 agents at most, and a worker replacing one on the same machine keeps its place (AgentCap).",
             "The weakest worker fills after the strong ones and takes small jobs only; job_size reads the size from the brief, and a big job waits or goes to a strong machine.",
             "A placement booking charges memory only until its named worker has started: a working worker, or an idle one with a completed turn, counts through the live reading; a worker unlisted, at its first prompt or with an unknown turn count keeps its booking. A deferred heavy step logs available GiB, committed GiB, paging and the working/idle split (machine_allocator.test.py LoadAndCapacity, local-capacity.test.py).",
             "Partial budgets retain the 15-minute share limit. Full-budget workers require current CPU and memory samples. Severe steal above 60% for 300 seconds defers work. Advisory credit estimates never block placement.",
@@ -4643,9 +4666,9 @@ CONTRACTS: dict[str, dict] = {
             "no pin applies, another machine passes the hard filters with headroom, and handoff plus remaining work "
             "at the target's pace beats staying; exit 0 move, 1 stay (bin/machine_allocator.test.py).",
             "Hard filters before any score: platform (iOS needs ios-simulator, Android needs android-emulator), boundary (personal tasks only on personal or shared machines; work tasks on work, shared or personal unless `runs` narrows it) and subscription (a login of the task's agent on the task's own boundary); `place` exits 3 naming each refused machine's reason.",
-            "Remote-first tiers: a worker under worker_full_idle_percent and not thrashing wins over the orchestrator (role orchestrator, else the local machine when no role is set); the orchestrator takes Linux-capable work only when every worker is full or thrashing (spill: true), with no CPU-percent cap under the thrash guard, but never while its load is at or over its core count, when such work waits for a worker even when every worker is refused for setup, missing login or reachability, and Mac-only native work still lands there; ordinary place --wait-min defers a cool-orchestrator spill for capable remotes until its short wait expires (bin/machine_allocator.test.py RemoteFirstRefusals); past every line the machine with the most CPU left wins; Mac-only work lands on the orchestrator; a server at 90% CPU takes a Linux task while the Mac idles (bin/machine_allocator.test.py).",
+            "Soonest finish: place takes the machine with the shortest bin/finish_time.py estimate among those with room; within a tenth a worker wins over the orchestrator, a strong machine over a weak one, then the most headroom. The orchestrator takes Linux-capable work with no CPU-percent cap under the thrash guard, never while its load is at or over its core count and last while Mac-only work waits; no launch waits for a server. Past every line the machine with the most CPU left wins; Mac-only work lands on the orchestrator (bin/machine_allocator.test.py SoonestFinish, RemoteFirstRefusals).",
             "place --needs takes capabilities, connector:<cap>, login:<cli> and browser-session from the audit; a worker lacking only a read need the orchestrator has (connector:<cap>.read, login:<cli>:read, browser-session:read) is placed with it in its broker list (answered by bin/data_broker.py), a plain login or browser-session need and a capability need are never brokered, a weak worker takes a big task before the orchestrator, and a need no machine has refuses; --kind web-e2e needs headless-browser (bin/machine_allocator.test.py).",
-            "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker has room, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
+            "balance-audit prints each machine's role, capabilities, logins, connector count and state, and flags MISPLACED (a Linux-capable process name on the orchestrator while a worker with room would finish it no later, by ps name only), IMBALANCED (the orchestrator full while a worker has room) and MOVE QUEUED (an orchestrator reservation a worker could take); exit 1 when it flags anything (bin/machine_allocator.test.py).",
             "Inside an ordinary tier a machine with more speed-weighted free capacity wins; a CPU-saturated machine (idle under busy_idle_percent, load per core 1.0 Linux, 1.5 macOS only when idle is unmeasured) still takes work when every eligible machine is saturated (saturated: true); a thrashing machine (swap paging at or over busy_swap_mib_s, Linux PSI memory at or over busy_psi_memory, under 4 GiB available RAM) takes none; a saturated Mac and an idle server send the next 3 placements to the server; all eligible thrashing exits 75, and place --wait-min re-reads live load and places once headroom returns; each placement is reserved for 10 minutes under a file lock and charged 1 core and 4 GiB so concurrent calls never claim one slot.",
             "A verified native sleep order cordons its configured worker for setup, normal, live, pinned, queued and heavy work until awake or an explicit morning time. Check the live native endpoint before direct dispatch, and serialize wake publication with sleep-reference cleanup (bin/machine_allocator.test.py SleepQuiet).",
             "A cheap cue scan captures long native input without a model call on the hook path; the shared sleep-words reader judges only verified own typed words. Sleep or noise closes the source until typed wake, normal work day, later source-work order or an explicit end time. Questions, future plans, reports, pasted text and agent sends do not change it. No verdict logs the existing sentence fallback; a verified non-order is acknowledged without retry (bin/machine_allocator.test.py SleepQuiet).",
@@ -4657,7 +4680,7 @@ CONTRACTS: dict[str, dict] = {
             "Default audit reads CPU model, guest-visible physical/logical cores and maximum clock without benchmarks or installs. The private registry owns one published Geekbench 6 score/source per model; reject other suite versions, use a labelled clock fallback, and print speed in status. Only audit --suspect-speed on one remote with recorded slowdown/steal evidence runs a bounded existing-Python CPU-duty observation, discounting the published score for at most 24 hours; placement retains urgent headroom and big-task strength gates (bin/machine_allocator.test.py MeasuredCpuPlacement; bin/host_platform.test.py CpuHardwareTests).",
             "The registry lives outside the repo (machineRegistry in identity.local.json, default ~/.config/agents/machines.json, mode 600) and re-audits a machine whose live core or RAM count differs from its audit, whose audit predates AUDIT_VERSION (at most hourly) or is over a day old.",
             "recommend uses clean runs only (load per core under the busy line and steal at most 15%), timings normalized by load, at least 3 per mode, else the measured seed in references/parallelization.md.",
-            "Honor explicit machine preferences within admission limits and report spills. At every priority favor capable servers over Mac spill. Quiet measurements require headroom and record normalized load.",
+            "Honor explicit machine preferences within admission limits and report spills. At every priority the soonest finish wins and a near-tie goes to a server. Quiet measurements require headroom and record normalized load.",
             "One priority model owns placement, preemption and resume: PRIORITIES live, high, normal, low with LEVEL_ORDER ranking live first; live places as high does, holds its machine, resumes first in fill, and classify_priority reads live-walk labels as live; a stack or preview task (--needs docker) and a live task leave a Mac at 1.5 per core and 0% idle for an idle docker worker (bin/machine_allocator.test.py OnePriorityModel).",
             "route_live sends a live item to the agent holding Simon's live stack when it can read now, else an idle agent on a machine neither thrashing nor overloaded (the orchestrator's machine first), else to the orchestrator itself; it never picks an agent whose step is long or that is working without an interactive step; route records the send, ack records the queued seconds, and live-check and every fill re-route each item unacknowledged after LIVE_ACK_S (120 s) with a reroute: line and a logged rerouted row (bin/machine_allocator.test.py LiveRouting).",
             "--measure without --quiet places like normal work and prints an interleave: line; ab-plan prints N runs per arm in ABBA blocks with each block's direction seeded; ab-verdict pairs the runs, needs at least 5 pairs and exits 0 when the median B/A ratio is at most 1 + tolerance (default 0.02), passing a 0.5% slower B and failing a 6% slower B under a load drifting 4x (bin/machine_allocator.test.py InterleavedTiming).",
@@ -5393,6 +5416,21 @@ KPI_HOMES = {
         ),
         'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'All KPIs together': {
+        'DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'on the whole KPI list, from his ask to the checked result'},
+            {'home': '`KPIS.md` § Units', 'phrase': "never trades one unit's SLI for another's"},
+        ),
+        "DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.": (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': "DON'T give an agent a KPI of its own to push:"},
+        ),
+        'EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
         ),
     },
 }

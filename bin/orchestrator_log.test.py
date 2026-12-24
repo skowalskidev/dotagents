@@ -122,6 +122,12 @@ rows = [cap("2026-12-09T09:00:00Z", "box", True, False, 5), cap("2026-12-09T12:0
 lb = olog.lb_metrics(rows)
 check(lb["idleWhileParkedMin"] == 180.0, f"idle while parked {lb}")
 check(lb["overloadMin"] == 30.0, f"overload minutes {lb}")
+held = olog.lb_metrics([dict(r, waiting=0) for r in rows if r["t"] == "cap"])
+check(held["idleWhileParkedMin"] == 0.0, f"rows held for another reason than room are no idle capacity {held}")
+for first, second in ((0, 2), (2, 0)):   # both reads must say that work waited
+    half = olog.lb_metrics([dict(cap("2026-12-09T09:00:00Z", "box", True, False, 5), waiting=first),
+                            dict(cap("2026-12-09T09:30:00Z", "box", True, False, 5), waiting=second)])
+    check(half["idleWhileParkedMin"] == 0.0, f"one read alone proves no wait {first} {second} {half}")
 check(lb["liveQueuedSMax"] == 4080 and lb["liveOverAck"] == 1 and lb["liveItems"] == 2, f"live queued {lb}")
 check(not lb["slo"]["liveQueuedSMax"]["met"] and not lb["slo"]["idleWhileParkedMin"]["met"]
       and not lb["slo"]["overloadMin"]["met"], f"every miss fails its SLO {lb['slo']}")

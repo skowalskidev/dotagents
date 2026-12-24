@@ -29,7 +29,12 @@ ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest o
 # result -> (its name for a reader, the share or count that may miss it)
 LIMITS = {"long-replies": ("replies over the length he set", 0.05), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
-          "wrong-machine": ("workers started on his Mac for work any machine can do, or on one that does not fit", 0)}
+          "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
+          "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
+          "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
+# A miss here is a fault of the load balancer: it opens one item for the config lead by itself (Simon, 24 Dec 2026).
+BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
+LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged runs say nothing
 
 
 def guard():
@@ -92,7 +97,8 @@ def late_merges(days, now):
 
 
 def wrong_machine(days, now, path):
-    """Workers started on the Mac for work any machine can do, or on a machine that does not fit their work."""
+    """Workers started where the estimate said clearly later than on another machine with room (bin/finish_time.py), or on
+    a machine that does not fit their work."""
     missed = total = 0
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
@@ -105,9 +111,28 @@ def wrong_machine(days, now, path):
             if row.get("t") != "placement" or row.get("phase") != "started" or (row.get("epoch") or 0) < now - days * DAY:
                 continue
             total += 1
-            missed += row.get("platform_receipt_matches") is False or (
-                row.get("os") == "macos" and row.get("placement_needs") in ("any", "linux"))
+            soonest = row.get("soonest_s")
+            missed += row.get("platform_receipt_matches") is False or bool(
+                soonest and (row.get("finish_s") or 0) > LATER * soonest)
     return missed, total
+
+
+def machine_reads(days, now):
+    import orchestrator_log
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * DAY))
+    return [row for row in orchestrator_log._rows(orchestrator_log.log_path(), cutoff, kinds=("cap",)) if row.get("t") == "cap"]
+
+
+def calm_beside_work(days, now):
+    import orchestrator_log
+    return round(orchestrator_log.lb_metrics(machine_reads(days, now))["idleWhileParkedMin"]), round(days * DAY / 60)
+
+
+def misjudged_runs(days, now):
+    """The last reading of each machine carries its own count of the last day (finish_time.summary)."""
+    last = {row["machine"]: row["slow"] for row in machine_reads(days, now) if row.get("slow")}
+    missed, total = (sum(pair[i] for pair in last.values()) for i in (0, 1))
+    return (missed, total) if total >= FEW else (0, total)
 
 
 def measure(days=1, now=None, kept=None):
@@ -136,7 +161,36 @@ def measure(days=1, now=None, kept=None):
     add("asked-again", lambda: asked_again(days, now))
     add("late-merges", lambda: late_merges(days, now))
     add("wrong-machine", lambda: wrong_machine(days, now, orchestrator_log.log_path()))
+    add("calm-beside-work", lambda: calm_beside_work(days, now))
+    add("misjudged-runs", lambda: misjudged_runs(days, now))
     return out
+
+
+def balancer_faults(rows, root=None, now=None):
+    """One open item for the config lead per result of the load balancer that missed. An open one is not opened twice, and
+    a day that holds closes it."""
+    import agent_roles
+    import machine_allocator
+    import obligations
+    root, now = str(root or machine_allocator.agents_home()), now or time.time()
+    items, opened = obligations.store_state(root)[0], []
+    for row in rows:
+        ident = "balancer-" + row["result"]
+        if row["result"] not in BALANCER or row.get("unread"):
+            continue
+        live = items.get(ident, {}).get("state") == "open"
+        if row["holds"]:
+            if live:
+                obligations.store_add(root, dict(t="close", id=ident, ts=now, evidence="its last day holds: " + text(row)))
+            continue
+        if live:
+            continue
+        obligations.store_add(root, dict(
+            t="open", id=ident, ts=now, source="real-use", owner="sub-orchestrator", scope="config",
+            reply_to=agent_roles.reply_route(root), item="The load balancer missed on its last day: " + text(row),
+            next="find the cause in the placement and cap rows, correct the rule, then close with a clean day", evidence=""))
+        opened.append(ident)
+    return opened
 
 
 def record(rows, now=None):
@@ -223,6 +277,8 @@ def main(argv=None):
     if a.record:
         record(rows)
         save_list(kept, time.time())
+        for ident in balancer_faults(rows):
+            print("opened for the config lead: " + ident)
     for row in rows:
         print(("ok    " if row["holds"] else "MISS  ") + text(row))
     return 0
