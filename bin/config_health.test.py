@@ -12,6 +12,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TOOL = Path(__file__).with_name("config_health.py")
 
@@ -125,6 +128,37 @@ def module(home):
         for k, v in old.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     return mod
+
+
+def behaviour_after_landing(check):
+    """A landing nobody read in a day is one health line, told to the config lead once (KPIS.md 4)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = make_home(tmp)
+        state, now = home / ".agents" / "state", time.time()
+        (state / "auditor").mkdir()
+        (state / "auditor" / "clauses.json").write_text(json.dumps({"C5": {"state": "live", "live_at": now - 26 * 3600, "events": []}}))
+        def landing(sha, ago, clause):
+            return {"sha": sha, "real_use": {"at": now - ago * 3600, "clauses": {clause: "the next walk"}, "kept": {}}}
+        (state / "outcomes.json").write_text(json.dumps({"a": landing("abc12345def", 25, "C5"), "b": landing("fff00000aaa", 1, "C6")}))
+        rc, line = run(home, "session-line")
+        check("an unread landing is one health line", "kpi:real-use-after-landing" in line and "1 landing(s) unread, oldest abc12345: C5 no result" in line
+              and "C6" not in line, line)
+        import outcome_verification
+        other = state / "other.json"
+        other.write_text('{"x":1}')  # one line, so a rewrite of the same data still shows
+        with mock.patch.object(outcome_verification, "state_path", lambda: other):
+            h, sent = module(tmp), []
+            check("a store that is not this config's is never written", h.tell_unread(send=lambda text: sent.append(text) or True) == 0
+                  and other.read_text() == '{"x":1}' and not sent, other.read_text())
+        old, os.environ["AGENT_OUTCOME_STATE"] = os.environ.get("AGENT_OUTCOME_STATE"), str(state / "outcomes.json")
+        try:
+            h, sent = module(tmp), []
+            check("nobody there: nothing counts as told", h.tell_unread(send=lambda text: False) == 0 and h.tell_unread(send=lambda text: sent.append(text) or True) == 1,
+                  str(sent))
+            check("the message names the landing, the clause and its event", "abc12345: C5 no result; shows when: the next walk" in sent[0], sent[0])
+            check("told once", h.tell_unread(send=lambda text: sent.append(text) or True) == 0 and len(sent) == 1, str(sent))
+        finally:
+            os.environ.pop("AGENT_OUTCOME_STATE") if old is None else os.environ.__setitem__("AGENT_OUTCOME_STATE", old)
 
 
 def bash_runner(check):
@@ -395,6 +429,7 @@ def main():
             failures.append(f"{label}: {detail[:400]}")
 
     bash_runner(check)
+    behaviour_after_landing(check)
     replay(check)
     outcomes(check)
     startup(check)

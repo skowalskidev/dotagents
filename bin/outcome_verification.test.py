@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -479,6 +480,85 @@ class MissesHaveAnOwner(unittest.TestCase):
             with mock.patch('obligations.store_add') as add:
                 outcome.own_misses([self.row()],100)
             add.assert_not_called()
+
+
+class LandingBehaviourCheck(unittest.TestCase):
+    """The landing's own outcome row lists the clauses to be read in real use."""
+
+    def setUp(self):
+        import ask_audit, auditor
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name);self.repo=self.root/'repo';self.store=self.root/'store'
+        env=mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(self.root/'outcomes.json'),AGENT_AUDITOR_STATE=str(self.store),
+                            GIT_AUTHOR_NAME='t',GIT_AUTHOR_EMAIL='t@example.test',GIT_COMMITTER_NAME='t',
+                            GIT_COMMITTER_EMAIL='t@example.test')
+        for patcher in (env,mock.patch.object(auditor,'STATE',self.store),
+                        mock.patch.object(ask_audit,'land_history',lambda root=None:[])):
+            patcher.start();self.addCleanup(patcher.stop)
+        self.ask=ask_audit
+        self.repo.mkdir();self.git('init','-q','-b','main');self.base=self.commit('start')
+        self.git('checkout','-q','-b','config-update/unit')
+        import config_branches
+        config_branches.claim(self.repo,'config-update/unit','drafter-session')
+        self.commit('one\n\nClause: 31, 37 (table row 6), and the older note\nOutcome: a table\nObserve: the next table within 1 day')
+        self.head=self.commit('two\n\nClause: 31 and B7\nOutcome: a walk\nObserve: the next walk within 2 days')
+        self.bodies=self.git('log','--format=%B',f'{self.base}..{self.head}')
+
+    def git(self,*args):
+        return subprocess.run(['git','-C',str(self.repo),*args],check=True,capture_output=True,text=True).stdout.strip()
+
+    def commit(self,message):
+        self.git('commit','-q','--allow-empty','-m',message);return self.git('rev-parse','HEAD')
+
+    def test_clause_lines_name_numbers_and_ids_only(self):
+        self.assertEqual(outcome.clause_numbers('Clause: 13, and fault a of the smoke test\nClause: 43 (row 6)\nClause: B7 & 5\nno Clause: 9'),
+                         ['13','43','B7','5'])
+
+    def test_the_live_landing_writes_its_check_on_its_own_row(self):
+        outcome.arm_config_observation(self.repo,self.head,self.bodies,now=50,base=self.base)
+        outcome.plan_behaviour(self.repo,self.head,self.base,self.bodies)
+        self.assertEqual(self.ask.clause_rows(),{})  # nothing is reopened before it is live
+        row=outcome.config_landed(self.repo,self.head,self.bodies,now=100)
+        check=row['real_use']
+        self.assertEqual(sorted(check['clauses']),['B7','C31','C37'])
+        self.assertEqual(check['clauses']['C31'],'the next walk within 2 days; the next table within 1 day')
+        self.assertEqual(check['clauses']['C37'],'the next table within 1 day')
+        self.assertEqual((check['at'],check['kept'],len(outcome.read())),(100,{},1))
+        logged=[json.loads(x) for x in (self.root/'orchestrator-log.jsonl').read_text().splitlines()]
+        self.assertEqual([(r['sha'],r['listed'],r['failed']) for r in logged if r['t']=='behaviour-check'],[(self.head,3,0)])
+        self.assertEqual(self.ask.clause_rows()['C31']['barred'],['drafter-session'])
+
+    def test_a_landing_recovered_from_history_writes_it_too(self):
+        outcome.arm_config_observation(self.repo,self.head,self.bodies,now=50,base=self.base)
+        outcome.plan_behaviour(self.repo,self.head,self.base,self.bodies)
+        import kpi
+        with mock.patch.object(kpi,'config_landing_history',return_value=[dict(result='landed',sha=self.head,landed_at=100)]):
+            outcome.recover_config_landings()
+        self.assertEqual(sorted(outcome.read()[outcome.record_id('config',self.head)]['real_use']['clauses']),['B7','C31','C37'])
+
+    def test_a_check_that_could_not_be_written_is_on_the_row_and_the_landing_stands(self):
+        outcome.arm_config_observation(self.repo,self.head,self.bodies,now=50,base=self.base)
+        with mock.patch.object(self.ask,'clause_path',side_effect=OSError('gone')), \
+             mock.patch.dict(sys.modules,ask_audit=self.ask):
+            row=outcome.config_landed(self.repo,self.head,self.bodies,now=100)
+        self.assertEqual((row['staged'],row['real_use']['clauses']),(False,{}))
+        self.assertIn('OSError: gone',row['real_use']['error'])
+        gaps=outcome.behaviour_gaps(outcome.read(),{},200)
+        self.assertEqual([(g['overdue'],g['key']) for g in gaps],[(True,'error')])
+
+    def test_a_count_that_cannot_be_logged_leaves_the_check(self):
+        import orchestrator_log
+        outcome.arm_config_observation(self.repo,self.head,self.bodies,now=50,base=self.base)
+        outcome.plan_behaviour(self.repo,self.head,self.base,self.bodies)
+        with mock.patch.object(orchestrator_log,'_append',side_effect=OSError('full disk')):
+            row=outcome.config_landed(self.repo,self.head,self.bodies,now=100)
+        self.assertEqual((row['staged'],sorted(row['real_use']['clauses'])),(False,['B7','C31','C37']))
+
+    def test_a_test_store_without_its_own_rows_writes_none(self):
+        os.environ.pop('AGENT_AUDITOR_STATE')
+        outcome.arm_config_observation(self.repo,self.head,self.bodies,now=50,base=self.base)
+        self.assertNotIn('real_use',outcome.config_landed(self.repo,self.head,self.bodies,now=100))
+        self.assertFalse((self.store/'clauses.json').exists())
 
 
 class RecordedDependencies(unittest.TestCase):

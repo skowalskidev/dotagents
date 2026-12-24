@@ -1351,7 +1351,7 @@ def post_observation(root, head, before, at):
     """One bounded background attempt; native landing history recovers missed activation."""
     import signal
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
-    signal.alarm(5)
+    signal.alarm(20)  # detached, so nobody waits; loading the behaviour check alone took 1.5 s on a loaded machine
     import outcome_verification
     subprocess.run([sys.executable,os.path.join(os.path.dirname(os.path.abspath(__file__)),'obligations.py'),
                     'event','landed','--text',head],capture_output=True,timeout=2)
@@ -1482,6 +1482,7 @@ def land(root, remote, head, digest, base):
     import outcome_verification
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
     arm_observation(root,head,bodies,before)
+    outcome_verification.plan_behaviour(root,head,before,bodies)  # which clauses a reader must see (KPIS.md 4)
     pushed = subprocess.run(["git", "-C", root, "push", "--quiet", remote, f"{head}:refs/heads/main"],
                             capture_output=True, text=True)
     if pushed.returncode:
