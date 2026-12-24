@@ -327,12 +327,11 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine, with thrash, budget and the orchestrator core cap still in force:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** and **live** use capable servers first. Rank by usable capacity, which favors the stronger server when both have room.
-    Use the Mac for platform requirements or when the servers lack headroom. Explicit placement still obeys the backlog and memory gates.
+  - **high** and **live** go where they finish first, a near-tie to a server. Explicit placement still obeys the backlog and memory gates.
   - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last). It takes the orchestrator
     only under its busy line, and never while high work is held there or held on a machine past its busy
     line: it waits (exit 75) instead, and that high work gets the orchestrator first.
-  - **normal** fills whatever is free (the worker-first tiers).
+  - **normal** goes where it finishes first (the bullet "Soonest finish" below).
   - **A need overrides priority:** a task needing a login or capability only one machine holds runs there
     (`--needs login:<cli>`), whatever its priority; a read it needs is brokered (`connector:<cap>.read`) so
     the task itself still goes where its priority says.
@@ -489,47 +488,47 @@ regressions replay a worker at five times its core count beside a cool capable w
   moment it hits it, not at the end of its PR. TEST: at pause, zero remote items stay blocked only on a
   connector the main machine has; what stays blocked is a Mac-only step (Simulator, device) or a gate
   only Simon clears.
-- **Remote-first: fill the workers, then the orchestrator** (Simon, 2026-12-02: "the default should be to max
-  out the remote server so that it works at 100% utilization ... before we delegate to local. Such that local
-  always remains nimble"; evidence: the Mac orchestrator reached load 586 with swap thrash while the server sat
-  near 1 per core, and a web Playwright e2e ran on the Mac at 22:06). `place` tiers, first match wins: 0 a
-  worker under `worker_full_idle_percent` (5: about 95% CPU) and not thrashing; 1 a weak worker, for small
-  jobs once the strong ones are full; 2-3 the orchestrator under its ordinary busy line (`spill: true`); 4 every machine past
-  its line and not thrashing, the most CPU left first (`saturated: true`), so a worker at 100% loses to a Mac at
-  86%. Inside a tier the
-  most headroom wins, so several workers share load. The orchestrator has no CPU-percent cap (Simon: "There
-  shouldn't be a cap ... still allow it to be to 100"), but it takes work a worker could run only while its
-  load is under its core count (`ORCHESTRATOR_MAX_LOAD_PER_CORE` 1.0; Simon 2026-12-08: "my MacBook is getting
-  tapped out ... push as much as you can to the remote server", the Mac at load 524 on 8 cores); past it that
-  work waits for a worker (exit 75, `--wait-min`), including when setup, login or reachability refusals
-  leave no eligible worker. A short `place --wait-min` gives ordinary work to a capable remote first:
-  it defers a cool orchestrator spill until that wait expires, then uses the orchestrator only below its
-  core cap. `worker_launch.py` uses the same bounded wait by default (`--wait-min 0.5`, 30 seconds),
-  outside its reservation lock. **However long a launch waits, the worker-first wish ends after 30 seconds
-  (`REMOTE_FIRST_S`);** every 30 seconds after that it reads every machine again and takes the first with room AND
-  an account with quota, on any provider in the order (the fix for three launches that sat 25 minutes on
-  `--wait-min 85` beside a Mac 66% idle, 2026-12-22).
+- **Soonest finish: a job goes to the machine that ends it first, on one machine or on many** (Simon, 2026-12-24: it must be
+  "dynamic" and "optimized towards the KPIs"; servers are "bogged down. Maybe even more than the local machine in which it
+  would make sense to do everything on the local machine"). `bin/finish_time.py` estimates per machine: what a heavy step
+  waited there in the last 2 hours, plus the run time of that kind of step there (its own past runs, else the fleet's median
+  corrected for CPU speed), stretched by load and stolen CPU. `place` drops the machines without room or
+  fit, then takes the shortest estimate. Within a tenth it is a tie: a worker before the orchestrator, a strong machine
+  before a weak one, then the most headroom. Only hard needs are fixed: a simulator needs the Mac, a login or boundary its
+  machine, a quiet order none, and beside a simulator nothing heavy runs.
+  - **The orchestrator** takes such work like any other machine while its load is under its core count
+    (`ORCHESTRATOR_MAX_LOAD_PER_CORE` 1.0; Simon 2026-12-08: "my MacBook is getting tapped out", the Mac at load 524 on 8
+    cores). While work only it can run is waiting it comes last for all other work. No launch waits for a server first.
+  - **A brief that rules the simulator or Xcode out needs no Mac** ("No iPhone simulator" sent a browser job to the Mac at load
+    66, 2026-12-24), and `--needs linux` never turns into a Mac.
+  - **Every machine past its line:** the one with the most CPU left takes it (`saturated: true`); a thrashing one takes none.
+  - **It reads again** before each start, at each finished job and every 30 seconds while a launch waits. A running job
+    moves only by `should-move`; a queued one is simply placed again.
+  - **It learns and reports itself:** each heavy step writes its kind, the expected and the real time. `noticed.py`
+    counts once a night a start on a machine over 25% slower than another with room, a calm machine beside work that waited
+    only for room (over 10 minutes a day) and runs over twice their estimate (over 1 in 4); each miss opens one item for
+    the config lead, and a day that holds closes it.
+  - Practice: Dask [places a task where it is expected to start first](https://distributed.dask.org/en/latest/scheduling-policies.html)
+    and [moves waiting work to idle workers](https://distributed.dask.org/en/latest/work-stealing.html); Kubernetes
+    [filters, then scores](https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/).
   **A machine takes an agent only while its own login has quota:** `place` reads each machine's own meters and
   refuses one past its floor (`subscription_balance.py` `machine_stop`), so the next provider in the order is
   tried. An unreadable meter refuses nothing. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
   (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
-  orchestrator`, or the local machine when no role is set. Why: Kubernetes keeps workloads off the
+  orchestrator`, or the local machine when no role is set. Why a near-tie goes to a worker: Kubernetes keeps workloads off the
   control-plane node ([`node-role.kubernetes.io/control-plane` taint](https://kubernetes.io/docs/reference/labels-annotations-taints/),
   [control plane node isolation](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/));
   ours is the soft form, [`PreferNoSchedule`](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)
-  ("try to avoid ... not guaranteed"), with the worker tier as a
-  [preferred node affinity](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/) and
-  filling one tier before the next as in [MostAllocated bin packing](https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/)
-  and [Nomad `binpack`](https://developer.hashicorp.com/nomad/api-docs/operator/scheduler).
-  TEST (`bin/machine_allocator.test.py`): a server at 90% CPU takes a Linux task while the Mac idles; an iOS
-  native task stays on the Mac; a thrashing or full server spills to the Mac; the Mac then fills past 70%
+  ("try to avoid ... not guaranteed").
+  TEST (`bin/machine_allocator.test.py` SoonestFinish): steps that wait 5 minutes on the server send the job to the Mac, and
+  the other way round; an iOS native task stays on the Mac; a thrashing or full server spills to the Mac at once; the Mac then fills past 70%
   CPU while its load is under its cores, a Mac past its cores makes server-capable work wait and still takes
   Mac-only work, and a thrashing Mac takes nothing.
 - **DO run `machine_allocator.py balance-audit` at each dispatch round and on any local CPU or memory
   deferral:** per machine its role, what it can run, logins, connector count and live state; then
   `MISPLACED:` for each Linux-capable process (headless Chrome, Playwright, vitest, jest, tsc, webpack, ...,
-  read by `ps` name only) on the orchestrator while a worker has room, `IMBALANCED:` when the orchestrator is
+  read by `ps` name only) on the orchestrator while a worker with room would finish it no later, `IMBALANCED:` when the orchestrator is
   full while a worker has room, and `MOVE QUEUED:` for each reservation on the orchestrator a worker could
   take now. Exit 1 when it flags anything: place the next such run with `place` (it goes to the worker) and
   re-place queued items there; a running one finishes unless `should-move` says move.

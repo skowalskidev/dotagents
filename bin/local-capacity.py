@@ -3119,7 +3119,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
                     metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
-            telemetry(root, event="result", owner=owner, result=code,
+            telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command),
                       wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
@@ -3133,6 +3133,17 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         except GateError:
             pass
         raise
+
+
+def run_estimate(root, command):
+    """The step's kind and what this machine's past runs of it said it would take; the row itself is the next lesson
+    (bin/finish_time.py). An unreadable past leaves the row without them."""
+    try:
+        import finish_time
+        expected = finish_time.expected_run(command, root / "telemetry.jsonl")
+        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}))
+    except Exception:  # noqa: BLE001 - an estimate never costs the run its row
+        return {}
 
 
 def refusal_reading(sample):

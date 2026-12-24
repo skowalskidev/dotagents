@@ -58,16 +58,44 @@ class Noticed(unittest.TestCase):
         with mock.patch.object(obligations, "registered", return_value=[]):
             self.assertRaises(LookupError, noticed.late_merges, 1, NOW)
 
-    def test_work_any_machine_can_do_does_not_belong_on_his_mac(self):
+    def test_a_start_is_wrong_where_another_machine_ends_the_work_clearly_sooner(self):
         start = lambda **kw: json.dumps(dict(dict(t="placement", phase="started", epoch=NOW - 60, os="linux", placement_needs="any",
                                                   platform_receipt_matches=True), **kw))
-        self.log.write_text("\n".join([start(), start(os="macos"), start(os="macos", placement_needs="macos"),
-                                       start(platform_receipt_matches=False), start(os="macos", epoch=NOW - 90000),
-                                       json.dumps(dict(t="placement", epoch=NOW, os="macos", placement_needs="any"))]) + "\n")
-        self.assertEqual(noticed.wrong_machine(1, NOW, self.log), (2, 4))
+        self.log.write_text("\n".join([start(), start(os="macos", finish_s=100, soonest_s=100), start(finish_s=130, soonest_s=100),
+                                       start(finish_s=120, soonest_s=100), start(platform_receipt_matches=False),
+                                       start(finish_s=900, soonest_s=1, epoch=NOW - 90000),
+                                       json.dumps(dict(t="placement", epoch=NOW, finish_s=900, soonest_s=1))]) + "\n")
+        self.assertEqual(noticed.wrong_machine(1, NOW, self.log), (2, 5), "his Mac is no wrong machine by itself")
+
+    def cap(self, ago, machine="box", **over):
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - ago))
+        return json.dumps(dict(dict(t="cap", at=at, machine=machine, free=True, over=False, parked=9, waiting=2), **over))
+
+    def test_only_work_that_waits_for_room_makes_a_calm_machine_a_loss(self):
+        self.log.write_text("\n".join([self.cap(3600), self.cap(1800), self.cap(3600, "mac", waiting=0), self.cap(1800, "mac", waiting=0)]) + "\n")
+        self.assertEqual(noticed.calm_beside_work(1, NOW), (30, 1440))
+
+    def test_misjudged_runs_come_from_each_machines_last_reading_and_few_say_nothing(self):
+        self.log.write_text("\n".join([self.cap(3600, slow=[9, 9]), self.cap(60, slow=[2, 6]), self.cap(60, "mac", slow=[1, 4])]) + "\n")
+        self.assertEqual(noticed.misjudged_runs(1, NOW), (3, 10))
+        self.log.write_text(self.cap(60, slow=[5, 5]) + "\n")
+        self.assertEqual(noticed.misjudged_runs(1, NOW), (0, 5))
+
+    def test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it(self):
+        import obligations
+        root = Path(self.tmp.name) / "root"
+        (root / ".context").mkdir(parents=True)
+        row = lambda result, holds: dict(result=result, missed=30, total=1440, holds=holds)  # noqa: E731
+        state = lambda: {k: v["state"] for k, v in obligations.store_state(str(root))[0].items()}  # noqa: E731
+        missed = [row("calm-beside-work", False), row("long-replies", False), dict(row("misjudged-runs", False), unread="OSError")]
+        self.assertEqual(noticed.balancer_faults(missed, root, NOW), ["balancer-calm-beside-work"])
+        self.assertEqual(noticed.balancer_faults(missed, root, NOW + 60), [], "an open one is not opened twice")
+        self.assertEqual(state(), {"balancer-calm-beside-work": "open"})
+        noticed.balancer_faults([row("calm-beside-work", True)], root, NOW + 120)
+        self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), **over)
+        reads = dict(replies=(1, 0, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -78,7 +106,7 @@ class Noticed(unittest.TestCase):
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
         self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "missing-links": True, "part-missing": True, "asked-again": True,
-                                                                  "late-merges": True, "wrong-machine": True})
+                                                                  "late-merges": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
