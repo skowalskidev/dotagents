@@ -196,6 +196,31 @@ class Workers(unittest.TestCase):
         self.assertEqual(facts["branches"], {"fix"})
         self.assertEqual(facts["cwds"], {self.root + "/wt"})
 
+    def test_facts_parse_only_what_the_transcript_grew_by(self):
+        chat, parsed, step = Path(self.root) / "chat.jsonl", [], r.facts_step
+        def add(*rows, end="\n"):
+            with chat.open("a") as f:
+                f.write("\n".join(json.dumps(x) for x in rows) + end)
+        def facts():
+            parsed.clear()
+            with patch.object(r, "facts_step", side_effect=lambda s, x, o=None: parsed.append(x) or step(s, x)):
+                return r.transcript_facts(chat)
+        said = lambda text: {"type": "assistant", "cwd": self.root + "/b", "message": {"content": [{"type": "text", "text": text}]}}  # noqa: E731
+        add({"type": "user", "cwd": self.root + "/a", "gitBranch": "one"}, *[{"type": "user", "n": n} for n in range(500)])
+        self.assertEqual(facts(), {"cwds": {self.root + "/a"}, "branches": {"one"}, "links": []})
+        add(said("done https://github.com/acme/app/pull/7"))
+        got = facts()
+        self.assertEqual((got["cwds"], got["branches"], got["links"]),
+                         ({self.root + "/a", self.root + "/b"}, {"one"}, [("acme", "app", "7")]))
+        self.assertLessEqual(len(parsed), 2, "the new line, and the last one once more")
+        add(said("now https://github.com/acme/app/pull/8"), end="")
+        self.assertEqual(facts()["links"], [("acme", "app", "8")], "a last line with no line end counts too")
+        chat.write_text(json.dumps({"type": "user", "cwd": self.root + "/c"}) + "\n")
+        self.assertEqual(facts(), {"cwds": {self.root + "/c"}, "branches": set(), "links": []}, "a shorter file starts anew")
+        with patch.object(r, "FACTS_WAIT_S", 0), patch("transcript_index.fold", side_effect=__import__("transcript_index").Busy("held")):
+            with self.assertRaises(ValueError):  # a type both callers catch, and then they keep the terminal
+                r.transcript_facts(chat)
+
     def test_dirty_or_unmerged_worktree_is_parked_not_ended(self):
         r.git.return_value = (0, " M wip")
         self.assertTrue(self.verdict().startswith(r.PARK) and "uncommitted" in self.verdict())
@@ -312,7 +337,7 @@ class Workers(unittest.TestCase):
                 patch.object(session_park, "park", return_value=[{"address": "t2"}]) as park, \
                 patch.object(session_park, "record_pass") as record:
             out = r.finished_workers(self.root, False, pressure_hours)
-        record.assert_called_once_with(out)
+        self.assertEqual([c.args[0] for c in record.call_args_list], [out])
         return out, calls, park
 
     def test_open_item_worker_is_parked_with_its_item_and_not_killed_directly(self):
@@ -358,6 +383,121 @@ class Workers(unittest.TestCase):
         self.assertEqual(kill.call_count, 1)
         self.assertEqual(kill.call_args.args, (12001, r.signal.SIGTERM))
 
+
+
+class OnePass(unittest.TestCase):
+    """One cleanup pass per machine: an owed one waits for its turn, any other leaves its repo due."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state, self.swept, self.parked, self.logged = Path(tmp.name) / "state", [], [], []
+        self.pressure = None
+        for name, value in [("STATE", self.state), ("MACHINE_WAIT_S", 20), ("ENDED_WAIT_S", 0), ("MERGE_LAG_S", 0)]:
+            p = patch.object(r, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for name, fn in [("fixture_repo", lambda repo: False), ("sim_lifecycle", lambda *a: {}), ("floor_check", lambda: []),
+                         ("sweep", lambda repo, *a: self.swept.append(repo) or {"removed": []}),
+                         ("finished_workers", lambda repo, dry, hours=None: self.parked.append(repo) or {}),
+                         ("stale_spaces", lambda dry: {}), ("pressure_idle_hours", lambda: self.pressure),
+                         ("trigger_remotes", lambda repo: {}), ("pr_still_open", lambda *a: False), ("log", self.logged.append)]:
+            p = patch.object(r, name, side_effect=fn)
+            p.start()
+            self.addCleanup(p.stop)
+        self.state.mkdir()
+
+    def other_pass(self):
+        """Another process at work: a lock taken through its own open file."""
+        fh = open(self.state / "machine.lock", "a")
+        r.fcntl.flock(fh, r.fcntl.LOCK_EX)
+        self.addCleanup(fh.close)
+        return fh
+
+    def after(self, seconds, do):
+        import threading
+        timer = threading.Timer(seconds, do)
+        timer.start()
+        self.addCleanup(timer.join)
+
+    def test_an_ordinary_event_leaves_its_repo_due_while_another_pass_works(self):
+        busy = self.other_pass()
+        began = time.monotonic()
+        r.run_once("/repo/a", [], "SessionStart", "s")
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual((self.swept, self.parked), ([], []))
+        self.assertIn("another cleanup pass", self.logged[-1]["skipped"])
+        busy.close()
+        r.run_once("/repo/a", [], "SessionStart", "s")
+        self.assertEqual(self.swept, ["/repo/a"], "the next event sweeps it: nothing was marked as done")
+        r.run_once("/repo/a", [], "SessionStart", "s")
+        self.assertEqual(self.swept, ["/repo/a"], "and then the hourly rest holds")
+
+    def test_a_merge_waits_for_its_turn_and_gets_its_run(self):
+        busy = self.other_pass()
+        self.after(1.5, busy.close)
+        r.run_once("/repo/a", [], "PRDone", "s")
+        self.assertEqual(self.swept, ["/repo/a"])
+
+    def test_the_end_of_a_task_worktree_waits_too_and_its_repo_is_due_when_its_turn_never_came(self):
+        r.run_once("/repo/a", [], "SessionStart", "s")
+        busy = self.other_pass()
+        with patch.object(r, "MACHINE_WAIT_S", 0):
+            r.run_once("/repo/a", ["/wt/one"], "SessionEnd", "s")
+        self.assertEqual(self.swept, ["/repo/a"])
+        busy.close()
+        r.run_once("/repo/a", [], "SessionStart", "s")
+        self.assertEqual(self.swept, ["/repo/a"] * 2, "the hourly rest does not hide the pass that never came")
+
+    def test_one_pass_serves_the_merges_asked_before_it_began(self):
+        busy, key = self.other_pass(), r.hashlib.sha1(b"/repo/a").hexdigest()[:16]
+        self.after(1.2, lambda: ((self.state / f"{key}.merge-stamp").touch(), busy.close()))
+        with patch.object(r, "floor_check", return_value=[("/", 0.1)]), patch("state_retention.record_sweep") as missed:
+            r.run_once("/repo/a", [], "PRDone", "s")
+        self.assertEqual(self.swept, [], "the pass that began meanwhile has seen this merge")
+        missed.assert_not_called()
+        time.sleep(0.05)
+        r.run_once("/repo/a", [], "PRDone", "s")
+        self.assertEqual(self.swept, ["/repo/a"], "a later merge gets its own")
+
+    def test_a_pressured_machine_parks_each_repo_at_most_every_few_minutes(self):
+        for repo in ("/repo/a", "/repo/b"):
+            r.run_once(repo, [], "SessionStart", "s")
+        self.parked.clear()
+        self.pressure = 0.5
+        for stamp in self.state.glob("*.pressure-stamp"):
+            os.utime(stamp, (time.time() - r.PRESSURE_AGAIN_S - 1,) * 2)
+        for repo in ("/repo/a", "/repo/a", "/repo/b", "/repo/b"):
+            r.run_once(repo, [], "SessionStart", "s")
+        self.assertEqual(self.parked, ["/repo/a", "/repo/b"], "one repo's events never use up another repo's turn")
+
+    def test_two_starts_at_once_give_one_pass(self):
+        code = ("import importlib.util,sys,time,pathlib\n"
+                "s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n"
+                "m.fixture_repo=lambda r:False;m.sim_lifecycle=lambda *a:{};m.floor_check=lambda:[];m.stale_spaces=lambda d:{}\n"
+                "m.finished_workers=lambda *a:{};m.pressure_idle_hours=lambda:None\n"
+                "m.sweep=lambda repo,*a:(print('sweep',flush=True),time.sleep(4),{'removed':[]})[-1]\n"
+                "m.run_once(sys.argv[2],[],'SessionStart','s')\n")
+        env = {**os.environ, "AGENT_SESSION_REAPER_STATE": str(self.state)}
+        started = [subprocess.Popen([sys.executable, "-c", code, str(HERE / "session-reaper.py"), repo], env=env,
+                                    stdout=subprocess.PIPE, text=True) for repo in ("/repo/a", "/repo/b")]
+        self.assertEqual(sum(p.communicate(timeout=60)[0].count("sweep") for p in started), 1)
+
+    def test_a_tick_waits_for_its_turn_and_a_second_tick_does_not_queue_behind_it(self):
+        with patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise") as supervise, \
+                patch.object(r, "tick_passes", return_value=["done"]) as passes:
+            busy = self.other_pass()
+            self.after(1.5, busy.close)
+            self.assertEqual(r.tick("Wake"), ["done"])
+            busy = self.other_pass()
+            began = time.monotonic()
+            with patch.object(r, "TICK_WAIT_S", {"MachineHealth": 0}):
+                self.assertEqual(r.tick("MachineHealth"), [], "a caller with little time leaves the work to the pass at it")
+            self.assertLess(time.monotonic() - began, 10, "and does not wait as long as the other ticks")
+            self.assertEqual(supervise.call_count, 2)
+            with open(self.state / "tick.lock", "a") as one:
+                r.fcntl.flock(one, r.fcntl.LOCK_EX)
+                self.assertEqual(r.tick("Wake"), [])
+            self.assertEqual((passes.call_count, supervise.call_count), (1, 2))
 
 
 class StackHandoff(unittest.TestCase):

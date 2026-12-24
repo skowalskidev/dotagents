@@ -30,6 +30,7 @@ rows (route, ack, re-route); lb_metrics turns them into the KPIS.md load-balanci
 """
 import argparse
 import datetime as dt
+import fcntl
 import json
 import os
 import re
@@ -61,10 +62,17 @@ def _iso_at(value) -> str:
 
 
 def _append(rows: list, path: str) -> None:
+    """Under a shared lock: bin/state_retention.py puts a shorter file in this one's place while it holds the lock alone,
+    so a writer that opened the old file opens again and no row is lost."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a") as fh:
-        for row in rows:
-            fh.write(json.dumps(row) + "\n")
+    while True:
+        with open(path, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH)
+            if not os.path.samestat(os.fstat(fh.fileno()), os.stat(path)):
+                continue
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+            return
 
 
 def terminals(ls: dict) -> list:

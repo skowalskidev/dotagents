@@ -69,6 +69,7 @@ BUILDS = ("node_modules", ".git", "Build", "Index.noindex", "SourcePackages")  #
 # How text names a temp folder: a scratch folder's number, its older <project>/<session> form, or a name in /tmp.
 MENTION = re.compile(rb"(?<!\d)\d{12}(?!\d)|claude-\d+/[^/\s\"'\\]+/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
                      rb"|/tmp/(?!claude-\d)[\w.-]+")
+OVERLAP = 1024  # longer than any name MENTION finds (a folder name holds at most 255 bytes)
 OWN_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp|heic|svg|pdf|mp4|mov|webm|m4v|md|json|sql)$", re.I)
 DEFAULT_NAME = re.compile(r"^tmp[a-z0-9_]{8}$")  # Python tempfile's own name
 
@@ -238,9 +239,17 @@ def note_files(repos: list, worktrees) -> list:
     return [f for f in out if f.is_file()]
 
 
+def found(text, start: int = 0) -> set:
+    """The names MENTION finds in text from `start` on."""
+    return {m.group().decode(errors="replace").rstrip(".") for m in MENTION.finditer(text, start)}
+
+
 def mentions(files) -> set:
     """Every temp folder these files name, as mention_of() writes it. Raises OSError on a file it cannot read: what
-    that file names is unknown, so the caller removes nothing. An unchanged file is read once (1.6 GB took 60 s here)."""
+    that file names is unknown, so the caller removes nothing. An unchanged file is not read again, and a .jsonl that
+    only grew (a transcript; a live one over 1 GB) is read from where the last pass stopped. A replaced or shortened
+    one, and every other kind of file, which is rewritten in place, is read whole."""
+    import transcript_index
     try:
         known = json.loads(MENTIONS.read_text())
         known = known["files"] if known["pattern"] == MENTION.pattern.decode() else {}
@@ -252,17 +261,21 @@ def mentions(files) -> set:
             with open(f, "rb") as fh:
                 at = os.fstat(fh.fileno())
                 stamp = [at.st_size, at.st_mtime_ns]
-                if f in known and known[f][0] == stamp:
-                    names = known[f][1]
+                last = known.get(f) or [None, []]
+                entry = [stamp, []]
+                if last[0] == stamp:
+                    entry = last
                 elif at.st_size:
+                    mark = last[2] if len(last) > 2 and f.endswith(".jsonl") else None
+                    read = transcript_index.read_before(fh, mark) if mark and at.st_size > last[0][0] else 0
                     with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as text:
-                        names = sorted({m.group().decode(errors="replace").rstrip(".") for m in MENTION.finditer(text)})
-                else:
-                    names = []
+                        end = len(text)
+                        names = found(text, max(0, read - OVERLAP))
+                    entry = [stamp, sorted(names | set(last[1] if read else ())), transcript_index.mark(fh, end)]
         except FileNotFoundError:
             continue
-        seen[f] = [stamp, names]
-        out.update(names)
+        seen[f] = entry
+        out.update(entry[1])
     try:
         import atomic_file
         MENTIONS.parent.mkdir(parents=True, exist_ok=True)

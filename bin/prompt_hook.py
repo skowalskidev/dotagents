@@ -350,8 +350,9 @@ def publish_first_worker_prompt(payload):
         destination.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW
         with os.fdopen(os.open(destination, flags, 0o600), 'wb', buffering=0) as log:
-            if stat.S_ISREG(os.fstat(log.fileno()).st_mode):
-                log.write((json.dumps(row) + '\n').encode())
+            regular = stat.S_ISREG(os.fstat(log.fileno()).st_mode)
+        if regular:
+            orchestrator_log._append([row], str(destination))
     except Exception:
         pass  # An unavailable observation cannot affect the prompt or the other refresh handlers.
 
