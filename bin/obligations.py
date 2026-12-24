@@ -70,6 +70,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -1438,7 +1439,7 @@ def outlives_merge(row):
     text = str(row.get('item') or '') + ' ' + str(row.get('next') or '')
     said = row.get('source') in ('promise', 'request', 'relayed', 'simon', 'subagent-typed') and (
         [row.get('next') or ''] if row.get('said') else []) + further_steps(row.get('item'))
-    return bool(row.get('source') == AFTER_MERGE or row.get('after') or 'DATA REQUEST' in text.upper() or LONG_RUNNING.search(text)
+    return bool(row.get('source') == AFTER_MERGE or row.get('after') or row.get('said') and (not MERGES.match(row.get('next') or '') or MORE_ACTS.search(row['next'])) or 'DATA REQUEST' in text.upper() or LONG_RUNNING.search(text)
                 or said and any(SENDS.match(x) for x in said)
                 or row.get('source') == 'handoff' and OUTLIVES_MERGE.search(f"{row.get('report') or ''} {row.get('item') or ''}"))
 
@@ -4109,14 +4110,19 @@ ASK_KIND = re.compile(
     r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
 
 
+@functools.lru_cache(maxsize=1)
+def _quote_guard():
+    """hooks/bare-reference-guard.py, loaded once: a reply is read sentence by sentence."""
+    spec = importlib.util.spec_from_file_location("_bare_reference_guard", Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _strip_quoted(text):
     """Quoted tool output, code fences, code spans and blockquoted drafts removed (hooks/bare-reference-guard.py)."""
     try:
-        path = Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py"
-        spec = importlib.util.spec_from_file_location("_bare_reference_guard", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod.strip_quoted_code(text or "")
+        return _quote_guard().strip_quoted_code(text or "")
     except Exception:
         return re.sub(r"```.*?(?:```|\Z)|^\s*>.*$", " ", text or "", flags=re.S | re.M)
 
@@ -4523,12 +4529,34 @@ def said_time(text, now):
         return None, False
 
 
-def read_promises(text, now, root):
-    """[(sentence, the parts of its record, or None when the act cannot be read from it)] for each "I'll ..." with a time or an
-    event. A quote, a heading, a question and what waits for Simon's own word are no promise."""
-    out, before = [], ''
+FAR_S = 6 * 3600
+TO_HIM = re.compile(r"(?:\w+ )?(?:tell|send|ask|show|bring|message|give|let|update|draft|report|confirm)\b(?:.{0,12}\byou|\b[^.]{0,4}$)", re.I)
+TO_NAMED = re.compile(r"\b(?i:tell|send|message|reply|respond|post|dm|email|notify|update|report)\b[^.]{0,60}?(?:\b(?!Simon|Orchestrator|Reviewer)[A-Z][a-z]{2,}\b|\b(?:thread|channel)\b)")
+
+
+def to_another(row):
+    """Whether the promised act is a message to somebody else."""
+    return bool(TO_NAMED.search(row['next']) or SENDS.match(row['next']) and not TO_HIM.match(row['next']) and re.search(r'\bSlack\b|\bthread\b', row['item']))
+
+
+def worth_a_record(row, wait):
+    """Whether this chat can lose the promise. Three days of replies held 233 of them, 78 a day; most were news for Simon within the
+    hour, and a list of those is read by nobody. A time six hours away, a named pull request and a message to a person are worth
+    one; another agent's terminal waits for its own report."""
+    return (wait or 0) >= FAR_S or not TO_HIM.match(row['next']) and bool(row['pr'] or (row.get('after') or {}).get('prs') or to_another(row))
+
+
+def _named_repo(text, root):
+    """This checkout's repository, read once for a whole reply, and only when the reply holds a link."""
+    return _repo_url(root) if 'github.com/' in (text or '') else ''
+
+
+def read_promises(text, now, root, repo=None):
+    """[(sentence, the parts of its record, {} when this chat cannot lose it, None when the act cannot be read)] for each "I'll ..."
+    with a time or an event. A quote, a heading, a question and what waits for Simon's own word are no promise."""
+    out, before, repo = [], '', _named_repo(text, root) if repo is None else repo
     for line in _strip_quoted(text or '').split('\n'):
-        if line.lstrip().startswith('#'):
+        if re.match(r'\s*#+\s', line):
             continue
         for part in line.split('|') if line.lstrip().startswith('|') else [line]:
             for s in re.split(r'(?<=[.!?])\s+', ' '.join(part.strip(' \t-*>').replace('**', '').split())):
@@ -4541,65 +4569,136 @@ def read_promises(text, now, root):
                 happens = event[0] if event else ''
                 kind = '' if re.search(r'\b(?:can|could|may|ready to)\b', happens) else (
                     'deployed' if re.search('live|deploy|ship|releas', happens, re.I) else 'merged' if re.search('merg|land', happens, re.I) else '')
-                if HIS_MOVE.search(said) and not (kind and user_pr_refs(happens, root)):  # his merge of a named PR is an event
+                if HIS_MOVE.search(said) and not (kind and user_pr_refs(happens, root, repo)):  # his merge of a named PR is an event
                     continue
                 verb, rest = act[1].split()[0], ON_EVENT.sub(' ', act[1])
                 object_ = {w for w in _content_words(PROMISE_TIME.sub(' ', rest)) if not re.search(r'\d', w)} - _content_words(verb) - VAGUE
-                item = s if object_ or user_pr_refs(rest, root) else f'{prior[-200:]} {s}' if prior else ''
+                readable = object_ or user_pr_refs(rest, root, repo) or to_another(dict(next=act[1], item=s))
+                item = s if readable else f'{prior[-200:]} {s}' if prior else ''
                 if not item:
-                    out.append((s, None))
+                    out.append((s, {} if TO_HIM.match(act[1]) else None))
                     continue
                 merges = re.match(r'(?:merge|land|queue)\b', verb, re.I)
-                refs = sorted(map(str, user_pr_refs(happens, root) or (() if merges else user_pr_refs(item, root))))
+                refs = sorted(map(str, user_pr_refs(happens, root, repo) or (() if merges else user_pr_refs(item, root, repo))))
                 row = dict(item=item[:300], next=act[1][:200], next_check_at=at or now + DEFAULT_WITHIN_H * 3600, clock=clock, pr='')
                 if kind and refs and not at:
                     row['after'] = dict(kind=kind, prs=refs)
                 elif kind and not at and re.search(r'\bland', happens, re.I):
                     row['after'] = dict(kind='landed', prs=[], since=now)
                 else:
-                    named = sorted(map(str, user_pr_refs(item, root)))
+                    named = sorted(map(str, user_pr_refs(item, root, repo)))
                     row['pr'] = named[0] if len(named) == 1 else ''
-                out.append((s, row))
+                out.append((s, row if worth_a_record(row, at and at - now) else {}))
     return out
 
 
+MORE_ACTS = re.compile(r"\bthen\b|[,;] (?:and )?(?=(?:re)?(?:build|check|run|remove|prepare|start|restart|open|turn|fill|file|write|upgrade|do|send|tell|report|merge|test)\b)", re.I)
+
+
+def target_of(row, said=''):
+    """(the PRs, the words) that say what a promise is about: its times, its event and its verb are not it, nor what follows a comma."""
+    said = said or re.split(r'[,;:]\s', row['next'])[0]
+    words = _content_words(WHEN_SAID.sub(' ', PROMISE_TIME.sub(' ', ON_EVENT.sub(' ', said)))) - _content_words(said.split()[0]) - VAGUE
+    return set((row.get('after') or {}).get('prs') or ([row['pr']] if row.get('pr') else [])), {w for w in words if not re.search(r'\d', w)}
+
+
 def same_promise(new, old, now):
-    """Whether an open promise of this chat already is this one: said again in other words, or added by hand this hour."""
-    if new['clock'] and old.get('clock') and new['next_check_at'] != old['next_check_at']:
+    """Whether an open promise of this chat already is this one: said again in other words, with another time, or added by hand this
+    hour."""
+    if not old.get('said'):
+        a, b = _content_words(new['next']), _content_words(f"{old.get('next')} {old.get('item')}")
+        return bool(a and b) and len(a & b) / min(len(a), len(b)) >= (RELAY_MATCH / 2 if now - old['ts'] < 3600 else RELAY_MATCH)
+    (prs, a), (others, b) = target_of(new), target_of(old)
+    if prs != others:
         return False
-    if new['clock'] and old.get('clock') and LOOKS.match(new['next']) and LOOKS.match(old['next']):
+    kind = next((k for k in (LOOKS, MERGES) if k.match(new['next']) and k.match(old['next'])), None)
+    if kind and (prs and (kind is MERGES or not a and not b) or new['clock'] and old.get('clock') and new['next_check_at'] == old['next_check_at']):
         return True
-    a, b = _content_words(new['next']), _content_words(f"{old.get('next')} {'' if old.get('said') else old.get('item')}")
-    by_hand = not old.get('said') and now - old['ts'] < 3600
-    return bool(a and b) and len(a & b) / min(len(a), len(b)) >= (RELAY_MATCH / 2 if by_hand else RELAY_MATCH)
+    return len(a & b) > 1 and len(a & b) / min(len(a), len(b)) >= RELAY_MATCH
+
+
+# A sentence that says how it went holds none of the words of a plan, an ask, a quote or another's claim.
+TO_COME = re.compile(r"n['’]t\b|['’](?:ll|re)\b|\b(?:not|never|yet|still|waits?|waiting|pending|once|when|until|if|unless|should|will|going to|next|planned|scheduled|queued?|"
+                     r"running|runs|starts?|puts?|nearly|almost|only|mostly|expect|guess|probably|before|after|blocked|but|except|tonight|tomorrow|recommend(?:ed)?|reply|would|could|says?|"
+                     r"according|worker|draft|test|local|so far|GitHub['’]s)\b", re.I)
+VERDICT = re.compile(r"\bpass(?:es|ed)?\b|\bno (?:\w+ ){0,2}(?:errors?|regressions?|failures?)\b|\bhealthy\b|\bworks\b(?! out\b)", re.I)
+IN_USE = re.compile(r"\b(?:is|are|and|now) (?:now )?live\b|: live\b|\blive (?:site|checks?)\b|\bproduction\b", re.I)
+DEPLOYED = re.compile(r"\bdeploy\w*\s+(?:checks?\s+|run\s+)?(?:pass(?:es|ed)|went through|succeeded|works)\b", re.I)
+ENDED = re.compile(r"\b(?:is|are|now|and|has|have) (?:both |all |now )?(?:merged|live)\b(?! (?:in|into|with)\b)|:\s*(?:merged|live)\b(?! (?:in|into|with)\b)|\)\s*merged\b(?! (?:in|into|with)\b)", re.I)
+MERGES = re.compile(r"(?:merge|land|queue)\b", re.I)
+
+
+def kept_by(row, sentence, now, root, repo=None):
+    """Whether this sentence of a later reply proves the promise: the same target, its time has come, and what it read. A wrong close
+    loses the promise, so anything less leaves it open; so do a second act and a message to somebody, which only its link proves."""
+    early = now < row['next_check_at'] and (row.get('clock') or row['next_check_at'] - row['ts'] > DEFAULT_WITHIN_H * 3600)
+    merges, sentence = MERGES.match(row['next']), re.sub(r'“[^”]*”|"[^"]*"', ' ', sentence)
+    if (TO_COME.search(sentence) or sentence.endswith(('?', ':')) or early and not merges or MORE_ACTS.search(row['next'])
+            or unproven(sentence, row)):
+        return False
+    prs, target = target_of(row)
+    if not prs or not prs <= user_pr_refs(sentence, root, repo):
+        return False  # three of six closes on shared words alone were wrong: without a pull request it closes by hand
+    if merges:
+        return bool(ENDED.search(sentence))
+    about = not target or len(target & _content_words(sentence)) / len(target) >= RELAY_MATCH
+    said = sentence if re.search(r'\bdeploy', row['item'], re.I) else DEPLOYED.sub(' ', sentence)
+    return bool(about and LOOKS.match(row['next']) and IN_USE.search(sentence) and VERDICT.search(said))
+
+
+def follow_promises(said, mine, now, root):
+    """What this reply does to the promises of its chat: ([new], [(record, its new time, sentence)], [(record, proof)]). A proof that
+    fits two records closes neither."""
+    repo = _named_repo(said, root)
+    found, moves, opens = [(s, p) for s, p in read_promises(said, now, root, repo) if p], [], []
+    for sentence, p in found:
+        old = next((r for r in mine if same_promise(p, r, now)), None)
+        if not old:
+            if not any(same_promise(p, r, now) for _, r in opens):
+                opens.append((sentence, dict(p, ts=now, said=True)))
+        elif p['clock'] and old.get('said') and p['next_check_at'] != old.get('next_check_at') and p['next_check_at'] > now:
+            moves.append((old, p, sentence))
+    moved = {id(m[0]) for m in moves}
+    lines = [s for line in _strip_quoted(said or '').split('\n') for s in re.split(r'(?<=[.!?])\s+', ' '.join(line.strip(' \t-*>').replace('**', '').split())) if s]
+    waits, closes = [r for r in mine if r.get('said') and r['ts'] < now and id(r) not in moved], {}
+    for sentence in lines:
+        fits = [r for r in waits if kept_by(r, sentence, now, root, repo)]
+        if len(fits) == 1:
+            closes.setdefault(fits[0]['id'], (fits[0], f'"{sentence[:300]}"'))
+    return opens, moves, list(closes.values())
 
 
 def promise_note(root, sid, said, at=None):
-    """Write down what this reply promises, once, and return the line that says so. A delegated worker's report is its parent's
-    record. One that a pending scheduled task of this chat already covers gets none."""
+    """Write down what this reply promises, once, move what got another time, close what it proves, and return the line that says so.
+    A delegated worker's report is its parent's record. One that a pending scheduled task of this chat already covers gets none."""
     if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         return ''
-    now, made = _now(at), []
-    found = [p for _, p in read_promises(said, now, root) if p]
-    if not found:
-        return ''
+    now, notes = _now(at), []
+    clock = lambda t: time.strftime('%d %b %H:%M', time.localtime(t))  # noqa: E731
     try:
-        armed = [when.timestamp() for t, kind, when in _scheduled(root) if kind == 'pending' and when and sid in (t.get('session'), t.get('armed_session'))]
         with store_lock(root, blocking=False, attempts=2):
             items = store_state(root)[0]
             mine = [r for r in items.values() if r.get('source') == 'promise' and r.get('session') == sid and r['state'] in ('open', 'blocked')]
-            for p in found:
+            opens, moves, closes = follow_promises(said, mine, now, root)
+            armed = [when.timestamp() for t, kind, when in (_scheduled(root) if opens else ()) if kind == 'pending' and when and sid in (t.get('session'), t.get('armed_session'))]
+            for _, p in opens:
                 day = time.strftime('%Y-%m-%d', time.gmtime(p['next_check_at'])) if p['clock'] else ''
                 ident = 'p' + hashlib.sha256(f"{sid}|{key(p['item'])}|{day}".encode()).hexdigest()[:10]
-                if ident in items or p['clock'] and any(abs(t - p['next_check_at']) < 600 for t in armed) or any(same_promise(p, r, now) for r in mine):
+                if ident in items or p['clock'] and any(abs(t - p['next_check_at']) < 600 for t in armed):
                     continue
-                row = append_locked(root, dict(p, t='open', ts=now, id=ident, source='promise', session=sid, said=True))
-                items[ident] = row
-                mine.append(row)
-                made.append(f"{ident} ({p['next'][:80]}), due {time.strftime('%d %b %H:%M', time.localtime(row['due']))}")
+                row = append_locked(root, dict(p, t='open', id=ident, source='promise', session=sid))
+                notes.append(f"written down as open: {ident} ({p['next'][:80]}), due {clock(row['due'])}")
+            for old, p, sentence in moves:
+                due = p['next_check_at'] + max(0, (old.get('due') or 0) - (old.get('next_check_at') or 0))
+                append_locked(root, dict(t='update', ts=now, id=old['id'], session=sid, changes=dict(
+                    next_check_at=p['next_check_at'], due=due, clock=True, moved=f"{clock(old['next_check_at'])} -> {clock(p['next_check_at'])}: \"{sentence[:200]}\"")))
+                notes.append(f"moved to {clock(p['next_check_at'])}: {old['id']}")
+            for old, proof in closes:
+                append_locked(root, dict(t='close', ts=now, id=old['id'], session=sid, by='reply', evidence=f"{proof} (reply of {clock(now)})"))
+                notes.append(f"closed: {old['id']} by {proof[:120]}")
     except (OSError, ValueError, StoreContention):
         pass  # the next prompt reads the same reply again
-    return ('Written down as open: ' + '; '.join(made) + '. Keep it, then: obligations.py close <id> --evidence "<proof>".') if made else ''
+    return ('Promises of this chat: ' + '; '.join(notes) + '. An open one closes with: obligations.py close <id> --evidence "<proof>".') if notes else ''
 
 
 def unregistered_promises(root, text, turn_start):
@@ -4607,8 +4706,8 @@ def unregistered_promises(root, text, turn_start):
     scheduled task created and no `obligations.py add` item since the turn began."""
     now = turn_start or _now()
     read = read_promises(text, now, root)
-    known = [key(s) for s, row in read if row]
-    found = [s for s, row in read if not row] + [p for p in promises(text) if not any(k and k in key(p.replace('**', '')) for k in known)]
+    known = [key(s) for s, row in read if row is not None]
+    found = [s for s, row in read if row is None] + [p for p in promises(text) if not any(k and k in key(p.replace('**', '')) for k in known)]
     if not found:
         return []
     since = (turn_start or _now() - 3600) - 5

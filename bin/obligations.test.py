@@ -3276,8 +3276,9 @@ def promise_records_contract():
     check(ob.shaped(dict(t='open', id='n', item='x', ts=at))['owner'] == 'orchestrator', 'with no terminal the Orchestrator has it')
 
     # 2. what a reply promises
-    def read(text):
-        return ob.read_promises(text, at, root)
+    def read(text, far=0):  # far=0: every promise is worth a record, so that each part of the reading shows
+        with patch.object(ob, 'FAR_S', far):
+            return ob.read_promises(text, at, root)
     ts = lambda text: ob._stamp(text)  # noqa: E731
     for text, when in (("I'll re-read the export numbers at 13:00 UTC.", '2026-12-24T13:00:00Z'), ("I'll check the export page in 20 min.", '2026-12-24T10:20:00Z'),
                        ("We’ll compare the export counts on 26 Dec at 05:41 UTC.", '2026-12-26T05:41:00Z'), ("I'll check the export at 09:00 UTC.", '2026-12-25T09:00:00Z'),
@@ -3300,35 +3301,44 @@ def promise_records_contract():
     check(read("I'll do it when it's done.") == [("I'll do it when it's done.", None)], 'an act nobody can read is asked about')
     check(read("The refund page is slow. I'll check it once it's live.")[0][1]['item'].startswith('The refund page is slow.'), 'the sentence before says what "it" is')
 
+    # which of them a chat can lose
+    for text in ("I'll re-read the export numbers at 17:00 UTC.", "I'll check the export on 28 Dec.", "I'll merge #4100 once its checks pass.", "Once #4100 is live I'll check the export page.",
+                 "I'll tell Dana once the build passes.", "Slack alert: I'll reply once the walk passes."):
+        check(bool(read(text, 6 * H)[0][1]), f'far off, about a pull request or to somebody else is a record: {text}')
+    for text in ("I'll re-read the export numbers at 13:00 UTC.", "I'll check the export page once the build ends.", "I'll recheck the export at 13:00 UTC.", "I'll tell you when #4100 is ready.",
+                 "I'll send you the pictures of #4100 once its checks pass.", "I'll send t7 the totals when the run ends.", "Once it lands I'll sync the servers.",
+                 "I'll tell the Orchestrator when the walk passes.", "I'll send you the result as soon as the run ends."):
+        got = read(text, 6 * H)
+        check(got[0][1] == {} and ob.unregistered_promises(fresh(), text, at - 60) == [], f'news of the next hour is no record, and nobody is asked for one: {text} {got}')
+
     root = fresh()
-    said = "The export is live. I'll re-read the export numbers at 13:00 UTC."
+    said = "The export is live. I'll re-read the export numbers at 17:00 UTC."
     with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
         check(ob.promise_note(root, 's1', said, at) == '' and not stored(root), "a delegated worker's report writes no record")
     note = ob.promise_note(root, 's1', said, at)
     rows = list(stored(root).values())
-    check(len(rows) == 1 and note.startswith('Written down as open: ' + rows[0]['id']) and '\n' not in note, f'one record, said in one line: {note} {rows}')
-    check((rows[0]['source'], rows[0]['session'], rows[0]['next_check_at'], rows[0]['due']) == ('promise', 's1', at + 3 * H, at + 27 * H), f'its time and deadline: {rows}')
+    check(len(rows) == 1 and note.startswith('Promises of this chat: written down as open: ' + rows[0]['id']) and '\n' not in note, f'one record, said in one line: {note} {rows}')
+    check((rows[0]['source'], rows[0]['session'], rows[0]['next_check_at'], rows[0]['due']) == ('promise', 's1', at + 7 * H, at + 31 * H), f'its time and deadline: {rows}')
     check(ob.unregistered_promises(root, said, at - 60) == [], 'a promise with a record is not asked about again')
-    check(ob.promise_note(root, 's1', said, at + 60) == '' and ob.promise_note(root, 's1', "I'll read the export numbers again at 13:00 UTC.", at + 60) == ''
+    check(ob.promise_note(root, 's1', said, at + 60) == '' and ob.promise_note(root, 's1', "I'll read the export numbers again at 17:00 UTC.", at + 60) == ''
           and len(stored(root)) == 1, 'the same promise, or other words for it, writes nothing')
-    ob.promise_note(root, 's1', "I'll re-read the export numbers at 15:00 UTC.", at + 60)
-    check(len(stored(root)) == 2, 'another time is another promise')
     ob.promise_note(root, 's2', said, at)
-    check(len(stored(root)) == 3, 'another chat has its own')
+    check(len(stored(root)) == 2, 'another chat has its own')
     ob.store_add(root, dict(t='close', id=rows[0]['id'], ts=at + 70, evidence='412 exports'))
     check(ob.promise_note(root, 's1', said, at + 80) == '', 'a kept promise is not opened again by the same reply')
     root = fresh()
     ob.store_add(root, dict(t='open', id='hand', source='promise', session='s1', ts=at, item='re-read the export numbers', next='read them'))
     check(ob.promise_note(root, 's1', said, at + 60) == '', 'one added by hand this hour is the record')
     root = fresh()
-    armed = [(dict(session='s1'), 'pending', ob.__dict__.get('_dt', __import__('datetime')).datetime.fromtimestamp(at + 3 * H))]
+    armed = [(dict(session='s1'), 'pending', ob.__dict__.get('_dt', __import__('datetime')).datetime.fromtimestamp(at + 7 * H))]
     with patch.object(ob, '_scheduled', return_value=armed):
         check(ob.promise_note(root, 's1', said, at) == '' and not stored(root), 'a scheduled task at that time has it')
     with ob.store_lock(root):
         check(ob.promise_note(root, 's1', said, at) == '', 'a busy store stops nothing')
     check(ob.promise_note(root, 's1', said, at) != '', 'and the next read writes it')
     root = fresh()
-    ob.promise_note(root, 's1', "Once it lands I'll sync the servers.", at)
+    with patch.object(ob, 'FAR_S', 0):
+        ob.promise_note(root, 's1', "Once it lands I'll sync the servers.", at)
     row = next(iter(stored(root).values()))
     check(not ob.after_fired(row['after'], {}, [dict(kind='landed', t=at - 5)])[0] and ob.after_fired(row['after'], {}, [dict(kind='landed', t=at + 5)])[0],
           f'only a landing after the promise fires it: {row}')
@@ -3340,9 +3350,54 @@ def promise_records_contract():
     stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said)
     with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(prompt_hook, 'quiet_note', lambda notes, _payload: heard.extend(filter(None, notes))):
         ob.hook(stop)
-        check(len(stored(root)) == 1 and any(n.startswith('Written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')
+        check(len(stored(root)) == 1 and any(n.startswith('Promises of this chat: written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')
         with patch.object(ob, '_scheduled', side_effect=ValueError('broken file')):
             check(ob.promise_note(root, 's3', said, at) == '', 'an unreadable schedule stops no reply')
+
+    # a later reply of the same chat keeps, moves or repeats it
+    def after(first, *later):
+        """The records of a chat that said `first`, then each of `later` (text, hours on)."""
+        root = fresh()
+        ob.promise_note(root, 's1', first, at)
+        for text, hours in later:
+            ob.promise_note(root, 's1', text, at + hours * H)
+        return sorted(stored(root).values(), key=lambda r: r['ts'])
+    merge, look, page = "I'll merge #4100 once its checks pass.", "I'll check #4100 once it's live.", "Once #4100 is live I'll check the export page and its totals."
+    for first, text, hours in ((merge, 'The export fix (#4100): merged at 12:20 UTC.', 3), (merge, '#4100 is live.', 3), (merge, '#4100 and #4101 are merged.', 3),
+                               (look, '#4100 is live: the pages open, no payment errors.', 3), (look, '#4100 (export page) works on the live site.', 3),
+                               (look, '#4100 is merged and passed its production check.', 3), (page, 'The export page of #4100 shows its totals and works on the live site.', 3),
+                               ("I'll check the deploy of #4100 at 17:00 UTC.", '#4100 is live: its deploy passed.', 8), ("I'll merge #4100 at 17:00 UTC.", '#4100 is merged.', 3)):
+        row, = after(first, (text, hours))
+        check(row['state'] == 'closed' and row['evidence'].startswith(f'"{text}"') and '(reply of ' in row['evidence'], f'"{text}" keeps "{first}", quoted with its turn: {row}')
+    for first, text, hours, why in (
+            (merge, "I'll merge #4100 once its checks pass.", 3, 'said again'), (merge, 'Done, #4100 as promised.', 3, 'a claim'), (merge, "#4100 isn't merged yet.", 3, 'not yet'),
+            (merge, '#4100 is merged once the checks pass.', 3, 'still to come'), (merge, '#4101 is merged.', 3, 'another pull request'), (merge, '#4100 passed 14 checks.', 3, 'a check is no merge'),
+            (merge, 'So #4100 is merged?', 3, 'a question'), (merge, 'What is left now that #4100 is merged:', 3, 'a heading'), (merge, '> #4100 is merged.', 3, 'a quote'), (merge, '"take both" (recommended): #4101 is held and merged first, then #4100.', 3, 'a plan'),
+            (merge, 'You can pick "#4100 is merged" here.', 3, 'words in quotes'), (merge, '#4100 is ready and the latest main is merged in.', 3, 'main merged into it'),
+            (merge, '#4101 drops the switch after #4100 is live.', 3, 'an order of work'), ("I'll merge #4100 once green, then rebuild the index.", '#4100 is merged.', 3, 'a second act is left:'),
+            (look, '#4100 is live.', 3, 'live is not checked'), ("I'll merge #4100 once green and tell Dana.", '#4100 is merged.', 3, 'Dana not told:'), (look, '#4100 merged at 12:20 UTC as 9f3c2ab1.', 3, 'nor is merged'), (look, '#4100 is live: its deploy passed.', 3, 'nor is its deploy'),
+            (look, '#4100 passed its checks.', 3, 'a check before it was live'), (look, '#4100 is live at 50% for 412 people.', 3, 'a number is no result'),
+            (look, '#4100 is live and the agent works out its cause.', 3, 'no result'), (look, "GitHub's checks passed and #4100 is live.", 3, 'a check of the build'),
+            (page, '#4100 is live and the sign-up works.', 3, 'another part'), (page.replace(' and its', ', then its'), '#4100: the export page works on the live site.', 3, 'half of it'),
+            ("I'll check #4100 at 17:00 UTC.", '#4100 works on the live site.', 3, 'before its time'), ("I'll check #4100 on 28 Dec.", '#4100 works on the live site.', 30, 'three days early'),
+            ("I'll compare the export totals with the ledger at 17:00 UTC.", 'The export totals with the ledger: no errors in production.', 8, 'the same words without a pull request'),
+            ("I'll tell Dana the export totals once #4100 is live.", '#4100 is live: the export totals show no errors.', 3, 'no message')):
+        row = after(first, (text, hours))[0]
+        check(row['state'] == 'open', f'{why} closes nothing: "{text}" for "{first}": {row}')
+    rows = after("I'll check #4100 once it's live. I'll read the refund numbers of #4100 once it is live.", ('#4100 is live: the refund numbers show no errors.', 3))
+    check([r['state'] for r in rows] == ['open', 'open'], f'a proof that fits two closes neither: {rows}')
+    row, = after("I'll merge #4100 at 17:00 UTC.", ("#4100 is slow. I'll merge #4100 at 19:45 UTC now.", 3))
+    check((row['state'], row['next_check_at'], row['due']) == ('open', at + 9 * H + 45 * 60, at + 33 * H + 45 * 60) and '17:00' not in row['moved'].split(': "')[1] and '19:45' in row['moved'],
+          f'another time moves the check and the deadline, and the record says so: {row}')
+    row, = after("I'll merge #4100 at 17:00 UTC.", ("#4100 is merged. I'll merge #4100 at 19:45 UTC.", 3))
+    check(row['state'] == 'open' and row['moved'], f'a reply that says both leaves it open: {row}')
+    row, = after("#4100 works on the live site. I'll check #4100 again once it's live.", ("#4100 works on the live site. I'll check #4100 again once it's live.", 0))
+    check(row['state'] == 'open', f'no reply proves its own promise, also when it is read twice: {row}')
+    rows = after("I'll merge #4100 at 17:00 UTC.", ("I'll merge #4101 at 19:45 UTC.", 1), ("I'll merge it at 20:45 UTC.", 2))
+    check([(r['pr'], r['next_check_at']) for r in rows[:2]] == [('4100', at + 7 * H), ('4101', at + 9 * H + 45 * 60)], f'the time of another pull request moves nothing: {rows}')
+    check(len(after(look, ("I'll verify #4100 as soon as it's live.", 1))) == 1, 'a bare look at one pull request, said in other words, is one record')
+    rows = after("I'll re-read the export numbers at 17:00 UTC.", ("I'll check the refund page at 17:10 UTC.", 1))
+    check([r['next_check_at'] for r in rows] == [at + 7 * H, at + 7 * H + 600] and not any('moved' in r for r in rows), f'nor does a time for another thing: {rows}')
 
     # 3. no close without proof
     root = fresh()
@@ -3364,6 +3419,9 @@ def promise_records_contract():
     ob.store_add(root, dict(t='open', id='m1', source='handoff', item='merge #4100', next='merge it', pr='4100', ts=at))
     ob.store_add(root, dict(tell, t='open', id='m2', pr='4100', ts=at))
     check([r['id'] for r in ob.collect(root, '', '', at, facts={'4100': {'state': 'MERGED'}})[0]] == ['m2'], 'a merged PR leaves what comes after it on the list')
+    ob.store_add(root, dict(t='open', id='m3', source='promise', said=True, item="I'll check that #4100 is as strict.", next='check that it is as strict', pr='4100', ts=at))
+    check(ob.outlives_merge(stored(root)['m3']) and not ob.outlives_merge(dict(source='promise', said=True, item="I'll merge #4100", next='merge it')), 'a promised check outlives the merge, a promised merge does not')
+    check(ob.outlives_merge(dict(source='promise', said=True, item='x', next='merge #4100, then rebuild the index')), 'nor does the merge end the act after it')
     cli(root, 'close', '#4100', '--evidence', 'merged 9f3c2ab1')
     check((stored(root)['m1']['state'], stored(root)['m2']['state']) == ('closed', 'open'), f'a merge closes only the merge: {stored(root)}')
     cli(root, 'close', '#4100', '--evidence', 'https://chat.example.test/p1')

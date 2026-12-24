@@ -327,7 +327,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - **Every open record has an owner, a next check (a time, or the event in `--after`), a deadline and what proves it.** Simon, 2026-12-24:
   "Ensure that the config will not drop tasks and will carry on." `add` and every hook fill what is left out by kind (`DUE_H` in
   `bin/obligations.py`); `--due` and `--proof` set it. "I'll check the export once #N is live" in a reply is written down by the Stop hook,
-  which names the row at the next prompt; one whose act cannot be read is asked about. Closed only with a commit, a link, a file, a number
+  which names the row at the next prompt; one whose act cannot be read is asked about. It keeps what a chat can lose: a named pull request,
+  a message to a person, a time six hours away. A later reply "#N is live and works" closes it, another time moves it. Closed only with a commit, a link, a file, a number
   that was read or a stated fact: "done" and "merged" are refused, and a merge closes the merge, never the message or the check after it.
   `--evidence "withdrawn: <why>"` ends one nobody will do. The record of an owner that is gone moves to the lead of its area; one past its
   deadline shows to its owner, half an hour later to that lead. `obligations.py records` counts what lacks a part (goal 0; daily in
