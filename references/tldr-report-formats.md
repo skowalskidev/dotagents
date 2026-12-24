@@ -957,6 +957,8 @@ without context or reply words, and a 3+ row PR status with no `pr_status.py` ru
 Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
 
 **DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
+It prints the questions table, the time his words were read and each ask that belongs to no PR. Add `--details` for the grouped rows
+below only when he asks for more. When it says that chats changed since then are not read yet, run it again before you send the table.
 Show every authored open PR once. In the details below the table, lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
 Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
 Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
