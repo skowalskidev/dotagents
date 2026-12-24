@@ -1578,6 +1578,15 @@ not clear it; only a failure that also reproduces on the unchanged base counts a
 TEST: every rerun past a PR's own test names the cause (the fix for a new browser test that failed once
 on its PR, passed on rerun, then blocked every deploy on the default branch three runs in a row).
 
+**DO find the cause of every test that failed once and passed on a rerun, in a test the change did not touch too.** The rerun only says
+that this change may go on. In the same turn open one row for the test with its file, both results and an owner:
+`obligations.py add "flaky: <test file and name>: <both results>" --next "find the cause" --owner <terminal>`, or add the result
+to the row that is there. The owner
+makes the test deterministic (it waits for a state, never for time; its own data; no order between tests) and closes the row with the
+commit and 20 passes in a row. A second failure of the same test goes before new work.
+TEST: every name recorded as a load flake has a row with an owner; no row is closed by a green rerun (Simon, 24 Dec 2026: "the
+root cause should be fixed ... allowing tests to run again is an admission of defeat").
+
 **DO fix final-gate failures and rerun the affected checks** (native: the failed classes only, with
 `xcodebuild -only-testing:<target>/<class>`; the full suite runs once, at convergence, from the
 orchestrator). Reuse the passing remainder; rerun a broader
