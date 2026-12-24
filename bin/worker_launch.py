@@ -855,6 +855,8 @@ def sync_worker_catalog(on, boundary, run):
     try:
         result = run(machine_allocator.ssh_argv(on, timeout=8) + [command], input=json.dumps(docs),
                      capture_output=True, text=True, timeout=30)
+        if result.returncode == 0:
+            connector_fallback.registry.record_delivery(on, docs)
         return result.returncode == 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
