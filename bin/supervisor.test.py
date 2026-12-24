@@ -148,7 +148,11 @@ class OverdueRowsAcrossRoots(Base):
               report('his-words','Simon (verbatim): "check the price on #2001"'),report('his-order','Simon ordered #2001 merged'),
               report('ordered','close #2002'),report('for-him','#2001 needs a word',owner='simon'),
               report('a-promise','tell the team when #2001 is live',after={'prs':['2001']}),
+              report('for-after','READY #2001. Tell me when it is merged; I then read its first log'),report('a-ticket','READY #2001. Please file one more ticket: the slow test'),
+              report('his-choice','READY #2001. Simon decides: the table of perks'),report('unpushed','READY #2001. The other fix is built, not pushed'),
+              report('was-cut','READY #2001',report='READY #2001 '+'x'*(self.ob.REPORT_MAX-12)),report('cut-before','READY #2001',report='READY #2001 '+'x'*988),
               dict(report('his-ask','why is #2001 slow?'),source='request')]
+        rows+=[report('has-an-owner','READY #2001'),dict(t='block',id='has-an-owner',ts=10001,evidence='look at the page',reason='look at the page',owner='t1')]
         (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
         with mock.patch.dict(os.environ,{'OBLIGATIONS_PR_STATES':json.dumps(states),'OBLIGATIONS_LIVE':json.dumps(live)}), \
              mock.patch.object(self.ob,'_decisions',return_value=[{'pr':'2002'}]):
@@ -160,6 +164,24 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual({i for i,r in state.items() if r['state']=='closed'},{'both-ended','link-only','sender-gone','ordered'})
         self.assertIn('#2001 merged, #2002 closed',state['both-ended']['evidence'])
         self.assertIn('box/t9 ended',state['sender-gone']['evidence'])
+
+    def test_a_removal_by_hand_is_proven_only_by_a_look_on_every_machine(self):
+        import machine_allocator as alloc
+        fleet=[dict(name='here',local=True),dict(name='far',herdr='far'),dict(name='off',herdr='off',runs=['none'])]
+        said={'here':'looked\n','far':'looked\n'}
+        def run(argv,**_):
+            where=argv[3] if argv[0]=='hc' else 'here'
+            self.assertIn('.agents/hooks/old.py',argv); seen.append(where)
+            return subprocess.CompletedProcess(argv,0 if said[where] else 1,said[where],'')
+        def close(*paths):
+            seen.clear()
+            with mock.patch.object(alloc,'read_registry',return_value={'machines':fleet}): return self.ob.gone_everywhere(paths,run)
+        seen=[]
+        self.assertEqual(close('~/.agents/hooks/old.py'),'absent on all 2 machines: ~/.agents/hooks/old.py'); self.assertEqual(seen,['here','far'],'one he ruled out is never asked')
+        said['far']='.agents/hooks/old.py\nlooked\n'; self.assertRaisesRegex(SystemExit,'still on far',close,'~/.agents/hooks/old.py')
+        said['far']=''; self.assertRaisesRegex(SystemExit,'far could not be read',close,'~/.agents/hooks/old.py')
+        fleet[1]['_quiet_order']={'machine':'far'}; self.assertRaisesRegex(SystemExit,'quiet',close,'~/.agents/hooks/old.py')
+        self.assertRaisesRegex(SystemExit,'inside the home folder',close,'/etc/hosts')
 
     def test_a_worker_on_a_machine_out_of_reach_has_not_ended(self):
         listed=lambda **more:self.ob.TerminalInventory([dict(address='t1',agent='claude-code',state='idle')],**more)

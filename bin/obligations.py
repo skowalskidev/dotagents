@@ -264,6 +264,7 @@ HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictate
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
 TYPED_DAILY = False  # on once the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
+REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
@@ -490,7 +491,7 @@ def store_add(root, row, blocking=True):
                 if old.get('source') != 'handoff' or old.get('session') != row.get('session') or old.get('from') != row.get('from'):
                     continue
                 if old.get('report_key') == row['report_key'] or (not old.get('report_key') and
-                        (old.get('report') == row.get('report') and len(row.get('report', '')) < 1000
+                        (old.get('report') == row.get('report') and len(row.get('report', '')) < REPORT_MAX
                          or old.get('item') == row.get('item') and len(row.get('report', '')) < 140)):
                     return None
         return append_locked(root, row)
@@ -2387,11 +2388,21 @@ def nothing_left(root, text):
     return f'{kept[1]} is on the remote' if got.returncode == 0 and got.stdout.strip() else ''
 
 
+# What a merge does not settle: a promise for after it, a ticket to file, a choice of his, work that was not pushed. Read on
+# 24 Dec 2026 over the 78 reports this had closed: 13 of them held such a point, and it names all 13.
+OUTLIVES_MERGE = re.compile(
+    r"\bfollow-?up\b|\btickets?\b[^.\n]{0,40}\b(?:filed?|send me)\b|\b(?:file|need|own|separate|one more)\b[^.\n]{0,30}\btickets?\b|"
+    r"\bsimon(?: to)? (?:decides?|sets?|chooses?|picks?)\b|\bfor simon\b|\b(?:decision|choice) for (?:you|him)\b|\bstill (?:owed|shows?|fails?|open for)\b|"
+    r"\bnext pr\b|\bnot pushed\b|\bsay (?:so|if)\b|\btell me when\b|"
+    r"\b(?:after|once|when)\b[^.\n]{0,40}\b(?:merges?|merged|lands?|landed|deploy(?:s|ed)?|live)\b", re.I)
+
+
 def settle_reports(root, now=None, terms=None):
     """Close each worker report that its own pull requests settled, with that proof; returns how many. Settled: every PR
     it names ended after it was written, or its sender ended and the PR it is about did. A report written after the end can hold a
-    fault found on production, so it stays. Never one of his asks, a promise, or a PR with an open merge order. A closing
-    report ends with its worker when nothing_left() proves it."""
+    fault found on production, so it stays. Never one of his asks, a promise, a point that outlives the merge, a report that was
+    cut, a row somebody gave a next step, or a PR with an open merge order. A closing report ends with its worker when
+    nothing_left() proves it."""
     now, rows, named, closed = _now(now), [], {}, 0
     for row in store_state(root)[0].values():
         if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after')
@@ -2406,6 +2417,9 @@ def settle_reports(root, now=None, terms=None):
                 store_add(root, dict(t='close', ts=now, id=row['id'], evidence=f"its worker {row['from']} ended and {left}"), blocking=False)
                 closed += 1
                 continue
+        cut = len(str(row.get('report') or '')) in (1000, REPORT_MAX)  # 1000 was the length kept until 24 Dec 2026
+        if row['state'] == 'blocked' or cut or OUTLIVES_MERGE.search(text):
+            continue
         prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
         if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
             rows.append(row)
@@ -2429,6 +2443,42 @@ def settle_reports(root, now=None, terms=None):
                              + ('' if ended == prs else f"; its sender {row['from']} ended")), blocking=False)
         closed += 1
     return closed
+
+
+def gone_everywhere(paths, run=None):
+    """The proof that a thing he removed by hand is gone: 'absent on all N machines: <paths>'. A path in the home folder is looked
+    up on this machine and on every machine that runs work; one that holds it, or cannot be read now, is a SystemExit."""
+    import machine_allocator as alloc
+    import subprocess
+    run, home, rel = run or subprocess.run, Path.home(), []
+    for path in paths:
+        full = Path(os.path.normpath(Path(path).expanduser()))
+        if home not in full.parents:
+            raise SystemExit(f'--gone needs a path inside the home folder, not {path}')
+        rel.append(str(full.relative_to(home)))
+    look = 'for p in "$@"; do if [ -e "$HOME/$p" ] || [ -L "$HOME/$p" ]; then echo "$p"; fi; done; echo looked'
+    registry = alloc.read_registry()
+    out = alloc.ruled_out(registry)
+    machines = [m for m in registry.get('machines', []) if not {m.get('name'), m.get('herdr')} & out]
+    for m in machines:
+        name = m.get('herdr') or m.get('name')
+        if m.get('_quiet_order'):
+            raise SystemExit(f'{name} is told to be quiet, so nobody can look there now')
+        shell = ['bash', '-c', look, 'look', *rel]
+        try:
+            got = run(shell if m.get('local') else ['hc', 'exec', '--on', name, '--timeout', '20', '--', *shell],
+                      capture_output=True, text=True, timeout=40)
+        except (OSError, subprocess.TimeoutExpired):
+            raise SystemExit(f'{name} could not be read') from None
+        lines = got.stdout.split('\n')
+        if got.returncode or 'looked' not in lines:
+            raise SystemExit(f'{name} could not be read')
+        still = [p for p in rel if p in lines]
+        if still:
+            raise SystemExit(f"still on {name}: {', '.join(still)}")
+    if not machines:
+        raise SystemExit('no machine is registered here')
+    return f"absent on all {len(machines)} machines: {', '.join('~/' + p for p in rel)}"
 
 
 CONFIG_CONTACT = 'sub-orchestrator'
@@ -3056,7 +3106,7 @@ def reconcile_obligations(snapshot, prompt=""):
                        str(r["pr"]) in PR_RE.findall(body))
             if matches and "REPORT TO ORCHESTRATOR:" in body:
                 changes.update(next=next_for(body, sender, {}, request_mode=bool(r.get('worker_request')) or not r.get('pr')),
-                               report=body[:1000], owner=snapshot.terminal or "orchestrator")
+                               report=body[:REPORT_MAX], owner=snapshot.terminal or "orchestrator")
                 evidence = f"worker report from {sender}"
         # Replayed reports and unchanged heads produce no extra progress rows.
         if changes and any(r.get(k) != v for k, v in changes.items()):
@@ -3819,7 +3869,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                    (named and named[1].strip() == r["id"]) or (pr and r.get("pr") == pr[1]))]
         if "REPORT TO ORCHESTRATOR:" in text and matched and not request:
             for row in matched:
-                changes = {"next": next_for(text, sender, orders or set(), request_mode=request, pr=pr), "report": text[:1000],
+                changes = {"next": next_for(text, sender, orders or set(), request_mode=request, pr=pr), "report": text[:REPORT_MAX],
                            "owner": os.environ.get("HC_TERMINAL_ID") or "orchestrator"}
                 if any(row.get(key) != value for key, value in changes.items()):
                     store_add(root, {"t": "update", "id": row["id"], "changes": changes,
@@ -3837,7 +3887,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                                "url": url.group(0).rstrip(").,>") if url else "",
                                "source": "handoff", "owner": os.environ.get("HC_TERMINAL_ID") or "t1",
                                "worker_request": request, "from": sender, "pr": pr.group(1) if pr else "",
-                               "report_key": report_key, "report":text[:1000],
+                               "report_key": report_key, "report":text[:REPORT_MAX],
                                "item": f"{sender}: {' '.join(text.split())[:140]}",
                                "next": next_for(text, sender, orders or set(), request_mode=request, pr=pr),
                                "session": session}, blocking=False)
@@ -6189,6 +6239,8 @@ def main(argv):
         c = sub.add_parser(name)
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
+        if name == "close":
+            c.add_argument("--gone", action="append", metavar="PATH", help="what he removed by hand: looked up on every machine, the result is the proof")
         c.add_argument("--owner", default="")
         c.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
         c.add_argument("--root")
@@ -6430,6 +6482,8 @@ def main(argv):
             print(json.dumps(store_add(root, row)))
             return 0
         ids, why = (a.ids[:-1], a.ids[-1]) if a.cmd == "block" and len(a.ids) > 1 else (a.ids, a.evidence)
+        if a.cmd == "close" and a.gone:
+            why = '. '.join(x for x in (gone_everywhere(a.gone), why) if x)
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))

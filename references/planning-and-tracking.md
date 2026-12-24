@@ -302,6 +302,11 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
   thread counts as progress. The next-input digest uses the per-item evidence below.
+- DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
+  looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
+- A worker's report closes by itself once its PRs ended, never when it holds what a merge does not settle: a promise for
+  after it, a ticket to file, a choice of his, work that was not pushed. A row somebody gave a next step stays with its
+  owner. TEST: `bin/supervisor.test.py` (24 Dec 2026: 13 of 78 reports closed on their merge held such a point).
 - **DO keep every open ask of Simon's moving without his asking:** `work_queue.py check --apply` (every
   wake, every check) runs `bin/ask_watch.py`. An ask with no live owner (a running row on a live worker, or an
   armed auto-merge) and no progress past its interval (merge order 30 min, other asks 2x ETA, default 60 min)
