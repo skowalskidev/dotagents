@@ -51,7 +51,7 @@ def fixture_body(body, body_html, *args, **kwargs):
     kwargs.setdefault('sensitive', False)  # Existing fixtures model pre-publication PRs.
     from outbound_message import markdown_table_count
     rows=check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
-    return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000)[0]
+    return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000,1700000000)[0]
 gate.check_body = fixture_body
 
 
@@ -1154,7 +1154,7 @@ def fixture_product_plan(repo, stub, git):
         'guarded_rollback.github=fixture\n'
         'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
         'def fixture_epoch(*args,**kwargs):\n'
-        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
+        ' return 4102444800 if str(kwargs.get("marker","")).startswith(("REVIEW_RESULT_SCHEMA","STAGE_RESULT_SCHEMA","GATE_LINES_SCHEMA")) else _original_epoch(*args,**kwargs)\n'
         'obligations.product_rollout_epoch=fixture_epoch\n')
     git('commit','-q','--allow-empty','-m','feature')
     (stub/'first').write_text(git('rev-parse','HEAD'))
@@ -2541,7 +2541,7 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
     from contextlib import redirect_stdout
     for state,want in [('clear',0),('hold',1),('review',1)]:
         with patch.object(sys,'argv',['pr-landing-gate.py','--repo','fixture/project','--pr','42']), \
-             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z')), \
+             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z',{})), \
              patch.object(gate,'fetch_comments',return_value=('author',[])),patch.object(gate,'gh_lines',return_value=[]), \
              patch.object(gate,'viewer',return_value='author'),patch.object(gate,'check_body',return_value=[]), \
              patch.object(gate,'check_evidence_comments',return_value=[]),patch.object(gate,'check_before_base',return_value=[]), \
@@ -2551,6 +2551,143 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
              patch('decision_ledger.root_of',return_value=Path('/fixture')),redirect_stdout(io.StringIO()):
             result=gate.main()
         check(result==want,'main passed finish-line state '+state)
+
+
+def check_money_and_gate_lines():
+    """The Money line, the armed after-deploy check, the checked no-surface line and the bot footer (24 Dec 2026)."""
+    def patch_of(*added, removed=()):
+        return "@@ -1 +1 @@\n" + "".join("-" + x + "\n" for x in removed) + "".join("+" + x + "\n" for x in added)
+
+    copy = {"web/app/paywall/card.tsx": patch_of('<p>Cancel any time you like</p>', removed=['<p>Cancel anytime</p>'])}
+    money = lambda body, patches: gate.check_money(body, patches)  # noqa: E731
+    check(money("Effect on nobody.", copy) and money("", copy)[0].startswith("Money: the diff changes price"),
+          "a copy fix on a paywall page asked for no Money line")
+    for name, patches in (("a price amount", {"api/first-offer.ts": patch_of("const GIFT_AMOUNT = 4999;")}),
+                          ("a price in a sent text", {"api/mail.ts": patch_of('subject: "Now $99 a year for everyone",')}),
+                          ("an upgrade label", {"web/app/you.tsx": patch_of('<Button>Upgrade your plan</Button>')}),
+                          ("copy of an upgrade prompt", {"api/ui-text/en/you.ts": patch_of('"you.kind": "Upgrade",')}),
+                          ("a link drawn on an offer screen", {"web/app/pay/plus-offer.tsx": patch_of("<CloseLayer web={web}>")}),
+                          ("an unreadable paywall diff", {"web/app/paywall/big.tsx": None})):
+        check(money("", patches), "no Money line was asked for " + name)
+    quiet = {"a test": {"web/app/paywall/card.test.tsx": patch_of('<p>Pay $99 a year</p>')},
+             "a doc": {"docs/paywall.md": patch_of("Pay $99 a year")},
+             "CI": {".github/workflows/paywall.yml": patch_of("name: paywall $99 a year")},
+             "a fixture": {"api/checkout-fixture.json": patch_of('"amount": 100.0,')},
+             "a migration": {"db/1_price.sql": patch_of("unit_amount = 4999")},
+             "a team admin page": {"admin-site/web/Upgrade.tsx": patch_of('<p>Upgrade prompts seen today</p>')},
+             "another firm's offers": {"web/app/card-offers/list.tsx": patch_of('<p>Your bank offers</p>')},
+             "a moved line": {"web/app/paywall/a.tsx": patch_of(removed=['<p>Cancel anytime today</p>']),
+                              "web/app/paywall/b.tsx": patch_of('<p>Cancel anytime today</p>')},
+             "plumbing on a selling screen": {"web/app/paywall/card.tsx": patch_of("const seen = saw(id);")},
+             "a webhook's plumbing": {"api/stripe-webhook/index.ts": patch_of("const id = event.id;")},
+             "a reworded line that keeps its upgrade": {"web/app/you.tsx": patch_of('<p>Upgrade to see every seat</p>',
+                                                        removed=['<p>Upgrade to see all seats</p>'])}}
+    for name, patches in quiet.items():
+        check(not money("", patches), f"a Money line was asked for {name}: {money('', patches)}")
+    read = "Money: LTV:CAC 3.1 https://example.com/ltv; revenue per user 12.40 [query](https://example.com/q)"
+    later = "Money: not yet, because the page is new; read on 2 Jan (paywall buyers a week)"
+    bare = "Money: not yet, because the page is new; read on 2027-01-02"
+    effect = "Effect: +2 buyers a week (40 a week x 5% x 10% lift)"
+    for name, line in (("the measured form", read), ("the bold form", read.replace("Money:", "**Money:**")),
+                       ("the not-yet form", later), ("not yet beside an Effect line", bare + "\n" + effect)):
+        check(not money(line, copy), f"{name} was refused: {money(line, copy)}")
+    for name, line in (("no link", "Money: LTV:CAC 3.1; revenue per user 12.40"),
+                       ("no number but the link's", "Money: LTV:CAC good https://example.com/q1; revenue per user up https://example.com/q2"),
+                       ("one of the two", "Money: LTV:CAC 3.1 https://example.com/ltv"),
+                       ("not yet with no date", "Money: not yet, because the page is new (paywall buyers)"),
+                       ("not yet with no number it moves", bare), ("a line in a code block", "```\n" + later + "\n```")):
+        check(money(line, copy) != [], "a Money line with " + name + " passed")
+
+    armed = lambda deploy, changed=("src/a.ts",), more="": gate.check_after_deploy(  # noqa: E731
+        "## Deploy TLDR\n\n1. Merge.\n" + deploy + "\n" + more, changed)
+    check(armed("") and armed("")[0].startswith("After-deploy check:"), "a runtime change with nothing checked passed")
+    check(armed("2. Smoke: none") and armed("2. Smoke: not needed for this one"), "'Smoke: none' counted as a check")
+    check(armed("2. No smoke: small"), "a one-word reason counted")
+    check(not armed("2. Smoke: open Settings and read the new limit"), "a Smoke step was not read")
+    check(not armed("2. No smoke: the job runs once a year and logs nothing"), "a written reason was refused")
+    check(not armed("", more="Acceptance plan: product-" + "a" * 32), "a frozen plan was not an armed check")
+    check(not armed("", ("docs/a.md", "src/a.test.ts", ".github/workflows/ci.yml", ".claude/settings.json")),
+          "a PR with no runtime effect was asked for a check")
+
+    claim = "## Screenshots\nNo visible surface: refactor only. Checked outputs: the settings page, identical\n"
+    surface = lambda patches, body=claim: gate.check_surface_claim(body, patches)  # noqa: E731
+    for name, patches in (("a template", {"mail/templates/a.html": patch_of("<b>Hi</b>")}),
+                          ("a style", {"web/a.css": patch_of("color: red;")}),
+                          ("UI words", {"web/a.tsx": patch_of('<p>Saved for later</p>')}),
+                          ("a server-sent answer", {"api/answer.py": patch_of('return "No seats left on that day"')}),
+                          ("a picture", {"web/public/hero.png": None})):
+        check(surface(patches) and gate.FALSE_SURFACE in surface(patches)[0], "a false no-surface line passed for " + name)
+    for name, patches in (("a rename in code", {"web/a.tsx": patch_of('const next = load(id);', removed=['const row = load(id);'])}),
+                          ("moved words", {"web/a.tsx": patch_of(removed=['<p>Saved for later</p>']),
+                                           "web/b.tsx": patch_of('<p>Saved for later</p>')}),
+                          ("metric math", {"api/rate.py": patch_of("rate = sales / max(walls, 1)")}),
+                          ("a log line", {"api/a.ts": patch_of('console.log("read all the rows now");')}),
+                          ("a lower-case query", {"api/a.py": patch_of('q = "select case when seen then the row from seats"')}),
+                          ("a check of a query", {"ops/a.sqlcheck.ts": patch_of('it("members who were seen stay quiet", run);')}),
+                          ("a test only", {"web/a.test.tsx": patch_of('<p>Saved for later</p>')})):
+        check(not surface(patches), f"a true no-surface line failed for {name}: {surface(patches)}")
+    answer = {"api/answer.ts": patch_of('return "No seats left on that day";')}
+    named = claim + "Not shown to anyone: api/answer.ts (only the retry queue reads it)\n"
+    check(not surface(answer, named), "a named server string still failed")
+    check(surface(answer, claim + "Not shown to anyone: other.ts (only the retry queue reads it)\n"), "naming another file cleared it")
+    check(surface({"web/a.tsx": patch_of('<p>Saved for later</p>')},
+                  claim + "Not shown to anyone: web/a.tsx (only the retry queue reads it)\n"), "a UI file was named away")
+    check(not surface(answer, "## Screenshots\n<img src=\"https://example.com/a.png\">\n"), "posted pictures were judged a claim")
+    check(surface(answer, "## Screenshots\nsee runs\n\n## Verification runs\nDoes not apply: no journey of a person changed\n")[0]
+          .startswith("Verification runs:"), "the claim under Verification runs was not read")
+
+    # A CI bot's footer at the end of the last section is no picture of the change.
+    bare_claim = PASSING.split("## Screenshots")[0].split("## Verification runs")[0] + "## Screenshots\nNo visible surface: refactor.\n"
+    rows = check_body_with_real_html(bare_claim + "\n" + BADGE, HTML, 0, sensitive=False)
+    check(any(r.startswith("Screenshots: a no-surface") for r in rows), f"the bot footer counted as a picture: {rows}")
+    check(not any(r.startswith("Verification runs: no scenario") for r in rows), "the bot footer made the change visible")
+
+    whole = lambda **kw: check_body_with_real_html(  # noqa: E731
+        PASSING, HTML, 0, changed=("web/app/paywall/card.tsx",), **kw)
+    rows = whole(patches=copy)
+    check(any(r.startswith("Money:") for r in rows), "the body check does not ask for the Money line")
+    check(not any(r.startswith("Money:") for r in whole()), "a caller with no diff was asked for a Money line")
+    rows = check_body_with_real_html(bare_claim + "Checked outputs: the settings page, identical\n", HTML, 0,
+                                     sensitive=False, patches={"web/a.tsx": patch_of('<p>Saved for later</p>')})
+    check(any(gate.FALSE_SURFACE in r for r in rows), f"the body check does not read a no-surface line against the diff: {rows}")
+
+    new = ["Money: x", "After-deploy check: y", "Screenshots: " + gate.FALSE_SURFACE + ": z"]
+    old_kept, old_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1900000000)
+    check(old_kept == [] and old_notes == new, "an older PR is bound by the new rows")
+    fresh_kept, fresh_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1)
+    check(fresh_kept == new and fresh_notes == [], "a PR opened after the landing is not bound")
+
+    rows = ["Money: x", "After-deploy check: y", "Deploy safety: z"]
+    kept, waived = gate.evidence_waiver(rows, PASSING, True)
+    check(waived == rows[:2] and kept == rows[2:], f"his merge order did not cover the two text lines: {kept} {waived}")
+    check(gate.evidence_waiver(rows, PASSING, False) == (rows, []), "a text line was waived with no order")
+
+    check(gate.parse_patches(["a", "b", "c"], ['{"filename":"a","patch":"@@ x"}', '{"filename":"b","status":"renamed"}', "c"])
+          == {"a": "@@ x", "b": "", "c": None}, "the patches were not read")
+
+    # main prints the waived text line and opens its row; the evidence line is printed as before.
+    import io
+    from contextlib import redirect_stdout
+    import obligations
+    out, opened = io.StringIO(), []
+    with patch.object(sys, "argv", ["pr-landing-gate.py", "--repo", "fixture/project", "--pr", "42"]), \
+         patch.object(gate, "fetch", return_value=(PASSING, HTML, 0, (), False, "a" * 40, False, (), "change",
+                                                   "2026-12-01T00:00:00Z", {})), \
+         patch.object(gate, "fetch_comments", return_value=("author", [])), patch.object(gate, "gh_lines", return_value=[]), \
+         patch.object(gate, "viewer", return_value="author"), patch.object(gate, "check_body", return_value=["Money: none"]), \
+         patch.object(gate, "check_evidence_comments", return_value=[]), patch.object(gate, "check_before_base", return_value=[]), \
+         patch.object(gate, "merge_ordered", return_value=True), patch.object(gate, "carry_for", return_value=None), \
+         patch.object(gate, "result_rollout", side_effect=lambda m, c: (m, [])), \
+         patch.object(gate, "finish_line_failures", return_value=[]), \
+         patch.object(obligations, "product_gate_not_applicable", return_value="fixture"), \
+         patch.object(obligations, "open_missing_line", side_effect=lambda *a: opened.append(a[1:]) or "after-merge-42-x"), \
+         redirect_stdout(out):
+        code = gate.main()
+    check(code == 0 and opened == [("fixture/project", 42, "Money")] and "WAIVED fixture/project#42 Money: none" in out.getvalue()
+          and "row after-merge-42-x" in out.getvalue(), f"the waived Money line opened no row: {code} {opened} {out.getvalue()}")
+
+
+check_money_and_gate_lines()
 
 test_main_cannot_pass_an_unjudged_or_flagged_head()
 

@@ -1811,6 +1811,7 @@ before reporting done.** "Merged" is not "live".
    report it with the PR's `Rollback:` line and diagnose per step 3 above.
    Record it, or the PR stays open: `python3 ~/.agents/bin/obligations.py product-smoke <PR> --result
    pass|fail --evidence "<what was read on production and what it showed>"`, run in the project's checkout.
+   A row exists for our own merged PRs, whoever pressed merge, and for merges he ordered; another author's own PR is theirs.
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.

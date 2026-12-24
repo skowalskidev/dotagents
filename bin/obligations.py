@@ -1353,6 +1353,25 @@ def open_after_merge(root, now):
                           'The merge is no proof. Nothing goes out in his name without its own yes.')))
 
 
+def open_missing_line(root, repo, pr, what, now=None):
+    """A line his merge order let the gate pass without becomes a row of its own, once: add it after the merge."""
+    import monitoring_only
+    common=product_root(root)
+    if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
+        raise ValueError('this checkout is not '+repo)
+    now=time.time() if now is None else now
+    ident=step_id(str(pr),'missing line '+what)
+    with store_lock(common):
+        if ident not in store_state(common)[0]:
+            append_locked(common,dict(
+                t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=AFTER_MERGE_OWNER,
+                item=f'Add the missing "{what}" line to the PR text of #{pr}',due=now+STEP_DUE_S,ts=now,proof='the line in the PR body',
+                evidence='',next_check_at=now+STEP_DUE_S,
+                next=(f'Skill ship-pr, section The Money line: write it in the body of #{pr}, then: obligations.py close {ident} '
+                      '--evidence "...". The merge is no proof.')))
+    return ident
+
+
 def merge_only(evidence):
     """Whether a proof says no more than that the PR was merged or deployed."""
     words=re.sub(r'https?://github\.com/\S+/pull/\d+\S*|#\d+|\b[0-9a-f]{7,40}\b',' ',str(evidence or '').lower())
@@ -1825,7 +1844,8 @@ def product_smoke(root,number,result,evidence,now=None):
         item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                    and r.get('landed_at')),None)
         if not item:
-            raise ValueError(f'#{number} is not a recorded merge of this repository')
+            raise ValueError(f'#{number} is not a recorded merge of this repository: a row is made for our own merged PRs and '
+                             "for merges he ordered; another author's PR is checked by its author")
         deploy=(item.get('delivery') or {}).get('deploy') or {}
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
@@ -2001,7 +2021,11 @@ def refresh_product_inventories(deadline,now=None):
             continue
         try:
             start=max(now-14*86400,min(latest.get(root,0)-600,now-3600))
-            extra=set(tracked.get(root,()))|{int(r['pr']) for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit() and not r.get('landed_at')}
+            rows_=[r for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit()]
+            extra=set(tracked.get(root,()))|{int(r['pr']) for r in rows_ if not r.get('landed_at')}
+            # A merge he ordered is ours to check, whoever wrote the PR: it gets its row once GitHub shows it merged.
+            fresh=lambda d:now-(_local(d.get('ts')) or 0)<=14*86400  # an older one never merged
+            extra|={int(n) for n,orders in merge_orders(root).items() if n.isdigit() and any(map(fresh,orders))}-{int(r['pr']) for r in rows_ if r.get('landed_at')}
             rows=pr_status.refresh_merged(root,start,now,deadline,sorted(extra))
             summary['updated']+=1
             if rows:

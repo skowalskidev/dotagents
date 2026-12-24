@@ -101,6 +101,13 @@ per board and state with Board, Report, Failed, Missing, Extra, Unmeasured and V
 row PASS with 0 in each count and a .report.md path, every named board in a row; each exception line
 names its `cause:` from DESIGN_CAUSES. A reasoned does-not-apply passes only when no board was named.
 
+A PR that changes price, offer, paywall or upgrade (money_change, read from the changed files and the diff
+text) holds one Money: line (check_money). A PR with a runtime effect names its after-deploy check: a Smoke
+line, an acceptance plan or a written 'No smoke:' reason (check_after_deploy). A no-visible-surface line is
+checked against the diff (check_surface_claim), and a CI bot's footer image never counts as a picture.
+All three bind PRs opened after their landing and are notes for older ones; his merge order covers the two
+text lines, and the gate then opens a row to add them after the merge.
+
 When Simon's merge order for the PR is logged (bin/decision_ledger.py, merge_ordered), the
 Verification runs and Screenshots rows are evidence only: each prints as WAIVED and none fails the gate
 (evidence_waiver), walked by him or not. A posted scenario that FAILED (failed_scenarios) is a finding, not missing
@@ -125,6 +132,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -969,6 +977,229 @@ def check_price_match(body):
     return out
 
 
+# The lines a product PR holds for what its merge does (order of 24 Dec 2026): the money line, an after-deploy check,
+# and a "no visible surface" line that the changed files bear out. All three read the diff's own text.
+STYLE_FILE = re.compile(r"\.(?:css|scss|sass|less)$", re.I)
+PAGE_FILE = re.compile(r"\.(?:html|hbs|handlebars|ejs|njk|liquid|pug|mjml|vue|svelte|strings|xcstrings|stringsdict|po|arb)$|"
+                       r"(?:^|/)(?:locales?|i18n|translations?|ui-text)/|(?:^|/)res/values[^/]*/strings\.xml$", re.I)
+ASSET_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|mp4|webm|lottie)$", re.I)
+UI_CODE = re.compile(r"\.(?:tsx|jsx|swift|kt)$")
+SERVER_CODE = re.compile(r"\.(?:ts|js|mjs|cjs|py|go|rb|php|java)$")
+# Files no person is shown anything from: fixtures, developer scripts, dot folders and tool settings.
+NOBODY_SEES = re.compile(r"test[-_]?fixtures?|[._-]fixtures?\.|\.sqlcheck\.|(?:^|/)(?:scripts|tools)/|^\.[\w-]+/|\.(?:config|setup)\.[a-z]+$")
+LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'|`((?:[^`\\]|\\.)*)`')
+LABEL_ATTR = re.compile(r'\b(?:label|title|placeholder|alt|aria-label)\s*[=:]\s*["\']([^"\']*[A-Za-z][^"\']*)["\']')
+JSX_TEXT = re.compile(r"(?<![=\-])>\s*([^<>{}=;()]*[A-Za-z]{2}[^<>{}=;()]*?)\s*</")
+BARE_TEXT = re.compile(r"^[A-Za-z$“\"'’][\w$'’“”,.!?:%+&/ -]*$")
+CODE_LINE = re.compile(r"^(?:return|export|const|let|var|if|else|await|async|type|interface|case|default|public|private|"
+                       r"protected|func|function|val|guard|for|while|new|yield|static|class|struct|enum|use)\b|"
+                       r"\w\.\w|_|[a-z][A-Z]|\?\?|:\s*\w+,?$|,$")
+UNSHOWN_LINE = re.compile(r"console\.|\blogger\b|\blog[A-Z]?\w*\(|\bprint\(|\bassert|\bthrow\b|Error\(|"
+                          r"\b(?:SELECT|INSERT|UPDATE|DELETE|WHERE|CREATE|ALTER|FROM)\b|"
+                          r"(?i:\bselect\b.*\b(?:from|case|when)\b|\binsert into\b|\bdelete from\b|\bupdate \w+ set\b)")
+TWO_WORDS = re.compile(r"[A-Za-z]{2,}[’',.:!?]* +[A-Za-z0-9$]")
+THREE_WORDS = re.compile(r"(?:[A-Za-z0-9$][\w'’.,:!?$%+-]* +){2,}[A-Za-z0-9$]")
+DIRECTIVES = ("use client", "use server", "use strict")
+COMMENT_LINE = re.compile(r'^(?://|/\*|\*(?!\S*\s*\{)|<!--|\{/\*|--\s|#\s|"""|import\s|from\s+\S+\s+import|export \* from)')
+
+
+def changed_lines(patch):
+    """(removed, added) lines of one unified patch, comments, imports and blank lines left out; a line only moved
+    cancels itself."""
+    removed, added = [], []
+    for line in (patch or "").splitlines():
+        if line[:1] in ("+", "-") and not line.startswith(("+++ ", "--- ")):
+            text = " ".join(line[1:].split())
+            if text and not COMMENT_LINE.match(text):
+                (added if line[0] == "+" else removed).append(text)
+    old, new = Counter(removed), Counter(added)
+    return list((old - new).elements()), list((new - old).elements())
+
+
+def seen_texts(path, line):
+    """The words on one changed line that a person reads or sees."""
+    if STYLE_FILE.search(path) or PAGE_FILE.search(path):
+        return [line]
+    ui = UI_CODE.search(path)
+    if not ui and not SERVER_CODE.search(path) or UNSHOWN_LINE.search(line):
+        return []
+    out = LABEL_ATTR.findall(line) + (JSX_TEXT.findall(line) if ui else [])
+    words = TWO_WORDS if ui else THREE_WORDS
+    for found in LITERAL.finditer(line):
+        text = next(g for g in found.groups() if g is not None)
+        if words.search(text) and text not in DIRECTIVES:
+            out.append(text)
+    if not path.endswith(".py") and BARE_TEXT.match(line) and THREE_WORDS.search(line) and not CODE_LINE.search(line):
+        out.append(line)
+    return out
+
+
+def person_files(patches):
+    """patches without the files nobody is shown anything from (tests, docs, CI, fixtures, developer scripts)."""
+    return {f: p for f, p in (patches or {}).items()
+            if not (NOT_SERVED.search(f) or NATIVE_TEST.search(f) or CATCH_UP_PATH.search(f) or NOBODY_SEES.search(f))}
+
+
+def seen_diff(patches):
+    """(removed, added, where): counts of the texts the whole diff takes away and puts in, so text that only moved
+    between lines or files cancels; where maps a text to one of its files."""
+    removed, added, where = Counter(), Counter(), {}
+    for f, patch in patches.items():
+        for lines, into in zip(changed_lines(patch), (removed, added)):
+            for line in lines:
+                for text in seen_texts(f, line):
+                    into[text] += 1
+                    where.setdefault(text, f)
+    return removed - added, added - removed, where
+
+
+def shown_changes(patches):
+    """[(file, text)] the diff changes in what a person reads or sees: templates, styles, copy, UI text,
+    server-sent answers and picture files."""
+    files = person_files(patches)
+    out = [(f, "the file itself") for f, p in files.items()
+           if ASSET_FILE.search(f) or (p is None and (STYLE_FILE.search(f) or PAGE_FILE.search(f)))]
+    removed, added, where = seen_diff(files)
+    return out + [(where[t], t) for t in list(added) + list(removed)]
+
+
+# A PR that changes price, offer, paywall or upgrade: the payment path test or one of those words in the path, and
+# the words and values of the diff. No product list of its own.
+SELLING_PATH = re.compile(r"pricing|upgrade|offer(?![a-z])", re.I)
+NOT_SOLD = re.compile(r"(?:^|/)(?:admin[\w-]*|design|privacy|terms|legal|ops)(?=/)|[/_-]admin(?=[/_.-])", re.I)
+MONEY_WORDS = re.compile(r"\$ ?\d{1,3}(?:\.\d\d)?\s*(?:a|per|/)\s*(?:year|month|week|yr\b|mo\b)|pay[- ]?wall\b|"
+                         r"\bfree trial\b|\b\d{1,2} ?% off\b|\$\d{1,3}\.\d\d\b", re.I)
+UPGRADE_WORD = re.compile(r"\bupgrade\b", re.I)
+MARKUP_LINE = re.compile(r"^<[A-Za-z/>]|\bclassName=|&& \(?<|\? \(?<")
+PRICE_VALUE = re.compile(r"(?:price|amount|coupon|trial|renewal)\w*[\"']?\s*(?:[:=]|===?)\s*[\"']?(?:price_|\$?[1-9]\d{2,5}\b|"
+                         r"\d{1,3}\.\d\d\b)|\btrial_(?:period_)?days\b\D{0,4}\d", re.I)
+
+
+def money_change(patches):
+    """(file, why) of the first change to price, offer, paywall or upgrade, or None. A test-only, docs-only or
+    CI-only change is none; a copy fix on a selling page is one."""
+    files = {f: p for f, p in person_files(patches).items()
+             if not (NOT_SOLD.search(f) or monitoring_path(f) or MIGRATION_PATH.search(f))}
+    selling = lambda f: PAYMENT_PATH.search(f) or SELLING_PATH.search(f)
+    screen = lambda f: UI_CODE.search(f) or PAGE_FILE.search(f) or STYLE_FILE.search(f)
+    removed, added, where = seen_diff(files)
+    for text in list(added) + list(removed):
+        if selling(where[text]) and screen(where[text]):
+            return where[text], "a selling screen: " + text[:80]
+    for f, patch in files.items():
+        if patch is None and selling(f) and screen(f):
+            return f, "a selling screen whose diff could not be read"
+    # Markup of a selling screen, netted over the whole diff so an element moved to another file is no change.
+    old, new, drawn = Counter(), Counter(), {}
+    for f, patch in files.items():
+        if selling(f) and f.endswith((".tsx", ".jsx")):
+            for lines, into in zip(changed_lines(patch), (old, new)):
+                for line in lines:
+                    if MARKUP_LINE.search(line):
+                        into[line] += 1
+                        drawn.setdefault(line, f)
+    for line in list(new - old) + list(old - new):
+        return drawn[line], "what a selling screen draws: " + line[:80]
+    old, new, said = Counter(), Counter(), {}
+    for counts, into in ((removed, old), (added, new)):
+        for text, n in counts.items():
+            f = where[text]
+            for word in MONEY_WORDS.findall(text) + (UPGRADE_WORD.findall(text) if screen(f) else []):
+                word = " ".join(word.lower().split())
+                into[word] += n
+                said.setdefault(word, f)
+    for word in list(new - old) + list(old - new):
+        return said[word], "the words '" + word + "'"
+    for f, patch in files.items():
+        for line in sum(changed_lines(patch), []):
+            if PRICE_VALUE.search(line):
+                return f, "a price value: " + line[:80]
+    return None
+
+
+MONEY_LINE = re.compile(r"^[\s>*_-]*Money\s*:[\s*_]*(.+)$", re.M)
+MONEY_READ = re.compile(r"^LTV:CAC\b([^;]+);\s*revenue per user\b([^;]+)$", re.I)
+A_LINK = re.compile(r"https?://\S+|\]\([^)]*\)")
+MONEY_NOT_YET = re.compile(r"^not yet,\s*because\s+(?:[^\s;]+\s+){1,}[^\s;]+\s*;\s*read on\s+"
+                           r"(?:\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2,8}|[A-Z][a-z]{2,8} \d{1,2})\b(.*)$", re.I)
+MONEY_FORMS = ("`Money: LTV:CAC <number, link>; revenue per user <number, link>`, or while it cannot be measured "
+               "`Money: not yet, because <reason>; read on <date> (<the number it is meant to move>)`; never invent "
+               "a number (KPIS.md 7; skill ship-pr § The Money line)")
+
+
+def check_money(body, patches):
+    """The money row: a PR that changes price, offer, paywall or upgrade holds one Money: line in one of two forms.
+    The number a not-yet line is meant to move stands in its brackets, or is the PR's own Effect line."""
+    found = money_change(patches)
+    if not found:
+        return []
+    from pr_status import effect_of
+    text = prose_mask(body, strip_inline=False)
+    lines = [line.strip().strip("*_ ") for line in MONEY_LINE.findall(text)]
+    for line in lines:
+        later = MONEY_NOT_YET.match(line)
+        read = MONEY_READ.match(line)
+        # Each of the two holds a number of its own, outside its link, and the link it was read from.
+        if read and all(A_LINK.search(part) and re.search(r"\d", A_LINK.sub("", part)) for part in read.groups()):
+            return []
+        if later and (re.search(r"\([^)]*[A-Za-z]{3}[^)]*\)", later.group(1))
+                                                 or effect_of(body) is not None):
+            return []
+    what = "the 'Money:' line is neither form" if lines else "no 'Money:' line"
+    return [f"Money: the diff changes price, offer, paywall or upgrade ({found[0]}: {found[1]}) and the body has "
+            f"{what}: write {MONEY_FORMS}"]
+
+
+# What runs after the deploy: the Smoke line obligations.py reads, a frozen acceptance plan, or a written reason.
+NO_SMOKE = re.compile(r"^(?:[\s>*+\-]|\d+[.)])*No smoke\b[\s*_]*:[\s*_]*(?:\S+\s+){3,}\S+", re.I | re.M)
+
+
+def check_after_deploy(body, changed):
+    """A PR with a runtime effect names, before the merge, what is checked after its deploy, or why nothing is."""
+    import obligations
+    if not any(not CATCH_UP_PATH.search(f) and not NOT_SERVED.search(f) and not obligations.AGENT_CONFIG.match(f)
+               for f in changed or ()):
+        return []
+    deploy = sections(body)[0].get("Deploy TLDR") or ""
+    armed = [line for line in obligations.tldr_smokes(body)
+             if len(line.split()) >= 4 and not re.match(r"smoke\W*(?:none|n/?a|not?)\b", line, re.I)]
+    if armed or NO_SMOKE.search(deploy) or re.search(r"^Acceptance plan:\s*\S", body, re.M):
+        return []
+    return ["After-deploy check: no check is armed: give the Deploy TLDR a 'Smoke: <what is read on production and "
+            "what it must show>' step, or 'No smoke: <why nothing can be read>' (skill ship-pr § The Money line)"]
+
+
+FALSE_SURFACE = "the no-visible-surface line is false"
+NOT_SHOWN = re.compile(r"Not shown to anyone\s*:\s*`?([^\s`(]+)`?\s*\(([^)\s]+(?:\s+[^)\s]+){2,})\)", re.I)
+
+
+def check_surface_claim(body, patches):
+    """A 'no visible surface' or does-not-apply line under Screenshots or Verification runs, with no picture posted,
+    is checked against the diff. A server string that reaches nobody is named: 'Not shown to anyone: <file>
+    (<where it goes>)'; a template, style, copy or UI file cannot be named away."""
+    found = sections(body)[0]
+    claims = []
+    for name in ("Screenshots", "Verification runs"):
+        text = prose_mask(found.get(name) or "", strip_inline=False)
+        if re.search(r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", text, re.I):
+            return []
+        if NO_SURFACE.search(text) or reasoned_na(text):
+            claims.append(name)
+    if not claims:
+        return []
+    unsent = [m.group(1) for m in NOT_SHOWN.finditer(body or "")]
+    shown = [(f, t) for f, t in shown_changes(patches)
+             if not (SERVER_CODE.search(f) and not PAGE_FILE.search(f)
+                     and any(f == n or f.endswith("/" + n) for n in unsent))]
+    if not shown:
+        return []
+    files = list(dict.fromkeys(f for f, _ in shown))
+    return [f"{claims[0]}: {FALSE_SURFACE}: the diff changes what a person reads or sees in {', '.join(files[:3])}"
+            + (f" and {len(files) - 3} more files" if len(files) > 3 else "")
+            + f" ('{shown[0][1][:80]}'); capture it (references/screenshot-review.md § Visible surfaces). A server "
+              "string that reaches nobody: 'Not shown to anyone: <file> (<where it goes>)'"]
+
+
 def check_fails_without(matrix):
     """Missing-row strings when a Standard or Deep matrix's COVERED rows do not show their test failing."""
     cells = lambda row: [c.strip() for c in row.strip().strip("|").split("|")]
@@ -1179,6 +1410,12 @@ def monitoring_path(path):
 
 # Existing publication receipts determine which PR generations require the new result format.
 REVIEW_RESULT_SCHEMA = 1
+GATE_LINES_SCHEMA = 1   # the Money line, the after-deploy check and the checked no-surface line (24 Dec 2026)
+
+
+def new_line_row(row):
+    """A row of the lines added on 24 Dec 2026: binding for PRs opened after their landing, a note for older ones."""
+    return row.startswith(("Money:", "After-deploy check:")) or FALSE_SURFACE in row
 
 
 def result_required(created_at, marker=None, path="bin/pr-landing-gate.py", epoch=None):
@@ -1193,15 +1430,18 @@ def result_required(created_at, marker=None, path="bin/pr-landing-gate.py", epoc
         return True  # An unknown publication or PR date never invents grandfathering.
 
 
-def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None):
+def result_rollout(missing, created_at, review_epoch=None, completion_epoch=None, lines_epoch=None):
     """Existing PRs receive actionable notes for new formats, while all earlier checks stay binding."""
     review = result_required(created_at, epoch=review_epoch)
     completion = result_required(created_at, 'STAGE_RESULT_SCHEMA=1', 'hooks/intent-ledger.sh', completion_epoch)
+    lines = (not any(map(new_line_row, missing))
+             or result_required(created_at, 'GATE_LINES_SCHEMA' + ' = 1', epoch=lines_epoch))
     kept, notes = [], []
     for row in missing:
         new_review = row.startswith('Review:') and not row.startswith('Review: open blocking result')
         new_matrix = row.startswith('Test matrix: fixed form:')
-        (notes if (new_review and not review) or (new_matrix and not completion) else kept).append(row)
+        (notes if (new_review and not review) or (new_matrix and not completion) or (new_line_row(row) and not lines)
+         else kept).append(row)
     return kept, notes
 
 
@@ -1316,7 +1556,7 @@ def check_matrix_gaps(matrix):
 
 
 def check_body(body, body_html, unresolved, modified=(), installed=False, head=None, native=False, changed=(),
-               design_boards=(), carry=None, title="", brief="", sensitive=True, review_carry=None):
+               design_boards=(), carry=None, title="", brief="", sensitive=True, review_carry=None, patches=None):
     """Return one 'row: what is missing' string per failing landing-gate row.
 
     native: the repo ships a native app, so the Deploy TLDR carries the app build line (on a Light PR,
@@ -1334,6 +1574,9 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     (evidence_carries: Simon ordered the PR merged and every later commit is catch-up only).
 
     title, brief: the PR title and any ticket or brief text; naming a port there owes the Parity section.
+
+    patches: {changed file: its unified patch, or None when GitHub gives none}. The Money line and the
+    no-visible-surface line are judged from it; without it neither is judged.
     """
     missing = rendered_table_problems(body, body_html)
     found, order = sections(body)
@@ -1446,7 +1689,8 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     comparison_pointer = bool(shots and re.search(r"^\s*Comparison video: see Verification runs\b", shots, re.M))
     if shots is None:
         missing.append(no_heading("Screenshots"))
-    elif not comparison_pointer and not re.search(r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I):
+    elif not comparison_pointer and not re.search(r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/",
+                                                  prose_mask(shots), re.I):
         if not NO_SURFACE.search(shots) and not reasoned_na(shots):
             missing.append("Screenshots: no image and no stated no-visible-surface reason")
         elif not CHECKED_OUTPUTS.search(shots):
@@ -1462,7 +1706,7 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     missing += failed_scenarios(runs, shots)
     if runs is not None and shots is not None:
         missing += check_runs_above_screenshots(order)
-    visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", shots, re.I)
+    visible = comparison_pointer or bool(shots and (re.search(r"<img\s|!\[[^\]]*\]\(", prose_mask(shots), re.I)
                               or VIDEO.search(shots))) or bool(runs and VIDEO.search(runs))
     if visible:
         if runs and not VIDEO.search(runs) and route_reason(runs):
@@ -1501,6 +1745,10 @@ def check_body(body, body_html, unresolved, modified=(), installed=False, head=N
     collapsed = len(COLLAPSED.findall(body_html or ""))
     if collapsed:
         missing.append(f"Visible sections: {collapsed} collapsed <details> in body_html (add open)")
+    if patches is not None:
+        missing += check_money(body, patches)
+        missing += check_surface_claim(body, patches)
+    missing += check_after_deploy(body, changed)
     missing += check_images(body, body_html)
     missing += check_mobile(body)
     missing += check_phone_images(body)
@@ -1751,6 +1999,8 @@ def merge_ordered(repo, pr, root=None, head=None, classes=True):
 # logged merge order covers them always; a posted scenario that FAILED (FOUND) is covered only when he walked the
 # change himself (a SIMON_WALK line) or the PR states no visible surface. Every other row (tests, CI, review threads, prod data, deploy and value safety) is never waived.
 EVIDENCE_ROWS = ("Verification runs", "Screenshots")
+# A missing text line his order also covers; the gate prints it and opens a row to add it after the merge.
+TEXT_LINE_ROWS = ("Money", "After-deploy check")
 FOUND, REGRESSED = "a posted scenario FAILED", "a posted regression check FAILED"
 SIMON_WALK = re.compile(r"^[ \t>*_-]*(?:walked by simon|simon(?:'|\u2019)s walk)\W{0,3}:\**\s*\S+(?:\s+\S+){2,}",
                         re.I | re.M)
@@ -1765,11 +2015,12 @@ def evidence_waiver(missing, body, ordered):
         return list(missing), []
     shots = sections(body)[0].get("Screenshots") or ""
     no_surface = bool(shots) and (NO_SURFACE.search(shots) or reasoned_na(shots)) and not re.search(
-        r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", shots, re.I)
+        r"<img\s|<video\s|!\[[^\]]*\]\(|user-attachments/assets/", prose_mask(shots), re.I)
     standard=isinstance(ordered,dict) and ordered.get('standard_change') is True
     seen = standard or SIMON_WALK.search(prose_mask(body)) or no_surface
     waived = [m for m in missing if m.split(":", 1)[0] in EVIDENCE_ROWS and REGRESSED not in m and (seen or FOUND not in m)]
     waived += [m for m in missing if m == ROUNDS_OVER and not any(o.startswith("Review:") and o != m for o in missing)]
+    waived += [m for m in missing if m.split(":", 1)[0] in TEXT_LINE_ROWS]
     return [m for m in missing if m not in waived], waived
 
 
@@ -1828,6 +2079,20 @@ def gh_lines(*args):
     return [ln.strip() for ln in gh_out(*args).splitlines() if ln.strip()]
 
 
+def parse_patches(changed, lines):
+    """{file: patch or None} for every changed file; a rename with no edit has an empty patch."""
+    patches = {f: None for f in changed}
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("filename"):
+            patch = row.get("patch")
+            patches[row["filename"]] = "" if patch is None and row.get("status") == "renamed" else patch
+    return patches
+
+
 def fetch(repo, pr):
     owner, name = repo.split("/", 1)
     data = gh("api", f"repos/{repo}/pulls/{pr}", "-H", "Accept: application/vnd.github.full+json")
@@ -1847,13 +2112,15 @@ def fetch(repo, pr):
                      "--jq", f'.[] | select(.status | test("^({statuses})$")) | .filename')
     changed = gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)")
     roots = gh_lines("api", f"repos/{repo}/contents", "--jq", '.[] | select(.type == "dir") | .name')
+    patches = parse_patches(changed, gh_lines("api", f"repos/{repo}/pulls/{pr}/files", "--paginate",
+                                              "--jq", ".[] | {filename, status, patch} | tojson"))
     ignore, warning = installed_ignore(repo) if ships_native_app(roots) else ((), "")
     if warning:
         print(f"pr-landing-gate: note {repo}#{pr}: {warning}", file=sys.stderr)
     installed = reaches_installed_builds(changed, roots, ignore)
     head = (data.get("head") or {}).get("sha") or ""
     return (data.get("body") or "", data.get("body_html") or "", unresolved, files, installed, head,
-            ships_native_app(roots), changed, data.get("title") or "", data.get("created_at"))
+            ships_native_app(roots), changed, data.get("title") or "", data.get("created_at"), patches)
 
 
 COMMENTS_QUERY = """query($owner:String!,$name:String!,$pr:Int!,$after:String){
@@ -1980,7 +2247,8 @@ def main():
         print(f"CLASS_EVIDENCE_WAIVER:{args.repo}#{args.pr}@{args.head}")
         return 0
     try:
-        body, body_html, unresolved, modified, installed, head, native, changed, title, created_at = fetch(args.repo, args.pr)
+        (body, body_html, unresolved, modified, installed, head, native, changed, title, created_at,
+         patches) = fetch(args.repo, args.pr)
         author, comments = fetch_comments(args.repo, args.pr)
         pr_commits = gh_lines("api", f"repos/{args.repo}/pulls/{args.pr}/commits", "--paginate", "--jq", ".[].sha")
         ours = viewer() or author
@@ -1994,7 +2262,14 @@ def main():
         return 2
     missing = check_body(body, body_html, unresolved, modified, installed, head, native, changed,
                          args.design_board, carry_for(args.repo, args.pr, head), title, brief,
-                         sensitive=result_required(created_at), review_carry=review_carry_for(head))
+                         sensitive=result_required(created_at), review_carry=review_carry_for(head), patches=patches)
+    if any(m.startswith("After-deploy check:") for m in missing):
+        try:
+            import obligations
+            if obligations.product_gate_not_applicable(os.getcwd(), args.repo, head, body):
+                missing = [m for m in missing if not m.startswith("After-deploy check:")]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # an unread repository keeps the row
     missing, format_notes = result_rollout(missing, created_at)
     for note in format_notes:
         print(f'pr-landing-gate: note {args.repo}#{args.pr}: existing PR, migrate result format: {note}')
@@ -2032,7 +2307,15 @@ def main():
     for row in waived:
         why = ("standing standard-change policy " + ordered['id'] if isinstance(ordered, dict) else
                "Simon's logged merge order")
-        print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: {why})")
+        if row.split(":", 1)[0] not in TEXT_LINE_ROWS:
+            print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: {why})")
+            continue
+        try:
+            import obligations
+            opened = "row " + obligations.open_missing_line(os.getcwd(), args.repo, args.pr, row.split(":", 1)[0])
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
+            opened = f"NO row could be opened ({exc}); add the line yourself after the merge"
+        print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} ({why}; add it to the PR text after the merge: {opened})")
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:
