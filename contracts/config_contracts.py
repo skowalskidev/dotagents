@@ -1072,6 +1072,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon never gets a ship-gate PASS on a PR whose fetched body lacks a landing-gate row, because the record itself is refused.",
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
+            "Each full run leaves its result for that head in state/landing-gates.jsonl; a row that cannot be written changes no verdict (bin/pr-landing-gate.test.py).",
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
@@ -2481,6 +2482,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees every PR he owns or must review in one repository status answer.",
         "purpose": "Reads the complete GitHub inventory, joins native readiness evidence and validates exact-once coverage.",
         "criteria": [
+            "PRs stand by their effect on buyers; one to close or folded into another open PR stands last and never reads ready to merge; the newest landing-gate run at a head is proof whoever ran it here (test_closes_stand_last_and_never_read_ready_to_merge, test_a_gate_run_by_anyone_on_this_machine_is_proof_at_its_head).",
             "A chat last changed before a PR was opened cannot name it and never keeps that PR on \"not read yet\"; words he typed about anything still count every unread chat (test_a_chat_older_than_a_pr_cannot_hide_its_questions).",
             "Open orchestrator status with one questions-and-answers table over every authored open PR. Only the viewer's own words count; unread history says not read yet and every pair keeps its original words, cut between words (bin/pr_status.test.py QuestionsGlance).",
             "The status table has four columns with one job each: the PR in at most eight words, every question, remark and order of his beside its answer or state, a ready verdict that a conflict with main never turns to No, and one pick. Rows stand by the effect number in the PR body, then by the step the title names; other people's open PRs follow per person (bin/pr_status.test.py TableContent).",

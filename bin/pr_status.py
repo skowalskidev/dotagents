@@ -16,7 +16,7 @@ import sys
 
 from ci_checks import latest_checks
 
-FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid mergeCommit { oid }
+FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid headRefName baseRefName mergeCommit { oid }
 author { login } body mergeable mergeStateStatus reviewDecision
 mergeQueueEntry { id } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }
@@ -1533,6 +1533,57 @@ def conclusion(context):
 READY_REPORT = re.compile(r'\bREADY\b[^\n]*?#(\d+)\b[^\n]*?\b([0-9a-f]{7,40})\b')
 
 
+def gate_passes(repo):
+    """{pr: {('gate', head)}}: the heads whose newest landing-gate run passed, whoever ran it on this machine."""
+    import orchestrator_log
+    newest = {}
+    try:
+        lines = Path(orchestrator_log.log_path()).with_name('landing-gates.jsonl').read_text(errors='replace').splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if row['repo'].casefold() == repo.casefold():
+                newest[str(row['pr']), row['head'].lower()] = row['result']
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    out = {}
+    for (n, head), result in newest.items():
+        if result == 'PASS':
+            out.setdefault(n, set()).add(('gate', head))
+    return out
+
+
+def folded_into(root, prs):
+    """{pr: the open PR whose branch it was merged into}. Git's own history says so, in one read. A branch started on top of
+    another one holds that one's commits in its own first line, or names it as its base: stacked, not folded."""
+    heads = {pr['headRefOid']: pr for pr in prs if pr.get('headRefOid')}
+    main = [f'--glob=refs/remotes/origin/{name}' for name in ('[H]EAD', '[m]ain', '[m]aster')]  # without a bracket git reads name/*
+    try:
+        done = subprocess.run(['git', '-C', str(root), 'rev-list', '--parents', '--ignore-missing', *heads, '--not', *main],
+                              capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    parents = {row[0]: row[1:] for row in map(str.split, done.stdout.splitlines())}
+    found = {}
+    for head, pr in heads.items():
+        line, at = set(), head
+        while at in parents:
+            line.add(at)
+            at = (parents[at] or [''])[0]
+        seen, todo = set(), [head]
+        while todo:
+            at = todo.pop()
+            if at not in seen and at in parents:
+                seen.add(at)
+                todo += parents[at]
+        for inner in (seen - line) & heads.keys():
+            if heads[inner].get('headRefName') != pr.get('baseRefName') or not pr.get('baseRefName'):
+                found.setdefault(str(heads[inner]['number']), str(pr['number']))
+    return found
+
+
 def readiness_evidence(roots, reports_dir=None):
     """{pr: set(head prefixes)} a worker reported READY at, or a landing gate recorded PASS at.
     Sources: worker reports (references/parallelization.md § Herdr spaces) and each checkout's intent-ledger gates."""
@@ -1723,7 +1774,10 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
             history[number]['change'] = commit_summary(pr,root)
     cutoff = time.time() - REPLY_WORDS_DAYS * 86400
     typed = [(obligations_stamp(at), text) for at, text in replies.get('typed', [])]
-    return dict(facts, history=history, ready=readiness_evidence(sources), asked=latest_asks(row for row in replies.get('asks', []) if row[1] in history),
+    ready_rows = readiness_evidence(sources)
+    for n, rows in gate_passes(snapshot['repo']).items():
+        ready_rows[n] = ready_rows.get(n, set()) | rows
+    return dict(facts, history=history, ready=ready_rows, folded=folded_into(root, snapshot['prs']), asked=latest_asks(row for row in replies.get('asks', []) if row[1] in history),
                 typed=sorted(row for row in typed if row[0] >= cutoff))
 
 
@@ -2233,6 +2287,12 @@ def render_orchestrator(snapshot, facts, details=True):
         verdict = glance_ready(pr, facts, history, bool(offered) and not_yet(history, since))
         if verdict == 'Yes' and not merge_ready:  # the table and the details never disagree
             merge_ready, reason = True, 'Checks and proof hold at this head' + (', main is merged in at merge time' if refresh else '')
+        host = facts.get('folded', {}).get(n)
+        first = (listed['pick'] if words and listed['pick'] in words else (words or (action or {}).get('replies') or [''])[0]) if group == 'Actionable' else ''
+        closing = bool(re.match(r'close\b', first, re.I))
+        if closing or host:  # "Yes" beside "Close now" confused the reader (24 Dec 2026): there is nothing left to merge
+            merge_ready, reason = False, f'Its changes are in #{host}' if host else 'Offered to be closed'
+            verdict = 'No: its changes are in ' + link_pr_mentions('#'+host, urls) if host else 'No: to be closed'
         context = context_lines(history,merge_ready,reason,pr.get('headRefOid'))
         detail += ''.join('<br>• '+line for line in context)
         row = f"| {pr_heading(pr,urls)} | {cell(link_pr_mentions(detail,urls))} | {ci} | {cell(owner or 'Owner unconfirmed')} |"
@@ -2263,7 +2323,7 @@ def render_orchestrator(snapshot, facts, details=True):
                 ask = 'Left: ' + cell(plain_line(listed['left'], ANSWER_SHOWN))
             held = any(d.get('action') == 'hold' and d.get('status') in ('pending', 'waiting') for d in history.get('decisions', []))
             held = held or bool(re.search(r'\bon hold\b', (listed or {}).get('left') or '', re.I))
-            pick = ('Merging' if group == 'Merging' else 'On hold' if held else
+            pick = ('Merging' if group == 'Merging' else 'Closes with ' + link_pr_mentions('#'+host, urls) if host else 'On hold' if held else
                     'Walk running' if re.search(r'\bwalk', str(owner or ''), re.I) else 'Fixing')
             if group != 'Merging' and not listed and n in facts.get('refreshing', set()):
                 # Only a saved reply that waits for its check, or a first read, says so.
@@ -2275,7 +2335,7 @@ def render_orchestrator(snapshot, facts, details=True):
                 state = 'not verified'
             elif not read:
                 state = 'not read yet'
-        glance.append((effect_rank(pr), pr['number'], f"| {glance_heading(pr)} | {glance_cell(history, n, urls, ask)} | "
+        glance.append((closing or bool(host), effect_rank(pr), pr['number'], f"| {glance_heading(pr)} | {glance_cell(history, n, urls, ask)} | "
                        f"{verdict} | {pick}{', ' + state if state else ''} |"))
     lines = [GLANCE_HEADER, '|---|---|---|---|'] + [row for *_, row in sorted(glance)] + glance_others(snapshot.get('others'))
     stamp = facts.get('questions_at')
@@ -2444,6 +2504,11 @@ def fast_orchestrator(args):
             behind = 1  # the saved words stand, and the answer says that newer ones can be missing
         facts = cached_projection(snapshot, saved, live=live, changed=changed)
         facts['chats_behind'] = behind
+        for n, rows in gate_passes(snapshot['repo']).items():  # a gate run since the saved read counts at once
+            facts['proven'][n] = facts['proven'].get(n, set()) | rows
+            if n not in facts['refreshing']:
+                facts['ready'][n] = facts['ready'].get(n, set()) | rows
+        facts['folded'] = folded_into(root, snapshot['prs'])
         facts['replies'] = open_replies(snapshot, facts)
         snapshot['glance_required'] = True
         if args.snapshot:

@@ -2549,8 +2549,13 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
              patch.object(obligations,'product_gate_not_applicable',return_value='fixture'), \
              patch.object(finish_line_ledger,'merge_status',return_value=dict(state=state,reason='open point')), \
              patch('decision_ledger.root_of',return_value=Path('/fixture')),redirect_stdout(io.StringIO()):
-            result=gate.main()
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,{'AGENT_ORCHESTRATOR_LOG':tmp+'/log.jsonl'}):
+                result=gate.main()
+                left=[json.loads(x) for x in Path(tmp,'landing-gates.jsonl').read_text().splitlines()]
+            with patch.dict(os.environ,{'AGENT_ORCHESTRATOR_LOG':'/dev/null/none/log.jsonl'}):
+                gate.record_result('fixture/project',42,'a'*40,[])  # a place it cannot write changes no verdict
         check(result==want,'main passed finish-line state '+state)
+        check([(r['repo'],r['pr'],r['head'],r['result']) for r in left]==[('fixture/project',42,'a'*40,'FAIL' if want else 'PASS')],f'the run left {left}')
 
 
 def check_money_and_gate_lines():
