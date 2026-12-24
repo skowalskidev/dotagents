@@ -2331,12 +2331,13 @@ def queue_reminder(rows):
 
 
 def handed_queue(rows):
-    """(the queue rows this session is handed, its seat): bin/agent_roles.py handed decides, as for every other row."""
+    """(the queue rows this session is handed, its seat): bin/agent_roles.py handed decides, as for every other row. A worker
+    without a seat is handed none: the queue is not its to work, and its writes are refused (2026-12-24: five workers tried)."""
     import agent_roles
     live = agent_roles.area_seats(timeout=1) if os.environ.get('HC_TERMINAL_ID') else None
     me = (live or {}).get('me') or {}
     if me.get('role') not in ('orchestrator', agent_roles.SUB):
-        return rows, live
+        return [] if os.environ.get('AGENT_DELEGATED_WORKER') == '1' else rows, live
     shaped = []
     for i, r in enumerate(rows):
         bound = r.get('worker') or (r.get('owner') if agent_roles.area_of(r.get('owner'), live) else '')
@@ -2983,7 +2984,8 @@ DEAD_TERMINAL = ('exited', 'ended', 'dead')
 
 
 def target_inventory(target):
-    """The live Herdr terminal list on a claim's target machine, or None when it cannot be read completely."""
+    """The live Herdr terminal list on a claim's target machine, or None when it cannot be read completely. A terminal a
+    person opened has no name; it is read by its address and holds no claim, because every launch names its own."""
     if not target or not (target.get('local') or target.get('herdr')):
         return None
     cmd = ['hc', 'ls', '--json']
@@ -2992,7 +2994,7 @@ def target_inventory(target):
     try:
         proc = alloc.run_hc(cmd, capture_output=True, text=True, timeout=10, check=True)
         terms = json.loads(proc.stdout)['terminals']
-        if not isinstance(terms, list) or not all(isinstance(t, dict) and t.get('name') for t in terms):
+        if not isinstance(terms, list) or not all(isinstance(t, dict) and t.get('address') for t in terms):
             raise ValueError('incomplete terminal inventory')
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return None
@@ -3002,7 +3004,7 @@ def target_inventory(target):
 def claim_present(row, claim, terms):
     """True while a live terminal carries this claim's name, the current one or the pre-2026-12-21 slug name."""
     names = {worker_name(row['label'], claim), slug(row['label']) + '-' + claim[:10]}
-    return any(t['name'] in names and t.get('state') not in DEAD_TERMINAL for t in terms)
+    return any(t.get('name') in names and t.get('state') not in DEAD_TERMINAL for t in terms)
 
 
 def unbound_attempts(rows):

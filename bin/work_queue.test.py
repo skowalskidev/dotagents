@@ -466,6 +466,11 @@ class DurablePlatform(unittest.TestCase):
 class PriorityResume(unittest.TestCase):
     """Priority triage retains authorized work; READY and wakes resume it without a human word."""
 
+    def setUp(self):  # a session that owns the queue, also when a worker runs this file
+        env = patch.dict(os.environ, AGENT_DELEGATED_WORKER='0')
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_high_ready_resumes_low_paused_while_human_item_stays_waiting(self):
         high = dict(row('urgent fix', 'high', state='running'), worker='box/t1', to='box')
         low = dict(row('background fix', 'low', state='paused'), worker='box/t2', machine='box')
@@ -512,6 +517,27 @@ class PriorityResume(unittest.TestCase):
                 patch('obligations.quiet_context', return_value=''):
             self.assertNotIn('QUEUE NEXT', wq.hook(payload))
         self.assertEqual(wq.queue_reminder(rows), '')
+
+    def test_a_terminal_without_a_name_leaves_the_list_readable(self):
+        """25 Dec 2026: 4 of 17 terminals on his machine had none, so a claim whose launch died could never be given back there."""
+        claimed = row('next fix')
+        def listed(*terms):
+            answer = subprocess.CompletedProcess([], 0, json.dumps({'terminals': list(terms)}), '')
+            with patch.object(wq.alloc, 'run_hc', return_value=answer):
+                return wq.target_inventory({'local': True})
+        his, claim = dict(address='t1', state='live'), dict(address='t2', state='live', name=wq.worker_name('next fix', 'c' * 40))
+        self.assertFalse(wq.claim_present(claimed, 'c' * 40, listed(his)))
+        self.assertTrue(wq.claim_present(claimed, 'c' * 40, listed(his, claim)), 'a live launch was called gone')
+        self.assertIsNone(listed(his, dict(state='live')), 'a cut-off list was taken as whole')
+
+    def test_a_worker_without_a_seat_is_handed_no_queue_row(self):
+        rows, lead = [dict(row('next fix'))], {'me': {'role': 'worker', 'address': 't9'}, 'subs': {}}
+        for seat in (None, lead):
+            with patch('agent_roles.area_seats', return_value=seat), patch.dict(os.environ, HC_TERMINAL_ID='t9'):
+                with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+                    self.assertEqual(wq.handed_queue(rows)[0], [], 'a worker was told to work the queue')
+                with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'):
+                    self.assertEqual(wq.handed_queue(rows)[0], rows, 'a session of his lost the queue')
 
     def test_queue_rows_and_the_wake_belong_to_the_standing_area_while_it_is_live(self):
         def term(address, parent, **labels):
