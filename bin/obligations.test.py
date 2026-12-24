@@ -2310,6 +2310,49 @@ def product_unplanned_contract():
 product_unplanned_contract()
 
 
+def local_install_contract():
+    """24 Dec 2026: the smoke of a repo that this computer installs by itself could never pass, "no successful deploy on record"."""
+    import guarded_rollback
+    from unittest.mock import patch
+    day=ob.DELIVERY_FROM+17*3600
+    with tempfile.TemporaryDirectory() as raw:
+        root=Path(raw).resolve()/'look'
+        root.mkdir()
+        git=lambda *a: subprocess.run(['git','-C',str(root),'-c','user.name=t','-c','user.email=t@example.invalid',*a],  # noqa: E731
+                                      check=True,capture_output=True,text=True).stdout.strip()
+        git('init','-q');git('remote','add','origin','https://github.com/o/look.git')
+        shas=[]
+        for n in range(3):
+            git('commit','-q','--allow-empty','-m',str(n));shas.append(git('rev-parse','HEAD'))
+        (root/'.context').mkdir()
+        iso=dt.datetime.fromtimestamp(day,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[dict(number=n,headRefOid=f'{n:040x}',mergeCommit={'oid':shas[n]},mergedAt=iso,
+                                              url=f'https://github.com/o/look/pull/{n}') for n in (1,2)])
+        def route(args):
+            return (dict(body='## Deploy TLDR\n\n1. Merge.\n2. Smoke: open the window.\n',base=dict(ref='main')) if '/pulls/' in args[1] else
+                    dict(workflows=[dict(name='tests',path='tests.yml')]) if '/actions/workflows' in args[1] else dict(workflow_runs=[]))
+        def deploys(at):
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=at):
+                ob.observe_due_products(root,time.monotonic()+30)
+            return {r['pr']:r['delivery']['deploy'] for r in ob.store_state(root)[0].values() if r.get('delivery')}
+        with patch.dict(os.environ,XDG_STATE_HOME=raw+'/state'):
+            log=Path(raw)/'state/agents/repo-freshness/after-update.jsonl'
+            log.parent.mkdir(parents=True)
+            row=lambda n,code: json.dumps(dict(at=day+600,repo=str(root),sha=shas[n],code=code,said=''))+'\n'  # noqa: E731
+            log.write_text(row(2,1))
+            check([d['state'] for d in deploys(day+900).values()]==['no-workflow']*2,'a failed install counted as a deploy')
+            log.write_text(row(2,1)+row(1,0))
+            found=deploys(day+1800)
+            check(found['1']==dict(state='success',run='local install',sha=shas[1],at=day+600),f'a passed install is no deploy: {found}')
+            check(found['2']['state']=='no-workflow','an install before the merge proved it live')
+            ob.product_smoke(root,1,'pass','the window opened and showed the list',day+2000)
+            check({r['pr']:r['state'] for r in ob.store_state(root)[0].values()}=={'1':'closed','2':'open'},'its smoke did not close the row')
+
+
+local_install_contract()
+
+
 def delivery_contract():
     """A merged PR without a frozen plan is verified from its own Deploy TLDR: the deploy that carried its merge
     succeeded and its Smoke was recorded. Replays the PR of 22 Dec 2026 whose smoke reads the next scheduled run."""

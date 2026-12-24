@@ -30,7 +30,8 @@ def env_for(home: Path, **extra: str) -> dict:
     e = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     e.update(HOME=str(home), XDG_STATE_HOME=str(home / ".state"), AGENT_HOME=str(home / ".agents"),
              GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
-             GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", REPO_FRESHNESS_INTERVAL="0")
+             GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", REPO_FRESHNESS_INTERVAL="0",
+             AGENT_ORCHESTRATOR_LOG=str(home / "events.jsonl"))
     e.pop("AGENT_REPO_FRESHNESS", None)
     e.update(extra)
     return e
@@ -94,6 +95,61 @@ def wait_for(pred, seconds: float = 20) -> bool:
             return True
         time.sleep(0.2)
     return pred()
+
+
+def test_a_named_repo_is_brought_live_after_each_move(home: Path) -> None:
+    """24 Dec 2026: a merged look stayed uninstalled for hours, because nothing on the computer ran its installer."""
+    origin, work, env = setup(home, "look")
+    other = setup(home, "other")[1]
+    command = work / "live.sh"
+    command.write_text('echo "ran $(git rev-parse --short HEAD)" >> "$HOME/calls"; echo "said $(cat "$HOME/exit")"; exit "$(cat "$HOME/exit")"\n')
+    sh(env, "git", "-C", str(work), "add", "live.sh")
+    sh(env, "git", "-C", str(work), "commit", "-q", "-m", "command")
+    sh(env, "git", "-C", str(work), "push", "-q")
+    calls = lambda: (home / "calls").read_text().splitlines() if (home / "calls").exists() else []
+    refresh = lambda: sh(env, sys.executable, str(ENGINE), "refresh", str(work), str(other))
+    ask = lambda sha: json.loads(sh(env, sys.executable, "-c", "import sys,json;from pathlib import Path;sys.path.insert(0,sys.argv[1]);"
+                                    "import repo_freshness as r;print(json.dumps(r.installed(Path(sys.argv[2]),sys.argv[3])))",
+                                    str(ENGINE.parent), str(work), sha))
+    head = lambda: sh(env, "git", "-C", str(work), "rev-parse", "HEAD")
+    prompt = lambda: subprocess.run([sys.executable, str(ENGINE), "hook"], env=env, capture_output=True, text=True, timeout=30,
+                                    input=json.dumps({"cwd": str(home), "hook_event_name": "UserPromptSubmit"})).stdout
+    (home / "exit").write_text("0")
+    refresh()
+    check(calls() == [], "without the private file nothing runs")
+    (home / ".config/agents").mkdir(parents=True)
+    (home / ".config/agents/after-update.json").write_text(json.dumps({"dev/look": ["bash", "live.sh"]}))
+    first = head()
+    (home / "exit").write_text("75")
+    refresh()
+    check(len(calls()) == 1 and ask(first) == {}, "not now is no install")
+    rows = (home / ".state/agents/repo-freshness/after-update.jsonl").read_text()
+    check([json.loads(row)["code"] for row in rows.splitlines()] == [75], f"the first result is kept, of the named repo alone: {rows}")
+    check("not live" not in prompt(), "not now is no failure")
+    (home / "exit").write_text("0")
+    refresh()
+    seen = [json.loads(text) for text in (home / "events.jsonl").read_text().splitlines()]
+    check([(row["t"], row["code"]) for row in seen] == [("repo-live", 0)], f"one result row, none for not now: {seen}")
+    check(ask(first).get("sha") == first, f"proven live: {ask(first)}")
+    push_commits(home, origin, 1, env)
+    refresh()
+    check(behind(work, env) == 0 and ask(head()).get("sha") == head() != first, "a newer main is brought live by itself")
+    check(ask(first).get("sha") == first, "an older commit keeps its first proof")
+    push_commits(home, origin, 1, env)
+    (home / "exit").write_text("1")
+    refresh()
+    said = prompt()
+    check("dev/look" in said and "not live here (exit 1): said 1" in said, f"a failure is told: {said!r}")
+    check("not live" not in prompt(), "and told once")
+    check(ask(head()) == {}, "a failure proves nothing")
+    (home / "exit").write_text("0")
+    before = len(calls())
+    sh(env, "git", "-C", str(work), "commit", "-q", "--allow-empty", "-m", "local only")
+    refresh()
+    check(len(calls()) == before, "a commit that is not on the remote is never installed")
+    sh(env, "git", "-C", str(work), "checkout", "-q", "-b", "wip")
+    refresh()
+    check(len(calls()) == before, "somebody's branch is never installed")
 
 
 def main() -> int:
@@ -182,6 +238,9 @@ def main() -> int:
             time.sleep(.05)
         else:
             check(False, "unreachable fixture remote produced no background completion")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        test_a_named_repo_is_brought_live_after_each_move(Path(tmp).resolve())
 
     print("FAIL" if FAILURES else "ok: repo_freshness")
     return 1 if FAILURES else 0

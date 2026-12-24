@@ -29,6 +29,12 @@ WHAT IT DOES
   sync      fetch + fast-forward every discovered repo now, in the foreground, and print one line each.
   status    local only: one line per discovered repo.
 
+  after     a repo named in ~/.config/agents/after-update.json ({"dev/look": ["python3", "scripts/update.py"]}, private to
+            one computer, path under the home folder) has its own command run after each refresh that leaves it current:
+            the running copy follows main. The command decides what to do and must be cheap when nothing is new. Exit 0:
+            this commit is live. Exit 75 (EX_TEMPFAIL): not now, the next refresh asks again. Anything else: failed; the
+            next hook says so in one line, once per commit. `installed()` answers which commit was proven live.
+
 GATES (any failing one skips the repo and says why; nothing is ever stashed, reset or rebased):
   on the remote default branch (origin/HEAD, else main/master); no tracked changes; no merge, rebase,
   cherry-pick, revert or bisect in progress and no index.lock; no local commits missing from origin;
@@ -55,6 +61,8 @@ from pathlib import Path
 
 HOOK_BUDGET_S = 1.5
 FETCH_TIMEOUT_S = 60
+AFTER_TIMEOUT_S = 900
+NOT_NOW = 75  # sysexits EX_TEMPFAIL
 INTERVAL_S = int(os.environ.get("REPO_FRESHNESS_INTERVAL", "300"))
 RECENT_DAYS = int(os.environ.get("REPO_FRESHNESS_DAYS", "14"))
 IN_PROGRESS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD",
@@ -238,6 +246,82 @@ def refresh_one(repo: Path) -> dict:
         return {"repo": str(repo), "branch": "", "behind": 0, "status": "skip", "reason": "fetch timed out"}
 
 
+def after_file() -> Path:
+    return home() / ".config" / "agents" / "after-update.json"
+
+
+def after_command(repo: Path) -> list[str]:
+    """What this computer runs once `repo` moved; [] when nobody named it here."""
+    try:
+        named = json.loads(after_file().read_text())
+        found = next((c for path, c in named.items() if (home() / path).resolve() == repo.resolve()), [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return found if isinstance(found, list) and all(isinstance(word, str) for word in found) else []
+
+
+def after_log() -> Path:
+    return state_dir() / "after-update.jsonl"
+
+
+def after_rows(repo: Path) -> list[dict]:
+    try:
+        rows = [json.loads(text) for text in after_log().read_text().splitlines()]
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if r.get("repo") == str(repo.resolve())]
+
+
+def run_after(repo: Path, res: dict) -> None:
+    """Only on a checkout the refresh left on the remote default branch's commit: anything else is somebody's work."""
+    command = after_command(repo)
+    if not command or res["status"] not in ("updated", "current") or out(repo, "branch", "--show-current") != res["branch"]:
+        return
+    sha = out(repo, "rev-parse", "HEAD")
+    if sha != out(repo, "rev-parse", f"refs/remotes/origin/{res['branch']}"):
+        return
+    try:
+        done = subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=AFTER_TIMEOUT_S, stdin=subprocess.DEVNULL)
+        code, said = done.returncode, (done.stdout.strip() or done.stderr.strip())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        code, said = 1, str(exc)
+    row = {"repo": str(repo.resolve()), "sha": sha, "code": code, "said": (said.splitlines() or [""])[-1][:400]}
+    last = (after_rows(repo) or [{}])[-1]
+    if {k: last.get(k) for k in ("sha", "code")} != {"sha": sha, "code": code}:
+        state_dir().mkdir(parents=True, exist_ok=True)
+        with after_log().open("a") as fh:
+            fh.write(json.dumps({"at": time.time(), **row}) + "\n")
+        if code != NOT_NOW:
+            import orchestrator_log  # the one log every observation reads: the result, never the text or the repo
+            orchestrator_log._append([{"t": "repo-live", "at": time.time(), "code": code}], orchestrator_log.log_path())
+
+
+def installed(repo: Path, sha: str) -> dict:
+    """The first commit proven live on this computer that holds `sha`, as {"sha", "at"}; {} when none is."""
+    for row in after_rows(repo):
+        if row["code"] == 0 and git(repo, "merge-base", "--is-ancestor", sha, row["sha"]).returncode == 0:
+            return {"sha": row["sha"], "at": row["at"]}
+    return {}
+
+
+def after_failures() -> list[str]:
+    """One line per commit whose command failed, told once on this computer."""
+    lines = []
+    try:
+        names = list(json.loads(after_file().read_text()))
+    except (OSError, ValueError):
+        return []
+    for name in names:
+        repo = home() / name
+        last = (after_rows(repo) or [{}])[-1]
+        told = stamp(repo).with_suffix(".told")
+        if last.get("code") in (None, 0, NOT_NOW) or (told.exists() and told.read_text() == last["sha"]):
+            continue
+        told.write_text(last["sha"])
+        lines.append(f"repo-freshness: {name} {last['sha'][:8]} is on main and not live here (exit {last['code']}): {last['said']}")
+    return lines
+
+
 def refresh(repos: list[Path]) -> list[dict]:
     if not repos:
         return []
@@ -249,6 +333,8 @@ def refresh(repos: list[Path]) -> list[dict]:
                 fh.write(json.dumps({"at": int(time.time()), **r}) + "\n")
     except OSError:
         pass
+    for repo, res in zip(repos, results):
+        run_after(repo, res)
     return results
 
 
@@ -278,6 +364,7 @@ def hook(event_arg: str) -> None:
             lines.append(line(res))
     repos = ([root] if root else []) + ([] if event != "SessionStart" else [r for r in discover() if r != root])
     spawn_refresh(claim_due(repos))
+    lines += after_failures()
     if lines:
         print("\n".join(lines))
 
