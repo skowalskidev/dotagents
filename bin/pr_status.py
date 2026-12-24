@@ -847,11 +847,14 @@ def _numbers(text):
     return list(dict.fromkeys(re.findall(r'(?:/pull/|(?<![\w/.-])#?)(\d{3,6})\b', text)))
 
 
-def _turn_flush(state, streams, numbers=None):
-    """Write the open questions down: all of them, or those about one of `numbers` that already had a reply."""
+def _turn_flush(state, streams, numbers=None, late=None):
+    """Write the open questions down: all of them, those about one of `numbers` that already had a reply, or with `late`
+    those older than ANSWER_OPEN_S at that time. No reply answers those, and one long chat held about 500 of them, which every
+    reply was compared with (2026-12-24: the index of the newest chat never caught up)."""
     keep = []
     for q in state['open']:
-        if numbers is None or set(q['answers']) & set(numbers) and q['passed']:
+        if (late - obligations_stamp(q['at']) > ANSWER_OPEN_S if late is not None else
+                numbers is None or set(q['answers']) & set(numbers) and q['passed']):
             streams.append('turns', json.dumps([q['at'], q['cwd'], q['text'], q['answers'], q['worker'], q.get('answer_at', {})]) + '\n')
         else:
             keep.append(q)
@@ -875,8 +878,7 @@ def _turn_reply(state, text, at):
     the number. The first answer stays; the newest later line about that PR alone and the same topic (the correction) is kept
     beside it, a queue or status line is not."""
     for q in state['open']:
-        late = obligations_stamp(at) - obligations_stamp(q['at']) > ANSWER_OPEN_S
-        for n, lines in ({} if late else q['answers']).items():
+        for n, lines in q['answers'].items():
             line = (order_report(text, n, len(q['answers']) == 1 and not q['passed'], q['text']) if q['order'] else
                     answer_for(text, n, len(q['answers']) == 1 and not q['passed'], q['text'],
                                first=not q['passed'], earlier=lines[0] if lines else ''))
@@ -896,6 +898,7 @@ def _turn_step(state, e, streams):
         if message.get('stop_reason') == 'end_turn':
             text = typed_messages.part_text(message.get('content'))
             if text.strip():
+                _turn_flush(state, streams, late=obligations_stamp(e.get('timestamp') or ''))
                 _turn_reply(state, text, str(e.get('timestamp') or ''))
                 for n, asked in ({} if state['worker'] else asked_words(text)).items():
                     streams.append('asks', json.dumps([str(e.get('timestamp') or ''), n, *asked, ask_question(text, n)]) + '\n')
@@ -986,11 +989,11 @@ def transcript_turns(path, max_backlog=None, *, budget_s=None, replies=None):
     return rows + [(q['at'], q['cwd'], q['text'], q['answers'], q['worker'], q.get('answer_at', {})) for q in state['open']]
 
 
-def prompt_prs(text, root, wanted):
+def prompt_prs(text, root, wanted, repo=None):
     """PR numbers a typed prompt names: #N, PR N, this repo's PR URL, or a bare number that is an inventory PR."""
     import obligations
     text = re.sub(r'(?i)\bhttp://(?=github\.com/)', 'https://', text)  # as he pasted it on 2026-12-23
-    refs = obligations.user_pr_refs(text, root) & wanted
+    refs = obligations.user_pr_refs(text, root, repo) & wanted
     stripped = obligations._strip_quoted(text)
     bare = {n for n in re.findall(r'(?<![\w/#.-])(\d{3,6})(?![\w/.-])', re.sub(r'https?://\S+', ' ', stripped))}
     return refs | (bare & wanted)
@@ -1163,9 +1166,18 @@ def answer_for(reply, n, only, question='', *, first=True, earlier=''):
     return plain_line(pick)
 
 
-def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None, replies=None, waiting=None):
+def changed_since(since, stamp, answers, answer_at):
+    """True when the message or one of its answers is newer than `since`. An answered row without the time of its answer
+    (written before 24 Dec 2026) counts for two days."""
+    times = [obligations_stamp(at) for at in (answer_at or {}).values()]
+    return obligations_stamp(stamp) >= (since if times or not answers else since - 2*86400) or any(at >= since for at in times)
+
+
+def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None, progress=None, replies=None, waiting=None,
+                       since=None):
     """{pr: [question rows]} from every repository transcript, plus how many transcripts stayed unread. `waiting` is a list
-    that holds the last change of each chat still unread: a chat older than a PR cannot name it (24 Dec 2026)."""
+    that holds the last change of each chat still unread: a chat older than a PR cannot name it (24 Dec 2026). With `since`
+    only the chats changed after that time are read, the newest first."""
     import agent_sends
     wanted = set(map(str, wanted))
     found = {n: [] for n in wanted}
@@ -1183,7 +1195,9 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             return path.stat().st_mtime
         except OSError:
             return time.time()  # its age is unknown: it may name every PR
-    if progress:
+    if since is not None:
+        paths = [path for path in paths if modified(path) >= since]
+    if progress or since is not None:
         # The background reader publishes useful recent answers before an old cold index can hold it.
         paths = sorted(paths, key=modified, reverse=True)
     ages = {path: modified(path) for path in paths} if waiting is not None else {}
@@ -1192,6 +1206,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
         if waiting is not None:
             waiting[:] = [ages[path] for path in skipped + paths[index+1:]]
     unread = 0
+    repo = __import__('obligations')._repo_url(root)  # once: a Git call per message made a table take 101 s (24 Dec 2026)
     last_published = time.monotonic()
     last_read_at = None
     for index, path in enumerate(paths):
@@ -1200,7 +1215,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             skipped.append(path)
             continue
         try:
-            options = dict(budget_s=max(0, deadline-time.monotonic())) if progress else {}
+            options = dict(budget_s=max(0, deadline-time.monotonic())) if progress or since is not None else {}
             if replies is not None:
                 options['replies'] = replies
             turns = transcript_turns(path, max_backlog, **options)
@@ -1210,6 +1225,8 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
             continue
         last_read_at = time.time()
         for stamp, cwd, prompt, answers, *worker in turns:
+            if since is not None and not changed_since(since, stamp, answers, (worker[1:] or [None])[0]):
+                continue  # the saved read holds it
             asked = his_ask(prompt, worker=any(worker[:1]))
             if not (asked or not any(worker[:1]) and his_words(prompt)) or agent_sends.noted(prompt, obligations_stamp(stamp)):
                 continue  # the second: an agent's send that lost its label (bin/agent_sends.py)
@@ -1219,7 +1236,7 @@ def transcript_history(roots, wanted, *, budget=60.0, days=45, max_backlog=None,
                 here = None
             if here is None or not any(here == r or r in here.parents for r in accepted):
                 continue
-            named = prompt_prs(prompt, root, wanted)
+            named = prompt_prs(prompt, root, wanted, repo)
             for n in named:
                 q = question_for(prompt, n)
                 if not q:
@@ -1336,6 +1353,10 @@ def standing_asks(repo, reports_dir=None):
             continue
         if columns and columns[0] != 'reply':
             continue
+        if re.search(r'\]\(|https?://', cells[0]):  # a link, so a note about that PR: its address was cut into reply words
+            for n in subject[:1]:
+                found.pop(n, None)
+            continue
         words = [w.strip(' *`') for w in re.split(r'\s*/\s*|,\s*(?=\*\*)', cells[0]) if w.strip(' *`-:')]
         asked = next((plain_line(c, 200) for c in cells[1:] if c.rstrip(' *').endswith('?')), '')
         numbers = list(dict.fromkeys(n for w in words for n in _numbers(w))) or subject[:1]
@@ -1379,6 +1400,22 @@ def _answered(n, ask, typed):
     return False
 
 
+def _statements(text):
+    """His words without the questions among them."""
+    return ' '.join(x for x in re.split(r'(?<=[.?!])\s+|\n+', text) if not QUESTION.search(x))
+
+
+def _spoken_since(ask, history):
+    """He asked for a change on this PR after the ask, or his newest word on it orders the merge: asking for that word again
+    is the repeat he complained about. Shown only: this gives no order. It closes an ask about merging or changes; any other
+    choice stays open, because hiding his decision is the worse mistake."""
+    if not all(ONLY_MERGE.fullmatch(w) for w in ask['words']) and 'changes' not in ask['words']:
+        return False
+    said = [(q.get('at', 0), _statements(q.get('verbatim_q') or q.get('q') or '')) for q in history.get('typed_questions', [])]
+    at, newest = max(((at, text) for at, text in said if text), default=(0, ''))
+    return bool(MERGE_ORDER.search(newest)) or at > ask['since'] and any(REMARK.search(text) for when, text in said if when > ask['since'])
+
+
 def open_replies(snapshot, facts, reports_dir=None):
     """{pr: dict(words, pick, left, at)} for every listed PR with words he can still reply, or a note that nothing is needed."""
     try:
@@ -1395,7 +1432,8 @@ def open_replies(snapshot, facts, reports_dir=None):
             ask = dict(words=said[1], pick=said[2], left='', at=said[0], since=said[0], question=(said[3:] or [''])[0])
         if not ask:
             continue
-        ask = dict(ask, words=[] if _answered(n, ask, typed) else ask['words'])
+        closed = _answered(n, ask, typed) or _spoken_since(ask, facts.get('history', {}).get(n, {}))
+        ask = dict(ask, words=[] if closed else ask['words'])
         if n in facts.get('orders', ()) or pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'):
             ask['words'] = [] if any(re.match(r'merge\b', w, re.I) for w in ask['words']) else ask['words']
         ask['words'].sort(key=lambda w: w != ask['pick'])
@@ -1695,8 +1733,16 @@ def reference_formatter():
     return runpy.run_path(str(Path(__file__).resolve().parents[1]/'hooks/bare-reference-guard.py'))['transform_references']
 
 
+TICKET_UNAVAILABLE = re.compile(r'((?<![\w/.-])[A-Z][A-Z0-9]{1,5}-\d+) \(link unavailable\)')
+
+
 def link_pr_mentions(text, urls):
-    return reference_formatter()(text, urls)[0]
+    """Link each PR number. GitHub counts up over all PRs of a repository, so a number of 3 digits or more up to the newest
+    listed one has a page too, closed or not. A ticket number without a known page stays plain."""
+    base = next((m[1] for url in urls.values() if (m := re.match(r'(https://github\.com/[^/]+/[^/]+/pull/)\d+\Z', url))), '')
+    newest = max((int(n) for n in urls if n.isdigit()), default=0)
+    known = {n: base+n for n in re.findall(r'(?<![&#\w/])#(\d{3,6})\b', text or '') if base and int(n) <= newest}
+    return TICKET_UNAVAILABLE.sub(r'\1', reference_formatter()(text, {**known, **urls})[0])
 
 
 def pr_heading(pr, urls):
@@ -1780,7 +1826,9 @@ def not_yet(history, asked_at=0):
                  key=lambda q: q.get('at', 0), default={})
     text = (newest.get('later') or newest.get('a') or '').translate(typed_messages.APOSTROPHES)
     answered_at = newest.get('answer_at') or newest.get('at', 0) + ANSWER_OPEN_S  # an older row lacks it: the latest it can be
-    return bool(NOT_YET.search(text) and asked_at <= answered_at)
+    ordered_at = max((q.get('at', 0) for q in history.get('typed_questions', []) if q.get('source') == 'said' and
+                      MERGE_ORDER.search(_statements(q.get('verbatim_q') or q.get('q') or ''))), default=0)
+    return bool(NOT_YET.search(text) and max(asked_at, ordered_at) <= answered_at)
 
 
 ASKED_SHOWN, ANSWER_SHOWN = 110, 150  # one line per pair, cut between words
@@ -1804,7 +1852,8 @@ def glance_pairs(history, n=''):
     for q in history.get('typed_questions', history.get('questions', [])):
         words = q.get('verbatim_q') or q.get('q') or ''
         # Rows saved by an older version may still hold an agent's message.
-        if q.get('source') == 'PR comment' or not (his_ask if q.get('source') == 'session' else typed_messages.own_text)(words):
+        # The read judged his whole message; `words` is a part of it, and that part alone need not ask anything (2026-12-24).
+        if q.get('source') == 'PR comment' or not his_words(words):
             continue
         shown = _short(words, ASKED_SHOWN, n)
         if not shown:
@@ -1964,7 +2013,7 @@ def cached_projection(snapshot, saved, *, live, changed=()):
     heads = {str(p['number']): p['headRefOid'] for p in before.get('prs', [])} if same_viewer else {}
     wanted = {str(pr['number']) for pr in snapshot['prs']}
     facts['history'] = {n: h for n, h in current.get('history', {}).items() if n in wanted}
-    if saved and saved.get('phase') in ('list', 'actions', 'chats') and time.time()-(saved.get('refresh_started_at') or 0) > 2*REFRESH_SECONDS:
+    if saved and not saved.get('chats_read') and saved.get('phase') in ('list', 'actions', 'chats') and time.time()-(saved.get('refresh_started_at') or 0) > 2*REFRESH_SECONDS:
         facts['history'] = {n: dict(h, read_failed=True) for n, h in facts['history'].items()}  # that read was killed before its end
     facts['owners'] = current.get('owners', {})
     facts['asked'], facts['typed'] = current.get('asked', {}), current.get('typed', [])
@@ -2100,7 +2149,8 @@ def refresh_facts_in_background(root, history_seconds):
                       '--refresh-deadline', str(time.monotonic()+REFRESH_SECONDS)], budget=REFRESH_SECONDS, coalesce=False)
 
 
-def render_orchestrator(snapshot, facts):
+def render_orchestrator(snapshot, facts, details=True):
+    """The questions table, how fresh it is and every ask that belongs to no PR; with `details` the grouped rows below it."""
     now = datetime.fromisoformat(snapshot['at'])
     urls = {str(pr['number']):pr['url'] for pr in snapshot['prs']}
     groups = {name: [] for name in ('Actionable', 'Merging', 'In progress', 'Stale or conflicting')}
@@ -2239,12 +2289,16 @@ def render_orchestrator(snapshot, facts):
     lines.extend(['', questions_age+'.'])
     if unread:
         lines.append(f'{unread} chats not read yet.')
+    if facts.get('chats_behind'):
+        lines.append(f"{facts['chats_behind']} chats changed since then and are not read yet: his newest words can be missing.")
     if facts.get('source_notice'):
         lines.append(facts['source_notice'])
+    brief = list(lines)
     lines.extend(['',
                   f"{snapshot['repo']} · {len(snapshot['authored_open'])} authored open PRs"])
     if facts.get('inventory_live') is False:
         lines.append('Saved PR list as of '+now.strftime('%H:%M')+'. Being refreshed.')
+        brief.append(lines[-1])
     for group, rows in groups.items():
         lines.extend(['', f"## {group} ({len(rows) + (len(facts.get('other_actions', [])) if group == 'Actionable' else 0)})", ''])
         if rows:
@@ -2254,11 +2308,12 @@ def render_orchestrator(snapshot, facts):
             for action in facts.get('other_actions', []):
                 ending = ('being refreshed' if action.get('refreshing') else 'Reply '+reply_links(action['replies'],urls))
                 lines.append(f"- [{action['target']}]({action['link']}) {link_pr_mentions(action['detail'],urls)} · {ending}")
+                brief.append(lines[-1])
         if group == 'Actionable' and facts['unknown']:
             lines.append('Current readiness is unverified for some items.')
     answer = '\n'.join(lines)
     verify_answer(snapshot, answer, require_glance=True)
-    return answer
+    return answer if details else '\n'.join(brief)
 
 
 def record_qa(snapshot, facts):
@@ -2289,7 +2344,9 @@ def verify_answer(snapshot, answer, *, require_glance=False):
     table, detail = split_glance_table(answer)
     if (require_glance or snapshot.get('glance_required')) and not table:
         raise ValueError('PR status coverage failed: questions table missing')
-    patterns = [(detail, r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\)")]
+    rows = r"^\| \[#[0-9]+[^\n]*?\]\(([^)]+)\)"
+    # The questions table alone is a whole answer; grouped rows below it are checked as soon as there is one.
+    patterns = [(detail, rows)] if not table or re.search(rows, detail, re.M) else []
     if table:
         patterns.append((table, r"^\| \[PR #[0-9]+[^\n]*?\]\(([^)]+)\)"))
     for text, pattern in patterns:
@@ -2306,11 +2363,62 @@ LIVE_LIST_SECONDS = 7
 FIRST_LIST_SECONDS = 25  # nothing is saved yet, so the list is the whole answer
 
 
+NEW_CHATS_SECONDS = 7
+
+
+def new_chat_rows(root, saved, wanted, budget=NEW_CHATS_SECONDS):
+    """What the chats changed since the saved read say: the question rows, the reply words, his short messages, how many of
+    those chats stayed unread, and when this read began. None without a saved read. The saved read knows the checkouts, so no
+    Git call is made here."""
+    since = (saved or {}).get('questions_at')
+    if not since:
+        return None
+    began, replies = time.time(), {}
+    roots = list(dict.fromkeys([str(root), *(row['root'] for row in saved['facts'].get('ledger_positions') or [])]))
+    rows, unread = transcript_history(roots, wanted, budget=budget, replies=replies, since=since-5)
+    return dict(rows=rows, replies=replies, unread=unread, at=began)
+
+
+def with_new_chats(root, saved, snapshot, new):
+    """The saved facts with those rows folded in, at the time of this read, and kept for the next one. A saved view 90 minutes
+    old hid his merge word and three long messages (2026-12-24): the refresh ran only after a call, and was killed before it
+    reached the chats. A chat that stayed unread keeps the old time, and the answer names it."""
+    facts, wanted = saved['facts'], {str(pr['number']): pr for pr in snapshot['prs']}
+    history = dict(facts.get('history', {}))
+    for n, pr in wanted.items():
+        # A PR opened after the saved read is named in no older chat.
+        old = history.get(n) or dict(questions=[], unread=int(obligations_stamp(pr.get('createdAt') or '') < saved['questions_at']))
+        history[n] = merge_history(old, new['rows'].get(n, []), old.get('decisions', []), [])
+    asked = latest_asks((row for row in new['replies'].get('asks', []) if row[1] in wanted), facts.get('asked', {}))
+    cutoff = time.time() - REPLY_WORDS_DAYS * 86400
+    typed = {(at, text) for at, text in [*facts.get('typed', []), *((obligations_stamp(at), text) for at, text in
+                                                                 new['replies'].get('typed', []))] if at >= cutoff}
+    merged = dict(saved, facts=dict(facts, history=history, asked=asked, typed=sorted(typed)))
+    if new['unread']:
+        return merged
+    merged.update(questions_at=new['at'], chats_read=True)
+    try:
+        import atomic_file
+        path = facts_path(root)
+        if json.loads(path.read_text()).get('saved_at') == saved.get('saved_at'):  # a background read saved nothing newer
+            atomic_file.write_text(path, json.dumps({k: v for k, v in merged.items() if k not in ('last_complete', 'chats_read')},
+                                                    default=list), mode=0o600)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass  # the next call reads the same chats again
+    return merged
+
+
 def fast_orchestrator(args):
-    """Print saved facts before any policy or chat reads; only a cold cache waits for a bounded list."""
+    """Print the saved facts with the chats changed since; only a cold cache waits for a bounded list. No policy read."""
+    from concurrent.futures import ThreadPoolExecutor
     root = args.root.resolve()
     saved = saved_facts(root)
     live = True
+    began = time.monotonic()
+    reader = ThreadPoolExecutor(1)
+    # The chats are read beside GitHub's list, so the answer takes no longer than the slower of the two.
+    reading = reader.submit(new_chat_rows, root, saved, [pr['number'] for pr in saved['snapshot']['prs']]) if saved else None
+    reader.shutdown(wait=False)
     try:
         snapshot = collect(args.gh, root, args.repo, [], datetime.now().astimezone(), authored_only=True, inventory_only=True,
                            deadline=time.monotonic()+(LIVE_LIST_SECONDS if saved else FIRST_LIST_SECONDS))
@@ -2324,12 +2432,23 @@ def fast_orchestrator(args):
             return 1
     try:
         changed = local_changes_since_save(root, saved, snapshot)
+        behind = 0
+        try:
+            new = reading.result() if reading else None
+            if new and {str(pr['number']) for pr in snapshot['prs']} - set(new['rows']):  # a PR opened since: its index is warm now
+                new = new_chat_rows(root, saved, [pr['number'] for pr in snapshot['prs']],
+                                    max(1, NEW_CHATS_SECONDS-(time.monotonic()-began)))
+            if new:
+                saved, behind = with_new_chats(root, saved, snapshot, new), new['unread']
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            behind = 1  # the saved words stand, and the answer says that newer ones can be missing
         facts = cached_projection(snapshot, saved, live=live, changed=changed)
+        facts['chats_behind'] = behind
         facts['replies'] = open_replies(snapshot, facts)
         snapshot['glance_required'] = True
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
-        print(render_orchestrator(snapshot, facts), flush=True)
+        print(render_orchestrator(snapshot, facts, details=getattr(args, 'details', False)), flush=True)
         record_qa(snapshot, facts)
         return 0
     except (ValueError, TypeError, KeyError):
@@ -2408,6 +2527,7 @@ def main():
     parser.add_argument("--evidence", type=Path, help="JSON keyed by PR number: head, owner, ready, gate, merging, blocked_reason, decision, remaining")
     parser.add_argument("--history-seconds", type=float, default=120.0,
                         help="Budget for reading every repository transcript's PR question history (incremental index)")
+    parser.add_argument('--details', action='store_true', help='With --orchestrator: also print the grouped rows below the questions table')
     parser.add_argument('--refresh-facts', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--refresh-deadline', type=float, help=argparse.SUPPRESS)
     parser.add_argument("--snapshot", type=Path, help="Write the fetched inventory JSON for answer verification")
@@ -2439,7 +2559,7 @@ def main():
         if args.orchestrator:
             facts = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds, deadline=deadline)
             facts['replies'] = open_replies(snapshot, facts)
-            print(render_orchestrator(snapshot, facts))
+            print(render_orchestrator(snapshot, facts, details=args.details))
             record_qa(snapshot, facts)
         else:
             same_repo = obligations._repo_url(args.root).casefold() == ('https://github.com/'+snapshot['repo']).casefold()

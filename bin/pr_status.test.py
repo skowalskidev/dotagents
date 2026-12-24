@@ -682,7 +682,7 @@ class EverySourceHistory(unittest.TestCase):
 
     def test_a_link_typed_with_http_names_its_pr(self):
         import obligations
-        with patch.object(obligations, 'user_pr_refs', lambda t, r: set(re.findall(r'https://github\.com/org/repo/pull/(\d+)', t))):
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo'):
             self.assertEqual(ps.prompt_prs('http://github.com/org/repo/pull/2745 does this make sense?', Path('/r'), {'2745'}), {'2745'})
 
     def test_answer_never_comes_from_a_line_about_another_pr_and_url_questions_dedupe(self):
@@ -901,6 +901,7 @@ class QuestionsGlance(unittest.TestCase):
         with patch.object(ps, 'saved_facts', return_value=saved), \
                 patch.object(ps, 'collect', side_effect=TimeoutError('slow live inventory')), \
                 patch.object(ps, 'orchestrator_facts', side_effect=AssertionError('policy before first print')), \
+                patch.object(ps, 'new_chat_rows', return_value=None), \
                 patch.object(ps, 'refresh_facts_in_background', side_effect=slow_refresh), \
                 patch.object(ps, 'record_qa'), contextlib.redirect_stdout(output):
             self.assertEqual(ps.fast_orchestrator(args), 0)
@@ -1692,14 +1693,21 @@ class TableContent(unittest.TestCase):
         (folder/(sid+'.jsonl')).write_text(''.join(json.dumps(dict(e, sessionId=sid, cwd=str(self.root)))+'\n' for e in events))
         return ps.transcript_history([self.root], set(wanted), budget=30)[0]
 
-    def view(self, *numbers, saved=True, live=True, error=None, state=None, **facts):
+    def later_read(self, since, *events, wanted=('2706', '2757')):
+        """What a read of the chats changed since then finds, and how often it asked Git for the repository's name."""
+        self.history(*events, wanted=wanted)
+        import obligations
+        with patch.object(obligations, '_repo_url', return_value='https://github.com/org/repo') as asked:
+            return ps.transcript_history([self.root], set(wanted), budget=30, since=since)[0], asked.call_count
+
+    def view(self, *numbers, saved=True, live=True, error=None, state=None, details=False, read_at=None, **facts):
         """The printed answer of a fast call over these PRs, and its exit code."""
         import argparse, io
         data = dict(snapshot(), prs=[dict(pr(n), **(state or {})) for n in numbers], authored_open=list(numbers),
                     review_requested=[], session_prs=[])
         facts = dict(dict(actions={}, other_actions=[], owners={}, orders=[], unknown=False, ready={}, ledger_positions=[],
                           history={str(n): dict(questions=[], unread=0) for n in numbers}), **facts)
-        stored = dict(snapshot=json.loads(json.dumps(data)), facts=facts, phase='complete', questions_at=time.time(),
+        stored = dict(snapshot=json.loads(json.dumps(data)), facts=facts, phase='complete', questions_at=read_at or time.time(),
                       refresh_end_at=time.time()) if saved else None
         began = time.monotonic()
         def collect(*unused, deadline, **options):
@@ -1707,7 +1715,7 @@ class TableContent(unittest.TestCase):
                 raise TimeoutError('the list needs more time')
             return data
         output = io.StringIO()
-        args = argparse.Namespace(root=self.root, snapshot=None, repo=None, gh='gh', history_seconds=120)
+        args = argparse.Namespace(root=self.root, snapshot=None, repo=None, gh='gh', history_seconds=120, details=details)
         with patch.object(ps, 'saved_facts', return_value=stored), patch.object(ps, 'collect', side_effect=collect), \
                 patch.object(ps, 'refresh_facts_in_background'), patch.object(ps, 'record_qa'), \
                 patch.object(ps, 'local_changes_since_save', return_value=set()), contextlib.redirect_stdout(output):
@@ -1743,6 +1751,30 @@ class TableContent(unittest.TestCase):
 - #2798 side card: `small card` (rec) / `big card`. Pictures are ready.
 """)
         return path
+
+    def test_a_later_read_takes_only_the_new_words_and_asks_git_once(self):
+        """Every message of a changed chat started Git again, old ones too: one table took 101 s (24 Dec 2026)."""
+        link = 'https://github.com/org/repo/pull/'
+        old = self.typed(f'why does {link}2706 load slowly?')
+        answered = self.said(f'[#2706]({link}2706) loads slowly because of the video.')
+        waiting = self.typed(f'does {link}2757 change the button?')
+        since = ps.obligations_stamp(waiting['timestamp']) + .5
+        late = self.said('Yes, one bar is simpler. #2757 is being redesigned now.')
+        new = self.typed(f'should {link}2706 wait?')
+        found, asked = self.later_read(since, old, answered, waiting, late, new)
+        self.assertEqual([row['q'] for row in found['2706']], ['should #2706 wait?'], 'the saved read holds the old one')
+        self.assertEqual(len(found['2757']), 1, 'an old question whose answer is new is read again')
+        self.assertIn('one bar is simpler', found['2757'][0]['a'])
+        self.assertEqual(asked, 1)
+        self.assertEqual(len(ps.transcript_history([self.root], {'2706'}, budget=30)[0]['2706']), 2, 'a full read keeps both')
+
+    def test_a_row_without_the_time_of_its_answer_counts_for_two_days(self):
+        now = time.time()
+        stamp = lambda age: datetime.fromtimestamp(now-age, timezone.utc).isoformat()
+        self.assertTrue(ps.changed_since(now, stamp(86400), {'1': ['a']}, None))
+        self.assertFalse(ps.changed_since(now, stamp(3*86400), {'1': ['a']}, None))
+        self.assertFalse(ps.changed_since(now, stamp(86400), {}, None))
+        self.assertFalse(ps.changed_since(now, stamp(86400), {'1': ['a']}, {'1': stamp(3600)}))
 
     def test_reply_words_come_from_the_standing_list_and_no_words_mean_nothing(self):
         self.standing_list()
@@ -1796,7 +1828,7 @@ class TableContent(unittest.TestCase):
         self.standing_list()
         now = time.time()
         asked = {n: [now, [f'merge {n}', f'hold {n}'], f'merge {n}'] for n in ('2811', '2810', '2806')}
-        answer, _ = self.view(2339, 2747, 2798, 2806, 2810, 2811, 2816, asked=asked)
+        answer, _ = self.view(2339, 2747, 2798, 2806, 2810, 2811, 2816, asked=asked, details=True)
         self.assertIn('## Actionable (5)', answer)
         rows = [int(n) for n in re.findall(r'(?m)^\| \[PR #(\d+) ', answer)]
         self.assertEqual(sorted(rows), [2339, 2747, 2798, 2806, 2810, 2811, 2816])
@@ -1874,6 +1906,8 @@ class TableContent(unittest.TestCase):
             rows = self.history(*events, wanted=['2747'])['2747']
         self.assertEqual([r['verbatim_q'].split()[0] for r in rows], ['orchestrator,', 'the', 'Orchestrator,'])
         # A row an older version saved is dropped too, whatever it knew about the sender.
+        for chat in (self.home/'.claude/projects').rglob('*.jsonl'):
+            chat.unlink()
         old = [dict(q=t, a='', at=i, source='session') for i, t in enumerate(relayed)]
         answer, _ = self.view(2747, history={'2747': dict(questions=old, typed_questions=old, unread=0)})
         self.assertEqual(columns(self.row(answer, 2747))[0], '-')
@@ -1942,7 +1976,7 @@ class TableContent(unittest.TestCase):
         now = time.time()+60  # the answer below came after the list was written
         def view(answer='Yes, it is safe.', at=now-60, asked=None, **state):
             row = dict(q='is #2706 safe?', a=answer, at=at, answer_at=at+30, source='session')
-            text, _ = self.view(2706, state=state, asked=asked or {},
+            text, _ = self.view(2706, state=state, asked=asked or {}, details=True,
                                 history={'2706': dict(questions=[row], typed_questions=[row], unread=0)})
             return text, words(self.row(text, 2706))
         text, row = view()
@@ -2153,6 +2187,158 @@ class TableContent(unittest.TestCase):
         warm, code = self.view(2706, 2820, error=5)
         self.assertEqual(code, 0)
         self.assertNotIn('Saved PR list', warm, 'a warm call waits long enough for the live list')
+
+    # 2026-12-24, 19:27: the first real run after a landing. The view was 90 minutes old, so his newest words on five PRs
+    # were missing; one row offered pieces of a link as reply words; and the answer was 34 KB long.
+    def chat(self, *events):
+        return self.history(*events, wanted=['1'])
+
+    def asked(self, **asks):
+        return {n[1:]: [time.time()-7300, words, words[0], ''] for n, words in asks.items()}
+
+    def five(self):
+        link = self.LINK
+        self.chat(
+            self.typed(f'#2758\nmerge and deploy for 25% and tell the team about this as well'),
+            self.said("#2758 at 25%: not merged yet. It conflicts with newer checkout code."),
+            self.typed(f'merge when ready {link}2706'),
+            self.said('#2706: has 5 conflicts to fix first, then it merges.'),
+            self.typed(f'<pasted_content id="a1">\nthis can be simplified into 1 bar with a saved label, redesign it to look simple {link}2757\n</pasted_content id="a1">'),
+            self.said('Yes, one bar is simpler. #2757 is being redesigned now.'),
+            self.typed(f'<pasted_content id="a2">\n{link}2759 great also include it in the settings. When people click on the grade, there should be a tool tip\n</pasted_content id="a2">'),
+            self.said('#2759: the tool tip comes, with up to 3 next steps.'),
+            self.typed(f'<pasted_content id="a3">\n{link}2684 Make sure the bot reads every suggestion. Once you are done, then merge this\n</pasted_content id="a3">'),
+            self.said('#2684: the bot reads every suggestion and reports in its channel.'))
+        return self.view(2706, 2757, 2759, 2684, 2758, read_at=time.time()-7250, asked=self.asked(  # read before he typed these
+            _2706=['merge 2706', 'changes'], _2757=['merge 2757', 'hold 2757'], _2684=['design yes', 'changes']),
+            history={'2706': dict(unread=0, questions=[dict(q='Is #2706 safe?', a="Please don't merge it yet.", at=time.time()-9000,
+                                                            answer_at=time.time()-8990, source='session')]),
+                     **{str(n): dict(questions=[], unread=0) for n in (2757, 2759, 2684, 2758)}})[0]
+
+    def test_his_newest_words_on_the_five_prs_stand_in_the_first_answer(self):
+        answer = self.five()
+        for number, words in ((2706, 'merge when ready'), (2757, 'simplified into 1 bar'), (2759, 'include it in the settings'),
+                              (2684, 'reads every suggestion'), (2758, 'merge and deploy for 25%')):
+            with self.subTest(number=number):
+                self.assertIn(words, self.row(answer, number))
+        self.assertIn('Questions as of '+datetime.now().astimezone().strftime('%H:%M'), answer)
+        self.assertNotIn('min ago', answer)
+
+    def test_his_later_word_closes_the_older_ask_and_the_older_answer(self):
+        answer = self.five()
+        for number in (2706, 2757, 2684):
+            with self.subTest(number=number):
+                self.assertNotIn('‘', self.row(answer, number))
+                self.assertNotIn('says not to merge yet', self.row(answer, number))
+
+    def test_an_ask_repeated_after_his_merge_word_is_not_shown_again(self):
+        self.chat(self.typed(f'merge when ready {self.LINK}2706'), self.said('#2706: queued.'),
+                  self.typed(f'merge {self.LINK}2757'), self.typed(f"actually don't merge {self.LINK}2757"))
+        later = time.time()-60
+        answer = self.view(2706, 2757, asked={str(n): [later, [f'merge {n}', 'changes'], '', ''] for n in (2706, 2757)})[0]
+        self.assertNotIn('‘', self.row(answer, 2706))
+        self.assertIn('‘changes’', self.row(answer, 2757))
+
+    def test_a_long_dictated_message_is_shown_though_its_first_words_ask_nothing(self):
+        self.chat(self.typed(f'<pasted_content id="a4">\n{self.LINK}2759 great also show it when clicked on the settings inline maybe at the top also '
+                             'in some cases it looks off with the layout whereas in most it looks good. And when people click on the grade, '
+                             'there should be a tool tip\n</pasted_content id="a4">'))
+        self.assertIn('great also show it', self.row(self.view(2759)[0], 2759))
+
+    def test_a_merge_order_of_his_outranks_an_older_answer_that_says_wait(self):
+        asked = dict(q='is #2706 safe?', a="Please don't merge it yet.", at=100, answer_at=110, source='session')
+        for text, at, wait in (('merge when ready #2706', 200, False), ('merge when ready #2706', 105, True),
+                               ('can you merge #2706?', 200, True), ("don't merge #2706", 200, True)):
+            said = dict(q=text, verbatim_q=text, a='', at=at, source='said')
+            self.assertEqual(ps.not_yet(dict(typed_questions=[asked, said])), wait, (text, at))
+
+    def test_another_choice_or_a_question_of_his_leaves_the_ask_open(self):
+        self.chat(self.typed(f'should we change the color {self.LINK}2757 ?'), self.said('#2757: no.'),
+                  self.typed(f'fix the color {self.LINK}2759'), self.said('#2759: done.'))
+        answer = self.view(2757, 2759, asked=self.asked(_2757=['merge 2757', 'hold 2757'], _2759=['short text', 'long text']))[0]
+        self.assertIn('hold 2757', self.row(answer, 2757))
+        self.assertIn('‘short text’', self.row(answer, 2759))
+
+    def test_a_chat_that_could_not_be_read_is_named_and_keeps_the_old_time(self):
+        import transcript_index
+        self.chat(self.typed(f'merge when ready {self.LINK}2706'))
+        with patch.object(ps, 'transcript_turns', side_effect=transcript_index.Deferred('catching up')):
+            answer = self.view(2706)[0]
+        self.assertIn('1 chats changed since then and are not read yet', answer)
+        with patch.object(ps, 'new_chat_rows', side_effect=OSError('folder')):
+            self.assertIn('1 chats changed since then', self.view(2706)[0])
+
+    def test_a_killed_refresh_no_longer_hides_what_was_read(self):
+        data = dict(snapshot(), prs=[pr(12)], authored_open=[12], review_requested=[], session_prs=[])
+        saved = dict(snapshot=data, facts=dict(history={'12': dict(questions=[], unread=0)}), phase='actions',
+                     refresh_started_at=time.time()-900, questions_at=time.time()-900)
+        self.assertTrue(ps.cached_projection(data, saved, live=True)['history']['12']['read_failed'])
+        new = dict(rows={}, replies={}, unread=0, at=time.time())
+        with patch.object(ps, 'facts_path', return_value=self.home/'view.json'):
+            saved = ps.with_new_chats(self.root, saved, data, new)
+        self.assertNotIn('read_failed', ps.cached_projection(data, saved, live=True)['history']['12'])
+
+    def test_a_pr_opened_after_the_saved_read_counts_as_read(self):
+        data = dict(snapshot(), prs=[dict(pr(12), createdAt='2099-01-01T00:00:00Z'), dict(pr(13), createdAt='2020-01-01T00:00:00Z')])
+        saved = dict(facts={}, questions_at=time.time())
+        history = ps.with_new_chats(self.root, saved, data, dict(rows={}, replies={}, unread=1, at=1))['facts']['history']
+        self.assertTrue(ps.was_read(history['12']))
+        self.assertFalse(ps.was_read(history['13']))
+
+    def test_the_read_is_kept_unless_a_newer_one_was_saved(self):
+        view = self.home/'view.json'
+        data = dict(snapshot(), prs=[pr(12)])
+        saved = dict(saved_at=5, questions_at=7, snapshot=data, facts=dict(history={}))
+        for on_disk, kept in ((5, 99), (6, 7)):
+            view.write_text(json.dumps(dict(saved, saved_at=on_disk)))
+            with patch.object(ps, 'facts_path', return_value=view):
+                ps.with_new_chats(self.root, saved, data, dict(rows={}, replies={}, unread=0, at=99))
+            self.assertEqual(json.loads(view.read_text())['questions_at'], kept)
+
+    def test_a_note_whose_first_cell_is_a_link_offers_no_reply_words(self):
+        (self.reports/'questions-1.md').write_text(f"""## 1. Ready
+| Reply | What it does | Pick |
+|---|---|---|
+| **merge 2789** / **hold 2789** | [#2789]({self.LINK}2789) | merge 2789 |
+| [#2789]({self.LINK}2789) | the sub heading goes first, then `merge 2789` |
+| **merge 2706** / **changes** | [#2706]({self.LINK}2706) | merge 2706 |
+""")
+        asks = ps.standing_asks('org/repo')
+        self.assertNotIn('2789', asks)
+        self.assertEqual(asks['2706']['words'], ['merge 2706', 'changes'])
+
+    def test_a_closed_pr_gets_its_link_and_a_ticket_stays_plain(self):
+        urls = {'2789': self.LINK+'2789'}
+        self.assertEqual(ps.link_pr_mentions('[POI-12] after #2512, not #2999, step #300 or #41', urls),
+                         f'[POI-12] after [#2512]({self.LINK}2512), not #2999 (link unavailable), step #300 or #41 (link unavailable)')
+
+    def test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request(self):
+        import argparse, io
+        ask = dict(target='nightly pass', link='https://example.com/x', detail='May it run?', replies=['yes', 'no'], at=1)
+        answer = self.view(2706, other_actions=[ask])[0]
+        self.assertIn('[nightly pass](https://example.com/x) May it run?', answer)
+        self.assertNotIn('## Actionable', answer)
+        self.assertIn('2706', self.row(answer, 2706))
+        data = dict(snapshot(), prs=[pr(2706)], authored_open=[2706], review_requested=[], session_prs=[], glance_required=True)
+        ps.verify_answer(data, answer)
+        with self.assertRaises(ValueError):
+            ps.verify_answer(data, answer+f'\n| [#7 x]({self.LINK}7) | a | b | c |')
+        with self.assertRaises(ValueError):
+            ps.verify_answer(dict(data, prs=[pr(2706), pr(2707)], authored_open=[2706, 2707]), answer)
+
+    def test_an_old_open_question_is_written_down_and_no_longer_compared(self):
+        state, lines = ps._turn_init(), []
+        class Out:
+            def append(self, name, line): lines.append((name, line))
+        ask = dict(type='user', timestamp='2026-12-20T10:00:00Z', origin=dict(kind='human'), message=dict(role='user', content='Is #2706 safe?'))
+        reply = lambda at: dict(type='assistant', timestamp=at, message=dict(stop_reason='end_turn', content=[dict(type='text', text='#2706 is safe.')]))
+        ps._turn_step(state, ask, Out())
+        ps._turn_step(state, reply('2026-12-20T10:01:00Z'), Out())
+        self.assertEqual(len(state['open']), 1)
+        ps._turn_step(state, reply('2026-12-21T10:01:00Z'), Out())
+        self.assertEqual(state['open'], [])
+        rows = [json.loads(line) for name, line in lines if name == 'turns']
+        self.assertEqual([(row[2], row[3]) for row in rows], [('Is #2706 safe?', {'2706': ['#2706 is safe.']})])
 
 
 if __name__ == "__main__":
