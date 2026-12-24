@@ -856,6 +856,38 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.quiet_command(command), '')
 
+    def test_quiet_command_lets_a_local_commit_name_the_service(self):
+        # The fix for a commit refused three times in one day because its text named the functions folder.
+        for command in (
+            'git add supabase/functions && git commit -m "fix: supabase reply" && git push origin HEAD',
+            'git add -A && git commit -m "$(cat <<\'EOF\'\nfix: the supabase functions (reply) stop\n\nSee api.dbq.example.\nEOF\n)"',
+            'git commit -m "fix: supabase at $(git rev-parse --short HEAD)"',
+            'printf "%s supabase" "$(git log -1 --format=%h)"',
+            'gh pr edit 7 --body "see https://docs.api.dbq.example.com/logs"',
+            'gh pr edit 7 --body "see https://api.dbq.examples/logs"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.quiet_command(command), '')
+
+    def test_quiet_command_still_blocks_a_read_beside_or_inside_a_commit(self):
+        for command in (
+            'git commit -m "$(curl https://api.dbq.example/v1/logs)"',
+            'git commit -m "$(echo $(supabase functions logs --project-ref fixture))"',
+            'git commit -m "`curl https://api.dbq.example/v1/logs`"',
+            'git commit -m "supabase $(git rev-parse HEAD)" && curl https://api.dbq.example/v1/logs',
+            'curl "$(echo https://api.dbq.example/v1/logs)"',
+            'git commit -m "$(printf "%s" "(see supabase logs)")"',  # a bracket inside is not read: the whole command is checked
+            'URL=$(echo https://api.dbq.example/v1/logs); curl "$URL"',
+            'echo "$(echo curl https://api.dbq.example/v1/logs)" | bash',
+            'echo "$(echo curl https://api.dbq.example/v1/logs)" > s.sh; bash s.sh',
+            '$(echo curl) https://api.dbq.example/v1/logs',
+            'sed "$(echo s/x/curl https://api.dbq.example/e)" list.txt',
+            'GIT_EDITOR="curl https://api.dbq.example/v1/logs" git commit',
+            'git diff "$(echo --ext-diff)" https://api.dbq.example',
+        ):
+            with self.subTest(command=command):
+                self.assertIn('quiet window', self.quiet_command(command))
+
     def test_quiet_command_still_blocks_every_production_request(self):
         for command in (
             'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '

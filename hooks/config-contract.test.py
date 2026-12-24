@@ -4481,8 +4481,7 @@ def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
     setup = " ".join(read("references/connectors-setup.md").split())
     check("Simon mints the role (the route's `auth.steps`, his one human step); agents provision, verify and record."
           in setup, "The server read-role case no longer limits Simon to the mint step")
-    result = subprocess.run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py")],
-                            capture_output=True, text=True, timeout=max(120, RUN_TIMEOUT_S))
+    result = run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py")])
     check(result.returncode == 0, "Connector registry, server read-role included, failed: " + result.stdout + result.stderr)
     check(read("bin/connector_registry.test.py").count("server_role") >= 3, "the server read-role cases are gone")
     # Replay on the live work registry when this host has it: the Simon steps are the mint alone.
