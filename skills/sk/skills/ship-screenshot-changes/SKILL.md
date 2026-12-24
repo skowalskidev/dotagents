@@ -286,7 +286,7 @@ Apply `rules/connectors.md` before an auth question or an unsupported-capability
    and rendering check in this run; never assume its URL is playable. If no attachment route works,
    retain the screenshot evidence and mark each affected video `blocked: <reason>`.
 
-3. **For images only, the git-only detached-ref fallback** (ptrandev's `ui-walkthrough` method — still
+3. **For images only, the git-only detached-ref fallback** (a teammate's `ui-walkthrough` method — still
    github.com, but the blobs live in the repo). Hash each PNG into a blob with a SCRATCH index (never touch
    the working tree), assemble a tree, `commit-tree` an ORPHAN commit, and
    `git push origin <commit>:refs/screenshot-changes/pr-<n>-<sha>` (FLAT, hyphenated — a nested ref name

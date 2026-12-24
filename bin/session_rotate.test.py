@@ -189,7 +189,7 @@ def check(ok, msg):
 
 def setup(**t1):
     tmp = Path(tempfile.mkdtemp(prefix='rotate-test-'))
-    cwd = tmp / 'pointsgpt'
+    cwd = tmp / 'acme'
     (cwd / '.context').mkdir(parents=True)
     launcher = str(ENGINE.parent / 'claude-launch.py')
     fg = t1.pop('fg', ['/usr/bin/python3', launcher])

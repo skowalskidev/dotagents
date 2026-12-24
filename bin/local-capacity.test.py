@@ -579,7 +579,7 @@ class GateTests(unittest.TestCase):
                            capture_output=True, text=True, timeout=60, check=False)
         with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
             self.assertEqual(gate.stack_sweep(True), [])
-            self.assertRaises(gate.GateError, gate.stop_stack, "pointsgpt-real-1")
+            self.assertRaises(gate.GateError, gate.stop_stack, "acme-real-1")
         self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
         with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": ""}), \
              mock.patch.object(gate, "MACHINE_ROOT", False):

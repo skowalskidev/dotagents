@@ -1,7 +1,7 @@
 ---
 name: meta-reviewer-conveyor-belt-review-priority-queue
 description: Hold the Reviewer agent role, Simon's user acceptance testing (UAT) as a streaming, priority-ordered conveyor belt, in its own Herdr space named Reviewer so the Orchestrator stays free. Finds every finished item waiting on Simon's validation across sessions and machines by itself and serves them highest priority first. Each item has already passed the full ship harness and the automated half of /sk:test-copilot, and its stack is brought up just in time through the capacity layer. Per item Simon gets a TLDR card of at most 5 lines, then only the human copilot steps. His criticisms are saved verbatim. When he finishes, the next item is ready at once while a fix worker addresses the last. A fixed item re-enters at its original priority. It loops until every item is merged or held. Use for "be the reviewer", "set up my reviews", "conveyor belt of reviews", "review queue", "UAT session", "walk me through everything that's done", or /sk:meta-reviewer-conveyor-belt-review-priority-queue.
-argument-hint: "[scope, e.g. 'pointsgpt' or 'all open PRs']"
+argument-hint: "[scope, e.g. 'acme' or 'all open PRs']"
 ---
 
 # Be the Reviewer: the acceptance review conveyor belt

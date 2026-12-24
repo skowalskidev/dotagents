@@ -311,6 +311,7 @@ CONTRACTS: dict[str, dict] = {
             "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
             "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
+            "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
         ],
     },
     "bin/herdr.py": {
@@ -399,6 +400,7 @@ CONTRACTS: dict[str, dict] = {
             "Every launch gets the base Codex config (dotfiles/codex/config.toml: effort high, approval_policy on-request, approvals_reviewer auto_review, sandbox_mode workspace-write, network on, the config's ledger, state and logs as writable roots) unless the caller chose its own, plus --dangerously-bypass-hook-trust for the launcher-built hooks except in a checkout with its own Codex hooks; codex-defaults writes only missing keys into ~/.codex/config.toml and validates the result; trust_own_project marks only Simon's own repository trusted (this config repo, a registry project, or a repo any profile matches through bin/boundaries.py); executable() finds npm-vendored binaries (fnm, nvm, global prefix) (bin/agent_runtime.test.py).",
             "Read rules, settings and the connector registry (through bin/connector_registry.py) from the canonical source at invocation time.",
             "Accept ignoreProjectInstructions only as a boolean in the selected registry project file; default false and reject invalid placement or type.",
+            "The home machine's ignoreProjectInstructions value wins on every other machine, also without a project file there, and a home session start names and serves each machine that lacks the newest value (bin/connector_registry.test.py, bin/settings_split.test.py).",
             "When true, set Codex project_doc_max_bytes=0 at launch, reject caller overrides, and report the resolved policy at SessionStart without dropping global personal instructions.",
             "Expose policy --cwd for workflows and policy-hook for Claude SessionStart; retain connector and credential boundaries under either flag value.",
             "Resolve one registry project per workspace through bin/connector_registry.py and layer its root's shared-account routes of the same boundary under it, project route first on a name clash; two matching projects fail.",

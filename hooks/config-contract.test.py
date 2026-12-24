@@ -1672,7 +1672,8 @@ def check_machine_health_native_and_owner_safe() -> None:
 
 def check_session_cleanup_learns_first() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "session-reaper.test.py")], timeout=max(300, RUN_TIMEOUT_S))
-    check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
+    failing = "\n".join(re.findall(r"^FAIL  .*(?:\n      .*)?", result.stdout, re.M))  # first: 200 later "ok" lines cut the name off
+    check(result.returncode == 0, "bin/session-reaper.test.py failed:\n" + failing[:2000] + "\n" + result.stdout[-1500:] + result.stderr[-2000:])
     workers = run(["/usr/bin/python3", str(ROOT / "bin/session-reaper-workers.test.py")])
     check(workers.returncode == 0, "bin/session-reaper-workers.test.py failed:\n" + workers.stdout[-2000:] + workers.stderr[-1000:])
     ended = run(["/usr/bin/python3", str(ROOT / "bin/ended_sessions.test.py")])

@@ -69,6 +69,7 @@ import ast
 import builtins
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -411,7 +412,46 @@ def validate_root(path):
 def load_all(identity=None):
     roots = [load_root(boundary, path) for boundary, path in configured_roots(identity)]
     drop_clashing_common_routes(roots)
+    for root in roots:
+        apply_home_settings(root)
     return roots
+
+
+# The settings of a private project file that must read the same on every machine. The home machine's file owns them; they
+# travel in its catalog with every config landing, worker start and home session start (Simon, 2026-12-24: the flag he had set
+# once was missing on both workers for 17 days, so every worker there loaded the repository's instructions).
+CARRIED_SETTINGS = ('ignoreProjectInstructions',)
+
+
+def carried_settings(root):
+    """{project: {match, <each carried setting it states>}} of one root."""
+    return {name: {key: entry[key] for key in ('match',) + CARRIED_SETTINGS if key in entry}
+            for name, entry in sorted(((root['index'] or {}).get('projects') or {}).items()) if entry.get('match')}
+
+
+def apply_home_settings(root):
+    """On another machine than home: the home value of each carried setting wins over this machine's own file, and a project
+    with no file here is known by its home entry. `homeOverrides` names each project whose own file says otherwise."""
+    if not root['index'] or root['boundary'] == COMMON:
+        return
+    doc = read_catalog(root['boundary'])
+    if not isinstance(doc.get('projects'), dict) or doc.get('sourceHost') == socket.gethostname().split('.')[0]:
+        return
+    projects = root['index']['projects']
+    for project, home in doc['projects'].items():
+        # A local file under another name for the same repository is the same project, never a second match.
+        name = project if project in projects else next(
+            (own for own, entry in projects.items() if set(entry.get('match', [])) & set(home['match'])), project)
+        if name not in projects:
+            projects[name] = dict(home)
+            root['projectPaths'][name] = catalog_path(root['boundary'])
+            continue
+        for key in CARRIED_SETTINGS:
+            if projects[name].get(key, False) != home.get(key, False):
+                root.setdefault('homeOverrides', []).append(name)
+            projects[name].pop(key, None)
+            if key in home:
+                projects[name][key] = home[key]
 
 
 def name_clashes(roots, only=None):
@@ -552,6 +592,8 @@ def select(cwd, remote=None, identity=None, roots=None, strict=True):
         path = project_root['projectPaths'][project]
         manifest = {'project': project, 'boundary': project_root['boundary'],
                     **{key: value for key, value in entry.items()}}
+        if project in project_root.get('homeOverrides', ()):
+            manifest['homeOverride'] = True
     connectors, names, shared_from = [], set(), []
     if project_root is not None:
         for route in flat_routes(project_root):
@@ -821,7 +863,8 @@ def catalog_document(boundary, cwd, identity=None, roots=None, remote=None):
                               if item['provider'] + '/' + item['route'] in routes]
     return {'version': CATALOG_VERSION, 'boundary': boundary,
             'sourceHost': socket.gethostname().split('.')[0],
-            'routes': routes, 'capabilities': chains}
+            'routes': routes, 'capabilities': chains,
+            'projects': next((carried_settings(root) for root in selected if root['boundary'] == boundary), {})}
 
 
 def read_catalog(boundary):
@@ -851,7 +894,7 @@ def connector_catalog(cwd, boundary=None, identity=None, roots=None, remote=None
         doc = catalog_document(boundary, cwd, identity, roots, remote)
         if prior and prior.get('sourceHost') != doc['sourceHost']:
             # Home owns the complete snapshot. Local route definitions remain visible as an overlay.
-            merged = dict(prior, routes={**prior['routes'], **doc['routes']})
+            merged = dict(prior, routes={**prior['routes'], **doc['routes']})  # `projects` stays the home's
             merged['capabilities'] = dict(prior['capabilities'])
             for cap, chain in doc['capabilities'].items():
                 merged['capabilities'][cap] = list(dict.fromkeys(chain + merged['capabilities'].get(cap, [])))
@@ -936,10 +979,38 @@ def import_catalogs(documents):
             raise RegistryError('only the work metadata catalog can be imported onto a worker host')
         allowed = {'provider', 'route', 'name', 'kind', 'scope', 'environment', 'capabilities', 'alsoServes',
                    'readOnly', 'gated', 'disabled', 'authNote'}
-        if set(doc) != {'version', 'boundary', 'sourceHost', 'routes', 'capabilities'} or any(
+        if set(doc) - {'projects'} != {'version', 'boundary', 'sourceHost', 'routes', 'capabilities'} or any(
                 set(item) - allowed for item in doc['routes'].values()):
             raise RegistryError('catalog contains fields outside the metadata projection')
+        for name, item in doc.get('projects', {}).items():
+            if set(item) - {'match', *CARRIED_SETTINGS} or not all(isinstance(item.get(key, False), bool) for key in CARRIED_SETTINGS):
+                raise RegistryError('catalog holds more than the carried settings of project ' + name)
         write_json(catalog_path(doc['boundary']), doc)
+
+
+def delivery_path():
+    return identity_file().parent / 'state' / 'connector-catalog' / 'delivered.json'
+
+
+def settings_digest(documents):
+    settings = json.dumps([[doc['boundary'], doc.get('projects', {})] for doc in documents], sort_keys=True)
+    return hashlib.sha256(settings.encode()).hexdigest()
+
+
+def read_deliveries():
+    try:
+        rows = json.loads(delivery_path().read_text())
+        return rows if isinstance(rows, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def record_delivery(machine, documents):
+    """Which project settings a machine confirmed last. Only the digest is kept; a failed write costs one more send."""
+    try:
+        write_json(delivery_path(), {**read_deliveries(), machine: settings_digest(documents)})
+    except OSError:
+        pass
 
 
 def catalog_resolved(capability, cwd, boundary, local, roots):

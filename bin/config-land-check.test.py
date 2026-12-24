@@ -1792,6 +1792,14 @@ def test_quotes_land_as_text_without_private_details():
             check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and not asked,
                   f'a known private name is refused without printing it: {errors}')
         check(land('\nSimon: "the button of [product] sits in the wrong place"\n')[0] == [], 'the generic word passes')
+        run('reset', '-q', '--hard', base)
+        rule.write_text(old_words.replace('Moon Bakery', 'a customer'))
+        masked = 'Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"'
+        for word, passes in (('[private name]', True), ('[some name]', False)):
+            run('add', '.'); run('commit', '-q', '--allow-empty', '-m', 'take the name out\n\n' + masked % word)
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)), patch('haiku_judge.judge', return_value=verdict):
+                check((not [e for e in ct.range_problems(root, base) if 'Reworded' in e]) is passes, 'a record without the name: ' + word)
+            run('reset', '-q', '--soft', base)
         for name, data in (('shot.png', b'\x89PNG\r\n\x1a\n\0\0'), ('note.m4a', b'text'), ('rules/blob', b'\0\1\2')):
             errors, _ = land('', {name: data})
             check(len(errors) == 1 and errors[0].startswith(name), f'media or binary file refused: {name} {errors}')

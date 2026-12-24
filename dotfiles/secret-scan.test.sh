@@ -18,7 +18,7 @@ git -C "$REPO" init -q
 git -C "$REPO" config user.email t@t.test; git -C "$REPO" config user.name t
 OVER="$TMP/identity.local.json"
 cat > "$OVER" <<'JSON'
-{"workOrgMatch":"AcmeCorp","workEmail":"me@acme.test","personalEmail":"home@acme.test","workCloudProjects":["acme-prod"],"personalCloudProject":"side-project"}
+{"workOrgMatch":"AcmeCorp","workEmail":"me@acme.test","personalEmail":"home@acme.test","workCloudProjects":["acme-prod"],"personalCloudProject":"side-project","privateNames":["Moon-Bakery","Jordanna"]}
 JSON
 
 # Stage <content>, run the scan with the given env, return its exit code, then unstage.
@@ -41,6 +41,15 @@ run_with_staged "acmecorp rocks" AGENT_IDENTITY_FILE="$OVER" \
 
 run_with_staged "the sideproject repo" AGENT_IDENTITY_FILE="$OVER" \
   && fail "did not block hyphen variant" || pass "blocks a hyphen variant (side-project -> sideproject)"
+
+run_with_staged "you did not message jordanna after merging" AGENT_IDENTITY_FILE="$OVER" \
+  && fail "did not block a teammate's name" || pass "blocks a private name (privateNames)"
+
+printf 'ask Jordanna first\nthe rest\n' > "$REPO/n.md"; git -C "$REPO" add n.md; git -C "$REPO" commit -q -m "chore: a name that slipped in"
+printf 'ask Sam first\nthe rest\n' > "$REPO/n.md"; git -C "$REPO" add n.md
+( cd "$REPO" && env AGENT_IDENTITY_FILE="$OVER" bash "$SCAN" >/dev/null 2>&1 ) \
+  && pass "taking a name out is not blocked" || fail "blocked the removal of a private name"
+git -C "$REPO" reset -q --hard
 
 run_with_staged "nothing sensitive here at all" AGENT_IDENTITY_FILE="$OVER" \
   && pass "passes clean content" || fail "blocked clean content"
