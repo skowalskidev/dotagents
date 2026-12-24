@@ -1682,6 +1682,8 @@ def observe_delivery(root,item,route,now,read):
         found=delivery.get('deploy') or {}
         if found.get('state')!='success':
             found=merge_deploy(route,repo,item['merge_sha'],item['landed_at'],pull['base']['ref'])
+            if found['state']=='success' and found.get('at'):  # merge to live, for the times we promise
+                _sibling('finish_time','finish_time.py').note_step('deploy',item['merge_sha'],found['at']-item['landed_at'],now)
         if found['state'] in ('none','no-workflow'):
             found=local_install(root,item['merge_sha']) or found
         author=str((pull.get('user') or {}).get('login') or '').casefold()

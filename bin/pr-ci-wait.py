@@ -224,6 +224,20 @@ def parse_args(argv: list) -> argparse.Namespace:
     return args
 
 
+def note_ci_time(sha: str, checks: list) -> None:
+    """How long this head's checks took, from the first start to the last end, for the times we promise (bin/finish_time.py)."""
+    try:
+        from datetime import datetime
+        import finish_time
+        at = lambda field: [datetime.fromisoformat(c[field].replace("Z", "+00:00")).timestamp() for c in checks
+                            if (c.get(field) or "0001").split("-")[0] != "0001"]
+        starts, ends = at("startedAt"), at("completedAt")
+        if starts and ends:
+            finish_time.note_step("ci", sha, max(ends) - min(starts))
+    except Exception:  # noqa: BLE001 - a missing time never changes a verdict on CI
+        pass
+
+
 def read_once_verdict(sha: str, checks: list, missing: list, pending: bool) -> int:
     """--once: a failed check wins over a pending one, so the gate names what to fix first."""
     if any(check_state(c) not in PASSED_CONCLUSIONS | {"PENDING"} for c in checks):
@@ -234,6 +248,7 @@ def read_once_verdict(sha: str, checks: list, missing: list, pending: bool) -> i
               + (f"; required check not seen: {', '.join(missing)}" if missing else ""))
         return EXIT_PENDING
     print("PASSED " + summary(sha, checks))
+    note_ci_time(sha, checks)
     return EXIT_OK
 
 
@@ -314,6 +329,7 @@ def wait(args: argparse.Namespace) -> int:
                     # One more poll before passing: a workflow that registers late must not be missed.
                     if clean_polls >= 2:
                         print("PASSED " + summary(sha, checks))
+                        note_ci_time(sha, checks)
                         return EXIT_OK
                 else:
                     clean_polls = 0

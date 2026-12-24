@@ -2463,6 +2463,32 @@ def grounded_binding_and_withdrawal_cases(dl):
             check(not told.called and not delivered.called,"a never-told order produced a withdrawal")
 
 
+def test_his_verb_is_never_the_name_of_the_work(dl):
+    """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
+    order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
+    late = dict(number="12", title="Deploy waits for the queue", branch="sre-agent/deploy-queue", head="b")
+    named = dict(number="11", title="The welcome screen fits small phones", branch="fix/welcome", head="a")
+    done = dict(number="13", title="Search completion in production", branch="fix/search", head="c")
+    for quote in (order, goal, "merge and release to production", "deploy it to live"):
+        check(dl.binding_words(quote) == [] and dl.binding_target(quote, [late, done]) == "", f"a verb or its goal named a PR: {quote}")
+        check(dl.binding_target(quote, [late, named, done], "Ready: #11 fits small phones.") == "11", f"the one PR he answered was lost: {quote}")
+    check(dl.binding_target("merge the welcome screen", [late, named, done]) == "11", "a real description no longer names its PR")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def said(uid, before):
+            dl.append(root, {"t": "decision", "id": uid, "session": "s", "action": "merge", "target": "", "target_text": "", "exclude": [],
+                             "condition": "now", "quote": "merge the queue fix", "supersedes": [], "open_before": before, "head": ""})
+        fix = dict(number="14", title="Queue fix", branch="sre-agent/queue-fix", head="d")
+        said("late0001", ["11"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["late0001"]["pr"] == "", "a PR the bot opened after he spoke took his order")
+        said("open0001", ["11", "14"])
+        dl.bind(root, [fix, named])
+        check(dl.replay(root)["open0001"]["pr"] == "14", "a bot PR he could see is no longer found")
+        dl.bind(root, [dict(fix, branch="fix/queue"), named])
+        check(dl.replay(root)["late0001"]["pr"] == "14", "a worker's later PR for the work he named is no longer found")
+
+
 def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
@@ -2747,6 +2773,7 @@ def main() -> int:
     test_a_workers_merge_is_closed_from_home(dl)
     test_a_merge_made_in_another_clone_is_closed_from_home(dl)
     test_a_failed_closure_never_reaches_the_merge(dl)
+    test_his_verb_is_never_the_name_of_the_work(dl)
     standing_cases(dl)
     standing_relay_cases(dl)
     print(f"decision_ledger: {'FAIL (%d failures)' % len(FAILURES) if FAILURES else 'PASS (0 failures)'}")

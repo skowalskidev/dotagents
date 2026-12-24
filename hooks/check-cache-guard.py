@@ -28,6 +28,10 @@ from pathlib import Path
 
 STATE = Path(os.environ.get("AGENT_CHECK_CACHE_DIR") or Path.home() / ".agents" / "state" / "check-cache")
 KEEP_S = 2 * 86400
+# A check of money or access may always run again.
+MONEY_OR_ACCESS = re.compile(r"pay|purchas|check-?out|stripe|billing|pric|coupon|refund|subscri|entitle|auth|access|login|sign-?(?:in|up)|permission|\brls\b|secur",
+                             re.I)
+SHARED = STATE / "passed.json"  # what passed in any chat of this machine
 MAX_HASHED = 1 << 20  # untracked files above 1 MB are keyed by size and mtime
 # The machine had no room, so the check never started (bin/local-capacity.py and bin/native-slot.sh, exit 75).
 NEVER_STARTED = re.compile(r"\bdeferred: ")
@@ -48,13 +52,13 @@ def git(cwd, *args):
     return r.stdout if r.returncode == 0 else None
 
 
-def fingerprint(cwd):
+def fingerprint(cwd, tree=False):
     """(repo top, sha of HEAD + tracked diff + untracked contents), or None outside a repo."""
     top = git(cwd, "rev-parse", "--show-toplevel")
     if not top:
         return None
     top = top.decode().strip()
-    h = hashlib.sha256((git(top, "rev-parse", "HEAD") or b"").strip())
+    h = hashlib.sha256((git(top, "rev-parse", "HEAD^{tree}" if tree else "HEAD") or b"").strip())
     h.update(b"\0" + (git(top, "diff", "HEAD", "--binary") or b""))
     for name in filter(None, (git(top, "ls-files", "--others", "--exclude-standard", "-z") or b"").split(b"\0")):
         full = os.path.join(top, name.decode(errors="replace"))
@@ -71,6 +75,29 @@ def fingerprint(cwd):
     return top, h.hexdigest()
 
 
+def surroundings(cmd, top, where):
+    """What else changes an answer: the base it is compared with, the settings in front of the command and those in files git leaves out."""
+    base = (git(top, "rev-parse", "--verify", "-q", "origin/HEAD") or b"").decode().strip()
+    files = [f"{e.name}:{e.stat().st_size}:{e.stat().st_mtime_ns}" for d in sorted({top, where}) for e in sorted(Path(d).glob(".env*"))]
+    return [base, " ".join(re.findall(r"(?:^|\s)[A-Za-z_]\w*=\S*", cmd)), *files]
+
+
+def shared_keys(cmd, cwd):
+    """Keys that are the same in every folder and chat of this machine: the content, the place inside the repository and the command.
+    Only for a command that is one check and nothing else: behind a pipe, `;` or `||` the end of the call does not prove a pass."""
+    if re.search(r"[|;&\n]", re.sub(r"\d?>&\d|&&", "", cmd)):
+        return []
+    out = []
+    for seg_cwd, seg in kpi.check_segments(cmd):
+        where = os.path.normpath(os.path.join(cwd, os.path.expanduser(seg_cwd))) if seg_cwd else cwd
+        found = None if kpi.STATEFUL.search(seg) or re.search(r"(?:^|\s)(?:~|/)", seg) else fingerprint(where, tree=True)
+        if not found:
+            return []
+        place = os.path.relpath(os.path.realpath(where), os.path.realpath(found[0]))
+        out.append(hashlib.sha256("\0".join((place, seg, found[1], *surroundings(cmd, found[0], where))).encode()).hexdigest())
+    return out
+
+
 def keys_for(cmd, cwd):
     out = []
     for seg_cwd, seg in kpi.check_segments(cmd):
@@ -79,7 +106,7 @@ def keys_for(cmd, cwd):
         where = os.path.normpath(os.path.join(cwd, os.path.expanduser(seg_cwd))) if seg_cwd else cwd
         found = fingerprint(where)
         if found:
-            out.append(hashlib.sha256("\0".join((found[0], where, seg, found[1])).encode()).hexdigest())
+            out.append(hashlib.sha256("\0".join((found[0], where, seg, found[1], *surroundings(cmd, found[0], where))).encode()).hexdigest())
     return out
 
 
@@ -118,7 +145,7 @@ def main():
                     "`config_land_queue.py wait --branch B` for a config landing.")
     session = re.sub(r"[^A-Za-z0-9._-]", "", str(payload.get("session_id", "")))
     call = str(payload.get("tool_use_id", ""))
-    if not session or OVERRIDE.search(cmd) or not kpi.check_segments(cmd):
+    if not session or OVERRIDE.search(cmd) or MONEY_OR_ACCESS.search(cmd) or not kpi.check_segments(cmd):
         return 0
     STATE.mkdir(parents=True, exist_ok=True)
     path, now = STATE / f"{session}.json", time.time()
@@ -131,6 +158,10 @@ def main():
                 and not (isinstance(response, dict) and response.get("interrupted"))):
             for key in entry.get("keys", []):
                 data["done"][key] = now
+            if entry.get("shared") and not (isinstance(response, dict) and response.get("exit_code")):
+                passed = load(SHARED)
+                passed["done"].update((key, now) for key in entry["shared"])
+                save(SHARED, passed, now)
         save(path, data, now)
         return 0
     try:
@@ -146,8 +177,18 @@ def main():
                     "identical checks = 0). Read that run's saved output; a run piped through grep or tail lost the "
                     "rest, so send a check's full output to a file first and filter the file. Change a file first, "
                     "or prefix AGENT_RERUN_OK=1 only for a check that is actually flaky.")
+    try:
+        shared = shared_keys(cmd, str(payload.get("cwd") or os.getcwd()))
+    except (OSError, subprocess.SubprocessError):
+        shared = []
+    passed = load(SHARED)["done"] if shared else {}
+    if shared and all(now - passed.get(key, 0) < 86400 for key in shared):
+        ago = int((now - max(passed[k] for k in shared)) / 60)
+        return deny(f"This check passed {ago} min ago on this machine, in another chat or folder, on the same content: use that result "
+                    "(KPIS.md 3: time spent on repeated checks = 0). Only for a check that is flaky or reads something outside the "
+                    "repository: AGENT_RERUN_OK=1 in front.")
     if call:
-        data["pending"][call] = {"at": now, "keys": keys}
+        data["pending"][call] = {"at": now, "keys": keys, "shared": shared}
     save(path, data, now)
     for old in STATE.glob("*.json"):
         try:
