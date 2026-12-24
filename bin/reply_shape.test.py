@@ -105,6 +105,18 @@ ASK = typed("so what should we do to verify before publishing to prod?")
 WORKER = {"AGENT_DELEGATED_WORKER": "1"}
 BRIEF = typed("Read and do the brief in /tmp/brief.md")
 
+def test_a_launched_chat_starts_with_an_agents_prompt_and_goes_on_with_his():
+    mark = lambda via: {"type": "derived-from", "sessions": [{"type": "claude_code_session", "id": "x", "via": via}]}
+    rows = [typed("print one line"), final("one line"), typed("is it live?"), final("Yes, since 10:02.")]
+    def read(*first):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in [*first, *rows]))
+            return [reply for _, reply, _ in rs.finals(path, "2026-12-01")]
+    check(read() == read(mark("resume")) == ["one line", "Yes, since 10:02."], "his own chat, resumed or not, counts from its first prompt")
+    check(read(mark("subprocess")) == ["Yes, since 10:02."], "the first prompt of a chat another chat started is no message of his")
+
+
 def test_rejected_reply_is_blocked_and_accepted_one_passes():
     check(set(rs.problems(REJECTED)) == {"long", "part"}, "the rejected reply is over the cap and hides his part")
     check(rs.problems(ACCEPTED) == {}, "the accepted reply passes")
@@ -123,6 +135,7 @@ def test_a_broken_check_never_holds_a_reply():
 
 
 test_rejected_reply_is_blocked_and_accepted_one_passes()
+test_a_launched_chat_starts_with_an_agents_prompt_and_goes_on_with_his()
 test_a_broken_check_never_holds_a_reply()
 
 # A held turn asks for his one missing line, never for a second copy; a length note never lets a risk go.

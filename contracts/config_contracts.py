@@ -4108,6 +4108,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Counts once a day the five results he complained about: replies over the length he set, items without a link, asks he typed again, merges he ordered twice or still waits for, and workers started on his Mac for work any machine can do.",
         "criteria": [
             "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
+            "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
         ],

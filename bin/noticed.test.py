@@ -28,10 +28,18 @@ class Noticed(unittest.TestCase):
     def test_long_replies_and_missing_links_are_read_from_the_replies(self):
         import reply_shape
         good = "Nothing needed from you. [#4100](https://github.com/o/r/pull/4100) is live."
-        rows = {"claude": [("t", good, "is it live?"), ("t", "Nothing needed from you. #4100 is live.", "is it live?")],
-                "codex": [("t", "Nothing needed from you.\n" + "many words follow here " * 90, "status")]}
+        rows = {"claude": [("t1", good, "is it live?", "a"), ("t2", "Nothing needed from you. #4100 is live.", "is it live?", "b")],
+                "codex": [("t3", "Nothing needed from you.\n" + "many words follow here " * 90, "status", "c")]}
+        kept = []
         with mock.patch.object(reply_shape, "replay", return_value=("", {}, rows)):
-            self.assertEqual(noticed.replies(1, NOW), (1, 1, 3))
+            self.assertEqual(noticed.replies(1, NOW, kept), (1, 1, 3))
+        self.assertEqual([(r["at"], r["chat"], bool(r["long"]), r["unlinked"]) for r in kept], [("t2", "b", False, ["#4100"]), ("t3", "c", True, [])])
+        noticed.save_list(kept, NOW)
+        noticed.save_list(kept[:1], NOW + 15 * 86400)
+        saved = noticed.list_path()
+        self.assertEqual([json.loads(x)["chat"] for x in saved.read_text().splitlines()], ["b"], "two weeks are kept")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("many words", saved.read_text())
 
     def test_orders_typed_twice_or_still_waiting_are_late(self):
         import decision_ledger

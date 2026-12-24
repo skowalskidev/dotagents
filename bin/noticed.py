@@ -2,7 +2,8 @@
 """noticed.py: what Simon himself would have noticed in the last day, in five numbers he complained about.
 
   noticed.py [--days N] [--record]    print each result with its count, its limit and whether it holds
-                                      (--record: also one row per result in orchestrator-log.jsonl, t=noticed)
+                                      (--record: also one row per result in orchestrator-log.jsonl, t=noticed,
+                                      and which replies they were, without words, in noticed-replies.jsonl beside it)
   noticed.py line                     the misses of the last recorded day in one line; nothing when all hold
 
 A check that a script ran says nothing about its outcome (24 Dec 2026: about three of four real-use checks counted only
@@ -23,6 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 DAY = 86400
+KEEP_DAYS = 14
 ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest of 26 took 3 h 21 min
 # result -> (its name for a reader, the share or count that may miss it)
 LIMITS = {"long-replies": ("replies over the length he set", 0.05), "missing-links": ("replies with an item that has no link", 0.02),
@@ -37,14 +39,31 @@ def guard():
     return module
 
 
-def replies(days, now):
-    """(long, with a missing link, all): the replies to prompts he typed."""
+def replies(days, now, kept=None):
+    """(long, with a missing link, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
     import reply_shape
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * DAY))
     rows = [row for found in reply_shape.replay(days, since)[2].values() for row in found]
     refs = guard().bare_references
-    return (sum("long" in reply_shape.problems(reply, prompt) for _, reply, prompt in rows),
-            sum(bool(refs(reply)) for _, reply, _ in rows), len(rows))
+    found = [dict(at=at, chat=chat, long=reply_shape.problems(reply, prompt).get("long", ""), unlinked=sorted(set(refs(reply))))
+             for at, reply, prompt, chat in rows]
+    if kept is not None:
+        kept += sorted((row for row in found if row["long"] or row["unlinked"]), key=lambda row: row["at"])
+    return sum(bool(row["long"]) for row in found), sum(bool(row["unlinked"]) for row in found), len(found)
+
+
+def save_list(kept, now):
+    """Which replies they were: time, chat, how long, which items had no link. Private to this machine and never his words."""
+    path = list_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+    old = [line for line in path.read_text().splitlines() if json.loads(line)["read"] > now - KEEP_DAYS * DAY]
+    path.write_text("\n".join(old + [json.dumps(dict(row, read=now)) for row in kept]) + "\n")
+
+
+def list_path():
+    import orchestrator_log
+    return Path(orchestrator_log.log_path()).with_name("noticed-replies.jsonl")
 
 
 def asked_again(days, now):
@@ -91,7 +110,7 @@ def wrong_machine(days, now, path):
     return missed, total
 
 
-def measure(days=1, now=None):
+def measure(days=1, now=None, kept=None):
     """[row per result]; a source that cannot be read is said so and never counts as good."""
     import orchestrator_log
     now, out = now or time.time(), []
@@ -109,7 +128,7 @@ def measure(days=1, now=None):
 
     def read_replies(index):
         if not shown:
-            shown.append(replies(days, now))
+            shown.append(replies(days, now, kept))
         return shown[0][index], shown[0][2]
     add("long-replies", lambda: read_replies(0))
     add("missing-links", lambda: read_replies(1))
@@ -161,9 +180,11 @@ def main(argv=None):
     if a.mode == "line":
         print(line())
         return 0
-    rows = measure(a.days)
+    kept = []
+    rows = measure(a.days, kept=kept)
     if a.record:
         record(rows)
+        save_list(kept, time.time())
     for row in rows:
         print(("ok    " if row["holds"] else "MISS  ") + text(row))
     return 0

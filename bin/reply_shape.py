@@ -221,10 +221,10 @@ def finals(path, since):
     """[(iso, reply, prompt)] for replies to prompts Simon typed, from one Claude or Codex transcript."""
     from transcript_index import content_text
     out, prompt, last, opened = [], None, None, 0
-    worker = False
+    worker = launched = False
     with open(path, encoding="utf-8", errors="replace") as stream:
         for raw in stream:
-            if not ('"user' in raw or '"end_turn"' in raw or '"task_complete"' in raw or '"session_meta"' in raw):
+            if not ('"user' in raw or '"end_turn"' in raw or '"task_complete"' in raw or '"session_meta"' in raw or '"derived-from"' in raw):
                 continue
             try:
                 e = json.loads(raw)
@@ -234,7 +234,12 @@ def finals(path, since):
             if e.get("type") == "session_meta":
                 worker = p.get("originator") == "codex_exec" or p.get("source") == "exec" or isinstance(p.get("source"), dict)
                 continue
+            if e.get("type") == "derived-from":  # Claude Code's own mark: another chat started this one, so it wrote the first prompt
+                launched = any(s.get("via") == "subprocess" for s in e.get("sessions") or [])
+                continue
             got = _entry_prompt(e)
+            if got and launched and not opened:
+                got = (got[0], False)  # what he types later in that chat is still his
             if got:
                 if last:
                     out.append(last)
@@ -253,9 +258,9 @@ def finals(path, since):
 def _scan(job):
     host, path, since = job
     try:
-        return host, finals(path, since)
+        return host, finals(path, since), Path(path).stem
     except OSError:
-        return host, []
+        return host, [], ""
 
 
 def replay(days, since=""):
@@ -269,12 +274,12 @@ def replay(days, since=""):
             for p in files if p.stat().st_mtime >= cut]
     rows = {"claude": [], "codex": []}
     with Pool(min(4, os.cpu_count() or 1)) as pool:
-        for host, found in pool.imap_unordered(_scan, jobs):
-            rows[host] += found
+        for host, found, chat in pool.imap_unordered(_scan, jobs):
+            rows[host] += [(*row, chat) for row in found]
     out = {}
     for host, found in rows.items():
-        judged = [problems(reply, prompt) for _, reply, prompt in found]
-        words = sorted(measure(reply)["words"] for _, reply, _ in found)
+        judged = [problems(reply, prompt) for _, reply, prompt, _ in found]
+        words = sorted(measure(reply)["words"] for _, reply, *_ in found)
         n = len(judged)
         out[host] = {"replies": n, "over_cap": sum("long" in j for j in judged), "no_part": sum("part" in j for j in judged),
                      "median_words": words[n // 2] if n else 0}
