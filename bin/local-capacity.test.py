@@ -2358,11 +2358,24 @@ class CooperativeTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError, "separate stage groups"):
                 gate.stage_command(self.root, 5, ["unused"])
 
+    @staticmethod
+    def limit_runs_from(ready):
+        """The command's clock stands still until ready(). Its limit then times the stop of a paused command, not how long a busy
+        machine takes to start one (25 Dec 2026: at a load of 18 the start alone used up the 0.8 seconds, on main too)."""
+        real, begin, since = time.monotonic, time.monotonic(), []
+
+        def clock():
+            if not since and ready():
+                since.append(real())
+            return begin + (real() - since[0] if since else 0)
+        return mock.patch.object(gate.time, "monotonic", side_effect=clock)
+
     def test_real_paused_command_timeout_cleans_owned_group_and_lease(self):
         gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=[("GO", None)] + [("DEFER", "CPU busy")] * 10), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", "import time; time.sleep(30)"],
                                       max_seconds=0.6, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
@@ -2387,9 +2400,10 @@ class CooperativeTests(unittest.TestCase):
         def pressure_after_ready(**_kwargs):
             return ("DEFER", "CPU busy") if ready.exists() else ("GO", None)
 
-        with mock.patch.object(gate, "RETRY_SECONDS", 0.01), \
+        with mock.patch.object(gate, "RETRY_SECONDS", 0), \
              mock.patch.object(gate, "host_reading", side_effect=pressure_after_ready), \
-             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals:
+             mock.patch.object(gate.os, "killpg", wraps=os.killpg) as signals, \
+             self.limit_runs_from(lambda: signals.called):
             result = gate.run_command(self.root, "secondary", None, [sys.executable, "-c", code],
                                       max_seconds=0.8, pause_safe=True)
         self.assertEqual(result, gate.TIMEOUT)
