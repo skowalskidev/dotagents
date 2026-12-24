@@ -4185,10 +4185,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/noticed.py": {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
-        "purpose": "Counts once a day the results he complained about: replies over the length he set, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
+        "purpose": "Counts once a day the results he complained about: replies over the length he set, answers to him over 120 words or with a median over 60, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
         "criteria": [
             "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
             "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
+            "Answers to him hold only with at most one in ten over 120 words and a median of 60 or less; reports he asked for and replies to agents are not counted (test_answers_to_him_are_held_to_their_length_and_their_median).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
             "A miss of the load balancer opens one item for the config lead by itself and a day that holds closes it; an unreadable count does neither (test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it).",
@@ -4197,7 +4198,7 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/reply_shape.py": {
         "mission": "Every reply Simon reads opens with his part and holds only what he needs to act or decide, in every chat, role and host.",
-        "purpose": "Measures a reply's shape once for three users: the per-prompt CONTEXT line, the Stop backstop called from bin/obligations.py, and the replay that reports the share over the cap.",
+        "purpose": "Measures a reply's shape once for four users: the per-prompt line, the Stop backstop called from bin/obligations.py, the replay that reports the share over the cap, and the words per day by what woke the turn.",
         "criteria": [
             "The 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his missing part and noted as too long, and the 64-word reply Simon accepted passes (bin/reply_shape.test.py).",
             "Notes to the agent, never to Simon, a reply above 150 words, above 125 in the ask block (50 per decision when that is more, so no option is cut to fit), or past 5 bullets or steps in a reply over 120 words; fenced blocks, quotes, tables, link URLs and one-line PR rows are not counted.",
@@ -4205,6 +4206,8 @@ CONTRACTS: dict[str, dict] = {
             "Runs in a delegated worker only for a prompt Simon typed after its brief; an <hc> relay, a brief, a headless sdk run, a JSON answer, a Stop retry and an unreadable transcript pass.",
             "His own words asking for the text in full or in chat lift the cap and never the part line.",
             "Reads Claude transcripts and Codex rollouts; replay prints counts only, never reply text.",
+            "The per-prompt line asks for 60 words and every order named in line 1; after an agent's or job's message it asks for one short line when nothing is new, and a delegated worker or a doubtful sender keeps the first line (test_the_line_fits_what_woke_the_turn).",
+            "kinds counts each closing message by what woke its turn and prints messages, median words and the number over the cap per day, never any text (test_words_per_day_by_what_woke_the_turn).",
             "Every other Stop reason in bin/obligations.py asks for the changed line alone, and one held turn carries both reasons. In a Claude chat a held turn carries no error label, and a note reaches the next prompt once (bin/reply_shape.test.py drives the real Stop handler).",
         ],
     },

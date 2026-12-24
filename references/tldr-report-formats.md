@@ -135,7 +135,8 @@ The rule and NUMBER live in `rules/communication.md` § Answer first. This secti
 Three layers, first two before Simon sees anything:
 1. `output-styles/tldr.md`, the Claude Code output style (`outputStyle` in `settings.json`), sent with
    every request ([docs](https://code.claude.com/docs/en/output-styles)).
-2. `bin/reply_shape.py CONTEXT`, the last line of every prompt's context on Claude and Codex.
+2. `bin/reply_shape.py context_for`, the last line of every prompt's context on Claude and Codex: `CONTEXT` on his
+   prompt, `AGENT_CONTEXT` on a turn an agent's or job's message woke.
 3. `bin/reply_shape.py verdict`, the Stop backstop through `bin/obligations.py`.
 
 **DO hold a turn after a reply only when Simon is missing a line he needs and the check is sure of it.** A
@@ -158,6 +159,8 @@ or fewer needs no part line. DO check a draft with `reply_shape.py check <file|-
 TEST: `reply_shape.py replay --days 7` prints the share over the cap and without his part, per host. The
 22 Dec verify-before-publishing reply (335 words, 10 steps, no part) is held for his part and noted as too long and its 64-word successor
 passes (`bin/reply_shape.test.py`). Before, 7 days to 22 Dec: 42% over the cap, 67% without his part, 804 replies.
+TEST: `reply_shape.py kinds` shows answers to him at a median of 60 words or fewer and at most 10% over 120,
+long text he asked for counted apart; `bin/noticed.py` records that daily as `long-answers`.
 
 ## Priority line
 
