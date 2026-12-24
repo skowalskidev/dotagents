@@ -64,7 +64,7 @@ CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl c
 STATUS_FIELDS = "id context state createdAt"
 HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
 ... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
-QUEUE_FIELDS = "number title url state isDraft headRefOid mergeStateStatus author{login} " + HEAD_CHECK_FIELDS
+QUEUE_FIELDS = "number title url state isDraft createdAt headRefName headRefOid mergeStateStatus author{login} " + HEAD_CHECK_FIELDS
 
 
 def head_check_rollup(pr):

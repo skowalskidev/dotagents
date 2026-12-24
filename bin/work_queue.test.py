@@ -1037,6 +1037,66 @@ class ProactiveReconciliation(unittest.TestCase):
         listed = '## Our open PRs with no question for you yet\n| [#4100](https://github.com/o/r/pull/4100) new table | Checks. Owner t7 |\n'
         self.assertEqual(self.draft_start(listed, event='q10')[0], [], 'its owner has it')
 
+    def test_a_live_agent_keeps_its_own_pull_request(self):
+        # 24 Dec 2026, #2838: one minute after its own agent opened it, the queue sent a second worker to it.
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        ago = lambda **kw: (datetime.now(timezone.utc) - timedelta(**kw)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        old, failing = dict(createdAt=ago(days=3), headRefName='new-table'), [dict(name='unit', conclusion='FAILURE')]
+        agent = [{'address': 'box/t7', 'agent': 'claude-code', 'state': 'live', 'labels': {}, 'name': 'another-task', 'cwd': '/home/me/' + Path(self.row['cwd']).name}]
+        answers = []
+        with patch('worker_launch.on_machine', side_effect=lambda on, command, run: answers and answers.pop() or None) as asked:
+            for event, (opened, more) in enumerate(((dict(minutes=1), {}), (dict(hours=23), dict(isDraft=False, statusCheckRollup=failing)))):
+                started, held, result = self.draft_start(event='y%d' % event, createdAt=ago(**opened), headRefName='new-table', **more)
+                self.assertEqual(started, [], result)
+                self.assertFalse(asked.called)
+            for event, (reply, want) in enumerate(((SimpleNamespace(stdout='chat 1 in /w/new-table\n'), []), (None, []), (SimpleNamespace(stdout=''), ['box/t90']))):
+                answers[:] = [reply] if reply else []
+                started, held, result = self.start_with(agent, 'z%d' % event, old)
+                self.assertEqual(started, want, (event, result))
+                if not want:
+                    self.assertIn(wq.LIVE_BRANCH, result['result'])
+            self.assertIn("branch-users o/r new-table", asked.call_args[0][1])
+            self.assertEqual(self.start_with([], 'z9', old)[0], [], 'an unreadable list of live agents starts nobody')
+        rows = [dict(row('#4100 New table'), cwd=self.row['cwd'], source_id='p/pr/4100'), dict(row('merge #4100'), cwd=self.row['cwd'], source_id='p/ob/h1')]
+        wq.hold_waiting(rows, self.row['cwd'], [dict(number=4100, createdAt=ago(hours=2))], {})
+        self.assertEqual([r.get('discovery_hold') for r in rows], [wq.YOUNG_PULL, None], 'an order that names it is somebody else\'s word')
+        wq.hold_waiting(rows, self.row['cwd'], [dict(number=4100, createdAt=ago(hours=25))], {})
+        self.assertEqual([r.get('discovery_hold') for r in rows], [None, None])
+
+    def test_the_chats_of_a_branch_are_the_live_ones_that_work_on_it(self):
+        home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home)
+        repo, folder = home / 'repo', home / 'trees' / 'new-table'
+        git = lambda *a: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=x', '-c', 'user.email=x@example.test', *a], check=True, capture_output=True)
+        repo.mkdir()
+        git('init', '-q'), git('commit', '-q', '--allow-empty', '-m', 'one'), git('worktree', 'add', '-q', '-b', 'new-table', str(folder))
+        folder = folder.resolve()
+        def claude(name, pid, **entry):
+            for part, text in (('sessions/%s.json' % name, json.dumps(dict(pid=pid, sessionId=name))), ('projects/p/%s.jsonl' % name, json.dumps(entry, separators=(',', ':')) + '\n')):
+                (home / '.claude-own' / part).parent.mkdir(parents=True, exist_ok=True)
+                (home / '.claude-own' / part).write_text(text)
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        claude('on-branch', os.getpid(), gitBranch='new-table', cwd='/elsewhere')
+        claude('in-folder', os.getpid(), gitBranch='HEAD', cwd=str(folder) + '/site')
+        claude('longer-name', os.getpid(), gitBranch='new-table-2', cwd=str(folder) + '-2', text='see ' + str(folder))
+        claude('ended', gone.pid, gitBranch='new-table', cwd=str(folder))
+        day = home / '.codex/sessions/2026/12/24'
+        day.mkdir(parents=True)
+        for name, text, hours in (('works', '{"arguments":"{\\"workdir\\":\\"%s\\"}"}' % folder, 1), ('quiet', '{"cwd":"%s"}' % folder, 5), ('mentions', 'worktree %s' % folder, 1)):
+            (day / f'rollout-{name}.jsonl').write_text(text)
+            os.utime(day / f'rollout-{name}.jsonl', (wq.now_ts() - hours * 3600,) * 2)
+        with patch('repo_freshness.locate', return_value=repo):
+            self.assertEqual(sorted(line.split()[1] for line in wq.branch_users('o/r', 'new-table', home)), ['in-folder', 'on-branch', 'rollout-works'])
+            self.assertEqual(wq.branch_users('o/r', 'no-such-branch', home), [])
+
+    def start_with(self, terms, event, pull):
+        wq.write([])
+        with patch.object(wq, 'agent_terminals', return_value=terms):
+            result, started = self.start_by_itself(event, clock=True, terms=terms, labels={}, prs=[dict(dict(number=4100, title='New table', isDraft=True, headRefOid='a', state='OPEN'), **pull)])
+        return started, None, result
+
     def test_nobody_starts_on_a_pull_request_of_another_person_on_any_path(self):
         root = self.row['cwd']
         ask = dict(row('ob h1'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')
@@ -1632,7 +1692,7 @@ class ProactiveReconciliation(unittest.TestCase):
         tasks = [self.row, dict(row('legacy hold', boundary=None), cwd=root)]
         pr = dict(number=1291, title='xcodebuild evidence', isDraft=False, mergeStateStatus='DIRTY', statusCheckRollup=[dict(name='unit', conclusion='FAILURE')])
         research = dict(id='research12', state='open', owner='t1', kind='self', status='waiting',
-                        item='Research existing Linux packaging', next='Report findings without deployment')
+                        item='APP-7: Research existing Linux packaging', next='Report findings without deployment')
         with patch.object(wq, 'provider_hold', return_value=False):
             eligible, _ = wq.discover_event_work(tasks, root, 'project', 'work', [pr], [research], [], 100)
             self.assertEqual(len(eligible), 3)
@@ -1719,7 +1779,7 @@ class SourceSettlesRow(unittest.TestCase):
     def test_a_check_holds_what_discovery_would_hold_and_lets_go_when_the_reason_ends(self):
         """24 Dec 2026: 22 rows stood free to start after a pause, nine of them blocked under a named owner."""
         import obligations
-        base = dict(state='open', owner='t1', kind='self', status='overdue', item='the export page is slow', next='measure it', since=self.NOW - 60, source='request')
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='APP-7: the export page is slow', next='measure it', since=self.NOW - 60, source='request')
         items = {'blocked': dict(base, state='blocked', next='waits for his pick'), 'typed': dict(base, next=obligations.TYPED_NEXT),
                  'ledger': dict(base, source='ask', next=obligations.LEDGER_NEXT), 'timed': dict(base, source='scheduled', next='run it'),
                  'lives': dict(base, source='handoff', ts=self.NOW - 60, **{'from': 'box/t7'}), 'order': dict(base, merge_order=True, next=obligations.TYPED_NEXT),
@@ -1770,7 +1830,7 @@ class SourceSettlesRow(unittest.TestCase):
 
     def test_failed_and_partial_reads_retire_nothing(self):
         rows = self.rows()
-        listed = {i: dict(id=i, since=self.NOW) for i in ('open1', 'closed1')}
+        listed = {i: dict(id=i, item='APP-7', since=self.NOW) for i in ('open1', 'closed1')}
         for hc_state in ({}, {'terminals': None}):
             kept, notes = self.settle(rows, hc_state, states={}, ended={}, items=listed, prs=None)
             self.assertEqual((len(kept), notes), (len(rows), []))
@@ -1862,7 +1922,7 @@ class SourceSettlesRow(unittest.TestCase):
         unlisted = dict(row('ob open1', at=self.NOW - 3 * self.DAY), cwd=self.row['cwd'])
         self.assertEqual(self.settle([unlisted])[0][0]['discovery_hold'], wq.UNLISTED_HOLD)
         old = dict(row('ob open1'), cwd=self.row['cwd'])
-        item = dict(id='open1', since=self.NOW - 2 * self.DAY)
+        item = dict(id='open1', item='APP-7', since=self.NOW - 2 * self.DAY)
         self.assertEqual(self.settle([old], items={'open1': item})[0][0]['discovery_hold'], wq.TRIAGE_HOLD)
         self.assertNotIn('discovery_hold', self.settle([old], items={'open1': dict(item, since=self.NOW)})[0][0])
 
@@ -1895,7 +1955,7 @@ class SourceSettlesRow(unittest.TestCase):
         _, rows, _ = wq.apply_report([back], {}, 'box/t9', 'done', machines=MACHINES, worker_alive=False, defer=True)
         self.assertEqual(rows, [])
         project = wq.project_key(self.row['cwd'])
-        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='x', next='y', since=self.NOW - 60)
+        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='APP-7', next='y', since=self.NOW - 60)
         rows = []
         self.discover(rows, [], [ask])
         rows[0].update(state='running', worker='box/t9', to='box', decision_id='f' * 32, started_at=self.NOW - 3600,
@@ -1919,7 +1979,7 @@ class SourceSettlesRow(unittest.TestCase):
                                       list(terms), self.NOW)
 
     def test_failed_pr_read_holds_pr_rows_only(self):
-        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='Compare vendors', next='Report',
+        ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='APP-7: Compare vendors', next='Report',
                    since=self.NOW - 60)
         relay = dict(ask, id='relay1', pr='200')
         pr = dict(number=200, title='x', isDraft=True, headRefOid='a')
@@ -1934,7 +1994,7 @@ class SourceSettlesRow(unittest.TestCase):
         self.assertFalse([r for r in rows if r.get('discovery_hold')])
 
     def test_old_unanswerable_and_exhausted_asks_are_not_launched(self):
-        base = dict(state='open', owner='t1', kind='self', status='overdue', item='x', next='y', since=self.NOW - 60)
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='APP-7', next='y', since=self.NOW - 60)
         items = [dict(base, id='old', since=self.NOW - 2 * self.DAY), dict(base, id='order', since=self.NOW - 2 * self.DAY, merge_order=True),
                  dict(base, id='orphan', worker_request=True, **{'from': 'box/t9'}), dict(base, id='tried')]
         rows = [dict(row('ob old'), cwd=self.row['cwd'], ask_id='old')]
@@ -1951,7 +2011,7 @@ class SourceSettlesRow(unittest.TestCase):
     def test_his_bare_words_and_a_reply_watch_start_nobody(self):
         import obligations
         base = dict(state='open', owner='orchestrator', kind='self', status='overdue', next=obligations.TYPED_NEXT, since=self.NOW - 60, source='request')
-        items = [dict(base, id='words', item='so all of it will be done like i asked for the export page'), dict(base, id='planned', item='the export page is slow', next='measure the export page'),
+        items = [dict(base, id='words', item='so all of it will be done like i asked for the export page'), dict(base, id='planned', item='the export page is slow', next='measure the export page for APP-7'),
                  dict(base, id='order', item='merge the export page', merge_order=True), dict(base, id='watch', item='Reply watch on a thread', source='reply-watch', next='read it')]
         rows = [dict(row('ob words'), cwd=self.row['cwd'])]
         self.assertEqual([r['label'] for r in self.discover(rows, [], items)[0]], ['ob planned', 'ob order'])
@@ -1959,9 +2019,40 @@ class SourceSettlesRow(unittest.TestCase):
         with patch.object(wq, 'finish_line_holds', return_value={}), patch.object(wq, 'now_ts', return_value=self.NOW):
             self.assertEqual([label for label, _ in wq.open_work(self.row['cwd'], prs=[], obligation_rows=items)], ['ob planned', 'ob order'])
 
+    def test_an_unclear_text_and_work_on_this_config_start_nobody(self):
+        import obligations
+        base = dict(state='open', owner='orchestrator', kind='self', status='overdue', next='act on it', since=self.NOW - 60, source='handoff')
+        cut = 'Accepted: hole 1 will run the exact-head gate for #41 when PASS is missing, name the resulting open ro'
+        cases = (
+            # both wrong starts of 24 Dec 2026, word for word where it matters
+            ('fault', dict(source='symptom', item='done but my screen locked on the failed test 19', next=obligations.SYMPTOM_NEXT), wq.TYPED_HOLD),
+            ('config', dict(item='t9 cfg-judges: ' + cut, report=cut + 'ws, and keep the order pending', **{'from': 't9 cfg-judges'}), wq.CONFIG_HOLD),
+            ('cut', dict(item='t9: ' + cut, report=cut + 'ws, and keep the order pending'), wq.CUT_HOLD),
+            ('dots', dict(item='read APP-7 and …'), wq.CUT_HOLD),
+            ('branch', dict(item='finish config-update/some-unit'), wq.CONFIG_HOLD),
+            ('nameless', dict(item='the last test failed on the phone'), wq.NAMELESS_HOLD),
+            ('number', dict(item='test 19 failed at 14:30 with 200 rows'), wq.NAMELESS_HOLD),
+            ('how-to', dict(item='the last test failed', next='answer it (references/connectors-setup.md)'), wq.NAMELESS_HOLD),
+            # a worker may start: the thing to open is named
+            ('bound', dict(source='symptom', item='my screen is blank after the payment', next='open the payment page of #41 and read its log'), None),
+            ('ticket', dict(item='APP-7: the export page is slow'), None),
+            ('pull', dict(item='the export page is slow', pr='41'), None),
+            ('file', dict(item='src/export/page.tsx renders twice'), None),
+            ('alert', dict(item='take https://chat.example.com/archives/C1/p2 and fix it'), None),
+            ('whole', dict(item='t9: #41 needs a test for refunds', report='#41 needs a test for refunds'), None),
+            ('mentions', dict(item='#41 fails; its log is in ~/.agents/state', pr='41'), None),
+            ('order', dict(item='merge it', merge_order=True), None))
+        items = [{**base, 'id': name, **over} for name, over, _ in cases]
+        terms = self.UP['terminals']
+        self.assertEqual({o['id']: wq.starts_nobody(o, terms) for o in items}, {n: hold for n, _, hold in cases})
+        rows = [dict(row('ob ' + n), cwd=self.row['cwd']) for n, _, hold in cases if hold]
+        started = [r['label'] for r in self.discover(rows, [], items, terms)[0]]
+        self.assertFalse({'ob ' + n for n, _, hold in cases if hold} & set(started), started)
+        self.assertEqual({r['label'][3:]: r.get('discovery_hold') for r in rows}, {n: hold for n, _, hold in cases})
+
     def test_a_live_or_answered_workers_report_starts_no_second_worker(self):
         import agent_sends
-        base = dict(state='open', owner='t1', kind='self', status='overdue', item='which plan?', next='answer it', since=self.NOW - 60, ts=self.NOW - 60, source='handoff')
+        base = dict(state='open', owner='t1', kind='self', status='overdue', item='which plan for #41?', next='answer it', since=self.NOW - 60, ts=self.NOW - 60, source='handoff')
         items = [dict(base, id='live', **{'from': 'box/t7'}), dict(base, id='answered', **{'from': 'box/t8'}), dict(base, id='gone', **{'from': 'box/t9'}),
                  dict(base, id='earlier', **{'from': 'box/t6'}), dict(base, id='own')]
         terms = self.UP['terminals'] + [dict(address='box/t7', agent='codex', state='live')]
@@ -1977,10 +2068,10 @@ class SourceSettlesRow(unittest.TestCase):
     def test_a_chat_reply_that_names_no_task_never_goes_to_a_worker(self):
         base = dict(state='open', owner='t1', kind='self', status='overdue', next='y', since=self.NOW - 60, source='request')
         rows = []
-        self.discover(rows, [], [dict(base, id='task', item='write the refund test for members')])
+        self.discover(rows, [], [dict(base, id='task', item='write the refund test for members in refund.test.ts')])
         chat = dict(base, id='chat', item='ok then finish it all to completion')
         rows.append(dict(row('ob chat'), cwd=self.row['cwd']))
-        eligible, _ = self.discover(rows, [], [chat, dict(base, id='task', item='write the refund test for members')])
+        eligible, _ = self.discover(rows, [], [chat, dict(base, id='task', item='write the refund test for members in refund.test.ts')])
         self.assertEqual([r['label'] for r in eligible], ['ob task'])
         self.assertEqual(next(r for r in rows if r['label'] == 'ob chat')['discovery_hold'], wq.CHAT_HOLD)
 
@@ -2151,7 +2242,7 @@ class EmptyQueueIsNotTheEnd(unittest.TestCase):
             'statusCheckRollup': [{'name': 'site-unit', 'conclusion': 'FAILURE'}]},
            {'number': 2050, 'title': 'green and ready', 'isDraft': False, 'mergeStateStatus': 'CLEAN', 'url': 'u/2050'}]
     SIMON_OB = {'id': 'o-1', 'kind': 'simon', 'status': 'simon', 'item': 'merge word', 'next': ''}
-    T1_OB = {'id': 'h1', 'kind': 'self', 'status': 'overdue', 'item': 'queued analysis', 'next': 'run it'}
+    T1_OB = {'id': 'h1', 'kind': 'self', 'status': 'overdue', 'item': 'queued analysis of #2036', 'next': 'run it'}
 
     def test_all_workers_done_beside_open_dirty_prs_is_a_finding_and_apply_refills_and_dispatches(self):
         rows = [dict(row('#2032 timing', state='waiting-human'), on="Simon's look: verdict")]

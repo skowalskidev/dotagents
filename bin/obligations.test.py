@@ -2789,7 +2789,7 @@ def late_ask_contract():
         check(held == {"please recovered ask of this morning, fix the login"}, "only the ask written down late waits for a verdict")
         ready = [dict(r, status="overdue") for r in asks.values()]
         check(not work_queue.open_work(tmp, prs=[], obligation_rows=ready), "his words without a next step start no worker (24 Dec 2026, 10:10)")
-        planned = [dict(r, next="rename it in the header too") for r in ready if "export" in r["item"] or "recovered ask" in r["item"]]
+        planned = [dict(r, next="rename it in header.tsx too") for r in ready if "export" in r["item"] or "recovered ask" in r["item"]]
         started = " ".join(brief for _, brief in work_queue.open_work(tmp, prs=[], obligation_rows=planned))
         check("recovered ask" not in started and "rename the export" in started, "one written down late starts none either; today's with a step still does")
 
