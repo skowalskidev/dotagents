@@ -936,8 +936,12 @@ def local_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
+NAMES_FAULT = re.compile(r'(?:ERROR|FAIL): |[\w.]*(?:Error|Exception|Expired)\b')
+
+
 def first_failure(suite, wanted, room=12):
-    """The lines a failed criterion printed after its name and its statement, at most room for each."""
+    """The lines a failed criterion printed after its name and its statement, at most room for each. Of a longer text the first line
+    and the lines that name a fault: on 25 Dec 2026 a failed test was cut off after 12 lines of its normal output."""
     lines = ((suite.stdout or "") + "\n" + (suite.stderr or "")).splitlines()
     out = []
     for n, line in enumerate(lines):
@@ -945,11 +949,13 @@ def first_failure(suite, wanted, room=12):
         if named and named[1] in wanted:
             said = []
             for text in lines[n + 2:]:
-                if FAIL_LINE.match(text) or PASS_LINE.match(text) or len(said) == room:
+                if FAIL_LINE.match(text) or PASS_LINE.match(text):
                     break
                 if text.strip():
-                    said.append(f"{named[1]}: {text.strip()[:300]}")
-            out += said
+                    said.append(text.strip())
+            faults = [text for text in said[1:] if NAMES_FAULT.match(text)] if len(said) > room else []
+            said = said[:1] + faults[:room - 1] if faults else said[:room]
+            out += [f"{named[1]}: {text[:300]}" for text in said]
     return out
 
 

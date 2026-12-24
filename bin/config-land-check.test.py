@@ -528,6 +528,14 @@ def test_a_first_failure_keeps_what_it_said_when_the_rerun_passes():
     suite = subprocess.CompletedProcess([], 1, "PASS  fine\n", said)
     check(mod.first_failure(suite, ["one-part"]) == ["one-part: -> AssertionError: 3 != 4", "one-part: line 12"],
           f"first failure text lost: {mod.first_failure(suite, ['one-part'])}")
+    noise = "".join(f"         ...capacity waiting: full {n}\n" for n in range(40))
+    said = ("FAIL  one-part\n      the promise\n      -> x.test.py: ...\n" + noise + "         ERROR: test_b (Cases)\n         Traceback (most recent call last):\n"
+            "           File \"x.py\", line 3, in test_b\n         subprocess.TimeoutExpired: Command 'git' timed out after 5 seconds\n         FAILED (errors=1)\n")
+    got = mod.first_failure(subprocess.CompletedProcess([], 1, "", said), ["one-part"])
+    check(got == ["one-part: -> x.test.py: ...", "one-part: ERROR: test_b (Cases)",
+                  "one-part: subprocess.TimeoutExpired: Command 'git' timed out after 5 seconds"], f"a long output hides its fault: {got}")
+    plain = mod.first_failure(subprocess.CompletedProcess([], 1, "", "FAIL  one-part\n      the promise\n" + noise), ["one-part"])
+    check(len(plain) == 12 and plain[0].endswith("full 0"), f"a long output without a named fault keeps its first lines: {plain[:2]}")
 
 
 def test_reference_scope_fallback_and_foreign_outer_verdict():
