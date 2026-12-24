@@ -1273,6 +1273,162 @@ class Works(unittest.TestCase):
         self.assertEqual(len(aa.clause_rows()), 5)
 
 
+BEHAVIOUR = """# A behaviour test
+| # | Behaviour | Verdict | What was seen | Repair |
+|---|---|---|---|---|
+| 1 | A queued job says why | FAILS | it said nothing | next unit |
+| 4b | His "wake up now" works | NOT SEEN | nothing yet | next real use |
+| 8 | A new part needs a looked-up name | not landed at test time | | later |
+| 9 | The list is short | WORKS since 12:00 | two lines | none |
+| 5 | His one word is enough | WORKS | merged | none |
+
+## Later
+| # | Behaviour | Verdict | What was seen | What shows it, by when |
+|---|---|---|---|---|
+| 1 | A queued job says why | NOT SEEN YET | dry run only | the next queued job, by 3 Feb |
+| 5 | A leaning counts | NOT SEEN YET | dry run only | his next leaning |
+"""
+LANDING = {"clauses": {"31": "the next table", "43": "the next walk"}, "builder": "aaaa1111-build"}
+
+
+class AfterALanding(unittest.TestCase):
+    """A landing reopens the clauses it changed and two that worked; only a reader closes them."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for patcher in (patch.object(aa.auditor, "STATE", Path(self.dir.name)), patch.object(aa, "land_history", lambda root=None: [])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        def row(result, at, **kw):
+            events = [{"result": result, "at": at, "evidence": f"app.log:{int(T - at)}", "reader": "audit"}] if result else []
+            return dict({"ask": "a", "words": [], "builder": "", "ref": "", "state": "live", "live_at": T - 900,
+                         "awaits": "", "events": events}, **kw)
+        with aa.clauses() as rows:
+            rows.update(A1=row("pass", T - 300), A2=row("fail", T - 500), A3=row("pass", T - 200), A4=row("pass", T - 100),
+                        B9=row("", 0, numbers=["31", "37"]))
+
+    def land(self, sha="f" * 40, at=T, plan=LANDING):
+        return aa.landed(sha, at, plan, records={})
+
+    def gaps(self, check, now, sha="f" * 40):
+        import outcome_verification as ov
+        got = ov.behaviour_gaps({"r": {"sha": sha, "real_use": check}}, aa.clause_rows(), now)
+        return {g["id"]: (g["why"], g["overdue"]) for g in got}
+
+    def mark(self, ident, result, *more, now=T + 100, by="reader-two"):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            with patch.object(aa.time, "time", lambda: now), patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="", CLAUDE_SESSION_ID="",
+                                                                        AGENT_OUTCOME_STATE=str(Path(self.dir.name) / "o.json")):
+                aa.main(["works", "mark", ident, result, "--by", by, "--evidence", "app.log:7", *more])
+        return out.getvalue()
+
+    def iso(self, t):
+        return aa.dt.datetime.fromtimestamp(t).isoformat()
+
+    def test_the_named_clauses_wait_and_the_two_longest_unread_are_picked(self):
+        check = self.land()
+        self.assertEqual(check["clauses"], {"B9": "the next table", "C43": "the next walk"})
+        self.assertEqual(list(check["kept"]), ["A1", "A3"])  # A4 was read last, A2 did not work
+        rows = aa.clause_rows()
+        self.assertEqual((rows["C43"]["live_at"], rows["C43"]["awaits"], rows["B9"]["ref"]), (T, "the next walk", "f" * 40))
+        self.assertEqual([rows[i].get("barred") for i in ("A1", "A3", "B9", "C43", "A4")], [["aaaa1111-build"]] * 4 + [None])
+        self.land(at=T + 50)  # the same landing activated again
+        self.assertEqual(aa.clause_rows()["C43"]["live_at"], T)
+
+    def test_an_older_landing_recovered_late_takes_nothing_back(self):
+        self.land(at=T)
+        self.land(sha="e" * 40, at=T - 50)
+        self.assertEqual((aa.clause_rows()["C43"]["ref"], aa.clause_rows()["C43"]["check_at"]), ("f" * 40, T))
+
+    def test_the_builder_of_the_landing_cannot_read_what_it_listed(self):
+        self.land()
+        for ident in ("C43", "A1"):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark(ident, "pass", "--at", self.iso(T + 10), by="aaaa1111-build")
+            self.assertIn("built this", str(refused.exception), ident)
+
+    def test_works_needs_the_time_of_an_event_after_the_landing(self):
+        check = self.land()
+        for more, why in (((), "when the event happened"), (("--at", self.iso(T - 10)), "between the landing"),
+                          (("--at", self.iso(T + 900)), "between the landing"), (("--at", "noonish"), "when the event happened")):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark("A1", "pass", *more)
+            self.assertIn(why, str(refused.exception), more)
+        self.mark("A1", "pass", "--at", self.iso(T + 10))
+        self.assertNotIn("A1", self.gaps(check, T + 100))
+
+    def test_not_seen_yet_takes_a_date_and_opens_again_when_it_passes(self):
+        check = self.land()
+        for more in ((), ("--until", self.iso(T + 10)), ("--until", self.iso(T + 30 * 86400))):
+            with self.assertRaises(SystemExit) as refused:
+                self.mark("C43", "unseen", *more)
+            self.assertIn("--until", str(refused.exception), more)
+        self.mark("C43", "unseen", "--until", self.iso(T + 3600))
+        self.assertNotIn("C43", self.gaps(check, T + 200))
+        self.assertEqual(self.gaps(check, T + 7200)["C43"][1], True)
+        got = aa.score(aa.clause_rows(), T + 200)
+        self.assertNotIn("C43", got["failing"])  # neither works nor fails
+        self.assertIn("C43", got["waiting"])
+        self.assertIn("C43", aa.score(aa.clause_rows(), T + 3 * 86400)["waiting"])
+
+    def test_open_until_a_reader_marks_each_and_overdue_after_a_day(self):
+        check = self.land()
+        self.assertEqual(self.gaps(check, T + 3600), {i: ("no result", False) for i in ("B9", "C43", "A1", "A3")})
+        self.assertEqual(self.gaps(check, T + 25 * 3600), {i: ("no result", True) for i in ("B9", "C43", "A1", "A3")})
+        with aa.clauses() as rows:  # his own repeated words and the outcome store are no reader
+            rows["A1"]["events"].append({"result": "fail", "at": T + 9, "evidence": "typed again", "reader": "his message"})
+        self.assertIn("A1", self.gaps(check, T + 200))
+        for ident in ("B9", "C43", "A1", "A3"):
+            self.mark(ident, "pass", "--at", self.iso(T + 10))
+        self.assertEqual(self.gaps(check, T + 25 * 3600), {})
+
+    def test_a_later_landing_takes_over_the_clause(self):
+        first = self.land()
+        self.land(sha="d" * 40, at=T + 500, plan={"clauses": {"43": "again"}, "builder": ""})
+        self.assertNotIn("C43", self.gaps(first, T + 25 * 3600))
+        self.assertIn("B9", self.gaps(first, T + 25 * 3600))
+
+    def test_a_fail_on_a_row_that_worked_names_what_landed_between_newest_first(self):
+        history = [{"sha": c * 40, "landed_at": t} for c, t in (("1", T - 400), ("2", T - 250), ("3", T + 20), ("4", T + 500))]
+        with patch.object(aa, "land_history", lambda root=None: history):
+            self.land()
+            said = self.mark("A1", "fail", "--at", self.iso(T + 30))
+            self.assertEqual(aa.clause_rows()["A1"]["events"][-1]["suspects"], ["33333333", "22222222"])
+            self.assertIn("first suspect landed between: 33333333 (also 22222222)", said)
+            self.mark("A2", "fail")  # it did not work before: nothing to suspect
+            self.assertNotIn("suspects", aa.clause_rows()["A2"]["events"][-1])
+
+    def test_due_lists_the_open_check(self):
+        check = self.land()
+        store = Path(self.dir.name) / "o.json"
+        store.write_text(json.dumps({"r": {"sha": "f" * 40, "real_use": check}}))
+        with patch.dict(os.environ, AGENT_OUTCOME_STATE=str(store)), contextlib.redirect_stdout(io.StringIO()) as out:
+            aa.main(["works", "due"])
+        self.assertIn("ffffffff landed", out.getvalue())
+        self.assertIn("C43  no result; shows when: the next walk", out.getvalue())
+
+    def test_a_behaviour_test_seeds_rows_and_the_later_reading_wins(self):
+        table = Path(self.dir.name) / "smoke.md"
+        table.write_text(BEHAVIOUR)
+        self.assertEqual(aa.seed(table, T, timed=lambda ref: 0), 6)
+        rows = aa.clause_rows()
+        self.assertEqual((rows["S5"]["events"][0]["result"], rows["S5-2"]["awaits"]), ("pass", "his next leaning"))
+        self.assertEqual([rows[i]["state"] for i in ("S1", "S4b", "S8", "S9")], ["live", "live", "branch", "live"])
+        self.assertEqual((rows["S1"]["awaits"], rows["S1"]["events"]), ("the next queued job, by 3 Feb", []))
+        self.assertEqual((rows["S4b"]["awaits"], rows["S4b"]["words"]), ("next real use", ["wake up now"]))
+        self.assertEqual(rows["S9"]["events"][0]["result"], "pass")
+        self.assertEqual(aa.seed(table, T, timed=lambda ref: 0), 0)
+
+    def test_a_second_seed_adds_the_list_numbers_to_the_rows_it_has(self):
+        table = Path(self.dir.name) / "audit.md"
+        table.write_text("| A1 | 2 Feb; rows 31, 37, 38 | x | none | none | WORKS | none |\n"
+                         "| A3 | row 25, 22 Dec 18:20 | y | none | none | WORKS | none |\n")
+        aa.seed(table, T, timed=lambda ref: 0)
+        self.assertEqual([aa.clause_rows()[i]["numbers"] for i in ("A1", "A3")], [["31", "37", "38"], ["25"]])
+        self.assertEqual(aa.clause_rows()["A1"]["ask"], "a")  # only the numbers are added
+
+
 class TheTable(unittest.TestCase):
     def test_open_asks_come_first_and_json_keeps_his_words(self):
         asks, meter = aa.audit(said("add the calendar export button", "fix the login page"), [pr(1, "merged")], NOW,

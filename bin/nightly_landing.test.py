@@ -211,7 +211,8 @@ def imported_part(tmp):
     write(tree, {"settings.json": json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": runner}]}]}}),
                  "contracts/bash_guards.json": json.dumps({"handlers": [{"type": "command", "command": inner}]})})
     check("a guard the Bash runner starts can still refuse", nl.guards(tree) == {"hooks/g.py": {inner}}, nl.guards(tree))
-    check("the runner and its catalog are sealed at night", {"hooks/bash-guards.sh", "hooks/bash-guards.py", "contracts/bash_guards.json"} <= nl.RULES)
+    check("the runner and its catalog are sealed at night", {"hooks/bash-guards.sh", "hooks/bash-guards.py", "contracts/bash_guards.json",
+                                                              "hooks/bash-after.sh", "contracts/bash_after.json"} <= nl.RULES)
     check("a shell hook's named script counts, a comment does not", nl.closure(tree, "hooks/s.sh") == {"hooks/s.sh", "bin/deep.py"})
 
 

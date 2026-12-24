@@ -476,7 +476,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("bash-guards-run-from-one-start",
      "Before a Bash call the host starts hooks/bash-guards.sh and nothing else. It runs each guard of "
      "contracts/bash_guards.json in its own copy: a crash, a hang or a missing guard never takes another "
-     "guard's refusal away, and every failure is written down."),
+     "guard's refusal away, and every failure is written down. After a Bash call it starts hooks/bash-after.sh and "
+     "nothing else, which runs contracts/bash_after.json the same way."),
     ("routing-hooks-fire-for-the-tools-they-target",
      "Each settings.json matcher fires for the tool names it is meant to catch and stays off the ones "
      "it is not. This is the bug class that cost a whole session: a matcher that looks right and "
@@ -774,7 +775,8 @@ def hook_commands() -> list[str]:
 
     walk(settings().get("hooks", {}))
     walk(effective_hooks()["UserPromptSubmit"])
-    walk(json.loads(read("settings.json"))["hooks"]["PreToolUse"])  # the one Bash hook itself
+    for event in ("PreToolUse", "PostToolUse"):
+        walk(json.loads(read("settings.json"))["hooks"][event])  # the one Bash hook itself
     if "$HOME/.agents/hooks/bash-guards.sh" in out and '"$root/hooks/bash-guards.py"' in read("hooks/bash-guards.sh"):
         out.append("$HOME/.agents/hooks/bash-guards.py")  # started by it
     return out
@@ -1685,9 +1687,9 @@ def check_session_cleanup_learns_first() -> None:
     check(apps.returncode == 0, "bin/app_leftovers.test.py failed:\n" + apps.stdout[-2000:] + apps.stderr[-1000:])
     parking = run(["/usr/bin/python3", str(ROOT / "bin/session_park.test.py")])
     check(parking.returncode == 0, "bin/session_park.test.py failed:\n" + parking.stdout[-2000:] + parking.stderr[-1000:])
-    settings = json.loads((ROOT / "settings.json").read_text())
+    wired = settings()
     for event in ("SessionStart", "SessionEnd", "PostToolUse"):
-        cmds = [h.get("command", "") for g in settings["hooks"].get(event, []) for h in g.get("hooks", [])
+        cmds = [h.get("command", "") for g in wired["hooks"].get(event, []) for h in g.get("hooks", [])
                 if event != "PostToolUse" or g.get("matcher") == "Bash"]
         check(any(c.endswith("bin/session-reaper.py hook") for c in cmds), f"{event} does not start bin/session-reaper.py hook")
     for script in ("session-reaper.py", "session_learning.py"):
@@ -2318,10 +2320,12 @@ def check_routing_no_undeclared_trigger_collisions() -> None:
 
 
 def check_bash_guards_run_from_one_start() -> None:
-    for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"]["PreToolUse"]
-                if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
-    check(for_bash == ["$HOME/.agents/hooks/bash-guards.sh"],
-          f"PreToolUse starts more than hooks/bash-guards.sh for a Bash call: {for_bash}. Add a guard to contracts/bash_guards.json.")
+    for event, entry, catalog in (("PreToolUse", "hooks/bash-guards.sh", "contracts/bash_guards.json"),
+                                  ("PostToolUse", "hooks/bash-after.sh", "contracts/bash_after.json")):
+        for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"][event]
+                    if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
+        check(for_bash == ["$HOME/.agents/" + entry],
+              f"{event} starts more than {entry} for a Bash call: {for_bash}. Add a guard to {catalog}.")
     result = run(["python3", str(ROOT / "hooks/bash-guards.test.py")])
     check(result.returncode == 0, f"Bash guard runner regressions failed:\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
 
@@ -2446,7 +2450,8 @@ def _declared_config_parts() -> set[str]:
     are excluded too: a per-user overlay (e.g. a real connectors/<project>.json created from the
     example) is not tracked config and carries no contract — only the tracked template does.
     """
-    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json"}
+    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
+                       "contracts/bash_after.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
@@ -4397,7 +4402,8 @@ def check_quota_soft_stop_and_resume_stay_wired() -> None:
     check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
           "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
     hooks_cfg = effective_hooks()
-    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash"), ("PostToolUse", None), ("UserPromptSubmit", None),
+    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash"), ("PostToolUse", "Bash"),
+                           ("PostToolUse", "^(?!Bash$).*$"), ("UserPromptSubmit", None),
                            ("SessionStart", None), ("StopFailure", "rate_limit")):
         wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
                  and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]

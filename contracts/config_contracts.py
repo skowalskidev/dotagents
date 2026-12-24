@@ -103,6 +103,23 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
                      "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
     },
+    "hooks/bash-after.sh": {
+        "mission": "The checks after a Bash command cost one start, on a busy machine too.",
+        "purpose": "The one PostToolUse hook for Bash: hands the call to hooks/bash-guards.sh after, which runs contracts/bash_after.json from one start.",
+        "criteria": [
+            "It is the only hook settings.json starts after a Bash call; every other tool keeps its own hooks.",
+            "Each check gets the input, arguments, folder and environment it had as its own program; every text it gives reaches the agent word for word, in catalog order (hooks/bash-guards.test.py).",
+            "A check that crashes, hangs or is missing never stops another one and is one row in state/config-events/bash-guards.jsonl with hook_event PostToolUse.",
+            "`touch ~/.config/agents/bash-after-apart`, or a broken runner, runs each check as its own program with the same answer.",
+            "On Codex a failed check still ends the turn, and bin/agent_runtime.py runs the attention and quota checks itself, once per native call.",
+        ],
+    },
+    "contracts/bash_after.json": {
+        "mission": "One list of the checks that see a finished Bash call.",
+        "purpose": "Command and time limit of each check hooks/bash-after.sh runs, in the order their texts are shown.",
+        "criteria": ["Readers of the wiring get these checks through config_events.expand.",
+                     "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
+    },
     "bin/claude_login.py": {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
@@ -345,6 +362,7 @@ CONTRACTS: dict[str, dict] = {
             "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
             "Refuses a landing that adds a bin/, hooks/, skill, reference or agent role name that no contracts/glossary.json row with a source covers, and --diff and --check say so first; only added names are judged, so a landing with no new part is never refused, and the check reads Git alone (bin/config-land-check.test.py test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones).",
+            "Refuses a landing whose new or changed DO / DON'T line in rules/, references/, KPIS.md or a skill has neither the owner's dated words nor a Source: line, and prints the line to add; old, moved and restored lines pass (test_a_new_rule_line_needs_his_words_or_a_source).",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
             "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through an already-present object or a checked Git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides; a protocol-aware run collects the selection once, checks every requested outer verdict, and runs each cached or newly required reference ID once, including on local fallback. Missing, foreign or conflicting evidence cannot pass or assign rollback blame. The landing_reference_criteria receipt counts selected, requested, observed and unresolved work (bin/config-land-check.test.py).",
@@ -848,6 +866,7 @@ CONTRACTS: dict[str, dict] = {
             "state/config-health.md is rewritten only when its findings change and removed when none remain; bin/nightly_learning.py reads it as a lessons source and runs a scan before each run.",
             "session-line prints nothing when healthy and reports its own exception as a CONFIG BROKEN line instead of failing silently.",
             "Python 3.9+, standard library only; keep bin/config_health.test.py passing under /usr/bin/python3.",
+            "A landing with a clause nobody marked 24 h after it, or a not-seen-yet date that passed, is one health line, told to the config lead once (bin/config_health.test.py).",
         ],
     },
     "bin/config_events.py": {
@@ -1539,6 +1558,7 @@ CONTRACTS: dict[str, dict] = {
             "Carries the banned hedge-word list that config-contract.test.py enforces. Each banned "
             "word hides a missing number; the fix is the number, never a narrower check.",
             "Orders each rule that came from Simon: the rule, his raw words with the date, DO, DON'T, EXAMPLE, TEST, pointer; private parts become a generic word in square brackets and media becomes a description in words.",
+            "Has the commit that writes a DO / DON'T line name its origin: Simon's words with the date, or a source; 'his order' is no source.",
             "Defines a mission as an OUTCOME that can decide a diff, distinct from `purpose` which "
             "states what the part is.",
             "Bans re-explaining a config part the file already references or that self-describes: name "
@@ -2387,6 +2407,7 @@ CONTRACTS: dict[str, dict] = {
             "A rule about the replies to him is kept only with the daily count that covers it. A text he asked for is answered by the reply that holds it, 'close it' is proven by the closed PR, and the second look replaces a paragraph with the fuller reply (bin/ask_audit.test.py).",
             "With --file, once FILES is on, each open ask goes to the live Orchestrator of its scope in his words, once per 24 hours until it is settled, repeated ones first, 8 per message with a count of the rest. Holds, waiting and settled asks are never sent; with nobody live the row waits and no agent is started (bin/ask_audit.test.py OpenAsksGoToTheirOwner).",
             "It merges, spends and answers nothing and writes to no person. His words stay in state/auditor on this machine, never in the repo.",
+            "A config landing reopens each clause its commits name and picks the two working rows read longest ago; only a marked reading after it closes one, a pass or fail names the event time, not seen yet names a date within 14 days, the session that drafted the landing is refused, and a fail on a worked row names the landings between the two looks (bin/ask_audit.test.py AfterALanding).",
         ],
     },
     "bin/quiet_reports.py": {
@@ -4193,6 +4214,7 @@ CONTRACTS: dict[str, dict] = {
             "Park human or external dependencies with owner, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from missing-proof Stop debt on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain actionable. Replay all 36 parked asks (outcome_verification.test.py).",
             "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop only. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
+            "A live config landing writes its behaviour check on its own outcome row: the clause ids of its Clause: lines, each with the event its Observe: line waits for, and the drafting session; reading it never stops a landing and a failure to write it is a finding (bin/outcome_verification.test.py LandingBehaviourCheck).",
         ],
     },
     "bin/kpi.py": {
@@ -4599,7 +4621,9 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
-            "In quiet minutes `docker exec <container> psql` against the container's own database and a read of the local registry pass; any host, address, service or unread value beside psql is refused (bin/connector_registry.test.py).",
+            "In quiet minutes `docker exec <container> psql` against the container's own database and a read of the local registry pass; any remote host, address, service or unread value beside psql is refused (bin/connector_registry.test.py).",
+            "In quiet minutes a psql that names a loopback server itself (-h/--host or a postgres:// URL) passes; no -h, a variable, a second or remote host, a service, PGHOSTADDR, \\connect or an ssh tunnel in the command is refused (bin/connector_registry.test.py).",
+            "A written file or proven Python file edit is data only while nothing else in the command can run a file (syntax checks, mkdir/rm/chmod, GitHub views and /dev/null redirects run none); a `sh -c` string is judged on every path; a `git ... --` path or an imported name is no call; a global flag does not make a supabase subcommand local; the refusal names the allowed way in one line (bin/connector_registry.test.py).",
             'Recording an exact same-boundary catalog route updates only existing private health metadata; it stays catalog-only and route_env still refuses local execution, while unknown and foreign routes fail (connector_registry.test.py).',
             "Generate a complete mode-600 boundary capability catalog; refresh from registry metadata, omit secret/auth values and recipes, export only work metadata, and expose imported home-only routes without granting local execution.",
             "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",

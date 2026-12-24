@@ -14,6 +14,8 @@ guard that is too late lets the command through. Here Python starts once and eac
 - if this runner itself breaks, each guard is started as its own program, the old way: here when only the forking fails,
   by hooks/bash-guards.sh when this file is missing, cannot start or is killed;
 - every reason ends with the name of the guard that gave it;
+- `bash-guards.py after` runs the checks after a command the same way, from contracts/bash_after.json. The command has
+  run, so there is nothing to decide: combine_after() passes on every text as it was given;
 - Codex stops a command when any guard fails. bin/agent_runtime.py sets AGENT_BASH_GUARDS_STRICT, and then a failed
   guard ends this program with exit 3. Claude Code lets the command go on, as its own rule for a failed hook says.
 """
@@ -35,6 +37,7 @@ import argparse, contextlib, datetime, fcntl, hashlib, re, shutil, subprocess, t
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "contracts/bash_guards.json"
+AFTER = ROOT / "contracts/bash_after.json"
 ORDER = ("deny", "defer", "ask", "allow")
 EVENT = "PreToolUse"
 ENDS_AFTER = 70  # seconds; the hook has 90, so bash-guards.sh can still ask each guard itself
@@ -270,7 +273,51 @@ def combine(runs: list[dict], tool_input: dict) -> dict:
     return answer
 
 
-def note_failures(runs: list[dict], session: str, state: Path | None = None) -> None:
+def combine_after(runs: list[dict]) -> dict:
+    """One answer for the checks after a command, each text word for word and in catalog order. Exit 2 shows its stderr
+    to the agent, as `decision: block` does (https://code.claude.com/docs/en/hooks, PostToolUse decision control)."""
+    blocks: list[str] = []
+    notes: list[str] = []
+    messages: list[str] = []
+    other: dict = {}
+    answer: dict = {}
+    for run in runs:
+        if run["rc"] == 2:
+            blocks.append(run["err"].strip())
+        if run["rc"] != 0:
+            continue
+        try:
+            said = json.loads(run["out"])
+        except ValueError:  # Claude Code keeps plain text to itself here; the Codex adapter shows it to the agent
+            if run["out"].strip() and os.environ.get("AGENT_HOOK_HOST") == "codex":
+                notes.append(run["out"].strip())
+            continue
+        if not isinstance(said, dict):
+            continue
+        inner = said.get("hookSpecificOutput") or {}
+        if said.get("decision") == "block":
+            blocks.append(said.get("reason") or "")
+        if inner.get("additionalContext"):
+            notes.append(inner["additionalContext"])
+        if said.get("systemMessage"):
+            messages.append(said["systemMessage"])
+        if said.get("continue") is False and "continue" not in answer:
+            answer.update({"continue": False, "stopReason": said.get("stopReason") or ""})
+        for key, value in inner.items():
+            if key not in ("hookEventName", "additionalContext"):
+                other.setdefault(key, value)
+    if blocks:
+        answer.update(decision="block", reason="\n\n".join(blocks))
+    if notes:
+        other["additionalContext"] = "\n\n".join(notes)
+    if other:
+        answer["hookSpecificOutput"] = {"hookEventName": "PostToolUse", **other}
+    if messages:
+        answer["systemMessage"] = "\n".join(messages)
+    return answer
+
+
+def note_failures(runs: list[dict], session: str, state: Path | None = None, event: str = EVENT) -> None:
     """Write down each guard that crashed or ran out of time, and its first clean run after that."""
     state = state or Path.home() / ".agents/state/config-events"
     failing = state / "bash-guards-failing"
@@ -280,12 +327,12 @@ def note_failures(runs: list[dict], session: str, state: Path | None = None) -> 
         marked = set()
     rows = []
     for run in runs:
-        name = run["part"].replace("/", "__")
+        name = run["part"].replace("/", "__") + ("" if event == EVENT else f"@{event}")
         good = run["rc"] in (0, 2)
         if good and name not in marked:
             continue
         row = dict(ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), kind="hook_ok" if good else "hook_error",
-                   component=run["part"], hook_event=EVENT, session_id=session)
+                   component=run["part"], hook_event=event, session_id=session)
         if good:
             (failing / name).unlink(missing_ok=True)
         else:
@@ -307,8 +354,12 @@ def note_failures(runs: list[dict], session: str, state: Path | None = None) -> 
 
 def main() -> int:
     signal.alarm(ENDS_AFTER)
+    after = sys.argv[1:] == ["after"]
     raw = sys.stdin.buffer.read()
-    handlers = catalog()
+    handlers = catalog(AFTER) if after else catalog()
+    if after:  # Codex runs two of them inside its own adapter (bin/agent_runtime.py) and names them here
+        done = os.environ.get("AGENT_BASH_AFTER_DONE", "").split()
+        handlers = [h for h in handlers if part(h["command"]) not in done]
     try:
         runs = run_forked(handlers, raw)
     except Exception:  # noqa: BLE001 - this runner's own fault never switches the guards off
@@ -319,15 +370,16 @@ def main() -> int:
         payload = {}
     payload = payload if isinstance(payload, dict) else {}
     given = payload.get("tool_input")
-    answer = combine(runs, given if isinstance(given, dict) else {})
+    answer = combine_after(runs) if after else combine(runs, given if isinstance(given, dict) else {})
     if answer:
         print(json.dumps(answer))
         sys.stdout.flush()
     try:
-        note_failures([*runs, dict(part="hooks/bash-guards.py", rc=0)], str(payload.get("session_id") or ""))
+        note_failures([*runs, dict(part="hooks/bash-guards.py", rc=0)], str(payload.get("session_id") or ""),
+                      event="PostToolUse" if after else EVENT)
     except OSError as exc:
         print(f"bash-guards: a failed guard could not be written down: {exc}", file=sys.stderr)
-    failed = [run["part"] for run in runs if run["rc"] not in (0, 2)]
+    failed = [run["part"] for run in runs if run["rc"] not in ((0,) if after else (0, 2))]
     if failed and os.environ.get("AGENT_BASH_GUARDS_STRICT") == "1":
         print("failed: " + ", ".join(failed), file=sys.stderr)
         return 3

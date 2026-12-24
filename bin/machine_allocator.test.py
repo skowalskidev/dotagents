@@ -3883,7 +3883,8 @@ class FleetEventHooks(unittest.TestCase):
         cfg = SOURCE.parent.parent
         catalog = json.loads((cfg / 'contracts/prompt_hooks.json').read_text())['handlers']
         command, = [h['command'] for h in catalog if 'machine_allocator.py' in h['command']]
-        settings = json.loads((cfg / 'settings.json').read_text())['hooks']
+        import config_events
+        settings = config_events.expand(json.loads((cfg / 'settings.json').read_text())['hooks'], cfg)
         for event in ('PostToolUse', 'SessionStart', 'Stop', 'SessionEnd'):
             commands = [h['command'] for group in settings[event] for h in group['hooks']]
             self.assertIn(command, commands)
