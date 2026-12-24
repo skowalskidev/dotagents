@@ -523,6 +523,13 @@ def test_protocol_attempts_require_complete_current_verdicts():
                   "the previous failure must survive as diagnostics only when attributing the retry")
 
 
+def test_a_first_failure_keeps_what_it_said_when_the_rerun_passes():
+    said = "FAIL  one-part\n      the promise\n      -> AssertionError: 3 != 4\n         line 12\nFAIL  other\n      its promise\n      -> not asked\n"
+    suite = subprocess.CompletedProcess([], 1, "PASS  fine\n", said)
+    check(mod.first_failure(suite, ["one-part"]) == ["one-part: -> AssertionError: 3 != 4", "one-part: line 12"],
+          f"first failure text lost: {mod.first_failure(suite, ['one-part'])}")
+
+
 def test_reference_scope_fallback_and_foreign_outer_verdict():
     from threading import Event
     first, fresh = "skills-frontmatter-is-portable", "repro-readme-counts-are-live"

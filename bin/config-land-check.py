@@ -895,6 +895,23 @@ def local_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
+def first_failure(suite, wanted, room=12):
+    """The lines a failed criterion printed after its name and its statement, at most room for each."""
+    lines = ((suite.stdout or "") + "\n" + (suite.stderr or "")).splitlines()
+    out = []
+    for n, line in enumerate(lines):
+        named = FAIL_LINE.match(line)
+        if named and named[1] in wanted:
+            said = []
+            for text in lines[n + 2:]:
+                if FAIL_LINE.match(text) or PASS_LINE.match(text) or len(said) == room:
+                    break
+                if text.strip():
+                    said.append(f"{named[1]}: {text.strip()[:300]}")
+            out += said
+    return out
+
+
 def rerun_failed_once(root, suite, what, budget):
     """Rerun only the criteria a pre-land run named as failed, once, as post-merge does: a load flake passes,
     a real break fails again. Passes only when every one of them reports PASS on the rerun (2026-12-03: three
@@ -905,6 +922,8 @@ def rerun_failed_once(root, suite, what, budget):
     if not wanted:
         return suite
     note(f"{what} has unresolved criteria {', '.join(wanted)}; rerunning those once")
+    for line in first_failure(suite, wanted):  # a pass on the rerun left no trace of what failed (four landings, 23 Dec 2026)
+        note("  first run: " + line)
     exact = supports_exact_ids(root)
     try:
         again = run_suite(root, *criterion_args(wanted, exact), timeout=budget)
@@ -1207,7 +1226,8 @@ def saved_cases_problem(root, files):
 
 
 def record_receipts(problems):
-    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=land-receipts). Never fails --diff."""
+    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=land-receipts): one row per real try to queue
+    a landing. A preview that names a missing line is the feature at work, no miss (24 Dec 2026). Never fails the caller."""
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import orchestrator_log
@@ -1517,6 +1537,11 @@ def report(root, row, text):
     terminal (HC_TERMINAL_ID) when it has one."""
     with open(os.path.join(common_dir(root), POST_LOG), "a", encoding="utf-8") as f:
         f.write(json.dumps({**row, "at": now_iso()}) + "\n")
+    if common_dir(root) == os.path.realpath(os.path.expanduser("~/.agents/.git")):  # the real-use reader follows this log
+        import orchestrator_log
+        with contextlib.suppress(OSError, ValueError):
+            orchestrator_log._append([dict(t="post-merge-suite", at=now_iso(), epoch=time.time(), sha=row.get("sha"), result=row.get("result"))],
+                                     orchestrator_log.log_path())
     print(text)
     terminal = os.environ.get("HC_TERMINAL_ID")
     if terminal:
@@ -1843,7 +1868,6 @@ def main():
         bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
         problems = receipt_problems(bodies, root, changed_files(root, base, "HEAD"),
                                     git(root, "merge-base", base, "HEAD"), "HEAD")
-        record_receipts(problems)
         for decision in reuse_decisions(bodies):
             print(f"Simon decision for the hand-back: {decision}")
         # The land check refuses these after a queue wait; say so now, before the branch is queued.

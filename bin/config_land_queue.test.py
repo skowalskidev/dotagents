@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+os.environ["AGENT_ORCHESTRATOR_LOG"] = tempfile.mkdtemp(prefix="land-queue-log-") + "/log.jsonl"  # never the live one
 import config_branches as cb  # noqa: E402
 import config_land_queue as q  # noqa: E402
 
@@ -292,6 +293,9 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
         FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
     except ValueError as e:
         check("land check would refuse" in str(e), f"refusal does not say why: {e}")
+    log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
+    seen = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    check([r["t"] for r in seen] == ["land-receipts"] and seen[0]["missing"] > 0, f"a refused landing left no count: {seen}")
     body = ("fix(bare): add the lines\n\nEvidence: 2026-12-12 a refused landing.\nPrior fix: abc1234.\n"
             "Practice: https://example.com/doc\nKPI: speed +\n")
     (bare / "bare2.txt").write_text("x")
