@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 DAY = 86400
 SOURCE = "his-question"
+ENDED = ("closed", "withdrawn")
 NEXT = "Put it to him again, alone and with its reply words, or withdraw it with a reason"
 ACT_NEXT = 'Name it on every list until he did it (close with --evidence "done: <proof>"), or withdraw it with a reason'
 
@@ -208,7 +209,7 @@ def rows(root):
 
 def closed_since(question, stored, shut):
     """Whether its row was closed, answered or withdrawn, after he was last asked."""
-    return any(r["state"] == "closed" and same(of_row(r), question) and question["last"] <= shut.get(i, question["last"]) for i, r in stored.items())
+    return any(r["state"] in ENDED and same(of_row(r), question) and question["last"] <= shut.get(i, question["last"]) for i, r in stored.items())
 
 
 def of_row(row):
@@ -227,14 +228,14 @@ def keep(root, days=3, now=None, since=0):
                for r in obligations.store_rows(root) if r.get("t") == "open" and r.get("source") == "handoff"]
     alone = alone + acts(replies + reports)
     stored, shut = rows(root)
-    mine = {i: of_row(r) for i, r in stored.items() if r["state"] != "closed"}
+    mine = {i: of_row(r) for i, r in stored.items() if r["state"] not in ENDED}
     asked = alone + list(mine.values())
     states = obligations.pr_states(root, sorted({n for q in asked + bundled for n in q["prs"]}))
     over = lambda q: answer(q, said, asked) or ended(q, states)  # noqa: E731
     opened = closed = 0
     for q in alone:
         old = next((r for r in stored.values() if same(of_row(r), q)), None)
-        if q["last"] < since or old and (old["state"] != "closed" or q["last"] <= shut.get(old["id"], now)):
+        if q["last"] < since or old and (old["state"] not in ENDED or q["last"] <= shut.get(old["id"], now)):
             continue
         if over(q if not old else {**q, "first": shut[old["id"]]}):
             continue

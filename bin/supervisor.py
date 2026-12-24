@@ -933,7 +933,7 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
     if dry or not config_home.is_home()[0]: return dict(status='not here')
     with pass_lock('overdue.lock') as got:
         if not got: return dict(status='alerts in flight')
-        roots = {Path(p).parent.parent for p in obligations.REGISTRY.read_text().splitlines()} if obligations.REGISTRY.is_file() else set()
+        roots = obligations.named_roots()
         roots.update(Path(p) for p in (read_json(state_dir()/'asks-pass.json') or {}))
         roots.add(HOME/'.agents')
         if cwd:

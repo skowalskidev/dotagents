@@ -317,7 +317,7 @@ def rows(root, until):
     """The obligations file: what someone wrote down to do."""
     out = []
     for r in obligations.store_state(Path(root))[0].values():
-        closed = r.get("state") == "closed"
+        closed = r.get("state") in ("closed", "withdrawn")
         t = float(closed and r.get("since") or r.get("ts") or r.get("since") or 0)
         why = str(r.get("reason") or "") if closed else ""  # the obligations file keeps the closing evidence here
         proven = bool(NAMES_PROOF.search(why))
