@@ -191,7 +191,7 @@ class OverdueRowsAcrossRoots(Base):
     def test_an_old_backlog_told_for_the_first_time_is_not_called_new(self):
         day,typed=86400,dict(source='request',next=self.ob.TYPED_NEXT,evidence=None,next_check_at=None)
         self.seed(id='old-report',source='handoff'); self.seed(id='old-words',**typed); self.seed(id='today',ts=10000+2*day)
-        with mock.patch.object(self.ob,'TYPED_DAILY',True), mock.patch.object(self.ob,'typed_daily',return_value=0):
+        with mock.patch.object(self.ob,'typed_daily',return_value=0):
             self.passing(11000+2*day)
         text=self.sent[0][1]
         self.assertIn('1 rows new or changed, and 1 older ones never confirmed as told before; 1 of the 2 are asks he typed',text)
@@ -203,8 +203,9 @@ class OverdueRowsAcrossRoots(Base):
         for row in (ask('first',10000),ask('second',11000),ask('young',2*day),ask('planned',10000,next='ask the vendor'),ask('done',10000)): ob.store_add(self.root,row)
         ob.store_add(self.root,dict(t='close',id='done',ts=10001,evidence='#1'))
         lists=lambda:[[l.split(' |')[0][2:] for l in text.splitlines() if l.startswith('- ')] for _,text in self.sent if 'Daily list' in text]
-        self.passing(11000+day); self.assertEqual((ob.TYPED_DAILY,lists()),(False,[]),'off until the backlog is read')
-        self.sent.clear(); ob.TYPED_DAILY=True; self.addCleanup(setattr,ob,'TYPED_DAILY',False)
+        self.assertTrue(ob.TYPED_DAILY)
+        with mock.patch.object(ob,'TYPED_DAILY',False): self.passing(11000+day)
+        self.assertEqual(lists(),[],'one switch turns it off'); self.sent.clear()
         answers,typed=['pending','pending',True],[]
         for at in (11000+day,11300+day,11600+day):
             self.passing(at,send=lambda root,text:typed.append(text) or answers.pop(0))
