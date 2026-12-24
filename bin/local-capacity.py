@@ -734,7 +734,7 @@ def simulator_pressure():
     try:
         if PRESSURE_FIXTURE is not None:
             fixture = json.loads(PRESSURE_FIXTURE.read_text())
-            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os"}:
+            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os", "update"}:
                 raise ValueError("invalid pressure fixture")
             load, cores = fixture["load"], fixture["cores"]
         else:
@@ -906,6 +906,31 @@ def critical_memory_reason(memory):
     """The one memory line a priority run still observes on macOS: kernel pressure critical."""
     if (memory or {}).get("memory_pressure_level", 0) >= 4:
         return "macOS memory pressure critical; even a priority run waits"
+    return None
+
+
+def update_prepares():
+    """True while macOS prepares an update in the background: its worker alone took 97% to 141% of a core for hours on 24 Dec 2026."""
+    if PRESSURE_FIXTURE is not None:
+        return bool(json.loads(PRESSURE_FIXTURE.read_text()).get("update"))
+    if sys.platform != "darwin":
+        return False
+    try:
+        rows = subprocess.run(["ps", "-Ao", "pcpu=,comm="], capture_output=True, text=True, timeout=5).stdout.splitlines()
+        return any("UpdateBrain" in row and float(row.split()[0].replace(",", ".")) >= 20 for row in rows)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return False
+
+
+def simulator_waits(load, cores, others):
+    """Why a simulator does not start now, or None. Beside suites or a stack it held this kind of machine over 5 load units per
+    core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself."""
+    if others:
+        return "other heavy work runs here (%s)" % "; ".join(others)
+    if load > LOAD_PER_CORE * cores:
+        return "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
+    if update_prepares():
+        return "macOS prepares an update in the background"
     return None
 
 
@@ -2346,6 +2371,15 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
             raise Busy(own_lease_text(mine, orphan_release_hint(root, mine_slot, mine)))
+        if not is_priority:
+            why = simulator_waits(sample[1], sample[2], [holder_text(lease) for lease in held if not lease["simulator"]]) if simulator else None
+            if why:
+                raise Busy("simulator deferred: %s. Test pages in the phone-size browser meanwhile; `native_reach.py` says "
+                           "whether this change needs a simulator at all" % why)
+            walk = next(((name, lease) for name, lease in zip(SLOTS, states) if lease and lease["simulator"]), None)
+            if walk and not simulator:
+                raise Busy("heavy step deferred: a simulator run has this machine to itself (%s); place this step on another "
+                           "machine or wait for its end" % waiting_holder_text(root, *walk))
         if second_slot_only and not states[0]:
             raise Busy("the run holding the legacy native lock finished while this one waited; retry once")
         legacy_lanes = len(bridge_paths(root)) + int((legacy_slot_dir() / "slot.d").exists())
