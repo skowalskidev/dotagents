@@ -318,6 +318,7 @@ test_a_report_returned_in_the_parent_agent_call_is_done()
 
 
 # The note tells an agent's message from Simon's words: the message counter never delays or drops it.
+@patch.dict('os.environ', {'HC_TERMINAL_ID': 't-fixture'})  # an unattended run has no terminal of its own
 def test_the_send_is_noted_before_it_is_counted_and_a_bad_counter_costs_nothing():
     import time
     sys.path.insert(0, str(SCRIPT.parent))
