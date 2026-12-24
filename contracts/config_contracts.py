@@ -4081,11 +4081,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names five KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names ten KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
-            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
+            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, and All KPIs together stands last; every change is judged against all ten, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
@@ -5391,6 +5391,21 @@ KPI_HOMES = {
         ),
         'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'All KPIs together': {
+        'DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'on the whole KPI list, from his ask to the checked result'},
+            {'home': '`KPIS.md` § Units', 'phrase': "never trades one unit's SLI for another's"},
+        ),
+        "DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.": (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': "DON'T give an agent a KPI of its own to push:"},
+        ),
+        'EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
         ),
     },
 }

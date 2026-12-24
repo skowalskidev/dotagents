@@ -5216,7 +5216,7 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     kpis = read("KPIS.md")
     for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
                  "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
-                 "9. **Written in the config's language.**", "judged against them too, so against all nine"):
+                 "9. **Written in the config's language.**", "10. **All KPIs together.**", "judged against them too, so against all ten"):
         check(need in kpis, f"KPIS.md lost: {need}")
     homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
     check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
@@ -5226,7 +5226,7 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
     check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
           == ["references/code-best-practices.md § Mainstream furst", "/sk:agent-config-updaet"], "a misspelled section or skill goes unseen")
-    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["8 Full rules lines for 9 KPIs"], "a KPI without its pointer goes unseen")
+    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["9 Full rules lines for 10 KPIs"], "a KPI without its pointer goes unseen")
     for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
         check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
     check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),
