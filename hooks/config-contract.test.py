@@ -2218,7 +2218,7 @@ def check_paths_config_lives_in_agent_home() -> None:
 
 _CLAUDE_OWN_VARS = re.compile(r"CLAUDE_(PROJECT_DIR|CODE_[A-Z0-9_]+|CONFIG_DIR|SESSION_ID|ENV_FILE|"
                               r"HAIKU_JUDGE[A-Z0-9_]*|PROJECTS_DIR|SESSION_ENV_DIR|ACCOUNT_FILE|"
-                              r"MODEL_CATALOG_DIR|ONLY_EVENTS|TIER_ALIASES|SETTINGS|JSON|CALLS|FAIL|BIN|HOME)$")
+                              r"MODEL_CATALOG_DIR|ONLY_EVENTS|TIER_ALIASES|SETTINGS|JSON|CALLS|FAIL|BIN|HOME|PID)$")
 
 
 def check_naming_no_pre_dotagents_names() -> None:
