@@ -133,6 +133,25 @@ class ByItself(unittest.TestCase):
         self.steps("todo", "blocked", "todo", "todo", "todo", "todo")
         self.assertEqual(self.tick(5400), 2)
 
+    def test_what_github_and_the_plans_own_log_say_is_done_reaches_the_check(self):
+        import ask_audit
+        pr = lambda n, state, t, title: {"id": f"PR#{n}", "kind": "pr", "number": n, "state": state, "t": t, "text": f"{title}\nbody"}
+        commits = [{"id": f"COMMIT {i}", "state": "on main", "t": self.now - i, "text": "x" * 240} for i in range(400)]  # crowds the rest out
+        log = [f"- {i // 60:02}:{i % 60:02} note {i} " + "y" * 200 for i in range(400)] + ["- [x] 14:05 cleaned the branches of the theme repo", "- a loose remark"]
+        board = SimpleNamespace(read_plan=lambda path: ("\n".join(log), "", {"sections": self.sections}))
+        self.steps("todo", "todo", "todo")
+        self.sections[0]["summary"] = "waits for #7"
+        with patch.object(aud, "dashboards", lambda: board), patch.object(ask_audit, "commits", lambda until: commits), \
+                patch.object(ask_audit, "read_chats", lambda *a: ([{"t": self.now - 60, "text": "merge https://github.com/o/r/pull/12"}], [])), \
+                patch.object(ask_audit, "pull_requests", lambda root, until: [pr(12, "merged", 1, "old one"), pr(7, "closed, not merged", 2, "other"), pr(9, "open", 3, "unnamed")]):
+            self.tick()
+        text = self.calls[0]
+        for want in ("[PR#12] merged: old one", "[PR#7] closed, not merged: other", "- [x] 14:05 cleaned the branches of the theme repo", "note 399 "):
+            self.assertIn(want, text)
+        for gone in ("[PR#9]", "a loose remark", "note 0 "):   # older than what fits, or no log line
+            self.assertNotIn(gone, text)
+        self.assertIn("a dated log line that covers it ends that finding", aud.role()["instructions"])
+
     def test_a_changed_plan_gets_one_look_at_the_end_of_the_day(self):
         self.steps("doing", "doing")
         self.tick()
