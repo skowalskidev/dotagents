@@ -214,6 +214,14 @@ def standing_clause(text):
                     and re.search(r'\b(?:auto[- ]?)?merg\w*\b', text,re.I)))
 
 
+# He dictates on without a stop: "merge <link> and <link> the sre bot needs a fix ..." is an order, then a second sentence.
+RUN_ON = re.compile(r'\s+(?=(?:also\s+)?the\s+sre[- ](?:bot|agent)\s+(?:needs|should|must|has to)\b)', re.I)
+# A second sentence that points back, names a PR, sets a time or holds anything may restrict the order before it: the whole
+# clause drops, as it did before. "only hold off on ..." states what the bot should do.
+TIED_BACK = re.compile(r"\b(?:it|this|that|them|these|those|first|before|after|until|unless|once|when|if|wait|then|not|yet|never|stop|cancel)\b"
+                       r"|\b(?:do|does|is|should|can|wo)n['\u2019]?t\b|\bdo not\b|(?<!only )\bhold\b|/pull/|#\d|\b\d{3,}\b", re.I)
+
+
 def finite_merge_text(text):
     """Keep independent finite clauses and vetoes; scoped merge prose cannot authorize an ordinary PR."""
     if not (SRE_CLASS.search(text) or PATH_GLOB.search(text)):
@@ -225,7 +233,11 @@ def finite_merge_text(text):
         veto = re.match(r"^(?:please\s+)?(?:hold|cancel|stop merging|never merge|do not merge|don't merge)\b", clause, re.I)
         if not merge or veto or not (SRE_CLASS.search(clause) or standing_clause(clause)):
             keep.append(clause)
-    return text if len(parts)==len(keep) else ' '.join(keep)
+            continue
+        head, *tail = RUN_ON.split(clause, maxsplit=1)
+        if tail and FINITE.search(head) and not SRE_CLASS.search(head) and not standing_clause(head) and not TIED_BACK.search(tail[0]):
+            keep.append(head)
+    return text if keep == parts else ' '.join(keep)
 
 
 def class_merge_quote(quote):
@@ -1679,8 +1691,48 @@ def leanings(prompt: str) -> list:
     return [(n, sentence, g.asks(prompt)) for n in numbers if n and n not in ordered for sentence in [g.leaning(prompt, n)] if sentence]
 
 
+# A whole message that orders the PRs of a list and names none: "merge all four", "ok merge all the cleanup prs".
+LIST_ORDER_RE = re.compile(
+    r"\W*(?:(?:ok(?:ay)?|yes|yep|and|so|then|now|please|pls|great|cool)\W+)*(?:auto[- ]?)?merge\s+"
+    r"(?:all(?:\s+of)?(?:\s+(?:them|these|those))?|(?:them|these|those)\s+all|both(?:\s+of)?(?:\s+(?:them|these|those))?|them|these|those)"
+    r"(?:\s+(?P<count>two|three|four|five|six|seven|eight|nine|ten|\d{1,2}))?"
+    r"(?:\s+(?:the\s+)?(?P<group>(?!(?:prs?|pull|now|please|then|too|later|tomorrow|tonight|after|first|when|if|not|once)\b)[a-z][a-z-]*))?"
+    r"(?:\s+(?:prs?|pull requests?))?(?:\s+(?:now|please|then|too))*[\s.!]*", re.I)
+_COUNTS = {word: n for n, word in enumerate("two three four five six seven eight nine ten".split(), 2)}
+
+
+def list_orders(prompt: str, reply: str) -> list:
+    """[(number, his message)] for a typed order that names no PR and answers the list his last reply asked him to merge.
+    The reply only names which PRs his words mean, as for the merge guard (bin/typed_messages.py handback_merge_list). One ask
+    in the reply, two PRs or more, the count he said and the group he named; else none, and the order stays unbound."""
+    g = _typed()
+    said = LIST_ORDER_RE.fullmatch(" ".join(str(prompt or "").translate(g.APOSTROPHES).split()))
+    if not said or not reply:
+        return []
+    asks = [p for p in re.split(r"\n[ \t]*\n", g.LINK_LABEL_RE.sub(r"\1", reply))
+            if re.search(r"\bmerge\b[^?\n]*\?|\breply\b[^\n]{0,40}`[^`\n]*\bmerge\b", p, re.I)]
+    if len(asks) != 1:
+        return []
+    words = re.search(r"`\s*merge((?:[\s,&]+(?:and\s+)?#?\d+)+)\s*`", asks[0], re.I)
+    if words:  # the reply words name the PRs
+        numbers = re.findall(r"\d+", words[1])
+    else:  # the question itself names them
+        numbers = [n for q in re.findall(r"[^.?!\n]*\bmerge\b[^?\n]*\?", asks[0], re.I) for n in g.PR_REF_RE.findall(q)]
+    numbers = list(dict.fromkeys(numbers))
+    count, group = said["count"], (said["group"] or "").lower().replace("-", "")
+    want = _COUNTS.get((count or "").lower()) or (int(count) if count and count.isdigit() else 0)
+    if not want and re.search(r"\bboth\b", said[0], re.I):
+        want = 2
+    if len(numbers) < 2 or want and want != len(numbers) or group and group not in asks[0].lower().replace("-", ""):
+        return []
+    return [(n, " ".join(prompt.split())) for n in numbers]
+
+
 PAIR_S = 900  # the bare link of an order typed in two messages follows within this
 _LINKS_ONLY = re.compile(r"(?:https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+\S*[\s,]*)+", re.I)
+
+
+TALK_TAIL = 8_000_000  # bytes of a transcript read for orders; a long chat writes 3 MB of tool output in a few replies
 
 
 def exchange(path: str) -> list:
@@ -1689,7 +1741,7 @@ def exchange(path: str) -> list:
     typed, out = _typed(), []
     try:
         with open(path, "rb") as fh:
-            fh.seek(max(0, os.path.getsize(path) - 3_000_000))
+            fh.seek(max(0, os.path.getsize(path) - TALK_TAIL))
             lines = fh.read().splitlines()
     except (OSError, TypeError):
         return []
@@ -1700,7 +1752,8 @@ def exchange(path: str) -> list:
             e = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(e, dict) or e.get("isSidechain"):
+        if (not isinstance(e, dict) or e.get("isSidechain") or e.get("isCompactSummary")  # a summary quotes orders
+                or e.get("turnOrigin") not in (None, "human")):
             continue
         att, message = e.get("attachment") or {}, e.get("message") or {}
         if e.get("type") == "assistant":
@@ -1717,30 +1770,74 @@ def exchange(path: str) -> list:
     return out
 
 
-def pair_orders(root: Path, payload: dict) -> list:
+def order_numbers(text: str) -> list:
+    """[(number, sentence)] for each PR a typed message orders merged, before any rule of the ledger narrows it."""
+    found = [(n, sentence) for n, sentence, _ in explicit_orders(text)]
+    if FINISH_SKILL in text and not text.rstrip().endswith("?"):
+        numbers, quote = finish_line_order(text)
+        found += [(n, quote) for n in numbers if n not in [x[0] for x in found]]
+    return found
+
+
+def unlogged_orders(text: str, before: list, said: str) -> list:
+    """[(number, sentence)] the prompt hook would have logged from this message alone: his own new words, past the rules
+    record() applies. It reaches the ledger through pair_orders when that hook never ran or was cut off (24 Dec 2026:
+    "merge #N" typed while the machine was busy left no row, and he had to say it again)."""
+    # `before`: the replies ahead of this message, so words he quoted from the newest ones drop as the hook drops them.
+    # `said`: the whole session's, for a line he pasted back from further up. Each pass only takes words away.
+    text = finite_merge_text(_typed().strip_echoes(_typed().strip_echoes(text, before), said))
+    return order_numbers(" ".join(c for c in clauses(text) if not standing_clause(c)))
+
+
+def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> list:
     """Log an order he typed without a PR on the PR it means: the bare link of his next message, else the one PR the
     reply before it asked to merge (23 Dec 2026: "merge when ready v", then the #2709 link one second later, gave no
-    order, so its worker waited). A hold on that PR, or one typed after the order, still wins. [(PR, quote)] logged."""
+    order, so its worker waited). An order that opens a longer message takes only a link sent right after it. An order
+    that names an open PR and has no row is logged too, from the transcript every message stands in. A hold on that PR,
+    or one typed after the order, still wins. [(PR, quote)] logged."""
     import monitoring_only
     typed, sid = _typed(), str(payload.get("session_id") or "")
     slug = monitoring_only.origin_slug(root).lower()
     talk, logged = exchange(str(payload.get("transcript_path") or "")), []
     if not slug or not sid:
         return []
+    cut = bool(talk) and os.path.getsize(str(payload["transcript_path"])) > TALK_TAIL
     for i, (uid, at, mine, text) in enumerate(talk):
-        if not mine or not typed.unnamed_order(text) or time.time() - at > RELAY_TTL_H * 3600:
+        if not mine or time.time() - at > RELAY_TTL_H * 3600:
             continue
         after = [t for t in talk[i + 1:] if t[2]]
-        said = next((t[3] for t in reversed(talk[:i]) if not t[2]), "")
-        if after and _LINKS_ONLY.fullmatch(after[0][3]) and after[0][1] - at <= PAIR_S:
-            named = {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/", after[0][3])}
-            both = f"{text} {after[0][3]}"
-            meant = [(n, both) for n, _, _ in explicit_orders(both)] if named == {slug} else []
-        else:
-            asked = {(a or b).lstrip("0") for q in MERGE_QUESTION.findall(said[-1500:])
-                     for a, b in typed.PR_NUMBERS_RE.findall(q)}
-            meant = [(n, f"{text} (answers the question about #{n})") for n in asked] if len(asked) == 1 else []
-        if meant and not any(d.get("pair_of") == uid for d in replay(root).values()):
+        link_next = bool(after and _LINKS_ONLY.fullmatch(after[0][3]))
+        unnamed = typed.unnamed_order(text)
+        opening = not unnamed and link_next and after[0][1] - at <= REPEAT_S and typed.opening_order(text)
+        missed, meant = False, []
+        before = [t[3] for t in talk[:i] if not t[2]]
+        if unnamed or opening:
+            said = next((t[3] for t in reversed(talk[:i]) if not t[2]), "")
+            if link_next and after[0][1] - at <= PAIR_S:
+                named = {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/", after[0][3])}
+                both = f"{text} {after[0][3]}"
+                meant = [(n, both) for n, _, _ in explicit_orders(both)] if named == {slug} else []
+            else:
+                asked = {(a or b).lstrip("0") for q in MERGE_QUESTION.findall(said[-1500:])
+                         for a, b in typed.PR_NUMBERS_RE.findall(q)}
+                meant = [(n, f"{text} (answers the question about #{n})") for n in asked] if len(asked) == 1 else []
+        # A message this fresh may still wait in the intake queue for record(), which reads it with the replies.
+        elif (open_numbers and time.time() - at > REPEAT_S and (ordered := {n for n, _ in order_numbers(text)} & open_numbers)
+              and any(not _settled(list(replay(root).values()), n, at - REPEAT_S) for n in ordered)
+              # Without the replies he may be quoting, nothing is read into his words; the daily count still lists it.
+              and (not cut or len(before) >= typed.QUOTED_FROM)
+              and not scheduled_text(root, text)):
+            missed = True
+            meant = [(n, q) for n, q in unlogged_orders(text, before,
+                                                        typed.said_corpus(str(payload.get("transcript_path") or "")))
+                     if n in open_numbers
+                     and {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} <= {slug}]
+        if meant:  # a PR with a row from this order or a later one needs nothing, so no lookup is made for it
+            rows = [d for d in replay(root).values() if d.get("kind") != "standing"]
+            since_floor = at - REPEAT_S if missed else at
+            meant = [(n, q) for n, q in meant if not any(d.get("pair_of") == uid and d["pr"] == n for d in rows)
+                     and not _settled(rows, n, since_floor)]
+        if meant and (missed or not any(d.get("pair_of") == uid for d in replay(root).values())):
             if any(e.get("pair_of") == uid for e in signed_rows(root, ("unproven",))):
                 continue
             when = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
@@ -1748,30 +1845,58 @@ def pair_orders(root: Path, payload: dict) -> list:
             if why:
                 refuse(root, sid, why, meant[0][1], pair_of=uid)
                 continue
-        stops = {n for t in after for n, _ in typed_holds(root, t[3])}
+        stops = {n for t in ([finite_merge_text(text)] if missed else []) + [a[3] for a in after]  # its own, as record() reads it
+                 for n, _ in typed_holds(root, t)}
+        taken_back = missed and any(RETRACT_RE.search(t[3].replace("\u2019", "'")) for t in after)
         with store_lock(root):
             state = replay(root)
             rows = [d for d in state.values() if d.get("kind") != "standing"]
             new = [dict(t="cancel", id=d["id"], reason="his next message named another PR") for d in rows
-                   if d.get("pair_of") == uid and d["status"] == "pending" and meant
+                   if (unnamed or opening) and d.get("pair_of") == uid and d["status"] == "pending" and meant
                    and d["pr"] not in [n for n, _ in meant]]
             for n, quote in meant:
-                last = next((d for d in reversed(rows) if d["pr"] == n), None)
-                since = _instant(str((last or {}).get("ts") or ""))
-                if (stops & {n, ""} or any(d.get("pair_of") == uid and d["pr"] == n for d in rows)
-                        or last and (last["action"] in ("hold", "cancel") or since and since.timestamp() >= at)):
+                if taken_back or stops & {n, ""} or _settled(rows, n, at - REPEAT_S if missed else at):
                     continue
                 new += [dict(t="cancel", id=d["id"], reason=f"paired with #{n}") for d in rows if not d["pr"]
                         and d["action"] == "merge" and d["status"] == "pending" and d.get("session") == sid
                         and d.get("quote") and d["quote"] in " ".join(text.split())]
+                finish = missed and FINISH_SKILL in text
                 new.append({"t": "decision", "id": uuid.uuid4().hex[:8], "session": sid, "action": "merge",
-                            "kind": "explicit", "target": n, "target_text": "", "exclude": [], "pair_of": uid,
-                            "condition": "when_ready" if typed.CONDITIONAL_RE.search(text) else "now",
-                            "quote": quote[:300], "supersedes": [], "open_before": [], "head": ""})
+                            "kind": "finish-line" if finish else "explicit", "target": n, "target_text": "", "exclude": [],
+                            "pair_of": uid, "quote": quote[:300], "supersedes": [], "open_before": [], "head": "",
+                            "condition": "every finish-line check passes" if finish else
+                            "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) else "now",
+                            **({"followups": FOLLOWUP_MAX} if finish else {})})
                 logged.append((n, quote))
             if new:
                 _append_many_locked(root, new)
     return logged
+
+
+def _settled(rows: list, number: str, since: float) -> bool:
+    """The ledger already has its answer on this PR: a hold or cancel stands last, or a row is as new as the order."""
+    last = next((d for d in reversed(rows) if d["pr"] == number), None)
+    at = _instant(str((last or {}).get("ts") or ""))
+    return bool(last and (last["action"] in ("hold", "cancel") or at and at.timestamp() >= since))
+
+
+def missing_orders(states: list, said: list) -> tuple:
+    """([(time, chat, [numbers])], messages): the typed messages that order a PR merged and left no row for it in any of
+    these ledgers. `own` is what he typed himself, from the shared reader (bin/typed_messages.py typed_messages)."""
+    rows = [d for state in states for d in state.values() if d.get("action") in ("merge", "approve", "hold", "cancel")]
+    missed, total = [], 0
+    for m in said:
+        numbers = [n for n, _ in order_numbers(m.get("own") or "")]
+        if not numbers:
+            continue
+        total += 1
+        lacking = [n for n in numbers if not any(
+            n in (d.get("pr"), d.get("target")) and (d.get("status") in ("pending", "queued") or
+                                                   (at := _instant(str(d.get("ts") or ""))) and at.timestamp() >= m["t"] - REPEAT_S)
+            for d in rows)]
+        if lacking:
+            missed.append((m["t"], m["sid"], lacking))
+    return missed, total
 
 
 def binds_nothing(quote: str) -> bool:
@@ -2743,9 +2868,20 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                           "condition": "when_ready" if conditional else "now", "quote": sentence[:300],
                           "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
+    heads = {p["number"]: p.get("head", "") for p in prs}
+    last = {d["pr"]: d["action"] for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing"}
+    listed = [(n, quote) for n, quote in list_orders(prompt, str(payload.get("binding_reply") or ""))
+              if n in heads and last.get(n) not in ("hold", "cancel")]
+    for n, quote in listed:
+        append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
+                      "condition": "now", "quote": quote[:300], "supersedes": [], "open_before": list(heads), "head": heads[n]})
+    if listed:
+        _set_prev(root, True)
+        # "" in the list: the model step's unbound reading of the same words adds no second row
+        explicit = explicit + [(n, quote, False) for n, quote in listed] + [("", "", False)]
     held = typed_holds(root, prompt)  # after the orders of the same message: a hold always wins
     leans = [row for row in leanings(prompt) if row[0] not in {n for n, _ in held} and "" not in {n for n, _ in held}]
-    heads = {p["number"]: p.get("head", "") for p in prs}
     for n, sentence, asked in leans:
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
@@ -3551,7 +3687,7 @@ def main(argv: list) -> int:
                 prs = open_prs(root,deadline)
                 retry_unextracted(root,budget_s=max(0,deadline-time.monotonic()))
                 drain_intakes(root,prs)
-                pair_orders(root,payload)
+                pair_orders(root,payload,{p["number"] for p in prs})
                 retire(root, {p["number"] for p in prs})
                 close_waiting_in_background(root, {str(p["number"]) for p in prs})
                 carry_sweep(root)
