@@ -143,7 +143,15 @@ def bash_runner(check):
             fh.write("\n" + json.dumps(dict(row, kind="hook_ok", ts=iso(now - 60), session_id="s9")) + "\n")
         check("and repaired after its next clean run", "hooks/g.py" not in {f["part"] for f in h.transcript_findings()})
         (Path(tmp) / ".agents" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": "$HOME/.agents/hooks/bash-guards.py"}]}]}}))
+            {"type": "command", "command": "$HOME/.agents/hooks/bash-guards.sh"}]}]}}))
+        broken = {f["part"] for f in h.static_findings()}
+        check("a missing Bash hook or runner is a broken part", {"hooks/bash-guards.sh", "hooks/bash-guards.py"} <= broken, sorted(broken))
+        with open(log, "a") as fh:
+            fh.write(json.dumps(dict(row, component="hooks/bash-guards.py", kind="hook_error", outcome="error", reason="exit 1", ts=iso(now - 50), session_id="s1")) + "\n")
+        check("one failed run of the runner is seen at once", "hooks/bash-guards.py" in {f["part"] for f in h.transcript_findings()})
+        with open(log, "a") as fh:
+            fh.write(json.dumps(dict(row, component="hooks/bash-guards.py", kind="hook_ok", ts=iso(now - 40), session_id="s2")) + "\n")
+        check("and gone after its next clean run", "hooks/bash-guards.py" not in {f["part"] for f in h.transcript_findings()})
         check("a missing guard catalog is a broken part", "contracts/bash_guards.json" in {f["part"] for f in h.static_findings()})
 
 

@@ -469,7 +469,7 @@ CRITERIA: list[tuple[str, str]] = [
      "two skills compete for the same request and the model picks whichever looks closest, which is "
      "how the wrong one wins."),
     ("bash-guards-run-from-one-start",
-     "Before a Bash call the host starts hooks/bash-guards.py and nothing else. It runs each guard of "
+     "Before a Bash call the host starts hooks/bash-guards.sh and nothing else. It runs each guard of "
      "contracts/bash_guards.json in its own copy: a crash, a hang or a missing guard never takes another "
      "guard's refusal away, and every failure is written down."),
     ("routing-hooks-fire-for-the-tools-they-target",
@@ -771,7 +771,9 @@ def hook_commands() -> list[str]:
 
     walk(settings().get("hooks", {}))
     walk(effective_hooks()["UserPromptSubmit"])
-    walk(json.loads(read("settings.json"))["hooks"]["PreToolUse"])  # the Bash runner itself
+    walk(json.loads(read("settings.json"))["hooks"]["PreToolUse"])  # the one Bash hook itself
+    if "$HOME/.agents/hooks/bash-guards.sh" in out and '"$root/hooks/bash-guards.py"' in read("hooks/bash-guards.sh"):
+        out.append("$HOME/.agents/hooks/bash-guards.py")  # started by it
     return out
 
 
@@ -2307,8 +2309,8 @@ def check_routing_no_undeclared_trigger_collisions() -> None:
 def check_bash_guards_run_from_one_start() -> None:
     for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"]["PreToolUse"]
                 if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
-    check(for_bash == ["$HOME/.agents/hooks/bash-guards.py"],
-          f"PreToolUse starts more than hooks/bash-guards.py for a Bash call: {for_bash}. Add a guard to contracts/bash_guards.json.")
+    check(for_bash == ["$HOME/.agents/hooks/bash-guards.sh"],
+          f"PreToolUse starts more than hooks/bash-guards.sh for a Bash call: {for_bash}. Add a guard to contracts/bash_guards.json.")
     result = run(["python3", str(ROOT / "hooks/bash-guards.test.py")])
     check(result.returncode == 0, f"Bash guard runner regressions failed:\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
 

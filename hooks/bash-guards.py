@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # mainstream: {"capability":"bash-guards-share-one-start","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/os.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
-"""bash-guards.py: the one PreToolUse hook for Bash. It runs every guard of contracts/bash_guards.json and answers for all.
+"""bash-guards.py: started by hooks/bash-guards.sh, the one PreToolUse hook for Bash. It runs every guard of contracts/bash_guards.json and answers for all.
 
 Before, the host started 18 programs for each command. On a busy machine the starts alone passed the time limits, and a
 guard that is too late lets the command through. Here Python starts once and each guard runs in its own forked copy:
@@ -10,9 +10,12 @@ guard that is too late lets the command through. Here Python starts once and eac
   state/config-events/bash-guards.jsonl, which bin/config_health.py reads;
 - the answers are put together by the host's own order, deny > defer > ask > allow
   (https://code.claude.com/docs/en/hooks, PreToolUse decision control). Every reason and every note is passed on;
-- if this runner itself breaks, each guard is started as its own program, the old way;
+- each guard has its own limit in the catalog, and this program ends itself well before the hook's limit;
+- if this runner itself breaks, each guard is started as its own program, the old way: here when only the forking fails,
+  by hooks/bash-guards.sh when this file is missing, cannot start or is killed;
+- every reason ends with the name of the guard that gave it;
 - Codex stops a command when any guard fails. bin/agent_runtime.py sets AGENT_BASH_GUARDS_STRICT, and then a failed
-  guard ends this hook with exit 1. Claude Code lets the command go on, as its own rule for a failed hook says.
+  guard ends this program with exit 3. Claude Code lets the command go on, as its own rule for a failed hook says.
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "contracts/bash_guards.json"
 ORDER = ("deny", "defer", "ask", "allow")
 EVENT = "PreToolUse"
+ENDS_AFTER = 70  # seconds; the hook has 90, so bash-guards.sh can still ask each guard itself
 
 
 def catalog(path: Path = CATALOG) -> list[dict]:
@@ -124,6 +128,14 @@ def _stop(pid: int) -> None:
             continue
 
 
+def _gone(pid: int) -> None:
+    """Collect a stopped guard, and never wait for one the system cannot stop."""
+    for _ in range(200):
+        if os.waitpid(pid, os.WNOHANG)[0]:
+            return
+        time.sleep(0.005)
+
+
 def _texts(files) -> list[str]:
     texts = []
     for fh in files:
@@ -142,13 +154,17 @@ def run_forked(handlers: list[dict], raw: bytes) -> list[dict]:
             out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
             pid = os.fork()
             if not pid:
+                if handler.get("timeout"):  # stops itself when this program is gone and can no longer stop it
+                    signal.setitimer(signal.ITIMER_REAL, handler["timeout"] + 5)
+                else:
+                    signal.alarm(0)
                 _child(handler["command"], raw, out.fileno(), err.fileno())
             runs.append(dict(part=part(handler["command"]), pid=pid, files=(out, err), limit=handler.get("timeout"),
                              rc=None, ms=None))
     except Exception:
         for run in runs:  # the old way starts all of them again, so none may answer twice
             _stop(run["pid"])
-            os.waitpid(run["pid"], 0)
+            _gone(run["pid"])
         raise
     waiting = list(runs)
     while waiting:
@@ -159,7 +175,7 @@ def run_forked(handlers: list[dict], raw: bytes) -> list[dict]:
                 run["rc"] = os.waitstatus_to_exitcode(status)
             elif run["limit"] and spent > run["limit"]:
                 _stop(run["pid"])
-                os.waitpid(run["pid"], 0)
+                _gone(run["pid"])
             else:
                 continue
             run["ms"] = round(spent * 1000)
@@ -190,12 +206,17 @@ def run_apart(handlers: list[dict], raw: bytes) -> list[dict]:
             rc = process.wait(None if not limit else max(0.01, limit - (time.monotonic() - began)))
         except subprocess.TimeoutExpired:
             _stop(process.pid)
-            process.wait()
-            rc = None
+            _gone(process.pid)
+            process.returncode = rc = None
         out, err = _texts(files)
         runs.append(dict(part=part(handler["command"]), rc=rc, out=out, err=err, limit=limit,
                          ms=round((time.monotonic() - began) * 1000)))
     return runs
+
+
+def signed(run: dict, reason: str) -> str:
+    """The reason word for word, and which guard gave it."""
+    return reason if run["part"] in reason else f"{reason}\n[{run['part']}]".lstrip()
 
 
 def combine(runs: list[dict], tool_input: dict) -> dict:
@@ -207,7 +228,7 @@ def combine(runs: list[dict], tool_input: dict) -> dict:
     top: dict = {}
     for run in runs:
         if run["rc"] == 2:
-            said.setdefault("deny", []).append(run["err"].strip() or f"{run['part']} blocked this command.")
+            said.setdefault("deny", []).append(signed(run, run["err"].strip()))
             continue
         if run["rc"] != 0:
             continue  # a failed guard says nothing, as before; note_failures() writes it down
@@ -220,7 +241,7 @@ def combine(runs: list[dict], tool_input: dict) -> dict:
         inner = answer.get("hookSpecificOutput") or {}
         decision = inner.get("permissionDecision") or {"block": "deny", "approve": "allow"}.get(answer.get("decision"))
         if decision in ORDER:
-            said.setdefault(decision, []).append(inner.get("permissionDecisionReason") or answer.get("reason") or "")
+            said.setdefault(decision, []).append(signed(run, inner.get("permissionDecisionReason") or answer.get("reason") or ""))
         if inner.get("additionalContext"):
             notes.append(inner["additionalContext"])
         if answer.get("systemMessage"):
@@ -285,6 +306,7 @@ def note_failures(runs: list[dict], session: str, state: Path | None = None) -> 
 
 
 def main() -> int:
+    signal.alarm(ENDS_AFTER)
     raw = sys.stdin.buffer.read()
     handlers = catalog()
     try:
@@ -302,13 +324,13 @@ def main() -> int:
         print(json.dumps(answer))
         sys.stdout.flush()
     try:
-        note_failures(runs, str(payload.get("session_id") or ""))
+        note_failures([*runs, dict(part="hooks/bash-guards.py", rc=0)], str(payload.get("session_id") or ""))
     except OSError as exc:
         print(f"bash-guards: a failed guard could not be written down: {exc}", file=sys.stderr)
     failed = [run["part"] for run in runs if run["rc"] not in (0, 2)]
     if failed and os.environ.get("AGENT_BASH_GUARDS_STRICT") == "1":
         print("failed: " + ", ".join(failed), file=sys.stderr)
-        return 1
+        return 3
     return 0
 
 

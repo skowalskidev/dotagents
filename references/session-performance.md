@@ -21,9 +21,11 @@ by the previous one-shot worker. Network queries, model calls, full transcript b
 blocking lock waits belong outside the foreground budget. Keep native permission gates on their
 original events. A pending or abandoned refresh cannot authorize a merge.
 
-DO add a guard for Bash calls to `contracts/bash_guards.json`, never to `settings.json`: `hooks/bash-guards.py`
+DO add a guard for Bash calls to `contracts/bash_guards.json`, never to `settings.json`: `hooks/bash-guards.sh`
 starts Python once and runs each guard in its own copy, so a crash, a hang or a missing guard leaves the others'
 answers standing. TEST: `settings.json` starts one hook before a Bash call.
+The way back on one machine, for running sessions too: `touch ~/.config/agents/bash-guards-apart` (each guard as its
+own program again, none switched off).
 
 Run `python3 bin/prompt_hook.test.py` for the isolated latency fixture. Timing comparisons must
 identify synthetic handlers, host load and whether the measured path included interpreter startup.

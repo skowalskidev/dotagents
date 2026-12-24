@@ -77,15 +77,23 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
                      "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
+    "hooks/bash-guards.sh": {
+        "mission": "A broken runner never lets a Bash command pass unchecked.",
+        "purpose": "The one PreToolUse hook for Bash: hands the call to hooks/bash-guards.py and asks each guard itself, as its own program, when that one is missing, cannot start or is killed.",
+        "criteria": [
+            "With the runner missing, broken or killed, the refusing guard still refuses, the failure is one row for hooks/bash-guards.py, and bin/config_health.py names it after one failure (hooks/bash-guards.test.py, bin/config_health.test.py).",
+            "`touch ~/.config/agents/bash-guards-apart` starts each guard as its own program again on that machine, for running sessions too, with each guard's own limit; no guard is switched off by it.",
+            "It is the only hook settings.json starts before a Bash call.",
+        ],
+    },
     "hooks/bash-guards.py": {
         "mission": "Every Bash guard answers in time, on a busy machine too.",
-        "purpose": "The one PreToolUse hook for Bash: starts Python once, runs each guard of contracts/bash_guards.json in its own forked copy and gives the host one answer.",
+        "purpose": "Started by hooks/bash-guards.sh: starts Python once, runs each guard of contracts/bash_guards.json in its own forked copy and gives the host one answer.",
         "criteria": [
             "Each guard gets the input, arguments, folder and environment it had as its own program, and decides alone (hooks/bash-guards.test.py).",
             "A guard that crashes, runs past its limit or is missing never removes another guard's answer. It is one row in state/config-events/bash-guards.jsonl, which bin/config_health.py reads as a hook failure.",
             "The answers combine as deny, defer, ask, allow; every reason of the winning answer and every note is passed on, and a refused call carries no rewritten input.",
-            "When the runner itself fails, each guard starts as its own program.",
-            "It is the only hook settings.json starts before a Bash call.",
+            "It ends itself before the hook's limit, and every reason names the guard that gave it.",
         ],
     },
     "contracts/bash_guards.json": {
