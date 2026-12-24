@@ -204,6 +204,11 @@ def static_findings() -> list[dict]:
         except (OSError, ValueError):
             out.append({"part": _short(str(f)), "kind": "settings", "why": "not valid JSON", "owner": _owner(str(f))})
             continue
+        try:
+            hooks = config_events.expand(hooks, f.parent)
+        except (OSError, ValueError, KeyError):
+            out.append({"part": "contracts/bash_guards.json", "kind": "hook (PreToolUse)", "why": "missing or not valid JSON, "
+                        "so no Bash guard runs", "owner": "config"})
         for event, groups in hooks.items():
             for g in groups or []:
                 for h in g.get("hooks") or []:
@@ -257,11 +262,12 @@ def transcript_findings(hours: float = HOURS, budget_s: float | None = None) -> 
         extractor = f"update failed ({type(exc).__name__}: {str(exc)[:120]})"
     extractor = extractor or config_events.freshness(PROJECTS, EVENTS) or None
     last_error: dict = {}  # (part, hook event) -> newest crash
-    for e in config_events.query(("hook_error", "mcp_failed"), since, EVENTS):
+    logged = config_events.query(("hook_error", "mcp_failed"), since, EVENTS)
+    for e in logged + config_events.guard_events("hook_error", since, EVENTS):
         ts = config_events.parse_ts(e.get("ts") or "")
         if ts is None or ts > now:
             continue
-        comp, session = e.get("component") or "unknown hook", e.get("session_id") or e["source_ref"]["file"]
+        comp, session = e.get("component") or "unknown hook", e.get("session_id") or (e.get("source_ref") or {}).get("file")
         if e["kind"] == "hook_error":
             if e.get("outcome") == "timed_out":
                 config = "/" not in comp or config_events.is_config_component(comp)  # a bare event name is ours too

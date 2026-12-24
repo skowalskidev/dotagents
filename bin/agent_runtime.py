@@ -1086,6 +1086,7 @@ def hook(event, payload):
                 try:
                     completed = subprocess.run(command, shell=True, executable='/bin/bash',
                         input=json.dumps(adapted), text=True, capture_output=True, cwd=cwd,
+                        env={**os.environ, 'AGENT_BASH_GUARDS_STRICT': '1'},
                         timeout=min(handler.get('timeout', 30), 1) if event in ('SessionEnd', 'Interrupt')
                         else handler.get('timeout', 30))
                 except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1099,7 +1100,8 @@ def hook(event, payload):
                     if event == 'Stop':
                         stop_diagnostic(payload, 'Stop hook deferred after local handler failure')
                         continue
-                    return {'continue': False, 'stopReason': 'Shared hook blocked or failed: ' + command}, 2
+                    which = completed.stderr.strip().rpartition('\n')[2][:300] if command.endswith('/bash-guards.py') else ''
+                    return {'continue': False, 'stopReason': ('Shared hook blocked or failed: ' + command + ' ' + which).strip()}, 2
                 if not completed.stdout.strip():
                     continue
                 try:

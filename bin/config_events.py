@@ -77,6 +77,7 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+BASH_GUARDS = "hooks/bash-guards.py"
 CODE_ROOT = HERE.parent  # the hooks whose message text attributes a deny
 sys.path.insert(0, str(HERE))
 from data_broker import REDACT  # noqa: E402  the one Python list of credential and secret-value patterns
@@ -680,6 +681,46 @@ def query(kinds=None, since: float | None = None, state=None) -> list:
     return out
 
 
+def expand(hooks: dict, tree: Path) -> dict:
+    """The hooks of a settings.json with the one Bash runner (hooks/bash-guards.py) replaced by the guards it runs, so
+    a reader of the wiring sees every guard under its own command line."""
+    out = {}
+    for event, groups in hooks.items():
+        out[event] = []
+        for group in groups or []:
+            found = []
+            for handler in group.get("hooks") or []:
+                if str(handler.get("command") or "").split()[:1] == ["$HOME/.agents/" + BASH_GUARDS]:
+                    found += guard_handlers(tree)
+                else:
+                    found.append(handler)
+            out[event].append({**group, "hooks": found})
+    return out
+
+
+def guard_handlers(tree: Path) -> list:
+    return json.loads((Path(tree) / "contracts/bash_guards.json").read_text())["handlers"]
+
+
+def guard_events(kind: str, since: float, state=None) -> list:
+    """The rows hooks/bash-guards.py wrote itself: a guard that failed inside it (hook_error), and its first clean run
+    after that (hook_ok). The host sees one program there, so its transcript cannot name the guard."""
+    rows = []
+    for name in ("bash-guards.old.jsonl", "bash-guards.jsonl"):
+        try:
+            lines = (Path(state or STATE) / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("kind") == kind and (parse_ts(row.get("ts") or "") or 0) >= since:
+                rows.append(row)
+    return rows
+
+
 def part_key(comp: str, cwd_project: str | None) -> str:
     """The one name a hook part is judged by: a project's own .claude hook is per project."""
     return f"{cwd_project or '?'}/{comp}" if comp.startswith(".claude/") else comp
@@ -694,6 +735,9 @@ def hook_ok(state=None) -> dict:
             t = parse_ts(ts)
             if t is not None and t > out.get(slot, 0):
                 out[slot] = t
+    for row in guard_events("hook_ok", 0, state):
+        slot = f"{row['component']}\0{row['hook_event']}"
+        out[slot] = max(out.get(slot, 0), parse_ts(row["ts"]))
     return out
 
 
@@ -710,6 +754,12 @@ def hook_runs(since: float | None = None, state=None) -> dict:
                 row = out.setdefault(part, [0, ""])
                 row[0] += n
                 row[1] = max(row[1], day)
+    if BASH_GUARDS in out:  # each of its runs is a run of every guard
+        n, day = out[BASH_GUARDS]
+        for part in {m.group(1) for h in guard_handlers(CODE_ROOT) for m in PART_IN_CMD.finditer(h["command"])}:
+            row = out.setdefault(part, [0, ""])
+            row[0] += n
+            row[1] = max(row[1], day)
     return out
 
 

@@ -26,75 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/work-resource-guard.sh"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/background-process-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/secret-echo-guard.py",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/process-kill-guard.py",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/capacity-timeout-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/formatter-scope-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/check-cache-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/headless-agent-guard.py"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/view-focus-guard.py"
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/detached-job-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/ready-claim-guard.py",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/outbound-message-guard.py",
-            "timeout": 5
+            "command": "$HOME/.agents/hooks/bash-guards.py"
           }
         ]
       },
@@ -178,7 +110,7 @@
         ]
       },
       {
-        "matcher": "Bash|Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*|mcp__.*(chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl).*",
+        "matcher": "Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*|mcp__.*(chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl).*",
         "hooks": [
           {
             "type": "command",
@@ -188,22 +120,12 @@
         ]
       },
       {
-        "matcher": "Agent|Task|Bash",
+        "matcher": "Agent|Task",
         "hooks": [
           {
             "type": "command",
             "command": "$HOME/.agents/bin/quota_resume.py hook",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
-            "timeout": 10
           }
         ]
       },

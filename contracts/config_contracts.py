@@ -77,6 +77,23 @@ CONTRACTS: dict[str, dict] = {
         "criteria": ["One host entry consumes this catalog. Every producer has one dispatch mode and an identifiable executable.",
                      "Obligation maintenance has a 25-second deferred budget for bounded native history retrieval; foreground prompt intake keeps its existing fast capture path (bin/obligations.test.py)."],
     },
+    "hooks/bash-guards.py": {
+        "mission": "Every Bash guard answers in time, on a busy machine too.",
+        "purpose": "The one PreToolUse hook for Bash: starts Python once, runs each guard of contracts/bash_guards.json in its own forked copy and gives the host one answer.",
+        "criteria": [
+            "Each guard gets the input, arguments, folder and environment it had as its own program, and decides alone (hooks/bash-guards.test.py).",
+            "A guard that crashes, runs past its limit or is missing never removes another guard's answer. It is one row in state/config-events/bash-guards.jsonl, which bin/config_health.py reads as a hook failure.",
+            "The answers combine as deny, defer, ask, allow; every reason of the winning answer and every note is passed on, and a refused call carries no rewritten input.",
+            "When the runner itself fails, each guard starts as its own program.",
+            "It is the only hook settings.json starts before a Bash call.",
+        ],
+    },
+    "contracts/bash_guards.json": {
+        "mission": "One list of the guards that see a Bash call.",
+        "purpose": "Command and time limit of each guard hooks/bash-guards.py runs, in the order their reasons are shown.",
+        "criteria": ["Readers of the wiring get these guards through config_events.expand, so the contract test, bin/config_health.py and bin/nightly_landing.py see each one under its own command.",
+                     "It is sealed at night like settings.json (bin/nightly_landing.py RULES)."],
+    },
     "bin/claude_login.py": {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",

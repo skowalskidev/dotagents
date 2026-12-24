@@ -468,6 +468,10 @@ CRITERIA: list[tuple[str, str]] = [
      "No trigger phrase matches two skills unless the overlap is declared. Undeclared overlap means "
      "two skills compete for the same request and the model picks whichever looks closest, which is "
      "how the wrong one wins."),
+    ("bash-guards-run-from-one-start",
+     "Before a Bash call the host starts hooks/bash-guards.py and nothing else. It runs each guard of "
+     "contracts/bash_guards.json in its own copy: a crash, a hang or a missing guard never takes another "
+     "guard's refusal away, and every failure is written down."),
     ("routing-hooks-fire-for-the-tools-they-target",
      "Each settings.json matcher fires for the tool names it is meant to catch and stays off the ones "
      "it is not. This is the bug class that cost a whole session: a matcher that looks right and "
@@ -733,7 +737,13 @@ def check(cond: bool, msg: str) -> None:
 
 
 def settings() -> dict:
-    return json.loads(read("settings.json"))
+    """The wiring, with the one Bash runner replaced by the guards it runs."""
+    if str(ROOT / "bin") not in sys.path:
+        sys.path.append(str(ROOT / "bin"))
+    from config_events import expand
+    raw = json.loads(read("settings.json"))
+    raw["hooks"] = expand(raw["hooks"], ROOT)
+    return raw
 
 
 def effective_hooks() -> dict:
@@ -761,6 +771,7 @@ def hook_commands() -> list[str]:
 
     walk(settings().get("hooks", {}))
     walk(effective_hooks()["UserPromptSubmit"])
+    walk(json.loads(read("settings.json"))["hooks"]["PreToolUse"])  # the Bash runner itself
     return out
 
 
@@ -2291,6 +2302,15 @@ def check_routing_no_undeclared_trigger_collisions() -> None:
               f"Phrase {sc['phrase']!r} is also advertised by {clashes}. Two skills claiming one "
               f"trigger means the model picks whichever looks closest. Either narrow the other "
               f"description, or declare it in `also_matches` if the overlap is genuinely fine.")
+
+
+def check_bash_guards_run_from_one_start() -> None:
+    for_bash = [h["command"] for g in json.loads(read("settings.json"))["hooks"]["PreToolUse"]
+                if re.search(g.get("matcher") or "Bash", "Bash") for h in g["hooks"]]
+    check(for_bash == ["$HOME/.agents/hooks/bash-guards.py"],
+          f"PreToolUse starts more than hooks/bash-guards.py for a Bash call: {for_bash}. Add a guard to contracts/bash_guards.json.")
+    result = run(["python3", str(ROOT / "hooks/bash-guards.test.py")])
+    check(result.returncode == 0, f"Bash guard runner regressions failed:\n{result.stdout[-2000:]}\n{result.stderr[-2000:]}")
 
 
 def check_routing_hooks_fire_for_the_tools_they_target() -> None:

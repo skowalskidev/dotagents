@@ -127,6 +127,26 @@ def module(home):
     return mod
 
 
+def bash_runner(check):
+    """A guard that fails inside hooks/bash-guards.py is a broken part under its own name, until it runs clean again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        h, now = module(tmp), time.time()
+        (h.PROJECTS).mkdir(parents=True, exist_ok=True)
+        h.EVENTS.mkdir(parents=True, exist_ok=True)
+        log = h.EVENTS / "bash-guards.jsonl"
+        row = dict(component="hooks/g.py", hook_event="PreToolUse")
+        rows = [dict(row, kind="hook_error", outcome="error", reason="KeyError: 'x'", ts=iso(now - 600 + i), session_id=f"s{i}") for i in range(3)]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows) + "cut off")
+        found = {f["part"]: f for f in h.transcript_findings()}
+        check("a guard failing inside the Bash runner is a broken part", found.get("hooks/g.py", {}).get("sessions") == 3, found)
+        with open(log, "a") as fh:
+            fh.write("\n" + json.dumps(dict(row, kind="hook_ok", ts=iso(now - 60), session_id="s9")) + "\n")
+        check("and repaired after its next clean run", "hooks/g.py" not in {f["part"] for f in h.transcript_findings()})
+        (Path(tmp) / ".agents" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "$HOME/.agents/hooks/bash-guards.py"}]}]}}))
+        check("a missing guard catalog is a broken part", "contracts/bash_guards.json" in {f["part"] for f in h.static_findings()})
+
+
 def replay(check):
     """The checks run at the end of each recorded day: every real failure on its first day, no load peak."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -366,6 +386,7 @@ def main():
         else:
             failures.append(f"{label}: {detail[:400]}")
 
+    bash_runner(check)
     replay(check)
     outcomes(check)
     startup(check)

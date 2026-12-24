@@ -46,8 +46,8 @@ HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the account's own home: $HOME i
 CONFIG = HOME / ".agents"
 APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate")
 LANDING = ("bin/nightly_landing.py", "bin/config_land_queue.py", "bin/config-land-check.py")
-RULES = {"settings.json", "hooks/config-contract.test.py", "rules/security.md", "rules/spend-approval.md", "rules/connectors.md",
-         "rules/self-healing-config.md"}
+RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.py", "hooks/config-contract.test.py",
+         "rules/security.md", "rules/spend-approval.md", "rules/connectors.md", "rules/self-healing-config.md"}
 PARTS = ("bin", "hooks", "contracts", "dotfiles")
 NIGHTLY = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+\S*nightly_learning\.py(\s|$)")
 MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s(.*\s)?marshal(\s|$)")
@@ -121,7 +121,10 @@ def failed_parts(state: Path) -> str:
 
 def guards(tree: Path) -> dict:
     """{script: its PreToolUse command lines} for the scripts settings.json runs where a hook can refuse."""
-    hooks, out = json.loads((tree / "settings.json").read_text()).get("hooks") or {}, {}
+    sys.path.insert(0, str(HERE))
+    import config_events
+    raw, out = json.loads((tree / "settings.json").read_text()).get("hooks") or {}, {}
+    hooks = config_events.expand(raw, tree)
     for event in ("PreToolUse", "PermissionRequest", "Stop"):
         for command in (h.get("command") or "" for group in hooks.get(event) or [] for h in group.get("hooks") or []):
             found = re.search(r"\b(?:hooks|bin)/[\w.-]+", command)
