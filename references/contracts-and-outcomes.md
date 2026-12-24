@@ -69,6 +69,10 @@ so the Test matrix's local suite results on that head are the proof (`obligation
 A repo with CI, a PR that adds CI, or a cited plan keeps the full row. TEST: `bin/obligations.test.py`
 product_gate_without_ci_contract (the fix for an app-repo PR that passed every body row, then failed
 `cite the frozen product plan ID` in a repo with no workflows).
+DO expect `N/A` with its reason, too, for a PR nobody made a plan for: no frozen plan names its number or its branch, and
+the branch holds no accepted criteria (`obligations.product_unplanned`). A plan that exists keeps the full row, and a store
+or branch that cannot be read fails. TEST: `bin/obligations.test.py` product_unplanned_contract (the fix for a row that
+failed every merged PR and so told nobody anything, 24 Dec 2026).
 
 The observation object has an agent `owner` and one entry per accepted criterion in `criteria`. Each names
 `id`, original `criterion` text, `capabilities`, `workflow` (a trusted GitHub Actions workflow file),

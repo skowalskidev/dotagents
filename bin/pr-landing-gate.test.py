@@ -1272,6 +1272,26 @@ with tempfile.TemporaryDirectory() as tmp:
     serve(stub, PASSING)
     r = cli()
     check(r.returncode == 0 and r.stdout.splitlines()[-1].startswith("pr-landing-gate: PASS") and "existing PR, migrate result format:" in r.stdout, f"CLI pass: {r.returncode} {r.stdout}{r.stderr}")
+    # 24 Dec 2026: 116 of 116 merged PRs had no plan and failed only on its missing ID, so the row told nobody anything.
+    store = repo / ".context" / "obligations.jsonl"
+    kept = store.read_text()
+
+    def uncited(ref, rows=kept):
+        """The passing PR without its plan line, opened after the plan store went live, from branch `ref`."""
+        serve(stub, PASSING)
+        pull = json.loads((stub / "pull.json").read_text())
+        pull.update(created_at="2099-01-01T00:00:00Z", head={**pull["head"], **({"ref": ref} if ref else {})},
+                    body=re.sub(r"(?m)^Acceptance plan:.*\n", "", pull["body"]))
+        (stub / "pull.json").write_text(json.dumps(pull))
+        store.write_text(rows) if rows is not None else store.unlink()
+        r = cli()
+        store.write_text(kept)
+        return r.returncode, "N/A example-org/example-repo#7 Acceptance: no plan was ever made" in r.stdout, r.stdout + r.stderr
+    check(uncited("feature/y")[:2] == (0, True), "a PR nobody made a plan for still fails, or its N/A line is silent: " + uncited("feature/y")[2])
+    for name, got in {"a plan on its branch": uncited("feature/x"), "a broken store": uncited("feature/y", kept + "{broken\n"),
+                      "no store": uncited("feature/y", None), "an unknown branch": uncited("")}.items():
+        check(got[0] == 1 and not got[1] and "FAIL example-org/example-repo#7 Acceptance:" in got[2],
+              f"an uncited PR passed the plan row with {name}: {got}")
     current=git('rev-parse','HEAD')
     serve(stub,stamped,head=current)
     record=json.loads((stub/'pull.json').read_text())

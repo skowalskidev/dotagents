@@ -1010,6 +1010,22 @@ def product_plan_waiver(body, created_at, ordered, epoch=None):
     return None
 
 
+def product_unplanned(root, repo, pr, branch):
+    """Why the plan-ID row reads N/A when nobody made a plan, or None when a frozen plan or accepted criteria name this PR
+    or its branch: then the PR owes the ID. Raises when the store, the criteria or the branch cannot be read, so the row
+    fails. store_rows is not used here: it reads a broken store as an empty one."""
+    import feature_criteria as fc
+    import monitoring_only
+    if not branch or (monitoring_only.origin_slug(root) or '').lower() != repo.lower():
+        raise ValueError('the PR branch and its repository must be known to tell that it has no plan')
+    rows = [json.loads(x) for x in (product_root(root) / STORE).read_text(encoding='utf-8').splitlines() if x.strip()]
+    if branch in fc.state(root)['branches'] or any(
+            r.get('source') == 'product' and r.get('criteria') and r.get('repo', '').lower() == repo.lower()
+            and (str(r.get('pr') or '') == str(pr) or r.get('branch') == branch) for r in rows):
+        return None
+    return f'no plan was ever made for this PR or its branch {branch}, so there is no ID to cite; its Test matrix is the proof'
+
+
 def product_gate(root, repo, pr, head, body, fetch_checks):
     import feature_criteria as fc
     import monitoring_only

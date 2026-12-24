@@ -472,6 +472,7 @@ main again:** the merge queue builds and tests the PR against the current main i
 A later main move is no reason to remerge; a queue ejection for a real conflict or failing check is.
 The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
 (`obligations.product_plan_waiver`), so no supervisor capture holds it.
+It reads N/A too for a PR nobody made a plan for (`obligations.product_unplanned`).
 NUMBER: one main merge and one CI run per merge-ordered PR, unless the queue ejects it.
 TEST: `bin/work_queue.test.py` merge-lane case launches both ordered rows while unrelated rows wait;
 `bin/pr-landing-gate.test.py` gives CARRY for a pure main merge and RERUN naming the file for a product

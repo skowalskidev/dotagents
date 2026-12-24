@@ -2260,6 +2260,36 @@ def product_plan_waiver_contract():
 product_plan_waiver_contract()
 
 
+def product_unplanned_contract():
+    """No plan was made for the PR: N/A. A frozen plan for its number or its branch, or accepted criteria on the branch,
+    keeps the full row, and so does whatever cannot be read (24 Dec 2026: 0 of 270 rows in the store held a plan)."""
+    import feature_criteria as fc
+    import monitoring_only
+    from unittest.mock import patch
+    plan=dict(t='open',id='product-1',source='product',repo='o/r',pr='',branch='planned',criteria=[{'id':'a'}])
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp); (root/ob.STORE).parent.mkdir(parents=True)
+        def ask(rows,branch='mine',pr='7',repo='o/r',captured=()):
+            (root/ob.STORE).write_text(rows if isinstance(rows,str) else ''.join(json.dumps(r)+'\n' for r in rows))
+            with patch.object(monitoring_only,'origin_slug',return_value='O/r'),patch.object(ob,'product_root',return_value=root), \
+                    patch.object(fc,'state',return_value=dict(branches={b:'f' for b in captured})):
+                try:
+                    return ob.product_unplanned(root,repo,pr,branch)
+                except (OSError,ValueError):
+                    return 'unreadable'
+        smoke=dict(t='open',id='product-missing-7-x',source='product',repo='o/r',pr='7',branch='',criteria=[])
+        check('no plan was ever made' in (ask([smoke,plan]) or ''),'a PR nobody made a plan for still owes its ID')
+        check(ask([plan],branch='planned') is None,'a plan frozen on the branch was treated as never made')
+        check(ask([{**plan,'pr':'7'},dict(t='close',id='product-1')]) is None,'a finished plan of this PR was treated as never made')
+        check(ask([],captured=['mine']) is None,'accepted criteria on the branch were treated as no plan')
+        check('no plan was ever made' in (ask([{**plan,'repo':'o/other','pr':'7'}]) or ''),'the plan of another repository counted')
+        for rows,kw in (('{broken\n',{}),([],dict(branch='')),([],dict(repo='o/other'))):
+            check(ask(rows,**kw)=='unreadable',f'an unreadable fact passed as no plan: {rows!r} {kw}')
+
+
+product_unplanned_contract()
+
+
 def delivery_contract():
     """A merged PR without a frozen plan is verified from its own Deploy TLDR: the deploy that carried its merge
     succeeded and its Smoke was recorded. Replays the PR of 22 Dec 2026 whose smoke reads the next scheduled run."""

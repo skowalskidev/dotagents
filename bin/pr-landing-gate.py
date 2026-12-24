@@ -107,6 +107,8 @@ Verification runs and Screenshots rows are evidence only: each prints as WAIVED 
 evidence: it still fails unless he walked the change himself or it has no visible surface. Every other row still fails. The acceptance row ('cite the frozen product plan ID')
 prints N/A instead of failing for a PR that cites no plan and either was opened before the plan store
 reached production or carries Simon's logged merge order (obligations.product_plan_waiver).
+It prints N/A too when no plan was ever made for the PR or its branch (obligations.product_unplanned); a store or
+branch that cannot be read fails.
 
 `--rerun-plan <sha>` prints which ship-harness work a merge-ordered PR still owes since the head that
 last passed: CARRY (every later commit is catch-up only: run the local gates, affected tests and CI,
@@ -2010,9 +2012,10 @@ def main():
                 return facts
             not_applicable = obligations.product_gate_not_applicable(os.getcwd(), args.repo, head, body)
             if not not_applicable and not re.search(r'^Acceptance plan:', body, re.M):
-                not_applicable = obligations.product_plan_waiver(
-                    body, gh_out("api", f"repos/{args.repo}/pulls/{args.pr}", "--jq", ".created_at").strip(),
-                    merge_ordered(args.repo, args.pr, head=head))
+                pull = gh("api", f"repos/{args.repo}/pulls/{args.pr}")
+                not_applicable = (
+                    obligations.product_plan_waiver(body, pull["created_at"], merge_ordered(args.repo, args.pr, head=head))
+                    or obligations.product_unplanned(os.getcwd(), args.repo, args.pr, pull["head"]["ref"]))
             if not_applicable:
                 print(f"pr-landing-gate: N/A {args.repo}#{args.pr} Acceptance: {not_applicable}")
             else:
