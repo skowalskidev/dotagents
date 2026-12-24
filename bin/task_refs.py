@@ -62,6 +62,8 @@ def create(repo, owner, ref, target, state=None):
             raise ValueError("ref already has an ownership receipt; retain it")
         # A crash before the final save leaves pending evidence, never deletion authority.
         row = {"owner": owner, "oid": oid, "phase": "pending"}
+        if os.environ.get("CLAUDE_CODE_SESSION_ID"):  # lets cleanup tell an ended owner from a live one
+            row["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
         data["refs"][ref] = row
         save()
         result = git(repo, "update-ref", "--no-deref", "--create-reflog", ref, oid,
@@ -75,7 +77,8 @@ def create(repo, owner, ref, target, state=None):
     return {"ref": ref, "oid": oid, "result": "created"}
 
 
-def cleanup(repo, owner, state=None):
+def cleanup(repo, owner, state=None, hold=None):
+    """HOLD(oid) names why a ref must stay although its receipt allows it, '' when it may go."""
     results = []
     with receipts(repo, state) as (data, save):
         for ref, row in list(data["refs"].items()):
@@ -93,6 +96,8 @@ def cleanup(repo, owner, state=None):
                     status = "absent"
                 elif current.returncode or current.stdout.strip() != row.get("oid"):
                     status = "retained: ref changed or unreadable"
+                elif hold and hold(row["oid"]):
+                    status = "retained: " + hold(row["oid"])
                 else:
                     deleted = git(repo, "update-ref", "--no-deref", "-d", ref, row["oid"], check=False)
                     status = "deleted" if deleted.returncode == 0 else "retained: ref changed or locked"

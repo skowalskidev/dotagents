@@ -48,6 +48,9 @@ resolve() {
   printf '%s\n' "$best"
 }
 
+# Who launched or reused the browser: what lets the cleanup tick stop one whose session ended.
+used() { python3 "$(dirname "$0")/test-browser-tabs.py" used --port "$1" >/dev/null 2>&1 || true; }
+
 cmd="${1:-}"
 case "$cmd" in
   path) resolve ;;
@@ -81,6 +84,7 @@ case "$cmd" in
         "$0" stop --port "$port" ${profile_given:+--profile "$profile"} >/dev/null   # same profile, now visible
       else
         echo "test-browser: reusing Chrome for Testing on port $port"
+        used "$port"
         exit 0
       fi
     fi
@@ -96,6 +100,7 @@ case "$cmd" in
     for _ in $(seq 1 30); do
       if curl -s --max-time 1 "http://127.0.0.1:$port/json/version" >/dev/null 2>&1; then
         echo "test-browser: Chrome for Testing on port $port (profile $profile)"
+        used "$port"
         exit 0
       fi
       sleep 0.5

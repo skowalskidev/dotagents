@@ -46,6 +46,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A task retires its temporary Git refs without deleting another session's review or recovery state.",
         "purpose": "Create exact local temporary refs with private ownership receipts and expected-old cleanup.",
         "criteria": [
+            "A receipt records the creating Claude Code session, and `cleanup` keeps a ref its caller's hold names a reason for (bin/task_refs.test.py).",
             "A temporary ref without a receipt is named by the cleanup pass, counted with the new ones since the last pass, and never deleted there (test_a_temporary_ref_without_a_receipt_is_named_and_kept).",
             "Create only absent exact refs, record successful creation separately from pending writes, enable reflogs and share receipts across linked worktrees.",
             "Cleanup touches only the requested owner's successful receipts at unchanged OIDs; retain foreign, unrecorded, moved, precheck-symbolic, locked and pending refs. Protect branch, tag, remote, replace and native per-worktree namespaces.",
@@ -5060,7 +5061,9 @@ CONTRACTS: dict[str, dict] = {
             "Never touches the main checkout, the session's own checkout, or a remote.",
             "Deletes merged worktree-agent-* refs, empty session-env dirs of learned sessions, and simulators a session created once it is learned from, except agent, '<purpose> for <name>' devices, booted ones and ones local-capacity claims.",
             "Owns the Docker cleanup policy: only with the daemon already up; unused anonymous volumes, build cache unused 7 days, unused images except the newest tag per Supabase stack repository, and per-worktree stack volumes whose folder is gone, no container references and whose folder's sessions are learned from; never system prune -a, never volume prune -a, never a forced image removal.",
-            "sweep --dry-run prints every verdict and changes nothing.",
+            "sweep --dry-run prints every verdict and changes nothing, learning records included.",
+            "Each tick writes one list per machine of what code can't decide (state/session-reaper/unclear.json: item, owner, why; `unclear` prints it), removes nothing because it is listed, keeps a source's rows when that source did not run, and logs leftovers older than 24 h, folders put back from holding and CPU seconds (bin/session-reaper-workers.test.py Unclear).",
+            "A temporary ref goes only when its receipt's session is proven ended and a branch, remote branch or tag holds its commit; a live, paused or unprovable owner keeps it (bin/session-reaper-workers.test.py Unclear).",
             "Each repo sweep runs bin/state_retention.py compact for that repo and the machine; AGENT_STATE_RETENTION=off skips it.",
             "Each tick then runs the sessionless bin/supervisor.py pass; a supervisor failure is logged and never fails the tick; AGENT_SUPERVISOR=off skips it.",
         ],
@@ -5094,6 +5097,7 @@ CONTRACTS: dict[str, dict] = {
                    "state/ledger-archive/, deletes idle generated caches under .context and idle session scratch, "
                    "and rotates oversized config logs; bin/session-reaper.py sweep runs it on every machine.",
         "criteria": [
+            "Removes `state/orphan-sweep.json.<pid>` files a day old, left by a killed hook refresh; the hook removes its own on exit (bin/state_retention.test.py).",
             "Moves closed records to a monthly gzip archive instead of deleting them; never archives an ask made after its session's learning record (or with none), a design note, the newest entry of each kind, the newest receipt per (skill, branch) or gate per branch, the oldest reconcile listing a still-open clause, or a decision still pending or queued.",
             "The active intent ledger is at most 1 MiB once only protected entries remain, decisions.jsonl replays to the same status for every kept order, and the active plan holds no done section while any open one remains (bin/state_retention.test.py).",
             "Takes the writers' own locks (the ledger's mkdir lock, the decisions flock that every append takes, the dashboard flock); never touches a git worktree; never deletes a cache with anything changed under it in 24 h or a process cwd in its top .context folder, nor scratch of a session active in the last 7 days; with no cwd snapshot it deletes nothing.",
@@ -5156,6 +5160,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon sees only the test-browser windows the current step needs, each titled with its task and persona, so he never acts in the wrong window.",
         "purpose": "Prints the label-keeper script for test-browser tabs, and lists or sweeps the test browser's pages by owner liveness.",
         "criteria": [
+            "The unattended `ended` pass closes a tab only when its owner has no live, parked or quota-waiting session and last walked over 48 h ago, stops a browser only with a matching launch record of an ended session and nothing but blank tabs, and lists every unknown owner untouched (test-browser-tabs.test.py).",
             "open uses one signed-out labelled context per persona and closes only exact own prior labels; step names leftover windows without blocking, and no guard matcher changes (test-browser-tabs.test.py).",
             "label prints one idempotent script that holds the title at '▶ task · PERSONA tail · page title · @owner' through the page rewriting, replacing or clearing its <title> and through reloads, and relabels in place when re-run.",
             "sweep closes blank tabs, unlabelled tabs, tabs whose owner has no live session or no heartbeat for IDLE_MIN (30) minutes, and own tabs of another --task; it keeps own, live and unknown (session probe failed) tabs, and list never closes anything.",

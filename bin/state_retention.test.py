@@ -487,7 +487,48 @@ def lost_reports_case():
     check(sr.prune_reports() == ["old.json"] and [f.name for f in folder.iterdir()] == ["new.json"], "only a month-old report goes")
 
 
+def hook_temp_case():
+    """A killed refresh of hooks/orphan-worker-sweep.sh leaves no temp file, and old ones go after a day."""
+    import signal
+    import subprocess
+    folder = sr.AGENTS / "state"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, days in (("orphan-sweep.json.11", 2), ("orphan-sweep.json.12", 0), ("orphan-sweep.json", 9),
+                       ("orphan-sweep.json.bak", 9)):
+        (folder / name).write_text("")
+        os.utime(folder / name, (sr.now() - days * sr.DAY,) * 2)
+    check(sr.prune_hook_temps(dry=True) == ["orphan-sweep.json.11"] and (folder / "orphan-sweep.json.11").exists(),
+          "a dry run removes no hook temp")
+    with patch.dict(os.environ, {"AGENT_SCRATCH_ROOTS": "", "AGENT_TEMP_ROOTS": "", "AGENT_NODE_CACHE_DIRS": ""}):
+        check(sr.machine(set(), dry=True).get("hook_temps_removed") == ["orphan-sweep.json.11"],
+              "every machine pass of the sweep removes them")
+    check(sr.prune_hook_temps() == ["orphan-sweep.json.11"], "only a day-old numbered temp goes")
+    check(sorted(f.name for f in folder.glob("orphan-sweep.json*"))
+          == ["orphan-sweep.json", "orphan-sweep.json.12", "orphan-sweep.json.bak"], "the report and new temps stay")
+    home = TMP / "hookhome"
+    (home / ".agents" / "bin").mkdir(parents=True)
+    detector = home / ".agents" / "bin" / "kill-orphan-workers.sh"
+    detector.write_text("#!/bin/sh\nsleep 3\n")
+    detector.chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "AGENT_ORPHAN_SWEEP_CACHE": str(home / "cache.json")}
+    env.pop("AGENT_DELEGATED_WORKER", None)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        proc = subprocess.Popen(["bash", str(BIN.parent / "hooks" / "orphan-worker-sweep.sh"), "--refresh"], env=env)
+        for _ in range(100):
+            if list(home.glob("cache.json.*")):
+                break
+            time.sleep(0.05)
+        check(bool(list(home.glob("cache.json.*"))), "the refresh writes beside the cache first")
+        proc.send_signal(sig)
+        proc.wait(timeout=10)
+        check(list(home.glob("cache.json.*")) == [], f"a refresh stopped by {sig.name} leaves no temp file")
+    subprocess.run(["bash", str(BIN.parent / "hooks" / "orphan-worker-sweep.sh"), "--refresh"], env=env, timeout=30)
+    check((home / "cache.json").is_file() and list(home.glob("cache.json.*")) == [],
+          "a finished refresh moves its report into place")
+
+
 def main():
+    hook_temp_case()
     lost_reports_case()
     relay_ask_case()
     obligations_case()
