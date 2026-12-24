@@ -144,6 +144,15 @@ CONTRACTS: dict[str, dict] = {
             "Run on UserPromptSubmit, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
         ],
     },
+    "bin/native_reach.py": {
+        "mission": "A change is tested where it is cheapest to see: the browser, and the iPhone simulator only for what a browser cannot show.",
+        "purpose": "Reads from the changed lines alone whether a change reaches a part only a phone shows, and prints the one line the pass table carries.",
+        "criteria": [
+            "A changed page, backend, API or database file reads `native: not reached`, also when the iPhone app shows that page.",
+            "Each part only a phone shows is named with its file: the app's own code or settings, the bridge, keyboard and safe area, scroll and back gesture, Apple's sheets, push, widget, deep link, camera and share, video and sound.",
+            "Only added and removed lines count, uncommitted and new files included; tests and notes reach nothing; a change that cannot be read gives no answer and exit 2.",
+        ],
+    },
     "bin/scenario_preconditions.py": {
         "mission": "Simon starts every walk step with an account and runtime matching its scenario.",
         "purpose": "Reject mismatched or stale test-account, provider and switch observations before handoff.",
@@ -184,6 +193,7 @@ CONTRACTS: dict[str, dict] = {
             "Hands off at acquire time: claim-sim shuts down and unclaims the same owner's other unleased simulator, stack-acquire stops the same owner's other leased Supabase stack without a future keep marker (volumes kept), `handoff` does both before an untracked runtime boots, and --keep-previous skips it; a leased simulator and another owner's runtime are never touched (bin/local-capacity.test.py hands_off, stops_the_previous).",
             "At the stack cap, stack-acquire first stops each kept stack whose owner is proven ended for STACK_HELD_QUIET_MIN with a quiet workspace (volumes kept) and admits the new stack; a live owner's kept stack still refuses it and below the cap a keep marker holds to its end (bin/local-capacity.test.py at_the_cap, below_the_cap).",
             "Admit at most HEAVY_SLOTS (3) heavy leases across workspaces, one per owner; a fourth request and unknown simulator state cannot succeed.",
+            "A simulator run has the machine to itself: it waits for other heavy work, for a load over LOAD_PER_CORE per core and for a macOS update being prepared, and other heavy work waits or goes to another machine meanwhile; a priority Simon named starts beside it.",
             "Stay executable with its python3 shebang; every documented run command carries --owner.",
             "Gate simulator probes through host_platform: Linux web admission never invokes xcrun, an explicit simulator run or claim requires ios-simulator and names the Mac handoff, and capable Mac admission still reads simulator state (bin/local-capacity.test.py PlatformProbeTests).",
             "Ordinary leases defer below 20% idle, and on Linux above 1.5 load per logical CPU; on macOS load counts disk wait, so load 33-53 at 53% idle admits. Active paging, kernel pressure, Linux memory stalls and short available RAM defer heavy work. A macOS priority run admits at once unless memory pressure is critical, and a deferral with no allowance holder names the line it hit, never an ended run (local-capacity.test.py MacLoadTests).",
@@ -1809,7 +1819,7 @@ CONTRACTS: dict[str, dict] = {
             "The tester access path retains its five code-link rules and defaults authenticated listed test accounts to the chosen variant at 0/off within the existing server-side deal/flag call, one indexed lookup and zero extra requests or client waits. Measure base/head p50/p95 and drop the automatic path on a measurable latency regression; preserve authorization and entitlement checks.",
             "Own the edge-case hunt: before every walk of a Standard or Deep human-facing change, enumerate entry points x code states x failure modes (permission, data timing, kill/background, network, races, accounts, locale/time, platform, repeated reminders), write each plausible case with its expected behaviour, walk it on the real client or prove it with a fake-clock/fake-platform unit test, fix failures and report every row with counts; a reported bug is one row of its class.",
             "A native change gets a leased compile check on the reviewed head before a review of it counts; swiftc -parse is recorded syntax-only, and the full native suite still runs once at convergence.",
-            "Run iPhone/iOS simulator runtime tests, UI tests, the XCUITest journey walk and screen captures by default for every change the iPhone app reaches, against the local backend; skip only when the diff reaches no native screen or Simon says skip, with the reason recorded. Keep native compile checks and backend payment, auth and data tests; a compile never stands in for a runtime pass.",
+            "Test web pages in the phone-size browser by default, those the iPhone app shows included; run simulator tests, walks and captures only for the parts bin/native_reach.py names from the changed files, seeded, one warmed run per batch, plus one app smoke per release candidate or day with web merges. Keep native compile checks and backend payment, auth and data tests; a compile never stands in for a runtime pass.",
             "Judge test design before final execution; fan out preparation and judgments, deduplicate suite runs, and report native runtime coverage skipped only with an allowed reason.",
             "Keep production export credentials outside the preview runtime; reject production destinations before creating write-capable clients and verify the refusal offline.",
             "Preserve source dates and record persisted-source or recomputed mode; require complete inputs for post-refresh claims and verify API and visible values against the selected mode.",
@@ -1982,7 +1992,7 @@ CONTRACTS: dict[str, dict] = {
             "Enumerates EVERY feature in the diff (git diff + plan criteria + Linear) as a matrix row; "
             "a feature with no row is a hole. Covers the whole diff, never samples down.",
             "Prepare deterministic coverage and independently judge every feature before final execution; the coordinator deduplicates suites, reuses valid proof and runs uncovered checks under the shared policy.",
-            "Report covered, gap, needs-driving and skipped counts; a diff the iPhone app reaches gets default native runtime/UI evidence or an allowed skip reason, and unrun cases never count as covered.",
+            "Report covered, gap, needs-driving and skipped counts; a diff that reaches a phone-only part gets native runtime/UI evidence or an allowed skip reason, and unrun cases never count as covered.",
             "The METHOD lives in references/testing-strategy.md; this skill points at it and does not "
             "restate it. Fans out via /sk:work-hyperspeed.",
             "Include simulation applicability and evidence for each feature under testing-strategy.md; required but unrun cases remain explicit gaps or skips, never N/A or covered.",

@@ -105,6 +105,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("learning-candidates-have-root-cause-verdicts",
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
+    ("browser-first-simulator-for-phone-parts",
+     "Web pages are tested in the phone-size browser, those the iPhone app shows included; the simulator runs only for the parts bin/native_reach.py names from the changed lines, seeded and once per batch."),
     ("scenario-preconditions-before-every-walk",
      "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
@@ -3645,6 +3647,19 @@ def check_copilot_walk_is_visible() -> None:
     evidence = (ROOT / "references/screenshot-review.md").read_text()
     for phrase in ("DO show whose words each change answers when the PR answers a report", "`Not followed:` line"):
         check(phrase in evidence, f"PR evidence for a reported defect must preserve: {phrase}")
+
+
+def check_browser_first_simulator_for_phone_parts() -> None:
+    rule = " ".join(read("references/testing-strategy.md").split("## Native simulator suites", 1)[1].split("\n## ", 1)[0].split())
+    for need in ("DO test web pages in the phone-size browser by default", "bin/native_reach.py", "`native: not reached, <why>`",
+                 "what could it find that the browser cannot", "Seed, then test only that part", "ONE warmed simulator run per finished batch", "ONE short app smoke per release candidate"):
+        check(need in rule, "§ Native simulator suites lost: " + need)
+    everywhere = "\n".join(read(p) for p in ("references/testing-strategy.md", "references/screenshot-review.md", "references/ios-simulator.md",
+                                             "references/workflow-loops.md", "rules/process.md", "CLAUDE.md"))
+    for old in ("every change\nthe iPhone app reaches", "Simulator included, before PR-ready", "simulator suites that run by default"):
+        check(old not in everywhere, "the old default (a simulator run for every change) is still written: " + old)
+    result = run([sys.executable, str(ROOT / "bin/native_reach.test.py")])
+    check(result.returncode == 0, "bin/native_reach.test.py failed:\n" + result.stdout + result.stderr)
 
 
 def check_scenario_preconditions_before_every_walk() -> None:
