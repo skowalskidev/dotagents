@@ -1446,6 +1446,9 @@ since);** that list is what the project's monitoring bot reads: it looks every h
 **Only a project without such a list writes one line in the Deploy TLDR: `Missing key: <name> | <who adds it> | <where> | <what
 works once it is there>`,** and opens a reply watch for that person (`references/planning-and-tracking.md` § Reply watches).
 **DON'T hold the PR open for the key, and DON'T close the row when the PR merges:** it closes when the key works.
+**DO hold a PR whose merge would itself start using an existing key or access in a new place until Simon says yes:** that is a
+permission, not a missing key, and an earlier "merge when ready" does not cover it. EXAMPLE: a second job that would read a bot's
+key waits for his yes, with the exact question in his list.
 WHY: the practice is a release toggle, unfinished parts shipped switched off ([Fowler, feature toggles](https://martinfowler.com/articles/feature-toggles.html)).
 EXAMPLE: a new data source needs a supplier's key. The PR merges on Monday, the page shows the old source, the owner of the
 key gets a reminder each day, and on Thursday the key is added and the source switches on.
