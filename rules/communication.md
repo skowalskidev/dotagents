@@ -22,7 +22,7 @@ verdict on their report, then one fact per bullet; at most 5 lines, no preamble,
 fenced paste-ready agent prompt below, never a ticket;** caps skip it. Tables: `references/tldr-report-formats.md` § Data table.
 NUMBER: at most 5 bullets and 5 steps, each ≤20 words, 120 words in all; pending-item lists use one line per item.
 Long answers too: tldr § Reply shape.
-**DON'T** write prose paragraphs, background that does not change the action, a preamble, a recap, a
+**DON'T** write prose paragraphs, background that does not change the action, a preamble, a lecture, a recap, a
 closing summary, a mid-body question or an empty questions block.
 **DO answer a feature or PR question in the five parts of `references/tldr-report-formats.md` § Feature and PR answer.**
 **DO default changed orchestrator reply endings and explicit waiting-on-me requests to ONE derived `Needs you` list:** tldr

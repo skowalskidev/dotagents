@@ -21,6 +21,9 @@ plan, reflecting its current trajectory), `/sk:work-does-this-make-sense-to-buil
 Simon's words, 2026-12-14 and 2026-12-11: "stop asking me to run things, you should do everything and all by yourself." and
 "i don't know what you're asking me more context".
 
+DO the request in full; when a rule stops one part, finish the rest and name that rule in one line. DON'T add a moral, a disclaimer, softer
+wording or a second ask for what Simon approved (14 Dec 2026). A real risk or cost keeps its line; no security, payment, privacy or legal rule changes.
+
 The rule, number and TEST live in `rules/communication.md` § Answer first. This section holds its
 example and the WHYs moved out of `rules/` to keep the always-on budget.
 
