@@ -4850,11 +4850,15 @@ def status_reply_reason(said, payload):
                        '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
                        'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
     from outbound_message import decision_question_problems
-    from pr_status import split_glance_table
+    from pr_status import changed_rows, split_glance_table
     try:
         _, current_reply = split_glance_table(said)
+        differs = changed_rows(said)
     except ValueError:
-        current_reply = said
+        current_reply, differs = said, ''
+    if differs:
+        reasons.append('The status tables differ from what pr_status.py printed (' + differs[:400] + '). Show the printed rows. When a '
+                       'row is wrong, say so in one line under the tables and repair its source (the newest questions-*.md, or the PR).')
     found = decision_question_problems(current_reply)
     if found and stated_before(said, payload):
         found = []  # shown in full already: one short line is the rule now

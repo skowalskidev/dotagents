@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+os.environ['PR_STATUS_PRINTS'] = os.devnull  # a printed table of these tests never reaches the live check
 from pathlib import Path
 import shlex
 import shutil
@@ -226,7 +227,7 @@ class PromptBudget(unittest.TestCase):
         original = prompt_hook.deferred_context
         output = io.StringIO()
         def delayed(producer, payload, ignored, **options):
-            self.assertIn(pr_status.GLANCE_HEADER, output.getvalue())
+            self.assertIn(pr_status.GLANCE_TITLES['needs'], output.getvalue())
             return original(producer, payload, argv, budget=4, coalesce=False)
         args = argparse.Namespace(root=self.project, snapshot=None, repo=None, gh='gh', history_seconds=120)
         try:
