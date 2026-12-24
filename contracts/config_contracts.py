@@ -5318,6 +5318,18 @@ KPI_HOMES = {
         "EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.": (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        "DO count an ask as finished only when a real event after it went live shows the behaviour he asked for, read by someone who didn't build it.": (
+            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A row is works only on a passing event read by someone other than its builder.'},
+        ),
+        'DON\'T count a landing, a green test, a registration or "the program ran" as that event.': (
+            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A landing, a test run, a registration and a `config_script_run` reading are refused as events.'},
+        ),
+        'EXAMPLE: the queue change 860af196 ("no launch line names finished work") was marked observed on 23 Dec at 01:23 because its script had been called. On 24 Dec at 09:47 the queue put a second worker on a change that was already reviewed.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: asks live for more than 24 hours with no real event and no named event they wait for = 0; asks whose newest event fails = 0; share that works = 100%.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
+        ),
     },
     'Build on giants': {
         'DO search first for a popular, maintained package, before building and before patching our own again.': (
@@ -5440,6 +5452,18 @@ KPI_HOMES = {
         ),
         'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
             {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
+        ),
+        'DO measure how the agents themselves behave against all ten every day, the Orchestrator first, and repair the worst number the same day.': (
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'The nightly run records one line of ten numbers per long chat for the day before, the Orchestrator first.'},
+        ),
+        "DON'T report one KPI alone, and don't call a KPI met without a reading.": (
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'A number no log or chat holds reads `unread` with its reason, never 0 and never a guess.'},
+        ),
+        'EXAMPLE: on 24 December 120 of 325 Orchestrator replies were over 120 words while the 120 word rule stood in every session.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: ten numbers per long chat per day, unread = 0; a number that misses its target two days in a row without a landed repair = 0.': (
+            {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
 }
