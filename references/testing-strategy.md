@@ -346,6 +346,9 @@ order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
 round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still holds it (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
+**DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
+screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.
+Source: his order of 25 Dec 2026, "no redundant day long tasks".
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A scenario already posted as FAIL
 is a finding: fix it, or disclose it to him, before the merge. BLOCKED means not proven and is waived. A FAIL on an AFFECTED or UNCHANGED scenario is a
