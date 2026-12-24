@@ -576,7 +576,7 @@ HOOK_ROUTING: list[dict] = [
           ("timeout 30m bash -c 'until grep -q passed /tmp/t.log; do sleep 10; done'", "allow"),
       )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
-     "expect": ["work-resource-guard.sh"]},
+     "expect": ["work-resource-guard.sh", "orchestrator-walk-guard.py"]},
     # chrome-devtools tools fire the mcp__.* work guard (navigate_page and emulate also their own guards, below);
     # UI self-verification is the default, so there is no browser-launch gate.
     # The tab-label guard: a navigation without the label keeper as initScript is denied
