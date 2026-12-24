@@ -1788,6 +1788,13 @@ before reporting done.** "Merged" is not "live".
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
+5. **Real failure or a fault in our logging?** (Simon, 2026-12-24.) DO turn a harmful change off first
+   (§ Guarded rollout), then answer this before naming a cause: read the failing person's own events
+   around the error, a second signal the logging code does not write (the server's or provider's record,
+   what the person did next), and the same error on people without the change. Report `real`, `logging
+   fault` or `not known yet`, with what was read. A logging fault gets its fix and the change goes back on
+   by its own rollout; a real one keeps the change off until the fix is seen working in production.
+   TEST: no report of a switched-off change names a cause without one of the three words and two signals.
 
 **DO hand Simon only the step that needs a device or account only he has** (e.g. a real phone), after
 running every mechanically checkable step, with that step's expected result.

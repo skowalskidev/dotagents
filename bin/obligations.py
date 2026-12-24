@@ -263,6 +263,7 @@ ALERT_HIS = ('request', 'simon', 'ask-audit')  # rows that hold an ask Simon typ
 HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictated|ordered|asked|wants)\b|\bSimon's (?:words|order)\b", re.I)
 LEDGER_NEXT = 'give the ask a verdict and its next actor'  # the same for an ask that only the intent ledger holds
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
+SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same for a fault he names in passing
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 REPORT_MAX = 4000  # characters of a worker's report that are kept; one that fills it was cut
@@ -544,7 +545,7 @@ def capture_symptom(root, sid, owner, report):
         else:
             row = dict(t='open', id=ident, source='symptom', session=sid,
                        item=report, owner=owner or 'orchestrator', required=3, surface='reported surface',
-                       next='Bind the reported live surface and check owner', pr='')
+                       next=SYMPTOM_NEXT, pr='')
         append_locked(root, row)
 
 
@@ -2562,8 +2563,9 @@ def alert_overdue(root, send, now=None):
 
 def only_typed(row):
     """Words he typed that nobody has given a next step yet. The chat he typed them in has them, or the Orchestrator once that
-    chat ended; a new worker sees neither the message before them nor its answer (24 Dec 2026: "2", "ok i'll wait")."""
-    return (row.get('source'), row.get('next')) in (('request', TYPED_NEXT), ('ask', LEDGER_NEXT)) and not row.get('merge_order')
+    chat ended; a new worker sees neither the message before them nor its answer (24 Dec 2026: "2", "ok i'll wait"; and "done but my
+    screen locked on the failed test 19", which was read as a fault report and got a worker)."""
+    return (row.get('source'), row.get('next')) in (('request', TYPED_NEXT), ('ask', LEDGER_NEXT), ('symptom', SYMPTOM_NEXT)) and not row.get('merge_order')
 
 
 def typed_daily(root, send, now=None):

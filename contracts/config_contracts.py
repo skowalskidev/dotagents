@@ -1040,6 +1040,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Fetches a PR body, body_html and review threads through gh and checks every landing-gate row.",
         "criteria": [
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
+            "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). It prints N/A with the reason when no plan was ever made for the PR or its branch; an existing plan, accepted criteria on the branch, or an unreadable store or branch keeps it failing (product_unplanned_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
@@ -2526,6 +2527,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A pause (work_queue.py pause, at most 24 h, lifted by resume or its end) stops every start through the one quota gate, a claimed launch too; check --apply then only looks and says so, and no hook orders it. A pause file that cannot be read still holds (bin/work_queue.test.py).",
             "No start by itself (clock, worker event, check --apply) goes to a PR with an open question in the newest questions-*.md of the week or an owner listed there, a session parked on its branch, or another person as its author, nor to a machine whose load, the higher of one and five minutes, is not below the cores its host leaves; a failing check on a PR with an open question may still be repaired (bin/work_queue.test.py test_the_clock_starts_nobody_on_a_draft_that_waits_for_his_answer, test_a_paused_session_still_owns_its_branch, test_nobody_starts_on_a_pull_request_of_another_person_on_any_path, test_room_is_the_load_of_the_last_minutes_below_the_cores_the_host_leaves).",
+            "A PR the queue picks by itself starts nobody within 24 h of its opening, while a live chat on any machine works on its branch (branch-users), or while the agent list or a machine cannot be read. A cut-off or nameless item, config work and an unread fault report start nobody and show why; merge orders start (bin/work_queue.test.py).",
             "Merge removal repair accepts only failed_checks or merge_conflict from actor Bot; manual or unknown removals are reported without suppressing independent PR-head failures. The merge-group Actions read receives the remaining caller budget and is skipped with a log when less than one second remains (work_queue.test.py MergeQueueWaits).",
             "A merge wait reads queue-removal events and the matching merge_group run separately from head checks; a current removal or queued DIRTY returns repair work, a reentry or newer run retires old failures, and human holds win. Ordinary draft/base drift stays deferred (bin/work_queue.test.py MergeQueueWaits).",
             "Capacity-blocked ordinary CLI launches are accepted once into the durable work queue, retaining declared size, source identity, boundary, role and native constraints through restart. Existing owners and human holds win; the next capacity event launches once, and failed journal writes never claim acceptance (bin/work_queue.test.py AutomaticBacklog, ProactiveReconciliation).",
@@ -4089,11 +4091,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "KPIS.md": {
         "mission": "The config always knows what it optimizes: every ask covered, right the first time, delivered fast.",
-        "purpose": "Names five KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
+        "purpose": "Names ten KPIs, preserving coverage, quality and speed priority, with SLI/SLO rows, the load-independent measurement rule and how each change and the end-of-session learning steer by them.",
         "criteria": [
             "Apply coverage, quality, speed, observability and maintained mainstream reuse to the config and every product. Report independent landed denominators, actual on-time observations, per-part cadence, detection delay and unknown intervals.",
             "Names ask coverage, quality of results and speed of delivery, in that order, and is never dropped (the suite discovers it as a config part).",
-            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay; every change is judged against all nine, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
+            "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, and All KPIs together stands last; every change is judged against all ten, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
             "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
@@ -5276,6 +5278,22 @@ KPI_HOMES = {
         "EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.": (
             {'home': 'KPIS.md', 'reason': 'definition'},
         ),
+        'DO inspect the final result after it is published, in production or in the config. Then fix it, turn it off or revert it.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO inspect the published result yourself by its deadline'},
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
+        ),
+        'DO turn a harmful change off first. Then check whether the failure was real or a fault in our logging, before naming a cause.': (
+            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'Real failure or a fault in our logging?'},
+        ),
+        "DON'T keep a config change that makes the KPIs worse. Revert it and remove it.": (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO revert a config change that makes a KPI worse, and remove it:'},
+        ),
+        'TEST: published changes without an inspected result by their deadline = 0.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'TEST: published changes without an inspected result by their deadline'},
+        ),
+        "EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.": (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
     },
     'Build on giants': {
         'DO search first for a popular, maintained package, before building and before patching our own again.': (
@@ -5383,6 +5401,21 @@ KPI_HOMES = {
         ),
         'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
             {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+    },
+    'All KPIs together': {
+        'DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'on the whole KPI list, from his ask to the checked result'},
+            {'home': '`KPIS.md` § Units', 'phrase': "never trades one unit's SLI for another's"},
+        ),
+        "DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.": (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': "DON'T give an agent a KPI of its own to push:"},
+        ),
+        'EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.': (
+            {'home': 'KPIS.md', 'reason': 'definition'},
+        ),
+        'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
+            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
         ),
     },
 }

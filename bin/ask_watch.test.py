@@ -27,7 +27,7 @@ PR = {'number': 2561, 'state': 'OPEN', 'headRefOid': 'c5b5ceb4'}
 CLAIMED = {'label': 'merge-2561', 'state': 'running', 'priority': 'high', 'worker': None, 'to': 'server',
            'decision_id': '056f1abeef664a4db9568a92b4d8402d', 'started_at': T0 + 6 * 60}
 REQUEST = {'id': 'work-ask-c942bbed4856', 'source': 'request', 'owner': 'orchestrator', 'pr': '', 'since': T0,
-           'item': 'pull the last 30 days of redemptions per tier', 'next': 'Complete the requested action',
+           'item': 'pull the last 30 days of redemptions per tier into tiers.csv for APP-7', 'next': 'Complete the requested action',
            'status': 'overdue', 'kind': 'self'}
 DEAD = lambda worker: False             # noqa: E731
 LIVE = lambda worker: True              # noqa: E731
@@ -153,7 +153,7 @@ class NonPrAsk(unittest.TestCase):
 
     def test_the_watch_on_asks_starts_nobody_the_queue_would_hold(self):
         import work_queue
-        for item, hold in ((dict(REQUEST, source='scheduled'), work_queue.CHECK_HOLD), (dict(REQUEST, source='reply-watch'), work_queue.READER_HOLD)):
+        for item, hold in ((dict(REQUEST, item='pull the last 30 days of redemptions per tier'), work_queue.NAMELESS_HOLD), (dict(REQUEST, source='scheduled'), work_queue.CHECK_HOLD), (dict(REQUEST, source='reply-watch'), work_queue.READER_HOLD)):
             with patch.object(aw, 'is_ask', return_value=True):
                 lines, launches, _, rows, _ = run([item], [])
             self.assertIn(hold, lines[0])

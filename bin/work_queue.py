@@ -709,7 +709,12 @@ HIS_ANSWER = 'waits for his answer'
 PAUSED_OWNER = 'a paused session owns its branch'
 LISTED_OWNER = 'its owner has it, in the list of open questions'
 OTHER_AUTHOR = 'another person opened it'
-START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR)
+YOUNG_PULL = 'opened less than a day ago: the agent that opened it finishes it'
+LIVE_BRANCH = 'an agent may still be on its branch'
+START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH)
+OWNER_WINDOW_H = 24
+SESSION_TAIL = 4_000_000  # bytes of a chat's end that say where it works now
+CODEX_QUIET_H = 3         # Codex keeps no list of its live chats: one that wrote nothing for this long is over
 
 
 def questions_dir():
@@ -776,6 +781,79 @@ def pr_waits(root, numbers, own=(), strict=False):
     return out
 
 
+def own_pick(row):
+    """True for a pull request the queue chose by itself; an order, a handoff or an ask that names one is somebody's word."""
+    return bool(re.search(r'/pr/\d+$', str(row.get('source_id') or ''))) or row['label'].startswith('Repair prerequisites')
+
+
+def young(pr, ts=None):
+    """A pull request opened within the window. 24 Dec 2026: the queue sent a second worker to one a minute after its own
+    agent had opened it."""
+    from datetime import datetime
+    try:
+        opened = datetime.fromisoformat(str(pr.get('createdAt')).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return False
+    return (now_ts() if ts is None else ts) - opened < OWNER_WINDOW_H * 3600
+
+
+def branch_users(slug, branch, home=None, ts=None):
+    """The live chats on this machine that work on the branch: each entry of a Claude chat names its branch and folder; a Codex
+    chat that still writes names its folder. 24 Dec 2026: 39 of 39 folders had a commit within a day, so a folder's age says nothing."""
+    import repo_freshness
+    home, ts, out = Path(home or Path.home()), now_ts() if ts is None else ts, []
+    folder = subprocess.run(['git', '-C', str(repo_freshness.locate(slug)), 'for-each-ref', '--format=%(worktreepath)', 'refs/heads/' + branch],
+                            capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    said = [b'"gitBranch":' + json.dumps(branch).encode(), *([b'"cwd":"' + folder.encode() + end for end in (b'"', b'/')] if folder else [])]
+    chats = []
+    for kept in home.glob('.claude*/sessions/*.json'):
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            session = json.loads(kept.read_text())
+            os.kill(int(session['pid']), 0)
+            chats += [(path, said) for path in kept.parent.parent.glob('projects/*/%s.jsonl' % session['sessionId'])]
+    there = [('%s%s%s:%s%s%s' % (q, key, q, q, folder, end)).encode() for q in ('"', '\\"') for key in ('cwd', 'workdir') for end in (q, '/')]
+    chats += [(path, there) for path in home.glob('.codex*/sessions/*/*/*/rollout-*.jsonl')
+              if folder and ts - path.stat().st_mtime < CODEX_QUIET_H * 3600]
+    for path, words in chats:
+        with suppress(OSError), open(path, 'rb') as text:
+            text.seek(max(0, path.stat().st_size - SESSION_TAIL))
+            tail = text.read()
+            if any(word in tail for word in words):
+                out.append('chat %s in %s' % (path.stem[-36:], folder or branch))
+    return out
+
+
+def cmd_branch_users(args):
+    print('\n'.join(branch_users(args.repo, args.branch)))
+    return 0
+
+
+def branch_in_use(root, branch, terms, machines, run=subprocess.run):
+    """Why a second worker must stay off this branch, or None: on a machine with a live agent on this repository, a live chat
+    works on it (branch_users there). A machine that cannot answer counts as in use."""
+    import monitoring_only
+    import worker_launch
+    slug = monitoring_only.origin_slug(root)
+    if not branch or not slug:
+        return None
+    if not terms:   # an unreadable list looks the same as nobody, and one agent at least runs while the queue starts work
+        return LIVE_BRANCH + ': the list of live agents cannot be read'
+    where = {machine_of(t.get('address'), machines) for t in terms
+             if t.get('address') and t.get('state', 'live') in ('live', None) and not other_repo(root, t.get('cwd'))}
+    command = 'python3 -B ~/.agents/bin/work_queue.py branch-users %s %s' % (shlex.quote(slug), shlex.quote(branch))
+    def look(name):
+        m = alloc.machine_alias({'machines': list(machines.values())}, name) or {'local': name == 'local'}
+        if alloc.is_ruled_out(m):
+            return None
+        reply = worker_launch.on_machine(None if m.get('local') else m.get('ssh') or name, command, run)
+        if reply is None:
+            return f'{LIVE_BRANCH}: {name} cannot say who works on it'
+        used = (reply.stdout or '').strip().splitlines()
+        return used and f'{LIVE_BRANCH}: {name}, {used[0]}'
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return next(filter(None, pool.map(look, sorted(where))), None)
+
+
 JUDGE_HEAD = 'Judge this current head through the finish-line flow and record its verdict'
 
 
@@ -786,6 +864,7 @@ def hold_waiting(rows, root, prs, waits=None):
     rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
     own = [p['number'] for p in prs]
     waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
+    fresh = {str(p['number']) for p in prs if young(p)}
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS):
             r.pop('discovery_hold')
@@ -793,6 +872,8 @@ def hold_waiting(rows, root, prs, waits=None):
         repairs = r['label'].startswith('Repair prerequisites') and JUDGE_HEAD not in (r.get('brief') or '')
         if kind and not r.get('discovery_hold') and not (kind == 'repair' and repairs):
             r['discovery_hold'] = why
+        elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
+            r['discovery_hold'] = YOUNG_PULL
     return waits
 
 
@@ -851,6 +932,28 @@ BLOCKED_HOLD = 'somebody has its next step: '
 
 TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has them, or the Orchestrator'
 READER_HOLD = 'a reply watch needs a reader, not a worker'
+CONFIG_HOLD = "work on this agent config: it is on the config Sub-orchestrator's list, no product worker starts on it"
+CUT_HOLD = 'its text is cut off: a worker would guess the rest; the Orchestrator reads the whole report'
+NAMELESS_HOLD = 'its text names no pull request, ticket, file or alert: the Orchestrator writes the next step first'
+CONFIG_SENDER = re.compile(r'(?:^|\s)(?:cfg|config)-[\w-]+')
+CONFIG_WORK = re.compile(r'\bconfig-update/|~/\.agents\b|/\.agents/')
+# A thing a new worker can open without the chat before it.
+NAMED = re.compile(r'#\d{2,6}\b|\bPR[ -]?\d{2,6}\b|\b[A-Z][A-Z0-9]{1,9}-\d+\b|https?://\S+/\S|'
+                   r'(?:^|[\s`(\'"])[\w.@~/-]*\w\.(?:tsx?|jsx?|mjs|py|sh|md|sql|swift|kt|css|html|json|ya?ml|toml)\b')
+
+
+def unclear(o):
+    """Why its text is not enough to start on, else None. 24 Dec 2026: a report of a config worker, cut in the middle of its sentence,
+    started a product worker on another machine."""
+    if o.get('merge_order') or o.get('source') == 'product':
+        return None
+    text, report = (' '.join(str(o.get(k) or '').split()) for k in ('item', 'report'))
+    if CONFIG_SENDER.search(str(o.get('from') or '')) or CONFIG_WORK.search(text + ' ' + report) and not o.get('pr'):
+        return CONFIG_HOLD
+    if report and report not in text or text.endswith(('…', '...')):
+        return CUT_HOLD
+    step = re.sub(r'\breferences/\S+', '', str(o.get('next') or ''))   # the standard steps name the how-to they follow
+    return None if o.get('pr') or o.get('url') or NAMED.search(text + ' ' + step) else NAMELESS_HOLD
 
 
 def starts_nobody(o, terms=None):
@@ -864,11 +967,12 @@ def starts_nobody(o, terms=None):
         return CHECK_HOLD
     if o.get('source') == 'reply-watch':
         return READER_HOLD
-    if o.get('source') != 'handoff' or not o.get('from'):
-        return None
-    if agent_sends.sent_since(o['from'], float(o.get('ts') or 0)):
-        return ANSWERED_HOLD
-    return ASKER_HOLD if obligations.owner_alive(o['from'], obligations.live_terminals() if terms is None else terms) else None
+    if o.get('source') == 'handoff' and o.get('from'):
+        if agent_sends.sent_since(o['from'], float(o.get('ts') or 0)):
+            return ANSWERED_HOLD
+        if obligations.owner_alive(o['from'], obligations.live_terminals() if terms is None else terms):
+            return ASKER_HOLD
+    return unclear(o)
 
 
 def item_hold(o, terms, ts):
@@ -1892,11 +1996,16 @@ def prepare_launch(args):
     ts = now_ts()
     by_itself, crowded = bool(getattr(args, 'path', None)), {}
     number = row_about(row)
-    if by_itself and number and row.get('cwd') and not row['label'].startswith('Repair prerequisites'):
-        own = [p['number'] for p in open_prs(row['cwd'], timeout=4)]
-        wait = pr_waits(row['cwd'], [number], own, strict=True).get(str(number))
+    if by_itself and number and row.get('cwd'):
+        prs = open_prs(row['cwd'], timeout=4)
+        wait = (None if row['label'].startswith('Repair prerequisites') else
+                pr_waits(row['cwd'], [number], [p['number'] for p in prs], strict=True).get(str(number)))
+        wait = wait and wait[1]
+        if not wait and own_pick(row):
+            pr = next((p for p in prs if str(p['number']) == str(number)), {})
+            wait = YOUNG_PULL if young(pr) else branch_in_use(row['cwd'], pr.get('headRefName'), getattr(args, 'terms', None), machines)
         if wait:
-            return release_claim(rows, row, wait[1])
+            return release_claim(rows, row, wait)
     path = alloc.reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
@@ -2538,8 +2647,9 @@ PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, 
 LIMIT_HOLD = '%d workers ended without closing it; a new next step or PR head releases it' % ask_watch.LAUNCH_LIMIT
 SENDER_HOLD = 'its sender is gone; nobody is left to answer'
 CHAT_HOLD = 'a chat message that names no task on its own; answer it in your reply, then close it'
-ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
-LOOK_HOLDS = (CHAT_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
+ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, CONFIG_HOLD, CUT_HOLD,
+              NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
+LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
 HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)
@@ -3333,6 +3443,10 @@ def main(argv=None):
     p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
     p.set_defaults(fn=cmd_pause)
     sub.add_parser('resume', help='lift a pause').set_defaults(fn=cmd_resume)
+    p = sub.add_parser('branch-users', help='read-only: the live chats on this machine that work on a branch')
+    p.add_argument('repo')
+    p.add_argument('branch')
+    p.set_defaults(fn=cmd_branch_users)
     sub.add_parser('hook', help='UserPromptSubmit and Stop hook (stdin payload)')
     args = ap.parse_args(argv)
     if args.cmd == 'reconcile':
