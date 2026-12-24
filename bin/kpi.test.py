@@ -328,6 +328,23 @@ def test_partial_product_merge_inventory_and_owned_repair():
             check(obligations.store_state(root)[0][opens[0]['id']]['state']=='closed','an actual fresh paginated read clears that repair')
 
 
+def test_readers_side_by_side_never_see_a_part_half_loaded():
+    from concurrent.futures import ThreadPoolExecutor
+    from importlib.machinery import SourceFileLoader
+    kpi = importlib.util.module_from_spec(kpi_spec := importlib.util.spec_from_file_location("kpi_fresh", Path(__file__).with_name("kpi.py")))
+    kpi_spec.loader.exec_module(kpi)
+    load = SourceFileLoader.exec_module
+    def slow(self, module):
+        time.sleep(0.05)
+        load(self, module)
+    try:
+        with mock.patch.object(SourceFileLoader, "exec_module", slow), ThreadPoolExecutor(4) as pool:
+            said = list(pool.map(kpi._text, ["one", "two", "three", "four"]))
+    except AttributeError as why:
+        said = str(why)
+    check(said == ["one", "two", "three", "four"], f"four readers at once: {said}")
+
+
 def test_reuse_table_coverage_and_findings_per_pr():
     import os
     table = ("## Reuse\n\n| Component | Upstream | Source | Verdict |\n|---|---|---|---|\n"
@@ -552,6 +569,7 @@ test_model_runs_join_measure_and_apply()
 test_units_survives_a_row_with_an_epoch_at()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
+test_readers_side_by_side_never_see_a_part_half_loaded()
 test_reuse_table_coverage_and_findings_per_pr()
 test_partial_product_merge_inventory_and_owned_repair()
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")

@@ -159,18 +159,9 @@ def _parse_ts(value):
         return None
 
 
-_TI = None
-
-
 def _text(content):
     """bin/transcript_index.py content_text, the one owner of typed-text extraction."""
-    global _TI
-    if _TI is None:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("_kpi_transcript_index", CODE / "bin" / "transcript_index.py")
-        _TI = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_TI)
-    return _TI.content_text(content)
+    return _module("transcript_index").content_text(content)
 
 
 def _is_typed(entry, own_text):
