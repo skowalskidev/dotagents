@@ -547,6 +547,10 @@ DO read a leaning with his question about a PR as his merge word (24 Dec 2026: "
 against him, or shows a risk or cost he has not heard: say that and ask. A leaning with no question is the word as it
 stands. A wish with no leaning ("should we merge?"), "maybe later", a condition or another person's view is no word, and
 a hold wins. TEST: `bin/decision_ledger.test.py` logs his leaning and none of the look-alikes.
+DO give every clear merge word its row: a link on either side of "merge", two links in one sentence, an order with a
+condition, "merge all four" answering the one list of the last reply, and an order only the transcript holds (queued
+mid-turn, or the hook cut off). The nightly count `lost-orders` lists each typed order that left none, with its time.
+TEST: `bin/decision_ledger.test.py test_every_clear_merge_word_gets_a_row`; `bin/noticed.py` reads 0.
 **A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
 DO use a pinned `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`
 with the repository's merge method. Keep Simon's authorization and later holds attached to the PR;

@@ -71,6 +71,36 @@ class Noticed(unittest.TestCase):
         with mock.patch.object(obligations, "registered", return_value=[]):
             self.assertRaises(LookupError, noticed.late_merges, 1, NOW)
 
+    def test_an_order_no_hook_saw_is_counted_with_its_time_and_no_words(self):
+        import ask_audit
+        import decision_ledger
+        folder = Path(self.tmp.name) / "chats" / "shop"
+        folder.mkdir(parents=True)
+        stamp = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))  # noqa: E731
+        handed = "Waiting on the walk: merge #4107 once it is green, then merge #4108 after that one."
+        texts = ["merge #4100", "merge #4101 and #4103 please", "don't merge #4102", "why was 4104 merged",
+                 'look at this <pasted_content id="1">merge #4105 now</pasted_content id="1">', handed]
+        lines, said = [], []
+        for i, text in enumerate(texts):
+            at = int(NOW) - 3600 + i * 10
+            if text == handed:
+                lines.append({"type": "assistant", "timestamp": stamp(at - 5), "message": {"content": [{"type": "text", "text": handed}]}})
+            lines.append({"type": "user", "timestamp": stamp(at), "origin": {"kind": "human"}, "message": {"role": "user", "content": text}})
+            said.append(dict(id=f"m{i}", t=float(at), sid="chat-1", text=text))
+        (folder / "chat-1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in lines))
+        rows = {"a": dict(action="merge", pr="4100", status="pending", ts="")}
+        kept = []
+        with mock.patch.object(noticed, "order_roots", return_value=["/r", "/s"]), \
+                mock.patch.object(ask_audit, "PROJECTS", folder.parent), \
+                mock.patch.object(ask_audit, "read_chats", return_value=(said, [])) as chats, \
+                mock.patch.object(decision_ledger, "replay", return_value=rows):
+            self.assertEqual(noticed.lost_orders(1, NOW, kept), (2, 2), "one message in two projects counts once")
+        self.assertEqual(chats.call_args.args[2], NOW - noticed.ORDER_SETTLE_S, "a message just typed still waits for its row")
+        self.assertEqual([(r["chat"], r["lost"]) for r in kept], [("chat-1", ["4101", "4103"])])
+        noticed.save_list(kept, NOW)
+        self.assertNotIn("please", noticed.list_path().read_text())
+        self.assertTrue(kept[0]["at"].endswith("Z"))
+
     def test_a_start_is_wrong_where_another_machine_ends_the_work_clearly_sooner(self):
         start = lambda **kw: json.dumps(dict(dict(t="placement", phase="started", epoch=NOW - 60, os="linux", placement_needs="any",
                                                   platform_receipt_matches=True), **kw))
@@ -108,7 +138,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
                    for k, v in reads.items()]
         for p in patches:
@@ -119,7 +149,7 @@ class Noticed(unittest.TestCase):
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
         self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
-                                                                  "late-merges": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
+                                                                  "late-merges": True, "lost-orders": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
@@ -129,6 +159,7 @@ class Noticed(unittest.TestCase):
     def test_a_source_that_cannot_be_read_never_counts_as_good(self):
         with mock.patch.object(noticed, "replies", side_effect=OSError("gone")), \
                 mock.patch.object(noticed, "asked_again", return_value=(0, 0)), mock.patch.object(noticed, "late_merges", return_value=(0, 0)), \
+                mock.patch.object(noticed, "lost_orders", return_value=(0, 0)), \
                 mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)), mock.patch.object(noticed, "long_answers", side_effect=OSError("gone")):
             rows = {r["result"]: r for r in noticed.measure(1, NOW)}
         self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))

@@ -4205,13 +4205,14 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/noticed.py": {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
-        "purpose": "Counts once a day the results he complained about: replies over the length he set, answers to him over 120 words or with a median over 60, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
+        "purpose": "Counts once a day the results he complained about: replies over the length he set, answers to him over 120 words or with a median over 60, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, merge orders he typed that left no row, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
         "criteria": [
             "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
             "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
             "Answers to him hold only with at most one in ten over 120 words and a median of 60 or less; reports he asked for and replies to agents are not counted (test_answers_to_him_are_held_to_their_length_and_their_median).",
             "A source that cannot be read is said so and is a miss, never a zero (test_a_source_that_cannot_be_read_never_counts_as_good).",
             "breaches names the misses and holding the results within their limit on a day not older than two, so a rule about the replies is proven by a count or not at all (bin/noticed.test.py).",
+            "A PR his typed words order merged with no row for it in any ledger is counted and listed with its time, chat and number, never his words; no model is asked and a message under 10 minutes old waits (bin/noticed.test.py test_an_order_no_hook_saw_is_counted_with_its_time_and_no_words).",
             "A miss of the load balancer opens one item for the config lead by itself and a day that holds closes it; an unreadable count does neither (test_a_miss_of_the_balancer_opens_one_item_and_a_clean_day_closes_it).",
             "Rows in orchestrator-log.jsonl hold counts only, never his words; the nightly run records them and the day's line names only the misses, or that nothing was measured for 2 days.",
         ],
@@ -4953,6 +4954,7 @@ CONTRACTS: dict[str, dict] = {
             "re-confirmation ('merge the ones that I've asked you to merge') re-arms this session's open or carried "
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
             "is never logged, bound or read as an order.",
+            "Every clear merge word gets a row: a link before or after the word, two links in one sentence, an order with a condition, a list order answering the one ask of the last reply, an order that opens a message followed at once by its link, and an order in the transcript that no hook logged (queued mid-turn or the hook cut off). Holds, retractions, pasted and agent text, questions and closed PRs still give none (bin/decision_ledger.test.py test_every_clear_merge_word_gets_a_row).",
             "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the excluded PR stays excluded, later holds supersede earlier orders and forged lines are ignored.",
         ],
     },
