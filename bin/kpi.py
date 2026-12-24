@@ -1919,8 +1919,8 @@ def main(argv=None):
     if a.cmd == "orchestrator-day":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         if a.transcript:
-            day = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))
-            print(json.dumps(orchestrator_day(a.transcript, day), indent=1))
+            wanted = a.day or time.strftime("%Y-%m-%d", time.localtime(time.time() - DAY))  # not `day`: that name is the command below
+            print(json.dumps(orchestrator_day(a.transcript, wanted), indent=1))
         else:
             print(json.dumps(orchestrator_days(a.day, record=a.record), indent=1))
         return 0
