@@ -4163,7 +4163,7 @@ def check_command_guards_pass_their_own_tests() -> None:
 def check_session_state_parts_pass_their_own_tests() -> None:
     for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
                  "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
-                 "hooks/session-identity.test.py"):
+                 "bin/noticed.test.py", "hooks/session-identity.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
 

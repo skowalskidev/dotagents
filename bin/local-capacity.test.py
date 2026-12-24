@@ -496,6 +496,24 @@ class GateTests(unittest.TestCase):
             self.assertEqual(gate.run_command(self.root, "build", None, [sys.executable, "-c", "pass"],
                                               wait_seconds=5), 0)
         self.assertIsNone(gate.read_state(self.root))
+        result = [json.loads(line) for line in (self.root / "telemetry.jsonl").read_text().splitlines()][-1]
+        self.assertGreaterEqual(result["refused_seconds"], 0.05)
+
+    def test_waiting_behind_another_run_is_no_refusal_by_the_machine(self):
+        tries = iter([gate.Busy("heavy slot busy: other; keep editing"), 0])
+        def attempt(root, owner, simulator, command, max_seconds, metrics, *rest):
+            got = next(tries)
+            if got:
+                raise got
+            metrics["start"] = time.monotonic()
+            metrics["wait"] = metrics["start"] - metrics["requested"]
+            return 0
+        with mock.patch.object(gate, "_run_command", side_effect=attempt), mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
+             mock.patch.object(gate, "sample_host", return_value=(60, 1, 8, 0.0)):
+            self.assertEqual(gate.run_command(self.root, "build", None, ["true"], wait_seconds=5), 0)
+        result = [json.loads(line) for line in (self.root / "telemetry.jsonl").read_text().splitlines()][-1]
+        self.assertGreaterEqual(result["wait_seconds"], 0.05)
+        self.assertEqual(result["refused_seconds"], 0)
 
     def test_a_pressure_defer_reclaims_an_abandoned_stack_once(self):
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 10.0), (60, 1, 8, 0.0)])

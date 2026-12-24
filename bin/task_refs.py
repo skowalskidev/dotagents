@@ -103,6 +103,16 @@ def cleanup(repo, owner, state=None):
     return results
 
 
+def unrecorded(repo, state=None):
+    """Temporary refs nobody recorded. They are named for their maker to remove and never deleted here."""
+    with receipts(repo, state) as (data, _save):
+        known = set(data["refs"])
+    names = git(repo, "for-each-ref", "--format=%(refname)").stdout.split()
+    standard = ("refs/heads/", "refs/tags/", "refs/remotes/", "refs/replace/", "refs/notes/", "refs/prefetch/",
+                "refs/worktree/", "refs/bisect/", "refs/rewritten/", "refs/stash", "refs/conductor-archive-heads/")
+    return [name for name in names if not name.startswith(standard) and name not in known]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)

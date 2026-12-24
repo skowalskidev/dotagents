@@ -73,6 +73,7 @@ STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containe
 PRIORITY_DEFAULT_MIN = 60
 PRIORITY_MAX_MIN = 180
 RETRY_SECONDS = 10
+HOST_REFUSAL = re.compile(r"\bheavy work deferred: ")  # deferral_text: the machine has no room, as against a taken slot
 WAIT_SECONDS = 300
 CLEANUP_WAIT_SECONDS = 30
 CLEANUP_RETRY_SECONDS = 0.25
@@ -3079,10 +3080,13 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if "token" in metrics or remaining <= 0:
                     raise
                 print("capacity waiting: %s" % exc, file=sys.stderr)
+                asked = time.monotonic()
                 time.sleep(min(RETRY_SECONDS, remaining))
+                if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
+                    metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
         try:
             telemetry(root, event="result", owner=owner, result=code,
-                      wait_seconds=round(metrics.get("wait", 0), 3),
+                      wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)

@@ -670,6 +670,25 @@ def agent_refs(root: str, default: str, checked_out: set) -> list:
     return rows
 
 
+def loose_refs(root: str, dry: bool) -> list:
+    """Temporary refs without a receipt: reported, never deleted, since their maker is unknown. The orchestrator log gets
+    how many are new since the last pass, so a helper nobody uses shows (24 Dec 2026)."""
+    try:
+        import orchestrator_log
+        import task_refs
+        names = task_refs.unrecorded(root)
+        if not dry:
+            path = STATE / "refs-without-receipt.json"
+            seen = json.loads(path.read_text()) if path.is_file() else {}
+            added = len(set(names) - set(seen.get(root, names)))
+            path.write_text(json.dumps({**seen, root: names}))
+            orchestrator_log._append([dict(t="leftover-refs", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), epoch=time.time(),
+                                           count=len(names), added=added)], orchestrator_log.log_path())
+        return names
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return [f"unread: {type(exc).__name__}"]
+
+
 def sweep_session_env(now: float, dry: bool) -> dict:
     kept = removed = 0
     if not SESSION_ENV.is_dir():
@@ -920,6 +939,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                     git(root, "branch", "-D", name)
         report["agent_refs"] = [n for n, _ in refs]
         report["done_refs"] = [n for n, _ in done]
+        report["refs_without_receipt"] = loose_refs(root, dry)
     now = time.time()
     report["session_env"] = sweep_session_env(now, dry)
     report["state_classified"] = learning.classify_state(now)

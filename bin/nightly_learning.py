@@ -920,6 +920,18 @@ def reuse_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def noticed_kpi() -> str:
+    """Record what Simon himself would have noticed in the last day (bin/noticed.py --record), once a night."""
+    try:
+        p = subprocess.run([sys.executable, str(CODE / "bin" / "noticed.py"), "--record"],
+                           capture_output=True, text=True, timeout=600, env={**os.environ, "PATH": PATH})
+        if p.returncode:
+            return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+        return "; ".join(x[6:] for x in p.stdout.splitlines() if x.startswith("MISS")) or "nothing"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def models_kpi() -> str:
     """Record how each worker role's model and effort did once a night (KPIS.md; bin/kpi.py models --record)."""
     try:
@@ -978,6 +990,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"nightly cleanup: {cleanup()}")
         print(f"reuse kpi: {reuse_kpi()}")
         print(f"models kpi: {models_kpi()}")
+        print(f"what Simon would notice: {noticed_kpi()}")
     return code
 
 

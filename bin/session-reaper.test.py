@@ -359,6 +359,7 @@ sh("git", "-C", str(status_read), "status", "--porcelain", env=ENV)
 
 git(repo, "branch", "worktree-agent-abc", base)          # merged Agent-tool ref, no worktree
 git(repo, "branch", "worktree-agent-def", git(unmerged, "rev-parse", "HEAD"))  # unmerged
+git(repo, "update-ref", "refs/qg/loose", "HEAD")
 
 sleeper = subprocess.Popen(["sleep", "60"], cwd=busy)
 
@@ -505,6 +506,11 @@ try:
     check("a branch-only ref at a merged PR head is deleted, one at an open PR head kept",
           heads.split() == ["open-only"], heads)
     refs = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/worktree-agent-*")
+    loose = [json.loads(x) for x in (tmp / "orchestrator-log.jsonl").read_text().splitlines()
+             if '"leftover-refs"' in x]
+    check("a temporary mark without a receipt is named, counted and kept", rep["refs_without_receipt"] == ["refs/qg/loose"]
+          and loose[-1]["count"] == 1 and git(repo, "for-each-ref", "--format=%(refname)", "refs/qg").split() == ["refs/qg/loose"],
+          (rep["refs_without_receipt"], loose))
     check("merged worktree-agent ref deleted, unmerged kept", refs.split() == ["worktree-agent-def"], refs)
     check("learned empty session-env dir removed",
           not (senv / "33333333-2222-4333-8444-555555555555").exists())
@@ -531,6 +537,7 @@ try:
 
     # ---- merge/close trigger: a PR merge or close command re-runs the sweep past the debounce
     rlog = home / ".agents" / "state" / "session-reaper" / "log.jsonl"
+    (rlog.parent / "ended-sessions.stamp").touch()  # a full machine starts the memory sweep here, which is not this case
     n0 = len(rlog.read_text().splitlines())
     skip = subprocess.run([sys.executable, str(REAPER), "hook"], input=json.dumps(
         {"hook_event_name": "PostToolUse", "cwd": str(repo), "tool_input": {"command": "ls -la"}}),

@@ -252,6 +252,8 @@ def scan(now=None):
                                 event.get('phase') != 'started' or event.get('os') != 'linux' or
                                 event.get('epoch', 0) < row['registered_at'] or TEST_EVIDENCE.search(raw)):
                             continue
+                        if any(policy['machine'] in (event.get(k) or {}) for k in ('refused','busy')):
+                            continue  # it could not take this start, so the choice says nothing about it
                         window = row.setdefault('window_rows', [])
                         window.append(dict(machine=event['machine'], offset=offset))
                         if len(window) < policy['events']:
@@ -533,27 +535,50 @@ def event_field(event, key):
     return event
 
 
-def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024):
+BEHIND = 'scan budget exhausted'
+
+
+def fresh_records(row, max_bytes):
+    """(complete records after the row's offset, the log's stat, whether more is left), read in one go. Opening the log once
+    per record left 34 checks up to 178 MB behind a log that grows 20 MB a day, each a miss in waiting (24 Dec 2026)."""
+    with Path(row['live_log']).open('rb') as stream:
+        stat, at = os.fstat(stream.fileno()), row['offset']
+        if row.get('inode') is not None and (stat.st_ino, stat.st_dev) != (row['inode'], row['device']):
+            raise ValueError('live log rotated; reset the baseline after checking the source')
+        stream.seek(max(at-1, 0))
+        if at and stream.read(1) != b'\n':
+            raise ValueError('offset must start a complete record')
+        data = stream.read(max_bytes)
+        more = at+len(data) < stat.st_size
+    lines = data[:data.rfind(b'\n')+1].splitlines(keepends=True)
+    if more and not lines and len(data) >= 1024*1024:
+        raise ValueError('expected a complete live record')
+    return lines, stat, more
+
+
+def scan_criterion(criterion, at, *, deadline, max_bytes=64*1024*1024):
     """Read bounded fresh native records. An empty, malformed or unavailable source proves nothing."""
     criterion['last_read_at'] = at
     rule = criterion['check']
-    remaining = max_bytes
-    for _ in range(limit):
-        if remaining <= 0 or time.monotonic() >= deadline:
-            criterion['read_state'] = 'scan budget exhausted'
+    named = [json.dumps(v).encode() for v in rule['where'].values() if isinstance(v, str) and v.isascii()]
+    try:
+        lines, stat, more = fresh_records(criterion, max_bytes)
+    except (OSError, ValueError) as exc:
+        criterion['read_state'] = str(exc)
+        return
+    criterion['reader_healthy'] = True
+    criterion.update(inode=stat.st_ino, device=stat.st_dev)
+    end, last = criterion['offset'], None
+    for line in lines:
+        if time.monotonic() >= deadline:
+            criterion['read_state'] = BEHIND
             return
-        offset = criterion['offset']
+        offset, end = end, end+len(line)
+        criterion['offset'] = end
+        if not all(name in line for name in named):
+            continue
         try:
-            raw, end, stat = fresh_record(criterion, offset, max_bytes=min(remaining,1024*1024))
-        except (OSError, ValueError) as exc:
-            criterion['read_state'] = str(exc)
-            if isinstance(exc, ValueError) and str(exc)=='expected a complete live record':
-                criterion['reader_healthy'] = True  # A quiet readable source is a successful read, not outcome proof.
-            return
-        criterion['reader_healthy'] = True
-        remaining -= end-offset
-        criterion.update(offset=end, inode=stat.st_ino, device=stat.st_dev)
-        try:
+            raw = line.decode('utf-8')
             event = json.loads(raw)
         except ValueError:
             continue
@@ -588,9 +613,9 @@ def scan_criterion(criterion, at, *, deadline, limit=4096, max_bytes=4*1024*1024
             prior[prior.index(same)]=check  # A later failure in a sampled window must replace its success.
         else:
             prior.append(check)
-        criterion['read_state'] = check['result']
-        return
-    criterion['read_state'] = 'scan record budget exhausted'
+        last = check['result']
+    # A quiet readable source is a successful read, not outcome proof.
+    criterion['read_state'] = BEHIND if more else last or 'expected a complete live record'
 
 
 def scan_acceptance(now=None, budget_s=1):
@@ -622,13 +647,14 @@ def scan_acceptance(now=None, budget_s=1):
                     failed.append(h['event_at'])
                     incidents.append(dict(id=h['evidence_id'],failed_at=h['event_at'],detected_at=h['at']))
             period = criterion['cadence_seconds']
-            criterion['next_read_at'] = scheduled_at + (int((now-scheduled_at)//period)+1)*period
+            behind = criterion.get('read_state')==BEHIND  # read on at the next pass; a late reader is no miss
+            criterion['next_read_at'] = now if behind else scheduled_at + (int((now-scheduled_at)//period)+1)*period
             checks = current(criterion)
             failure=next((h for h in reversed(checks) if h['result']=='fail'),None)
             if failure:
                 reopen(row, 'criterion failed: '+criterion['id'], now, failure['evidence'])
-            elif (now >= criterion.get('cycle_due_at',criterion['due_at']) and
-                  sum(h['at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
+            elif (not behind and now >= criterion.get('cycle_due_at',criterion['due_at']) and
+                  sum(h['event_at']<=criterion.get('cycle_due_at',criterion['due_at']) for h in checks)<criterion.get('required_observations',row['required'])):
                 deadline = criterion.get('cycle_due_at',criterion['due_at'])
                 incident = 'deadline:'+row['id']+':'+criterion['id']+':'+str(deadline)
                 if not any(i.get('evidence_id')==incident for i in criterion.get('incidents',[])):
@@ -648,6 +674,32 @@ def scan_acceptance(now=None, budget_s=1):
                 failed_at=min(failed,default=None),incidents=incidents)
 
 
+# What a landing without its own criterion is read by (an automatic revert): the next full suite on main. 28 such rows had no
+# reader at all, so each one missed its deadline by itself (24 Dec 2026).
+MAIN_PASSES = dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', cadence_seconds=3600, deadline_seconds=86400,
+                   required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))
+
+
+def judge(ident, result, evidence, now=None):
+    """Close a row no program can read, on written evidence of its real use. A row with a reader is decided by its reader."""
+    now = time.time() if now is None else now
+    with transaction() as data:
+        row = data[ident]
+        if row.get('criteria') or row.get('live_log') or row.get('placement'):
+            passed = {c['id'] for c in row.get('criteria') or []
+                      if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
+                      and not any(h['result']=='fail' for h in c.get('checks',[]))}
+            newer = {c['id'] for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence
+                     and not r.get('staged') for c in r.get('criteria', [])}
+            if result != 'superseded' or not {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer:
+                raise ValueError('this row has a reader; it decides, unless a later landing reads the same criteria again')
+        if result not in ('holds','superseded') or not re.search(r'[\w-]\.\w+(?::\d+)?|\b[0-9a-f]{8,40}\b', evidence):
+            raise ValueError('needs holds or superseded, and evidence that names a file or a commit')
+        row['history'].append(dict(result=result, at=now, evidence=evidence))
+        row.update(state='observed', observed_at=now, next='')
+        return dict(row)
+
+
 def arm_config_observation(root, sha, bodies, now=None, base=None):
     fields = metadata(bodies)
     if set(fields) != {'outcome','observe'}:
@@ -657,15 +709,13 @@ def arm_config_observation(root, sha, bodies, now=None, base=None):
                  re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b',
                             fields['observe'], re.I)]
     now = time.time() if now is None else now
-    prepared = dict(staged=True,armed_at=now,range_base=base)
-    if re.search(r'^Acceptance:', bodies, re.I|re.M):
-        prepared['criteria'] = []
-        for declaration in acceptance_rows(bodies):
-            path = source_path(declaration['source'])
-            stat = path.stat() if path.exists() else None
-            prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size if stat else 0,
-                                             inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
-                                             registered_at=now,checks=[]))
+    prepared = dict(staged=True,armed_at=now,range_base=base,criteria=[])
+    for declaration in acceptance_rows(bodies) if re.search(r'^Acceptance:', bodies, re.I|re.M) else [MAIN_PASSES]:
+        path = source_path(declaration['source'])
+        stat = path.stat() if path.exists() else None
+        prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size if stat else 0,
+                                         inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
+                                         registered_at=now,checks=[]))
     return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
                     within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True)
 
@@ -1071,6 +1121,8 @@ def main():
     for key in ('owner','trigger','next-observation','reason'):parked.add_argument('--'+key,required=True)
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
+    judged=sub.add_parser('judge');judged.add_argument('id');judged.add_argument('result',choices=('holds','superseded'))
+    judged.add_argument('--evidence',required=True)
     sub.add_parser('scan');sub.add_parser('status')
     arm=sub.add_parser('config-arm');arm.add_argument('root');arm.add_argument('sha');arm.add_argument('base')
     # One call parks a new ask: register --park ... ; park also takes an ask id (park ask-... or park --ask ask-...).
@@ -1089,6 +1141,7 @@ def main():
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root,owner=a.owner)
         if a.park:result=park(result['id'],a.owner,a.trigger,a.next_observation,a.reason)
     elif a.cmd=='observe':result=observe(a.id,a.offset,a.quote,a.result)
+    elif a.cmd=='judge':result=judge(a.id,a.result,a.evidence)
     elif a.cmd=='reset':result=reset(a.id,live_log=a.live_log)
     elif a.cmd=='park':
         if bool(a.id)==bool(a.ask):p.error('park takes one record id or ask id, positionally or as --ask')

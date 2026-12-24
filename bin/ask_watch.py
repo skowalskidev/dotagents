@@ -72,11 +72,16 @@ still sure telling than that that's the their them then these they thing things 
 what when will with work yeah yes you your'''.split())
 
 
+# "by ready i mean that the tests are green" explains a word of his own; it asks for no work of its own.
+EXPLAINS = re.compile(r'\W*(?:(?:and|so|ok|also)\W+)?by [^.,;:\n]{1,40}?\bi (?:mean|meant)\b', re.I)
+
+
 def conversational(item):
     """A chat question, a few-word ask ("tldr", "is it safe?") or a reply that names no task of its own: the
     orchestrator that holds the conversation answers it. Surfaced, never handed to a worker."""
     text = re.sub(r'https?://\S+', '', str(item.get('item') or '')).strip()
-    return not item.get('merge_order') and (text.endswith('?') or len(text.split()) <= 4 or names_no_task(item))
+    return not item.get('merge_order') and (text.endswith('?') or len(text.split()) <= 4 or names_no_task(item)
+                                            or bool(EXPLAINS.match(text)))
 
 
 def names_no_task(item):
@@ -148,6 +153,13 @@ def live_owner(rows, pr, alive, item=None, terms=()):
     for r in rows:
         if r.get('state') == 'running' and r.get('worker') and alive(r['worker']) is not False:
             return 'worker %s' % r['worker']
+    return None
+
+
+def waits_for(rows):
+    """What a parked row says it waits for, when no other row of the ask could run: nothing here is stuck."""
+    if rows and all(r.get('state') in ('waiting-human', 'waiting-parent') and r.get('on') for r in rows):
+        return str(rows[0]['on'])[:120]
     return None
 
 
@@ -269,6 +281,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
         elif spent:
             action = ('%d workers ended without closing it; read the last one (%s), then answer it or give it a new next step'
                       % (spent['attempts'], (spent.get('last_claim') or {}).get('worker') or 'never bound'))
+        elif waits_for(matched):
+            action = 'waits for: %s. Read whether that still holds; the check starts nothing' % waits_for(matched)
         elif apply and repairs < MAX_REPAIRS:
             action, launch, reclaim = repair(item, rows, matched, ts, ctx)
             repairs += 1
@@ -278,7 +292,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             state[key] = {'fp': fingerprint(item, ask_rows(item, rows), pr), 'moved_at': ts}
         else:
             action = ('next check repairs it (%d per check)' % MAX_REPAIRS if apply
-                      else 'fix: work_queue.py check --apply')
+                      else 'fix: work_queue.py check --apply' if item.get('merge_order')
+                      else 'answer it, close it with his words, or hand it out: work_queue.py check --apply')
         if item.get('merge_order') and item.get('pr'):
             lines.append('ORDER NOT MOVING #%s (%d min, no live owner) -> %s' % (item['pr'], age // 60, action))
         else:

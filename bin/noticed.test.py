@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Tests for bin/noticed.py: what reached Simon is counted, never that a script ran."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import noticed
+
+NOW = 1_798_000_000
+
+
+class Noticed(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.log = Path(self.tmp.name) / "log.jsonl"
+        self.log.touch()
+        env = mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(self.log)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_long_replies_and_missing_links_are_read_from_the_replies(self):
+        import reply_shape
+        good = "Nothing needed from you. [#4100](https://github.com/o/r/pull/4100) is live."
+        rows = {"claude": [("t1", good, "is it live?", "a"), ("t2", "Nothing needed from you. #4100 is live.", "is it live?", "b")],
+                "codex": [("t3", "Nothing needed from you.\n" + "many words follow here " * 90, "status", "c")]}
+        kept = []
+        with mock.patch.object(reply_shape, "replay", return_value=("", {}, rows)):
+            self.assertEqual(noticed.replies(1, NOW, kept), (1, 1, 3))
+        self.assertEqual([(r["at"], r["chat"], bool(r["long"]), r["unlinked"]) for r in kept], [("t2", "b", False, ["#4100"]), ("t3", "c", True, [])])
+        noticed.save_list(kept, NOW)
+        noticed.save_list(kept[:1], NOW + 15 * 86400)
+        saved = noticed.list_path()
+        self.assertEqual([json.loads(x)["chat"] for x in saved.read_text().splitlines()], ["b"], "two weeks are kept")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("many words", saved.read_text())
+
+    def test_orders_typed_twice_or_still_waiting_are_late(self):
+        import decision_ledger
+        import obligations
+        at = lambda hours: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - hours * 3600))
+        row = lambda **kw: dict(dict(action="merge", kind="named", pr="4100", status="pending", ts=at(5)), **kw)
+        state = {"a": row(), "b": row(pr="4101", ts=at(1)), "c": row(pr="", ts=at(9)), "d": row(kind="standing"),
+                 "e": row(pr="4102", action="hold"), "f": row(pr="4103", status="executed", ts=at(8), executed_at=at(7))}
+        with mock.patch.object(obligations, "registered", return_value=["/r/.context/x"]), \
+                mock.patch.object(decision_ledger, "root_of", side_effect=lambda r: str(r)), \
+                mock.patch.object(decision_ledger, "replay", return_value=state):
+            self.assertEqual(noticed.late_merges(1, NOW), (1, 2))
+        with mock.patch.object(obligations, "registered", return_value=[]):
+            self.assertRaises(LookupError, noticed.late_merges, 1, NOW)
+
+    def test_work_any_machine_can_do_does_not_belong_on_his_mac(self):
+        start = lambda **kw: json.dumps(dict(dict(t="placement", phase="started", epoch=NOW - 60, os="linux", placement_needs="any",
+                                                  platform_receipt_matches=True), **kw))
+        self.log.write_text("\n".join([start(), start(os="macos"), start(os="macos", placement_needs="macos"),
+                                       start(platform_receipt_matches=False), start(os="macos", epoch=NOW - 90000),
+                                       json.dumps(dict(t="placement", epoch=NOW, os="macos", placement_needs="any"))]) + "\n")
+        self.assertEqual(noticed.wrong_machine(1, NOW, self.log), (2, 4))
+
+    def measured(self, **over):
+        reads = dict(replies=(1, 0, 10), asked_again=(0, 50), late_merges=(0, 3), wrong_machine=(0, 9), **over)
+        patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
+                   for k, v in reads.items()]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return noticed.measure(1, NOW)
+
+    def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
+        rows = self.measured()
+        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "missing-links": True, "asked-again": True,
+                                                                  "late-merges": True, "wrong-machine": True})
+        noticed.record(rows, NOW)
+        kept = [json.loads(x) for x in self.log.read_text().splitlines()]
+        self.assertEqual([r["t"] for r in kept], ["noticed"] * 5)
+        self.assertEqual(noticed.line(NOW + 60), "What he would notice, last day: replies over the length he set: 1 of 10.")
+        self.assertIn("not measured", noticed.line(NOW + 3 * 86400))
+
+    def test_a_source_that_cannot_be_read_never_counts_as_good(self):
+        with mock.patch.object(noticed, "replies", side_effect=OSError("gone")), \
+                mock.patch.object(noticed, "asked_again", return_value=(0, 0)), mock.patch.object(noticed, "late_merges", return_value=(0, 0)), \
+                mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)):
+            rows = {r["result"]: r for r in noticed.measure(1, NOW)}
+        self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))
+        self.assertIn("not readable", noticed.text(rows["missing-links"]))
+
+    def test_no_words_of_his_are_stored(self):
+        kept = noticed.record(self.measured(), NOW)
+        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread"} for r in kept))
+
+
+if __name__ == "__main__":
+    unittest.main()

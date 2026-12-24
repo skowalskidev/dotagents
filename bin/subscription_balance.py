@@ -195,6 +195,8 @@ def cmd_apply(args) -> int:
     path = identity_path()
     identity = quota_resume.read_json(path, {}) or {}
     current = identity.get('workerProviderOrder') or []
+    if not args.dry_run:
+        record_order(bool(order) and order != current)
     if not order or order == current:
         print('worker order unchanged: %s' % (' > '.join(current) or 'chat provider'))
         return 0
@@ -209,6 +211,18 @@ def cmd_apply(args) -> int:
     if not args.dry_run and not getattr(args, 'local', False) and current[:1] != order[:1]:
         announce_switch(order[0])
     return 0
+
+
+def record_order(changed: bool) -> None:
+    """How often the order changed in the last day, for the real-use reader (orchestrator-log.jsonl, t=worker-order)."""
+    try:
+        import orchestrator_log
+        since, log = quota_resume.now() - 86400, quota_resume.state() / 'balance-log.jsonl'
+        day = sum(json.loads(line).get('at', 0) > since for line in log.read_text().splitlines()) if log.exists() else 0
+        orchestrator_log._append([{'t': 'worker-order', 'epoch': quota_resume.now(), 'changed': changed, 'changes_24h': day + changed}],
+                                 os.environ.get('AGENT_ORCHESTRATOR_LOG') or str(quota_resume.state().parent / 'orchestrator-log.jsonl'))
+    except (OSError, ValueError):
+        pass  # side work never stops the order
 
 
 def announce_switch(provider: str) -> None:

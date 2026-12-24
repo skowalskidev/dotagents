@@ -54,6 +54,7 @@ def run(tmp, *args, now=NOW):
                AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
     env['AGENT_QUOTA_NO_SCHEDULER'] = '1'  # a changed order on the hub would otherwise run `apply` on the live machines
     env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
+    env.pop('AGENT_ORCHESTRATOR_LOG', None)
     r = subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, env=env, timeout=30)
     check(r.returncode in (0, 1), 'exit code: ' + r.stderr[-300:])
     return r.stdout
@@ -96,6 +97,17 @@ def test_all_at_floor_then_reset():
     out = run(tmp, 'status', now=1797073200 + 3600)     # Sat 12 Dec 19:00 +07, after Claude's weekly reset
     check('reset since Simon stated it' in out and 'used 0%' in out and 'resets Sat 18:00' in out,
           'after the Saturday reset Claude counts as 0% used until the next Saturday:\n' + out)
+
+
+def test_each_real_run_records_how_often_the_order_changed_in_a_day():
+    tmp = setup()
+    log = tmp / 'agents' / 'state' / 'orchestrator-log.jsonl'
+    run(tmp, 'apply', '--dry-run')
+    check(not log.exists(), 'a dry run was recorded')
+    run(tmp, 'apply'); run(tmp, 'apply')
+    rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    check([(r['t'], r['changed'], r['changes_24h']) for r in rows][-1:] == [('worker-order', False, sum(r['changed'] for r in rows))] and len(rows) == 2,
+          'each run records the changes of the last day: %s' % rows)
 
 
 def test_sub_needing_simon():
@@ -160,7 +172,7 @@ def test_two_claude_accounts_read_their_own_meter():
 if __name__ == '__main__':
     for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
-               test_a_machine_is_judged_by_its_own_account):
+               test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day):
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)

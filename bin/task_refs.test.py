@@ -52,6 +52,13 @@ class TaskRefsTests(unittest.TestCase):
         self.assertEqual(self.clean("mine"), [])
         self.assertEqual(self.git("rev-parse", "refs/tmp/already"), self.one)
 
+    def test_a_temporary_ref_without_a_receipt_is_named_and_kept(self):
+        self.create("one", "refs/tmp/mine")
+        self.git("update-ref", "refs/qg/loose", self.two)
+        self.git("update-ref", "refs/heads/kept", self.two)
+        self.assertEqual(refs.unrecorded(self.repo, self.state), ["refs/qg/loose"])
+        self.assertEqual(self.git("rev-parse", "refs/qg/loose"), self.two)
+
     def test_changed_tip_is_retained_with_receipt(self):
         self.create("mine", "refs/tmp/moved")
         self.git("update-ref", "refs/tmp/moved", self.two)

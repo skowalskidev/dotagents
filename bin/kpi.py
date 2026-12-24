@@ -817,6 +817,7 @@ def _gh_pr(repo, pr):
 # official SDK or library that covers it (references/code-best-practices.md § Reuse table), and review findings of
 # hand-rolled logic over a listed upstream stay rare. The one parser is hooks/mainstream-first-guard.py.
 REUSE_SLO = {"missingTable": 0, "findingsPerPr": 0.1}
+ANY_TIER = re.compile(r"(?im)\btier\b\W{0,3}(?:hotfix|light|standard|deep)\b|\b(?:hotfix|light|standard|deep)\W{0,3}tier\b")
 EXEMPT_TIER = re.compile(r"(?im)^\W*tier\W*:?\W*(?:light|hotfix)\b")
 
 
@@ -877,9 +878,11 @@ def reuse(days=7, state=STATE, now=None, repos=None, list_prs=_gh_authored_prs):
         prs += [r for r in rows if not r.get("isDraft") and not EXEMPT_TIER.search(r.get("body") or "")]
     missing = [r["url"] for r in prs if guard.reuse_rows(r.get("body") or "") is None]
     invalid = [r["url"] for r in prs if r["url"] not in missing and guard.reuse_errors(r.get("body") or "")]
+    untiered = [url for url in missing if not ANY_TIER.search(next(r.get("body") or "" for r in prs if r["url"] == url))]
     findings = [f for f in _jsonl(reuse_findings_path(state)) if isinstance(f.get("at"), (int, float)) and f["at"] >= since]
     out = dict(windowDays=days, repos=len(repos), unreadRepos=unread, prs=len(prs), validTable=len(prs) - len(missing) - len(invalid),
                missingTable=len(missing), invalidTable=len(invalid), missingUrls=missing, invalidUrls=invalid,
+               missingWithoutTier=len(untiered), withoutTierUrls=untiered,  # merged past the gate, which asks for a tier
                findings=len(findings), findingsByPr={u: sum(f["pr"] == u for f in findings) for u in sorted({f["pr"] for f in findings})},
                findingsPerPr=round(len(findings) / len(prs), 3) if prs else None)
     out["validTableRatio"] = round(out["validTable"] / len(prs), 3) if prs else None
@@ -894,7 +897,7 @@ def record_reuse(result, now=None):
     import orchestrator_log
     row = dict(t="reuse-kpi", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
                prs=result["prs"], missing_table=result["missingTable"], invalid_table=result["invalidTable"],
-               unread_repos=len(result["unreadRepos"]), findings=result["findings"],
+               without_tier=result["missingWithoutTier"], unread_repos=len(result["unreadRepos"]), findings=result["findings"],
                gap=result["missingTable"] + result["invalidTable"] + len(result["unreadRepos"]))
     orchestrator_log._append([row], orchestrator_log.log_path())
     return row

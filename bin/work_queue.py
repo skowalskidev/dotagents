@@ -705,11 +705,110 @@ def flag_waits(items, prs):
     return [dict(o, status='blocked') if o.get('merge_order') and str(o.get('pr')) in held else o for o in items]
 
 
-def finish_line_holds(root,prs,items):
+HIS_ANSWER = 'waits for his answer'
+PAUSED_OWNER = 'a paused session owns its branch'
+LISTED_OWNER = 'its owner has it, in the list of open questions'
+OTHER_AUTHOR = 'another person opened it'
+START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR)
+
+
+def questions_dir():
+    return Path(os.environ.get('AGENT_QUESTIONS_DIR') or Path.home() / '.local/state/agents/worker-reports')
+
+
+def his_questions(root):
+    """{PR: (its hold, why)} from the newest questions-*.md of the last week, the one list the Orchestrator keeps. A line is
+    about the PRs in its reply words, else about the first one it names. An open question leaves repairs; a PR listed
+    without one is its owner's, so nothing starts."""
+    import monitoring_only
+    files = sorted(questions_dir().glob('questions-*.md'), key=lambda p: p.stat().st_mtime)
+    if not files or now_ts() - files[-1].stat().st_mtime > 7 * 86400:
+        return {}
+    text, slug, out = files[-1].read_text(encoding='utf-8', errors='replace'), monitoring_only.origin_slug(root), {}
+    if not slug or slug.lower() not in text.lower():
+        return {}
+    for line in text.splitlines():
+        named = re.findall(r'(?:#|/pull/)(\d{1,6})\b', line)
+        words = ' / '.join(a or b for a, b in re.findall(r'\*\*(.+?)\*\*|`([^`/]+)`', line))[:120]
+        owner = re.search(r'\bOwner ([\w/-]+)', line)
+        why = ('repair', f'{HIS_ANSWER}: {words}') if words else ('hold', f"{LISTED_OWNER}: {owner[1] if owner else 'see ' + files[-1].name}")
+        for number in ([n for n in dict.fromkeys(named) if re.search(r'\b' + n + r'\b', words)] or named[:1]):
+            if words and not out.get(number, why)[1].startswith(HIS_ANSWER):
+                out.pop(number)
+            out.setdefault(number, why)
+    return out
+
+
+def paused_owners(numbers, strict=False):
+    """{PR: address} of a session parked with its worktree: it ended, but the branch is still its own until it is
+    resumed or its terminal is removed. One whose labels cannot be read counts; strict (a start) counts an unreadable list too."""
+    import session_park
+    import worker_liveness
+    listed = worker_liveness.hc_json(['ls', '--all'], timeout=5).get('terminals')
+    if not isinstance(listed, list):
+        return dict.fromkeys(numbers, 'unknown, the list of ended sessions cannot be read') if strict else {}
+    ended = [t for t in listed if t.get('state', 'live') != 'live' and set(named_prs(t.get('name'))) & set(numbers)]
+    deadline = time.monotonic() + RECONCILE_LABEL_BUDGET_S
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        labels = list(pool.map(lambda t: terminal_labels(t, deadline, strict=True), ended))
+    return {n: t['address'] for t, kept in zip(ended, labels) if kept is None or kept.get(session_park.ENDED) == 'parked'
+            for n in named_prs(t.get('name')) if n in numbers}
+
+
+def row_about(row):
+    """The PR a row is about: its own, the one its label names, else the first one in its brief. None when it names none."""
+    brief = re.search(r'(?:#|/pull/)(\d{3,5})\b', row.get('brief') or '')
+    return row_pr(row) or next(iter(named_prs(row.get('label'))), None) or (brief and brief[1])
+
+
+def pr_waits(root, numbers, own=(), strict=False):
+    """{PR: (its hold, why)} for what no automatic start may take: an open question leaves repairs; a paused owner, a PR its
+    owner has in the Orchestrator's list and a PR another person opened leave nothing. own numbers are this account's."""
+    import obligations
+    numbers = {str(n) for n in numbers}
+    out = {n: wait for n, wait in his_questions(root).items() if n in numbers}
+    out.update({n: ('hold', f'{PAUSED_OWNER}: {address}; resume it, or remove its terminal') for n, address in
+                (paused_owners(numbers, strict) if numbers else {}).items()})
+    asked = numbers - {str(n) for n in own}
+    by = obligations.pr_authors(root, asked) if asked else {}
+    out.update({n: ('hold', f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read')
+                for n in asked if by.get(n) or strict and n not in by})
+    return out
+
+
+def hold_waiting(rows, root, prs, waits=None):
+    """The waits of this pass. Every row of such a PR says what it waits for; the hold goes when its reason does."""
+    mine = project_rows(root)
+    rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
+    own = [p['number'] for p in prs]
+    waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
+    for r in rows:
+        if str(r.get('discovery_hold')).startswith(START_WAITS):
+            r.pop('discovery_hold')
+        kind, why = waits.get(str(row_about(r)), (None, None))
+        if kind and not r.get('discovery_hold') and not (kind == 'repair' and r['label'].startswith('Repair prerequisites')):
+            r['discovery_hold'] = why
+    return waits
+
+
+def no_room(reading):
+    """Why a machine takes no automatic start now, or None: its load, the higher of the last minute and the last five,
+    must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
+    loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
+    if not loads:
+        return 'its load cannot be read'
+    load, left = max(loads), 1 - (reading.get('steal_percent') or 0) / 100
+    return None if load < left else f'load {load:.2f} per core, room below {left:.2f}'
+
+
+def finish_line_holds(root,prs,items,waits=None):
     """Read the shared verdict owner once for each open PR; never grant a human merge word."""
     import finish_line_ledger
     import monitoring_only
     holds=human_pr_actions(items)
+    for number, (kind, _) in (waits or {}).items():
+        if holds.get(number) != 'hold':
+            holds[number] = kind
     repo=monitoring_only.origin_slug(root)
     for pr in prs:
         status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
@@ -738,7 +837,7 @@ def pr_assignment(pr, holds):
             f'Continue PR {pr.get("url") or "#" + number} ({pr.get("title", "")}) in its isolated checkout. {why}.', why)
 
 
-def open_work(root, sid='', prs=None, obligation_rows=None):
+def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
     """[(label, brief)] an agent can do now, rebuilt from open work when the queue ran empty: open PRs with work
     left (pr_work) and open obligations whose owner is not Simon (bin/obligations.py collect)."""
     if obligation_rows is None:
@@ -748,7 +847,7 @@ def open_work(root, sid='', prs=None, obligation_rows=None):
         except Exception:  # noqa: BLE001 - a missing ledger or hc never hides the PR half
             obligation_rows = []
     prs=open_prs(root) if prs is None else prs
-    holds = finish_line_holds(root,prs,obligation_rows)
+    holds = finish_line_holds(root,prs,obligation_rows,waits)
     out = []
     for pr in prs:
         assignment = pr_assignment(pr, holds)
@@ -1181,6 +1280,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
             taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r])
             out.append(f'MERGE LANE: "{r["label"]}" ' + (f'handed out, act on it now: {line}' if taken else
                                                          'held: ' + line.removeprefix('held: ')))
+        elif r.get('discovery_hold'):  # normalize_task refuses it, so the command would start nothing
+            out.append(f'HELD IN THE MERGE LANE: "{r["label"]}": {r["discovery_hold"]}')
         else:
             out.append(f'MERGE LANE: "{r["label"]}" waits; fix: work_queue.py check --apply')
     elsewhere = {}
@@ -1690,12 +1791,22 @@ def prepare_launch(args):
     clean_generated_source(row)
     machines = machines_by_name()
     ts = now_ts()
+    by_itself, crowded = bool(getattr(args, 'path', None)), {}
+    number = row_about(row)
+    if by_itself and number and row.get('cwd') and not row['label'].startswith('Repair prerequisites'):
+        own = [p['number'] for p in open_prs(row['cwd'], timeout=4)]
+        wait = pr_waits(row['cwd'], [number], own, strict=True).get(str(number))
+        if wait:
+            return release_claim(rows, row, wait[1])
     path = alloc.reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
+        if by_itself:   # measured in this call, so a start by itself never trusts an older or a one-minute reading
+            crowded = {name: why for name in machines if (why := no_room(loads.get(name)))}
+            machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
         expected = boundaries.origin(row.get('project_root') or row.get('cwd') or os.getcwd())
@@ -1715,7 +1826,8 @@ def prepare_launch(args):
             alloc.reserve([p], ts, dict(row, worker_name=name), row['label'])
             break
     if not result:
-        return release_claim(rows, row, reason)
+        return release_claim(rows, row, '; '.join([reason or 'no machine takes it', *(f'{n}: {why}' for n, why in crowded.items())]))
+    result['refused'] = {**result.get('refused', {}), **crowded}
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'],
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
@@ -2563,6 +2675,16 @@ def held_line(rows):
         sum(map(len, held.values())), '; '.join(part(*kv) for kv in held.items())) or None
 
 
+def waits_line(rows):
+    """One line that names the rows no automatic start takes, by what each waits for, or None. For reading, not to act on."""
+    held = {}
+    for r in rows:
+        reason = next((w for w in START_WAITS if str(r.get('discovery_hold')).startswith(w)), None)
+        if reason:
+            held.setdefault(reason, []).append(r['label'][:40])
+    return '; '.join(f"{why}: {', '.join(labels[:8])}{f' and {len(labels) - 8} more' if labels[8:] else ''}" for why, labels in held.items()).join(('NOT STARTED BY ITSELF: ', '')) if held else None
+
+
 def drop_reservation(row):
     if not row.get('decision_id'):
         return
@@ -2583,7 +2705,7 @@ def project_key(root):
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def discover_event_work(rows, root, project, boundary, prs, obligations_rows, terms, ts, completed=(), notes=None):
+def discover_event_work(rows, root, project, boundary, prs, obligations_rows, terms, ts, completed=(), notes=None, waits=None):
     """Refresh this project's actionable sources without replacing receipts, running claims or human waits.
     prs None means the PR read failed: rows that depend on a PR wait, everything else goes on."""
     unread, prs = prs is None, prs or []
@@ -2651,7 +2773,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         numbers = [str(labels['queue.pr'])] if labels.get('queue.pr') else PR_IN_NAME.findall(t.get('name') or '')
         for number in numbers:
             sources.setdefault(number, []).append(t)
-    holds = finish_line_holds(root,prs,obligations_rows)
+    holds = finish_line_holds(root,prs,obligations_rows,waits)
     human_prs = set(holds)
     for pr in prs:
         number = str(pr['number'])
@@ -2844,7 +2966,8 @@ def prepare_reconcile(args):
         for sid, ids in prior_ids.items():
             prior, _ = obligations.collect(root, ledger, sid)
             obligation_rows.extend(o for o in prior if str(o['id']) in ids)
-        eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes)
+        shared['waits'] = hold_waiting(view, root, prs or [], shared.get('waits'))
+        eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes, shared['waits'])
     rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
     resume = next((r for r in pending if r.get('decision_id') in probes and
                    any(candidate is probes[r['decision_id']] for candidate in eligible)), None)
@@ -2960,7 +3083,7 @@ def cmd_reconcile(args):
     return 75 if result.get('retryable') else 0
 
 
-ACTIONABLE_FINDINGS = ('QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
+ACTIONABLE_FINDINGS = ('ORDER NOT MOVING ', 'QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
                        'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:')
 
 
@@ -2990,9 +3113,10 @@ def cmd_check(args):
     root = Path(args.root).resolve() if args.root else obligations._root(None)
     items, _ = obligations.collect(root, obligations._ledger_text(root), '')
     prs = open_prs(root)
-    holds = finish_line_holds(root,prs,items)
+    waits = hold_waiting(rows, root, prs)
+    holds = finish_line_holds(root,prs,items,waits)
     if needs_refill(rows):
-        work = open_work(root, '', prs=prs, obligation_rows=items)
+        work = open_work(root, '', prs=prs, obligation_rows=items, waits=waits)
     hold = quota_hold()
     try:
         boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
@@ -3026,7 +3150,7 @@ def cmd_check(args):
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=orders, ours=project_rows(root))
     queue_findings += make_room(queue_findings, terms, orders, root)
-    found = bound + found + queue_findings + [line for line in [held_line(rows)] if line]
+    found = bound + found + queue_findings + [line for line in [held_line(rows), waits_line(rows)] if line]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     watch_state = ask_watch.read_state()

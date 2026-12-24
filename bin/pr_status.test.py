@@ -937,6 +937,30 @@ class QuestionsGlance(unittest.TestCase):
             self.assertIsNone(last['refresh_end_at'])
             self.assertIsNotNone(last['refresh_started_at'])
 
+    def test_a_chat_older_than_a_pr_cannot_hide_its_questions(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, age in (('old', 10), ('mid', 2000), ('new', 3000)):
+                (root/(name+'.jsonl')).touch()
+                os.utime(root/(name+'.jsonl'), (age, age))
+            def turns(path, backlog, **options):
+                if path.name != 'new.jsonl':
+                    raise RuntimeError('still being read')
+                return [(NOW.isoformat(), str(root), 'Can #101 retain the choice?', {'101': ['Yes.']})]
+            opened = lambda at: datetime.fromtimestamp(at, timezone.utc).isoformat()
+            prs = [dict(number=101, createdAt=opened(2500)), dict(number=102, createdAt=opened(1000)), dict(number=103)]
+            shown = []
+            with patch.object(ps, 'repo_transcripts', return_value=[root/'new.jsonl', root/'mid.jsonl', root/'old.jsonl']), \
+                    patch.object(ps, 'transcript_turns', side_effect=turns), \
+                    patch.object(ps, 'prompt_prs', return_value={'101'}):
+                got = ps.pr_context([root], [101, 102, 103], prs=prs, history_budget=30,
+                                    progress=lambda rows: shown.append({n: h['unread'] for n, h in rows.items()}))
+            self.assertEqual({n: h['unread'] for n, h in got.items()}, {'101': 0, '102': 1, '103': 2})
+            self.assertEqual(shown[-1], {'101': 0, '102': 1, '103': 2})
+            self.assertTrue(ps.was_read(got['101']))
+            self.assertEqual({h['chats_unread'] for h in got.values()}, {2}, 'words he typed about anything still count every chat')
+
     def test_newest_chat_is_published_before_an_older_unread_chat(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

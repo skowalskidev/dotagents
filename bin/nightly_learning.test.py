@@ -29,6 +29,10 @@ os.environ["NIGHTLY_LEARNING_NOW"] = "2026-12-09T03:30:00"
 spec = importlib.util.spec_from_file_location("nl", HERE / "nightly_learning.py")
 nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)
+from unittest import mock  # noqa: E402
+with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ok    links: 0 of 3\nMISS  long: 1 of 3\n", "")):
+    noticed_said = nl.noticed_kpi()
+nl.noticed_kpi = lambda: "stub"  # the real one reads this host's chats
 FAILS = []
 
 
@@ -37,6 +41,7 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
+check(noticed_said == "long: 1 of 3", f"the night names only what he would notice: {noticed_said}")
 NOW = nl.now()
 DAY = 86400
 proj = TMP / ".claude/projects/-proj"
@@ -206,6 +211,7 @@ os.environ["AGENT_MACHINE_REGISTRY"] = str(R / "machines.json")
 spec = importlib.util.spec_from_file_location("nl2", HERE / "nightly_learning.py")
 nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)
+nl.noticed_kpi = lambda: "stub"
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"

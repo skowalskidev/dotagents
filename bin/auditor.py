@@ -24,6 +24,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -163,7 +164,8 @@ def cases(_):
     return 0
 
 
-NEW_STEPS, DAY_S, TRIES, WORDS_CAP = 3, 24 * 3600, 3, 40_000
+NEW_STEPS, DAY_S, TRIES, WORDS_CAP, LOG_CAP, LINE_CAP = 3, 24 * 3600, 3, 40_000, 30_000, 240
+LOG_LINE = re.compile(r"\s*[-*] (?:\[.\] )?(?:\*\*)?(?:\d{4}-\d\d-\d\d|\d{1,2} [A-Z][a-z]{2}\b|\d\d:\d\d\b)")  # "- 14:05 ...", "- 2026-01-31: ..."
 
 
 def dashboards():
@@ -192,16 +194,31 @@ def his_words(root, since, until):
     return "\n\n".join(reversed(texts))
 
 
-def evidence(root, until, moment):
-    """Who is at work, and at the end what became of each ask."""
+def plan_log(content, room=LOG_CAP):
+    """The dated lines agents add below the plan, the newest ones that fit: the steps alone never show what was done."""
+    kept = []
+    for line in reversed(content.splitlines()):
+        if LOG_LINE.match(line):
+            room -= len(line[:LINE_CAP]) + 1
+            if room < 0:
+                break
+            kept.append(line.strip()[:LINE_CAP])
+    return "\n".join(reversed(kept))
+
+
+def evidence(root, until, named=""):
+    """What GitHub says about each pull request he or the plan names, then who is at work and what became of each ask.
+    The newest first; what `named` brings is never cut off."""
     import ask_audit
-    docs = ask_audit.workers(until)
-    if moment == "end":
-        docs += ask_audit.pull_requests(str(root), until) + ask_audit.commits(until) + ask_audit.rows(str(root), until)
-    lines = [f"[{d['id']}] {d['state']}: {' '.join(d['text'].split())[:240]}" for d in sorted(docs, key=lambda d: -(d.get("t") or 0))]
-    while lines and sum(map(len, lines)) > WORDS_CAP:
+    prs, line = ask_audit.pull_requests(str(root), until), lambda d: f"[{d['id']}] {d['state']}: " + (
+        d["text"].split("\n")[0][:120] if d.get("kind") in ("pr", "commit") else " ".join(d["text"].split())[:240])
+    numbers = set(re.findall(r"(?:#|/pull/|\bPR )(\d{1,6})\b", named))
+    first = [line(d) for d in prs if str(d["number"]) in numbers]
+    docs = ask_audit.workers(until) + [d for d in prs if str(d["number"]) not in numbers] + ask_audit.commits(until) + ask_audit.rows(str(root), until)
+    lines = [line(d) for d in sorted(docs, key=lambda d: -(d.get("t") or 0))]
+    while lines and sum(map(len, lines)) > WORDS_CAP - sum(map(len, first)):
         lines = lines[:len(lines) * 3 // 4]
-    return "\n".join(lines)
+    return "\n".join(first + lines)
 
 
 def due(state, kept, now):
@@ -226,7 +243,7 @@ CONFIG = Path.home() / ".agents"
 
 
 def look(path, root, kept, now, send):
-    state = dashboards().read_plan(path)[2]
+    content, _, state = dashboards().read_plan(path)
     moment = due(state, kept, now)
     if not moment:
         return
@@ -237,7 +254,9 @@ def look(path, root, kept, now, send):
             log({**where, "skipped": "the subscription is near its limit"})
         kept["skipped"] = moment
         return
-    texts = {"words": his_words(root, now - (3 if moment == "before" else 1) * DAY_S, now), "plan": plan_text(state), "evidence": evidence(root, now, moment)}
+    words, steps = his_words(root, now - (3 if moment == "before" else 1) * DAY_S, now), plan_text(state)
+    notes = plan_log(content, min(LOG_CAP, CAP - 100 - len(steps)))
+    texts = {"words": words, "plan": steps + (f"\n\nTHE PLAN'S OWN LOG\n{notes}" if notes else ""), "evidence": evidence(root, now, words + "\n" + steps)}
     got, meta = call(brief(texts["words"], texts["plan"], texts["evidence"], moment))
     run = uuid.uuid4().hex[:8]
     kept["tries"] = 0 if got else kept["tries"] + 1

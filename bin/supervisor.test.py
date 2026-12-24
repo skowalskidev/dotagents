@@ -119,31 +119,47 @@ class OverdueRowsAcrossRoots(Base):
         self.assertIn('unknown evidence or next check',self.sent[0][1])
         folded=self.ob.store_state(self.root)[0]['ask-old']
         self.assertIsNone(folded['evidence']);self.assertIsNone(folded['next_check_at'])
-    def test_four_hundred_old_rows_send_one_summary_and_receipt_the_named_five(self):
-        rows=[dict(t='open',id=f'old-{i:03}',source='ask-audit',owner='worker-z',ts=10000+i,
-                   item=f'finish fixture {i}',next='read proof') for i in reversed(range(400))]
-        (self.root/self.ob.STORE).write_text(''.join(json.dumps(row)+'\n' for row in rows))
+    def test_a_long_backlog_is_told_once_his_asks_first_and_all_of_them_by_name(self):
+        row=lambda i,source:dict(t='open',id=f'{source}-{i:03}',source=source,owner='worker-z',ts=10000+i,item=f'finish fixture {i}',next='read proof')
+        rows=[row(i,'handoff') for i in range(300)]+[row(i,'request') for i in reversed(range(30))]
+        (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        named=lambda text:[line.split(' |')[0][2:] for line in text.splitlines() if line.startswith('- ')]
         result=self.passing(11000)['overdue_rows']
-        self.assertEqual(len(self.sent),1)
-        self.assertEqual((result['due'],result['unknown'],result['sent']),(400,400,5))
+        self.assertEqual((len(self.sent),result['due'],result['unknown']),(1,330,330))
         text=self.sent[0][1]
-        self.assertIn('400 rows due',text);self.assertIn('400 with unknown fields',text)
-        self.assertEqual([line.split(' |')[0] for line in text.splitlines() if line.startswith('- ')],
-                         [f'- old-{i:03}' for i in range(5)])
+        self.assertIn('330 rows new or changed, 30 of them asks he typed; 330 with unknown fields',text)
+        self.assertEqual(named(text),[f'request-{i:03}' for i in range(20)]+[f'handoff-{i:03}' for i in range(5)])
         self.assertIn('obligations.py open --all --root',text)
-        state=self.ob.store_state(self.root)[0]
-        self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),[f'old-{i:03}' for i in range(5)])
         self.assertEqual(self.passing(11001)['overdue_rows']['sent'],0)
-        self.assertEqual(self.passing(11000+self.ob.ALERT_GAP_S)['overdue_rows']['due'],395)
-        self.assertEqual([line.split(' |')[0] for line in self.sent[1][1].splitlines() if line.startswith('- ')],
-                         [f'- old-{i:03}' for i in range(5,10)])
+        self.passing(11000+self.ob.ALERT_GAP_S)
+        self.assertEqual(named(self.sent[1][1]),[f'request-{i:03}' for i in range(20,30)])
+        for days in (1,2,30): self.assertEqual(self.passing(11000+days*86400)['overdue_rows']['due'],0)
+        self.assertEqual(sum(r['state']=='open' for r in self.ob.store_state(self.root)[0].values()),330)
 
-    def test_rows_never_named_come_before_older_ones_already_named(self):
-        for i in range(7): self.seed(id=f'ask-{i}',ts=10000+i,source_message=None)
-        self.passing(10100)
-        self.passing(10100+86400)
-        self.assertEqual([line.split(' |')[0] for line in self.sent[1][1].splitlines() if line.startswith('- ')],
-                         [f'- ask-{i}' for i in (5,6,0,1,2)])
+    def test_a_report_its_pull_requests_settled_closes_with_that_proof_and_nothing_else_does(self):
+        ends=lambda at:time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(at))
+        states={'2001':['MERGED',ends(10500)],'2002':['CLOSED',ends(10500)],'2003':['OPEN',''],'2005':['MERGED',ends(10500)],'2004':['MERGED',ends(9000)]}
+        live=[{'address':'box/t1','agent':'codex','state':'live'}]
+        report=lambda i,text,**extra:{**dict(t='open',id=i,source='handoff',owner='t1',ts=10000,item=text,next='read it'),'from':'box/t9',**extra}
+        rows=[report('both-ended','READY #2001, replaces #2002'),report('link-only','READY https://github.com/o/r/pull/2001'),
+              report('sender-gone','READY #2001, next is #2003',pr='2001'),report('sender-lives','READY #2005, next is #2003',pr='2005',**{'from':'box/t1'}),
+              report('one-open','READY #2003'),report('about-another','#2003 waits for #2001',pr='2003'),report('unreadable','READY #2009'),
+              report('after-merge','#2004: one real fault on production'),report('no-pr','the page is ready'),
+              report('his-words','Simon (verbatim): "check the price on #2001"'),report('his-order','Simon ordered #2001 merged'),
+              report('ordered','close #2002'),report('for-him','#2001 needs a word',owner='simon'),
+              report('a-promise','tell the team when #2001 is live',after={'prs':['2001']}),
+              dict(report('his-ask','why is #2001 slow?'),source='request')]
+        (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        with mock.patch.dict(os.environ,{'OBLIGATIONS_PR_STATES':json.dumps(states),'OBLIGATIONS_LIVE':json.dumps(live)}), \
+             mock.patch.object(self.ob,'_decisions',return_value=[{'pr':'2002'}]):
+            self.assertEqual(self.ob.settle_reports(self.root,11000),2)
+            self.ob._decisions.return_value=[]
+            self.assertEqual(self.ob.settle_reports(self.root,11000),2)
+            self.assertEqual(self.ob.settle_reports(self.root,11000),0)
+        state=self.ob.store_state(self.root)[0]
+        self.assertEqual({i for i,r in state.items() if r['state']=='closed'},{'both-ended','link-only','sender-gone','ordered'})
+        self.assertIn('#2001 merged, #2002 closed',state['both-ended']['evidence'])
+        self.assertIn('box/t9 ended',state['sender-gone']['evidence'])
 
     def test_a_pending_summary_waits_out_the_gap_before_it_is_typed_again(self):
         import agent_roles
@@ -154,10 +170,24 @@ class OverdueRowsAcrossRoots(Base):
             self.passing(10100,send=sv.overdue_send)
             self.seed(id='ask-next')  # the count in the text changes, so it would queue as a second message
             self.passing(10700,send=sv.overdue_send)
-            self.assertEqual(typed.call_count,1)
+            texts=lambda:len({c.args[3] for c in typed.call_args_list})  # the same text again only reads its receipt
+            self.assertEqual(texts(),1)
             self.passing(10100+self.ob.ALERT_GAP_S,send=sv.overdue_send)
-            self.assertEqual(typed.call_count,2)
+            self.assertEqual(texts(),2)
         self.assertFalse(any(row.get('last_overdue_alert') for row in self.ob.store_state(self.root)[0].values()))
+
+    def test_a_pending_summary_counts_as_sent_only_once_the_receiver_has_it(self):
+        self.seed()
+        answers,typed=['pending','pending',True],[]
+        send=lambda root,text:typed.append(text) or answers.pop(0)
+        self.assertEqual([self.passing(at,send=send)['overdue_rows']['sent'] for at in (10100,10400,10700,11000)],[0,0,1,0])
+        self.assertEqual(len(set(typed)),1,'the same text only reads its receipt')
+        self.assertTrue(self.ob.store_state(self.root)[0]['ask-demo']['last_overdue_alert'])
+        self.seed(id='ask-next',next_check_at=11001)
+        answers[:]=['pending','pending',True]
+        self.passing(10100+self.ob.ALERT_GAP_S,send=send)
+        got=self.passing(10100+2*self.ob.ALERT_GAP_S,send=send)['overdue_rows']
+        self.assertEqual((got['sent'],got['waiting']),(0,1),'never confirmed: it goes into the next summary')
 
     def test_each_row_is_alerted_to_the_orchestrator_of_the_chat_it_came_from(self):
         import agent_roles
@@ -211,20 +241,21 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(got['queue_check'],'isolated fixture')
         self.assertIn('supervisor-pass',(self.tmp/'pass-events.jsonl').read_text())
 
-    def test_silent_unchanged_row_is_reminded_after_twenty_four_hours(self):
+    def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()
         self.assertEqual(self.passing(10100)['overdue_rows']['sent'],1)
-        self.assertEqual(self.passing(10100+86400-1)['overdue_rows']['sent'],0)
-        self.assertEqual(self.passing(10100+86400)['overdue_rows']['sent'],1)
+        self.assertEqual(self.passing(10100+7*86400)['overdue_rows']['sent'],0)
+        self.seed(next_check_at=10200)
+        self.assertEqual(self.passing(10100+8*86400)['overdue_rows']['sent'],1)
         self.assertEqual(len(self.sent),2)
 
-    def test_rows_that_fall_due_one_by_one_share_one_summary_a_day(self):
+    def test_rows_that_fall_due_one_by_one_share_a_summary_every_two_hours(self):
         self.seed()
         self.passing(10100)
         for i in range(6):
             self.seed(id=f'ask-later-{i}',next_check_at=10200+i*600)
             self.assertEqual(self.passing(10300+i*600)['overdue_rows']['sent'],0)
-        self.assertEqual(self.passing(10100+self.ob.ALERT_GAP_S)['overdue_rows']['sent'],5)
+        self.assertEqual(self.passing(10100+self.ob.ALERT_GAP_S)['overdue_rows']['sent'],6)
         self.assertEqual(len(self.sent),2)
 
     def test_refused_send_marks_no_row_and_retries_the_next_pass(self):
@@ -232,6 +263,19 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(self.passing(10100,send=lambda root,text:False)['overdue_rows']['sent'],0)
         self.assertFalse(self.ob.store_state(self.root)[0]['ask-demo'].get('last_overdue_alert'))
         self.assertEqual(self.passing(10101)['overdue_rows']['sent'],1)
+
+    def test_a_row_of_the_config_contact_reaches_it_or_any_live_orchestrator(self):
+        import agent_roles
+        self.seed(id='outcome-1',owner='sub-orchestrator',scope='config',source='real-use',reply_to={'role':'orchestrator','profile':'home'})
+        for n,(live,want) in enumerate(((('sub-orchestrator','acme'),('sub-orchestrator',{'scope':'config','wake':False})),
+                                        (('acme',),('orchestrator',{'target_profile':'acme'})),((),None))):
+            def find(roles,role,profile=None,**kw): return {'address':'t1'} if (role if role=='sub-orchestrator' else profile) in live else None
+            with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'find',side_effect=find), \
+                 mock.patch.object(agent_roles.boundaries,'profiles',return_value={'home':{'owner':True},'acme':{}}), \
+                 mock.patch.object(agent_roles,'send',return_value=(2,'PENDING')) as typed,mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.passing(10100+n*self.ob.ALERT_GAP_S,send=sv.overdue_send)
+            got=[(c.args[1],c.kwargs) for c in typed.call_args_list]
+            self.assertEqual(got,[want] if want else [],live)
 
     def test_slow_sender_holds_neither_main_pass_lock_nor_row_journal(self):
         self.seed()

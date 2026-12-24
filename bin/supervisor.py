@@ -882,10 +882,17 @@ def queue_result(root):
 def overdue_send(root, text, target=None):
     """Resolve the Orchestrator at send time, of the target profile or else the project's own; start nobody unattended.
     True: delivered. False: nothing was typed. 'pending': typed, not yet confirmed."""
-    import agent_roles
+    import agent_roles, obligations
     rc, native = run(['git','-C',str(root),'rev-parse','--show-toplevel'])
     if rc or Path(native.strip()).resolve() != Path(root).resolve(): return False
     roles = agent_roles.load()
+    if target == obligations.CONFIG_CONTACT:  # nobody there: config work is every profile's, so any Orchestrator hears it
+        if agent_roles.find(roles,target,cwd=str(root),scope='config'):
+            code = agent_roles.send(roles,target,str(root),text,scope='config',wake=False)[0]
+            return 'pending' if code == 2 else code == 0
+        target = next((name for name,facts in agent_roles.boundaries.profiles().items()
+                       if agent_roles.find(roles,'orchestrator',profile=name,owner=bool(facts.get('owner')),cwd=str(root))),None)
+        if not target: return False
     if target:
         profile, owner = target, bool(agent_roles.boundaries.profiles()[target].get('owner'))
     else:
@@ -907,7 +914,7 @@ def overdue_pass(t, cwd='', dry=False, send=overdue_send):
         if cwd:
             rc, common = run(['git','-C',cwd,'rev-parse','--path-format=absolute','--git-common-dir'])
             if not rc and common.strip().endswith('/.git'): roots.add(Path(common.strip()).parent)
-        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0)
+        result = dict(status='checked',roots=0,due=0,sent=0,waiting=0,unknown=0,messages=0,attempts=0,held=0,settled=0)
         for root in sorted(roots):
             if not (root/obligations.STORE).is_file(): continue
             result['roots'] += 1
@@ -1094,7 +1101,17 @@ def summary(t: float = None) -> str:
     return (f"Supervisor (24 h): {proposed} stop(s) proposed, {applied} applied by their owner, {due} left for their "
             f"live owner, {orphans} orphan(s) reported, {requeued} worker(s) re-queued, {dead} in the dead set, {ended} "
             f"finished worker(s) ended, {closed} space(s) closed; stale items over 1 h now: {over} (SLO 0)."
-            + (" Queue audit: " + pending if pending else ""))
+            + (" Queue audit: " + pending if pending else "") + noticed_line(t))
+
+
+def noticed_line(t: float) -> str:
+    """Yesterday's misses in what reached Simon (bin/noticed.py); an unreadable record never costs the day's line."""
+    try:
+        import noticed
+        said = noticed.line(t)
+        return " " + said if said else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def kpi_state() -> dict:

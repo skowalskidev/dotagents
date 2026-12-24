@@ -281,11 +281,13 @@ def landing_lines_missing(root):
     spec.loader.exec_module(lc)
     base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
     bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD") if base else ""
-    if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
-        return "a `KPI:` line"
-    missing = lc.evidence_missing(bodies) if hasattr(lc, "evidence_missing") else ""
+    missing = "" if any(line.strip().startswith("KPI:") for line in bodies.splitlines()) else "a `KPI:` line"
+    if not missing and hasattr(lc, "evidence_missing"):
+        missing = lc.evidence_missing(bodies)
     if not missing and base and hasattr(lc, "reuse_missing"):
         missing = lc.reuse_missing(bodies, lc.changed_files(str(root), base, "HEAD"))
+    if missing and hasattr(lc, "record_receipts"):
+        lc.record_receipts([missing])  # refused here, so unchecked() below never counts it
     return missing
 
 
@@ -302,6 +304,7 @@ def unchecked(root):
     base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
     bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD")
     problems = lc.receipt_problems(bodies, str(root), lc.changed_files(str(root), base, "HEAD"), base, "HEAD")
+    lc.record_receipts(problems)
     if problems:
         return "receipts missing: " + "; ".join(problems)
     if not lc.affected_pass(str(root), lc.tree_of(str(root)), *lc.scope_of(str(root), base, "HEAD", bodies)):

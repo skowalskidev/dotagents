@@ -74,6 +74,13 @@ class Outcomes(unittest.TestCase):
         for n in range(10):
             self.append(json.dumps(dict(t='placement',phase='started',os='linux',epoch=130+n,machine='slow')))
         self.assertEqual(outcome.scan(140)[0]['state'],'reopened')
+
+    def test_a_start_the_strong_machine_could_not_take_says_nothing_about_the_choice(self):
+        self.register(required=1,placement=dict(events=10,machine='fast',min_share=.6))
+        start=lambda n,machine,**kw:self.append(json.dumps(dict(t='placement',phase='started',os='linux',epoch=101+n,machine=machine,**kw)))
+        for n in range(8): start(n,'slow',refused={'fast':'no free core'}) if n%2 else start(n,'slow',busy={'fast':'at its cap'})
+        for n in range(8,18): start(n,'fast' if n<15 else 'slow',refused={'other':'boundary'})
+        self.assertEqual(outcome.scan(130)[0]['state'],'observed')
     def test_completion_hook_requires_proof_but_progress_and_questions_pass(self):
         ask=dict(id='ask',session='session',verdict='done',ask='fix worker allocation')
         payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root),last_assistant_message='Fixed.')
@@ -315,7 +322,7 @@ class Outcomes(unittest.TestCase):
         self.assertNotIn('checks',c)
         self.assertIn('budget',c['read_state'])
         outcome.scan_criterion(c,110,deadline=outcome.time.monotonic()+1,max_bytes=3)
-        self.assertIn('byte budget',c['read_state'])
+        self.assertIn('budget',c['read_state'])
         outcome.scan_criterion(c,115,deadline=outcome.time.monotonic()+1)
         self.assertEqual((c['checks'][0]['event_at'],c['checks'][0]['at']), (102,115))
         with outcome.transaction():
@@ -369,6 +376,54 @@ class Outcomes(unittest.TestCase):
         recovered=outcome.read()[row['id']]
         self.assertFalse(recovered['staged'])
         self.assertEqual(recovered['landed_at'],101)
+
+    def armed(self, bodies, sha='a'*40, now=1000):
+        outcome.arm_config_observation('/r',sha,bodies,now=now)
+        outcome.config_landed('/r',sha,bodies,now=now)
+        return outcome.record_id('config',sha)
+
+    def native(self, *events):
+        log=outcome.source_path('orchestrator-log.jsonl')
+        log.parent.mkdir(parents=True,exist_ok=True)
+        with log.open('a') as f:
+            f.writelines(json.dumps(e)+'\n' for e in events)
+
+    REVERT='revert(config): x\n\nOutcome: main is usable\nObserve: within 24 hours\n'
+
+    def test_a_landing_without_its_own_criterion_is_read_by_the_next_full_suite(self):
+        self.native(dict(t='post-merge-suite',epoch=900,result='fail'))
+        with mock.patch.object(outcome,'own_misses'):
+            good,bad=self.armed(self.REVERT),self.armed(self.REVERT,'b'*40,5000)
+            self.native(dict(t='post-merge-suite',epoch=1500,result='pass'))
+            outcome.scan_acceptance(now=4700)
+            self.assertEqual(outcome.read()[good]['state'],'observed')
+            self.native(dict(t='post-merge-suite',epoch=5500,result='fail'))
+            outcome.scan_acceptance(now=9000)
+        self.assertEqual(outcome.read()[bad]['state'],'reopened')
+
+    def test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss(self):
+        self.native(dict(t='x',epoch=1))
+        ident=self.armed(self.REVERT)
+        self.native(*[dict(t='other',epoch=1100,n=n) for n in range(20000)],dict(t='post-merge-suite',epoch=1500,result='pass'))
+        real=outcome.scan_criterion
+        with mock.patch.object(outcome,'own_misses'):
+            with mock.patch.object(outcome,'scan_criterion',lambda c,at,deadline:real(c,at,deadline=deadline,max_bytes=4096)):
+                outcome.scan_acceptance(now=1000+90000)
+            row=outcome.read()[ident]
+            self.assertEqual((row['state'],row['criteria'][0]['next_read_at']),('pending',91000))
+            outcome.scan_acceptance(now=91001)
+        self.assertEqual(outcome.read()[ident]['state'],'observed','20,000 records in one pass')
+
+    def test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence(self):
+        read=self.armed(self.REVERT)
+        old=outcome.register('config','c'*40,'x','within 1 hour',sha='c'*40,now=1)['id']
+        for ident,evidence in ((read,'report.md:3'),(old,'looks fine')):
+            with self.assertRaises(ValueError):
+                outcome.judge(ident,'holds',evidence)
+        with self.assertRaises(ValueError):outcome.judge(read,'superseded','read again by '+'d'*40)
+        self.armed(self.REVERT,'d'*40)
+        self.assertEqual(outcome.judge(read,'superseded','read again by '+'d'*40)['state'],'observed')
+        self.assertEqual(outcome.judge(old,'holds','40 of 40 pull requests, report.md:3',now=9)['state'],'observed')
 
 
 ASK_TS=1797865390.0  # 2026-12-21T15:03:10Z

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -220,6 +221,14 @@ class FinishPullsNext(unittest.TestCase):
         self.assertEqual(states['#2600 unrelated'][1], 'normal')
         self.assertEqual(wq.merge_lane([row('#2600 unrelated')], {'2561'}), [])
         self.assertEqual(len(wq.merge_lane([row('merge-2607')], {'2607'})), 1)  # the live queue's label shape
+
+    def test_a_held_row_in_the_merge_lane_is_no_stuck_work(self):
+        held = 'source no longer confirmed actionable in this project'
+        rows = [row('merge-2607'), dict(row('merge-2608'), discovery_hold=held)]
+        found = wq.findings(rows, {}, 0, {}, merge_prs={'2607', '2608'})[0]
+        self.assertIn('HELD IN THE MERGE LANE: "merge-2608": ' + held, found)
+        self.assertEqual(wq.actionable_findings(found), ['MERGE LANE: "merge-2607" waits; fix: work_queue.py check --apply'])
+        self.assertEqual(wq.actionable_findings(['ORDER NOT MOVING #7 (40 min, no live owner) -> x']), ['ORDER NOT MOVING #7 (40 min, no live owner) -> x'])
 
     def test_a_row_leaves_the_merge_lane_with_its_order(self):
         rows = [dict(row('merge-2399', 'low'), cwd='/r'), dict(row('merge-2777', 'low'), cwd='/other'),
@@ -900,7 +909,7 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(wq.reconcile_event(args), {'duplicate': True})
             launch.assert_called_once()
 
-    def start_by_itself(self, event, clock=False, obligation_rows=(), terms=(), labels=None):
+    def start_by_itself(self, event, clock=False, obligation_rows=(), terms=(), labels=None, prs=(), authors={}):
         """One real reconcile event against this queue with a fake native start: (result, addresses started)."""
         import argparse
         from contextlib import ExitStack
@@ -917,13 +926,85 @@ class ProactiveReconciliation(unittest.TestCase):
                 stack.enter_context(patch(target, return_value=value))
             stack.enter_context(patch('worker_launch.targets', side_effect=lambda on, run: (on, on)))
             stack.enter_context(patch('worker_launch.destination_cwd', side_effect=lambda cwd, on, run, **kw: cwd))
-            stack.enter_context(patch.object(wq, 'open_prs', return_value=[]))
+            stack.enter_context(patch.object(wq, 'open_prs', return_value=[dict(p) for p in prs]))
+            stack.enter_context(patch('monitoring_only.origin_slug', return_value='o/r'))
+            stack.enter_context(patch('obligations.pr_authors', side_effect=lambda root, asked: {n: authors.get(n, '') for n in asked}, create=True))
             stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lambda *a, **kw: labels))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
             stack.enter_context(patch.dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1' if clock else '0'))
             result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event,
                                                            drain_capacity=True, json=True))
         return result, started
+
+    def draft_start(self, question='', paused=None, event='e1', **pr):
+        """Does the clock start a worker on a draft PR, given the Orchestrator's question list and an ended session?"""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / 'questions-1-jan.md').write_text('# old list\n| **design yes** | [#4100](https://github.com/o/r/pull/4100) |\n')
+        os.utime(folder / 'questions-1-jan.md', (1, 1))
+        (folder / 'questions-2-jan.md').write_text('See https://github.com/o/r\n' + question)
+        ended = [{'address': 'box/t8', 'agent': 'env', 'state': 'finished', 'name': 'pr-4100-new-table-1a2b'}] if paused is not None else []
+        wq.write([])
+        with patch.dict(os.environ, AGENT_QUESTIONS_DIR=str(folder)):
+            result, started = self.start_by_itself(event, clock=True, terms=ended, labels=paused,
+                                                   prs=[dict(dict(number=4100, title='New table', isDraft=True, headRefOid='a', state='OPEN'), **pr)])
+        return started, next((r for r in wq.alloc.read_parked() if '4100' in r['label']), None), result
+
+    def test_the_clock_starts_nobody_on_a_draft_that_waits_for_his_answer(self):
+        asks = '| **design yes** / changes | [#4100](https://github.com/o/r/pull/4100), the new table | design yes |\n'
+        self.assertEqual(self.draft_start(event='e0')[0], ['box/t90'], 'a draft nobody waits for goes on')
+        for event, line in enumerate((asks, '- #4100 (new table): `merge 4100` (rec) / `hold 4100`.\n')):
+            started, held, result = self.draft_start(line, event='q%d' % event)
+            self.assertEqual((started, held), ([], None), result)
+        other = '| **merge 4000** / wait | #4000 the first table | After #4100 |\n'
+        self.assertEqual(self.draft_start(other, event='q9')[0], ['box/t90'], 'only named beside another question')
+        listed = '## Our open PRs with no question for you yet\n| [#4100](https://github.com/o/r/pull/4100) new table | Checks. Owner t7 |\n'
+        self.assertEqual(self.draft_start(listed, event='q10')[0], [], 'its owner has it')
+
+    def test_nobody_starts_on_a_pull_request_of_another_person_on_any_path(self):
+        root = self.row['cwd']
+        ask = dict(row('ob h1'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')
+        for n, (label, brief) in enumerate((('#4300 their table', 'Finish it'), ('ob h1', 'Open obligation h1: READY https://github.com/o/r/pull/4300 abc'))):
+            for clock in (True, False):
+                wq.write([dict(ask, label=label, brief=brief)])
+                result, started = self.start_by_itself('a%d%d' % (n, clock), clock=clock, authors={'4300': 'someone-else'})
+                self.assertEqual(started, [], result)
+                if not n:
+                    self.assertEqual(wq.alloc.read_parked()[0]['discovery_hold'], 'another person opened it: someone-else')
+                    self.assertIn('another person opened it: #4300', wq.waits_line(wq.alloc.read_parked()))
+        wq.write([dict(ask, label='#4300 their table', brief='Finish it')])
+        self.assertEqual(self.start_by_itself('a9', clock=True)[1], ['box/t90'], 'our own goes on')
+
+    def test_a_queued_row_waits_with_his_reply_words_and_goes_on_after_the_answer(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        root, asks = self.row['cwd'], folder / 'questions-2-jan.md'
+        rows = [dict(row('#4100 New table'), cwd=root), dict(row('Repair prerequisites for #4100'), cwd=root), dict(row('#4200 Other'), cwd=root)]
+        with patch.dict(os.environ, AGENT_QUESTIONS_DIR=str(folder)), patch('monitoring_only.origin_slug', return_value='o/r'), \
+                patch('worker_liveness.hc_json', return_value={'terminals': []}):
+            asks.write_text('o/r\n- #4100: `design yes` / `changes`\n')
+            wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
+            self.assertEqual([r.get('discovery_hold') for r in rows], ['waits for his answer: design yes / changes', None, None])
+            asks.write_text('o/r\n')
+            wq.hold_waiting(rows, root, [dict(number=4100), dict(number=4200)])
+            self.assertEqual([r.get('discovery_hold') for r in rows], [None] * 3)
+
+    def test_a_paused_session_still_owns_its_branch(self):
+        self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
+        self.assertEqual(self.draft_start(paused={}, event='p2')[0], ['box/t90'], 'one that was closed owns nothing')
+
+    def test_room_is_the_load_of_the_last_minutes_below_the_cores_the_host_leaves(self):
+        self.assertIsNone(wq.no_room(dict(load_per_core=.4, load5_per_core=.6, steal_percent=0)))
+        for reading in (dict(load_per_core=1.0, load5_per_core=.2), dict(load_per_core=.2, load5_per_core=1.1),
+                        dict(load_per_core=.16, load5_per_core=.78, steal_percent=43), None, {}):
+            self.assertTrue(wq.no_room(reading), reading)
+        root = self.row['cwd']
+        busy = dict(LOAD, load_per_core=.1, load5_per_core=.78, steal_percent=43)
+        with patch.object(wq.alloc, 'live_loads', side_effect=lambda data, *a, **k: ({m['name']: dict(busy) for m in data['machines']}, {})):
+            wq.write([dict(row('any job'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')])
+            result, started = self.start_by_itself('r1', clock=True)
+        self.assertEqual(started, [], result)
+        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
 
     def listed(self):
         """What `work_queue.py starts` prints, one list of fields per line."""
