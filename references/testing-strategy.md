@@ -1200,6 +1200,11 @@ ordered before the walk (the fix for videos and CI waits run ahead of his re-tes
 - **DO read a time-limited job's production run time before adding work to it,** and add the new work's
   measured time. TEST: the PR states both figures against the job's limit (the fix for reads guessed at 30 to
   40 seconds that took a job from 295 seconds to its 600 second limit and left rows unprocessed).
+- **DO time a changed scheduled query on the base and on the branch, at production row counts, before the PR opens.**
+  TEST: the PR body holds both times and the row count. Source: 2026-12-23, a lesson from the orchestrating session.
+- **DO keep a rule that must hold on web, iPhone and Android in one shared decision, with one table test over all three.**
+  TEST: each case of that table has a result per platform, and no platform holds its own copy of the rule.
+  Source: 2026-12-23, a payment fix that had to hold on all three.
 - **DO judge a nondeterministic system (an LLM agent, a ranker, any sampled output) against its baseline
   with at least 3 runs per side and a per-case paired diff.** Compare each case's checks and outcomes
   across the runs on both sides; a case that drops in most runs on one side is a regression even when
@@ -1378,6 +1383,8 @@ the rule.
 TEST: every COVERED row on a Standard or Deep PR names `base fails`, a FAILED mutant or `n/a: <why>`
 (e.g. a scheduled-job log purge PR whose mutants for a shorter keep window, a start-time fallback, a
 raised per-run cap and a rollback that kept the job each failed their test).
+**DON'T swap a real sentence in a test for an easier one to turn it green.** Change the code, or drop the case with its reason in
+the commit body. TEST: the diff rewords 0 real sentences. Source: 2026-12-24, a red test went green by swapping two of them.
 
 ## Reproduce a reported bug first, then prove the root cause
 
@@ -1466,6 +1473,8 @@ review-fix pushes that reran one gate and failed CI on another, for a secret-sca
 test fixture token caught only by CI, for a hand-picked list that passed while CI's design job
 failed on its i18n coverage script, and for fix workers' pushes that ran a repo-wide duplicate scan and
 skipped the scripts group, so CI failed on the PR's own duplicate test and a migration's reset scan).
+**DO count a test file that timed out as not run: name it, and get its result before the push.** DON'T push on top of it.
+TEST: every timed-out file in the record has a later result. Source: 2026-12-23, one timed-out file hid 12 CI failures.
 
 **DO run the project's full verification as the gate list on a repo with no CI workflow** (no
 `.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,
@@ -1796,6 +1805,8 @@ build breaks on. With no such change, the code read and batched pre-release test
 `references/git-pr-deploy.md` § Deploy safety check 4 replace it.
 **DO record a blocker, never PASS, when the old build's source cannot be found or built.** The walk
 touches zero production rows and makes zero paid calls, as in § Pre-merge end-to-end on a local stack.
+**DO name a Mac for this walk in the brief of a worker on a Linux machine whose PR reaches the iPhone app:** the machine, the exact
+command and who runs it. TEST: 0 such briefs without that line. Source: 2026-12-19, a Linux worker reached this stage and could not run it.
 TEST: every PR check 4 applies to holds one PASS line per picked version with base and head run logs
 and screenshot pairs, or a named blocker; a head-only 4xx/5xx or changed screen is never PASS.
 
