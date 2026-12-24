@@ -804,7 +804,7 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(allowed=command):self.assertEqual(self.quiet_command(command),'')
         for command in (note+'git add supabase && supabase functions deploy pay --project-ref fixture',
                         'git add supabase; npx supabase db push --linked', 'cd supabase && supabase link --project-ref fixture',
-                        'echo supabase db push --linked | sh', 'git show supabase | sh', "cat > $S/x.sh <<'E'\nsupabase db push --linked\nE\nbash $S/x.sh",
+                        'echo supabase db push --linked | sh', 'git push supabase main', "cat > $S/x.sh <<'E'\nsupabase db push --linked\nE\nbash $S/x.sh",
                         'git add $(supabase projects list) x', 'cp supabase x; python3 $S/x.py https://api.dbq.example'):
             with self.subTest(refused=command):self.assertIn('quiet window',self.quiet_command(command))
 
