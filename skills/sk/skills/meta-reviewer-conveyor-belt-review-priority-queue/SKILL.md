@@ -122,8 +122,8 @@ that checked draft. Prepare backend/account prerequisites yourself; returning-me
 their link, signed in and onboarded, never at signup or setup in another feature.
 DO register the walk with `scenario_preconditions.py begin-walk` for its native session and scenario,
 and `end-walk` when finished. Keep `role: reviewer`, `## Review belt` and its `Current:` item accurate;
-the Stop gate also recognizes an active Reviewer item without a registration or prior checker run.
-TEST: an unchecked Do/Expect step is rejected by the Stop hook; a wrong account, unfinished onboarding,
+the check at the next prompt also recognizes an active Reviewer item without a registration or prior checker run.
+TEST: 0 unchecked Do/Expect steps are sent (the hook stops none, it only adds a note at the next prompt); a wrong account, unfinished onboarding,
 wrong entry or missing exact-draft proof prevents serving. A ready worker's old PASS is not a current handoff proof.
 
 1. **One order line:** `Next: #N (title) · rank: <inputs> · then: #M`.

@@ -1271,6 +1271,9 @@ ask it never listed. A wrong one becomes a saved case; `ask_score.py score` show
 **DO run `ask_score.py cases` after changing the check.** It lands only when no open ask is called done and no case is lost.
 Each case it still gets wrong needs its cause in words, for at most 14 days: `ask_score.py open <case> --why "<cause>"`.
 Source: 25 Dec 2026, three runs in a row passed with the same 7 of 31 wrong.
+**DO give a score on practice rows only beside one on fresh rows,** and judge a rule added after a count on the next fresh count.
+Read an ask with a vague word ("it") with his next message, and search his days in his time zone. TEST: each score says practice or fresh.
+Source: 24 Dec 2026, 34 of 39 right on practice rows, 21 of 40 on fresh ones.
 Cases are added, never changed or removed.
 EXAMPLE: he asked for "more pro+" in an overnight list; an agent dropped it on its own numbers and he found out by asking again.
 TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand agree on at least 38, and no open one is called done.
@@ -2042,6 +2045,11 @@ DO spell out any data contract two workers share: field names, units and the tim
 TEST: both prompts quote the same contract (the fix for a report written in UTC days while its reader
 allocated spend by Pacific days, caught only by reading both reports).
 
+DO give every helper its own new folder and a memory limit: read large files line by line, and leave a measurement over 250 MB to one
+small streaming script of the parent. While a machine is reserved, the brief opens with `write only`: no tests, no wide searches.
+TEST: 0 helper briefs without folder and limit. Source: 2026-12-24, a read-only helper took 4.6 GB, writing helpers ran tests during a
+speed test, and one overwrote a file of the lead.
+
 DO name the Orchestrator by role in a brief, resolved when the worker sends (`agent_roles.py send
 orchestrator`), never by a terminal address. TEST: no queued brief holds a fixed Orchestrator address (the
 fix for first reports that failed because the Orchestrator had restarted under a new one).
@@ -2298,6 +2306,8 @@ workers;** it reads each child terminal's screen beside its native status. `BLOC
 open, even under a `done` status record): reroute the task or surface the prompt to Simon, never approve
 it for the worker. `NO_WORK` (first turn ended with no tool call, e.g. a brief path missing on that
 machine): read why, fix the cause, resend or take it over. Heartbeat raises both at the first wake.
+**DO look whether a waiting message arrived after `hc interrupt` closed an optional setup screen, and send it again when it did not.**
+TEST: the worker's transcript holds the message. Source: 2026-12-24, closing such a screen lost the message behind it.
 `worker_launch.py` inlines a brief file the brief names when the worker runs on another machine. Every named file is
 judged for size and ship-off words, except plain evidence: its name or the words beside its path call it a log,
 transcript, output, report, history, ledger, evidence or proof, and nothing hands it over. In doubt it is judged. A file
