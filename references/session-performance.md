@@ -458,7 +458,7 @@ number, own corrections, stop holds, production reads by command; for the Orches
 (`references/contracts-and-outcomes.md` § Works in real use). It reaches the Orchestrator's chat at the first
 prompt of the day, and DO end each config change's hand-back with it. A number missed two days in a row with no
 landed repair that names it `+` is one item on the health list (`bin/config_health.py`).
-TEST: `bin/kpi.test.py` class Day.
+TEST: `bin/kpi.test.py` (the ten numbers on an invented day, the two-day miss).
 
 ## State retention
 

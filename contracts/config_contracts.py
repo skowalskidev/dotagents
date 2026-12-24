@@ -2339,6 +2339,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
         "criteria": [
+            'works keeps one row per clause in state/auditor/clauses.json, apart from the ask lists: a row is works only on a passing event after its live time; its builder cannot mark it, a script-ran, test or registration reading is no event, evidence names a file and line or a time and session, and his quoted words typed again after live time fail it (bin/ask_audit.test.py Works).',
             "Filed asks retain source_message with session and time only, separate from initially empty evidence and an explicit next check. The read-only background switch remains unchanged until its separately reviewed accuracy proof (EveryOpenAskHasAnOwner).",
             "An ask starts as missing. Done needs a merged pull request, a commit on main or a row closed with evidence; dropped needs his own later words that he no longer wants it, and a wait, a hold or another order of work leaves it waiting; a message he asked to be sent is proven by the link to it, younger than the ask; an agent's sentence proves nothing (bin/ask_audit.test.py OnlyProofChangesAnAsk, AHoldIsNoCancel, AMessageIsProvenByItsLink).",
             "An ask the first look leaves without proof is judged once more with the later replies of its chat (a day at least, up to his next message on the subject), each pull request named there and the reports that carry a link; what is left out is counted for the judge (bin/ask_audit.test.py SecondLook).",
@@ -4141,6 +4142,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "day records one line of the ten KPI numbers per long chat for one day, the Orchestrator first, reading each chat from that day's first byte; a number no log holds is unread with its reason, never 0; the line and `works in real use` reach the Orchestrator's chat once a day; a number missed two days running with no landed repair naming it is one health item (bin/kpi.test.py, bin/config_health.test.py).",
             "A heredoc counts as text only when nothing can run it: a shell, ssh or another reader, a pipe, a substitution in an unquoted body, or a written file the same command starts keep it as code (bin/kpi.test.py).",
             "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
             "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
@@ -5457,7 +5459,7 @@ KPI_HOMES = {
             {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
         ),
         'DO measure how the agents themselves behave against all ten every day, the Orchestrator first, and repair the worst number the same day.': (
-            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'The nightly run records one line of ten numbers per long chat for the day before, the Orchestrator first.'},
+            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'The nightly run records one line of ten numbers per long chat for the day before, the Orchestrator first'},
         ),
         "DON'T report one KPI alone, and don't call a KPI met without a reading.": (
             {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'A number no log or chat holds reads `unread` with its reason, never 0 and never a guess.'},

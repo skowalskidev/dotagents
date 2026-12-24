@@ -283,6 +283,13 @@ class PromptBudget(unittest.TestCase):
             again = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
             self.assertEqual(again, CONTEXT)  # every prompt carries the reply shape, and only that when nothing waits
 
+    def test_the_days_first_prompt_carries_the_kpi_line(self):
+        import kpi
+        with patch.object(prompt_hook,'catalog',return_value=[]), patch.object(prompt_hook,'deferred_context',lambda *a,**k: ''), \
+             patch.object(kpi,'first_prompt_line',return_value='KPI LINE'):
+            text = json.loads(prompt_hook.dispatch(self.payload))['hookSpecificOutput']['additionalContext']
+        self.assertEqual(text, 'KPI LINE\n\n' + CONTEXT)
+
     def test_large_context_is_delivered_across_two_prompts(self):
         folder = prompt_hook._directory("fixture", self.payload)
         messages = [letter * (150 * 1024) for letter in ("a", "b")]

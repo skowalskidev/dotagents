@@ -323,6 +323,7 @@ above keep headroom instead of maximising busy time.
 
 - **Every landing names its KPI effect.** `bin/config-land-check.py` refuses a landing whose commits
   carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
+  Since 24 Dec 2026 the line names all ten, `=` for no effect, and the check prints one to copy.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
   `/sk:agent-config-self-optimize-analysis-after-run` first repairs missed intended-outcome or recurrence SLOs from `kpi.py units`, then ranks findings by KPI (coverage, then quality,

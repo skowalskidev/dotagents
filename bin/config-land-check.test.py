@@ -2039,8 +2039,41 @@ def test_record_suggestions_are_exact_complete_and_unapproved():
         check(result.returncode == 0 and not result.stdout, 'records CLI uses the same chronological application')
 
 
+def test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule():
+    """A commit written before the rule, and waiting in the range, keeps the old rule; one written after names all ten."""
+    with tempfile.TemporaryDirectory() as tmp:
+        git(tmp, "init", "-q", "-b", "main")
+        git(tmp, "config", "user.email", "fixture@example.com")
+        git(tmp, "config", "user.name", "Fixture")
+        def commit(name, body, text="x"):
+            path = Path(tmp) / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text)
+            git(tmp, "add", "-A")
+            git(tmp, "commit", "-q", "-m", f"c\n\n{body}")
+            return git(tmp, "rev-parse", "HEAD")
+        base = commit("a.txt", "start")
+        three = "KPI: speed +, quality =, coverage = (x)"
+        before = commit("b.txt", three)
+        check(mod.kpi_line_problems(tmp, base, "HEAD") == [], "a commit written before the rule was judged by it")
+        rule = commit("bin/config-land-check.py", three, "def kpi_line_problems():\n    pass\n")
+        got = mod.kpi_line_problems(tmp, base, "HEAD")
+        check(len(got) == 2 and rule[:8] in got[0] and before[:8] not in " ".join(got) and "business" in got[0], f"all ten: {got}")
+        printed = got[-1].split("`")[1] if got else ""
+        check(printed.startswith("KPI:") and mod_names(printed) == [], f"the printed line is not itself accepted: {printed}")
+        commit("c.txt", printed)
+        check(len(mod.kpi_line_problems(tmp, "HEAD~1", "HEAD")) == 0, "a full line was refused")
+        check(any("business" in p for p in mod.receipt_problems(f"{three}\n", tmp, base=base, head="HEAD")), "the check before queueing misses it")
+
+
+def mod_names(line):
+    sys.path.insert(0, str(HERE))
+    import kpi
+    return kpi.kpi_names_missing(line)
+
+
 def main():
-    tests = [test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
+    tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
              test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks,
              test_protocol_attempts_require_complete_current_verdicts, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,

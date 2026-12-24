@@ -585,6 +585,135 @@ def test_a_request_is_one_message_he_typed_counted_once_on_its_day():
             kpi.PROJECTS, kpi.CACHE, kpi.CONFIG, kpi._sent_by_agent, kpi.automated = old
 
 
+def test_ten_numbers_per_long_chat_and_the_line():
+    """KPIS.md 10, on an invented day: what is read, what is unread, who gets a row, what the line says."""
+    import io, contextlib, os
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        projects, state = root / "projects", root / "state"
+        (projects / "p").mkdir(parents=True)
+        state.mkdir()
+        day = "2026-02-03"
+        start = kpi.day_start(day)
+        def at(seconds):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start + seconds))
+        def said(text, s):
+            return {"type": "user", "timestamp": at(s), "message": {"content": text}}
+        def reply(n, text, s):
+            return {"type": "assistant", "timestamp": at(s), "message": {"id": n, "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
+        # an old day that must not be read, long enough for the halving search to matter
+        rows = [said("an old message " + "x" * 3000, -200000 + i) for i in range(200)]
+        for i in range(12):
+            rows += [said(f"please paint button {i} green", 100 + i * 10), reply(f"m{i}", "Done. Nothing needed from you.", 105 + i * 10)]
+        rows += [said("you missed the footer, I asked for it", 500), reply("long", "word " * 140, 501),
+                 said("and the header", 510), reply("bare", "Correction: see PR #12.", 511),
+                 said("and the side bar", 520),
+                 {"type": "assistant", "timestamp": at(521), "message": {"id": "t", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "gcloud logging read severity>=ERROR"}},
+                                                                                     {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "cat <<'E' > notes.md\npsql prod\nE"}}]}},
+                 reply("end", "Done.", 530), said("first message of the next day", 90000)]
+        lead = projects / "p" / "aaaa1111.jsonl"
+        lead.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (projects / "p" / "quiet.jsonl").write_text(json.dumps(said("hello there", 100)) + "\n")  # no reply: no row
+        offset = kpi.offset_at(lead, start)
+        check(0 < offset < lead.stat().st_size and b"paint button 0" in lead.read_bytes()[offset:], "the day is found without reading the old days")
+        check(lead.read_bytes()[offset - 1:offset] == b"\n", "the day's part starts at a whole line")
+        door = root / "door"
+        door.mkdir()
+        sends = [dict(at=start - 5, sender="worker", recipient="orchestrator"), dict(at=start + 9, sender="orchestrator", recipient="worker")]
+        (door / "messages.jsonl").write_text("".join(json.dumps(r) + "\n" for r in sends))
+        (state / "outcomes.json").write_text(json.dumps({"a": {"first_due_at": start + 50, "history": [{"at": start + 10}]},
+                                                          "b": {"first_due_at": start + 60, "history": []}}))
+        def git(*args):
+            return subprocess.run(["git", "-C", str(root), "-c", "user.email=f@example.com", "-c", "user.name=F", *args],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        landed = []
+        for body in ("start", "KPI: " + ", ".join(f"{n} {'+' if n == 'quality' else '='}" for n in kpi.TEN), "KPI: speed =, quality ="):
+            git("commit", "-q", "--allow-empty", "-m", "c\n\n" + body)
+            landed.append(git("rev-parse", "HEAD"))
+        history = [dict(sha=sha, result="landed", landed_at=start - 100 if i == 0 else start + 1000 + i) for i, sha in enumerate(landed)]
+        (root / ".git" / "agent-config-land-history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in history))
+        (state / "orchestrator-log.jsonl").write_text(json.dumps(dict(t="reuse-kpi", at=at(3600), prs=4, gap=1)) + "\n")
+        old = kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG
+        kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG = projects, state / "kpi-history.jsonl", root
+        env = {"AGENT_DOOR_STATE": str(door), "AGENT_AUDITOR_STATE": str(state / "auditor"), "AGENT_OUTCOME_STATE": str(state / "outcomes.json"),
+               "AGENT_ORCHESTRATOR_LOG": str(state / "orchestrator-log.jsonl")}
+        try:
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("AGENT_VERDICT_STATE", None)
+                import ask_audit
+                with mock.patch.object(ask_audit.auditor, "STATE", state / "auditor"):
+                    got = kpi.day(day, record=True, orchestrator=["aaaa1111"], now=start + 100000, root=root)
+                    check([r["chat"] for r in got["rows"]] == ["aaaa1111"], "a chat with no reply gets no row")
+                    row = got["rows"][0]
+                    ten, beside = row["ten"], row["beside"]
+                    check(sorted(ten, key=int) == [str(n) for n in range(1, 11)], "ten numbers")
+                    check(ten["1"] == {"value": 7, "miss": True} and ten["3"]["value"] == 1 and not ten["3"]["miss"], f"his missed asks and turns: {ten['1']} {ten['3']}")
+                    check(ten["4"] == {"value": 50, "miss": True} and ten["5"] == {"value": 75, "miss": True}, f"checks and reuse: {ten['4']} {ten['5']}")
+                    check(all(ten[n]["value"] is None and ten[n].get("unread") and ten[n]["miss"] for n in ("6", "7", "9")),
+                          "a number no log holds is unread with its reason, never 0")
+                    check(ten["8"] == {"value": 0, "miss": False} and ten["10"] == {"value": 50, "miss": True} and beside["landed"] == 2,
+                          f"the day's landings: {ten['8']} {ten['10']} {beside['landed']}")
+                    check(kpi.repaired_since(start, root) == {"quality"}, "a landed `quality +` counts as its repair")
+                    check(beside["longReplies"] == 1 and beside["answers"] == 15, f"replies over the length: {beside}")
+                    check(beside["bareReplies"] == 1 and beside["ownCorrections"] == 1 and beside["prodReads"] == 1, f"bare numbers, corrections, reads: {beside}")
+                    check(beside["directWorkerSends"] == 1, "direct sends come from the send counter")
+                    line = kpi.day_line(now=start + 100000)
+                    check(line.startswith("KPIs yesterday: 1 7%!, 2 7%!, 3 1, 4 50%!, 5 75%!, 6 unread") and "works in real use: unread (no row)" in line, line)
+                    check(len(line.split()) < 60, f"the line stays under 60 words: {len(line.split())}")
+                    kpi.day(day, record=True, orchestrator=["aaaa1111"], now=start + 100000, root=root)
+                    check(len(kpi.day_rows()) == 1, "a second run of a day replaces its row")
+                    logged = [json.loads(x) for x in (state / "orchestrator-log.jsonl").read_text().splitlines() if '"day-kpi-run"' in x]
+                    check(len(logged) == 2 and logged[0]["chats"] == 1 and logged[0]["total"] == 0, f"each recorded run leaves its counts: {logged}")
+                    (door / "messages.jsonl").write_text(json.dumps(sends[1]) + "\n")
+                    late = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
+                    check(str(late["beside"]["directWorkerSends"]).startswith("unread"), "a counter that started later is unread, not 0")
+                    check("unread (no record of that day)" in kpi.day_line(now=start + 5 * 86400), "a day nobody recorded says so")
+                    check(json.loads((state / "kpi-history.jsonl").read_text().splitlines()[-1])["slo"]["kpi1.coverage"]["met"] is False,
+                          "the newest history row still names its misses for the local evidence report")
+                    # the day's first prompt in the Orchestrator's chat, once
+                    now = start + 100000
+                    ask = dict(session_id="aaaa1111", prompt="what is open")
+                    check(kpi.first_prompt_line(ask, now, leads=lambda p: False) == "", "another chat gets no line")
+                    check(kpi.first_prompt_line(dict(ask, prompt='<agent-message from="x">done</agent-message>'), now, leads=lambda p: True) == "", "an agent's message is no prompt of his")
+                    os.environ["AGENT_DELEGATED_WORKER"] = "1"
+                    check(kpi.first_prompt_line(ask, now, leads=lambda p: True) == "", "a worker gets no line")
+                    os.environ.pop("AGENT_DELEGATED_WORKER")
+                    first = kpi.first_prompt_line(ask, now, leads=lambda p: True)
+                    check("KPIs yesterday: 1 7%!" in first and len(first.split()) < 60, first)
+                    check(kpi.first_prompt_line(ask, now + 60, leads=lambda p: True) == "", "once a day")
+                    check(kpi.orchestrator_chats() == ["aaaa1111"], "the chat that held the role is written down for the night")
+                    later = kpi.day_start("2026-02-08") + 3 * 3600  # 03:00, and the night has not written the 7th
+                    check(kpi.first_prompt_line(ask, later, leads=lambda p: True) == "", "before the night's run nothing is shown or used up")
+                    check("unread (no record" in kpi.first_prompt_line(ask, later + 7 * 3600, leads=lambda p: True), "later a day with no record is said")
+        finally:
+            kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG = old
+
+
+def test_a_number_missed_two_days_without_a_repair():
+    def row(day, *missed, lead=True):
+        return {"t": "day-kpi", "day": day, "orchestrator": lead, "ten": {str(n): {"miss": n in missed} for n in range(1, 11)}}
+    now = kpi.day_start("2026-02-04")
+    two = [row("2026-02-02", 1, 3, 5), row("2026-02-03", 1, 3)]
+    check(kpi.missed_twice(two, lambda since: set(), now) == [1, 3], "missed on both days")
+    check(kpi.missed_twice(two, lambda since: {"coverage"}, now) == [3], "a landed repair that names it takes it off")
+    check(kpi.missed_twice(two[1:], lambda since: set(), now) == [], "one day is not two")
+    check(kpi.missed_twice([row("2026-02-02", 1), row("2026-02-03", 1, 7)], lambda since: set(), now) == [1], "a number met the day before is no item")
+    check(kpi.missed_twice([row("2026-01-30", 1), two[1]], lambda since: set(), now) == [], "days apart are not two in a row")
+    check(kpi.missed_twice([row("2026-02-02", 1, lead=False), two[1]], lambda since: set(), now) == [], "the Orchestrator's rows only")
+
+
+def test_a_kpi_line_names_all_ten():
+    full = "KPI: coverage =, quality + (a), speed -, observability =, giants =, accuracy =, business =, words =, language =, together +"
+    check(kpi.kpi_names_missing(full) == [], "all ten, with a synonym and a trade-off")
+    check(kpi.kpi_names_missing("KPI: speed +, quality =, coverage = (x)") == ["observation", "giants", "accuracy", "business", "words", "language", "together"], "three of ten")
+    check("quality" in kpi.kpi_names_missing("KPI: quality-gate notes only"), "a word that only holds the name is no effect")
+
+
+test_ten_numbers_per_long_chat_and_the_line()
+test_a_number_missed_two_days_without_a_repair()
+test_a_kpi_line_names_all_ten()
 test_answer_accuracy_slis()
 test_a_request_is_one_message_he_typed_counted_once_on_its_day()
 test_model_verdicts_protect_quality()

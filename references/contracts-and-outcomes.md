@@ -118,8 +118,8 @@ unknown until verified; the KPI keeps missing or overdue evidence in its denomin
 
 ## Works in real use
 
-His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `state/auditor/asks.json`
-(`clauses`, beside the ask lists, private and never in the repo); `bin/ask_audit.py works` owns it.
+His words and the rule: `KPIS.md` 4. One row per clause he asked stands in `state/auditor/clauses.json`
+(beside the ask lists, private and never in the repo); `bin/ask_audit.py works` owns it.
 
 - A row is works only on a passing event read by someone other than its builder.
 - A landing, a test run, a registration and a `config_script_run` reading are refused as events.

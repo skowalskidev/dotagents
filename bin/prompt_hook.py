@@ -414,6 +414,11 @@ def dispatch(payload):
         if notice and not any(notice in part.split('\n\n') for part in contexts):
             contexts.append(notice)
     try:
+        import kpi  # KPIS.md 4 and 10: yesterday's ten numbers, once a day, in the Orchestrator's chat
+        contexts.extend(filter(None, [kpi.first_prompt_line(payload)]))
+    except Exception:  # an advisory line never costs the other contexts
+        pass
+    try:
         from reply_shape import context_for  # last, so it sits closest to the reply it shapes
         contexts.append(context_for(payload.get('prompt')))
     except Exception:  # an advisory line never costs the other contexts

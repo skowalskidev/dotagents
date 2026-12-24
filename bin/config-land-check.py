@@ -1230,6 +1230,32 @@ def mainstream_errors(bodies, root=None, base=None, head=None):
     return names,records,errors
 
 
+def kpi_line_problems(root, base, head):
+    """Each KPI line names all ten, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
+    judged by it: one written before the rule landed, and waiting since, keeps the old rule."""
+    import kpi
+    problems = []
+    for sha in git(root, "rev-list", "--no-merges", f"{base}..{head}").split():
+        lines = [x.strip() for x in git(root, "log", "-1", "--format=%B", sha).splitlines() if x.strip().startswith("KPI:")]
+        if not lines or subprocess.run(["git", "-C", root, "grep", "-q", "def kpi_line_problems", sha, "--",
+                                        "bin/config-land-check.py"], capture_output=True).returncode:
+            continue
+        problems += [f"the `KPI:` line of {sha[:8]} does not name {', '.join(gone)}"
+                     for gone in (kpi.kpi_names_missing(line) for line in lines) if gone]
+    if problems:
+        problems.append("copy this line and set each sign to +, = or -: `KPI: " + ", ".join(f"{n} =" for n in kpi.TEN) + "`")
+    return problems
+
+
+def day_kpi_line():
+    """What each hand-back of a config change ends with (references/session-performance.md § Adherence to the ten)."""
+    try:
+        import kpi
+        return "for the hand-back: " + kpi.day_line()
+    except Exception as exc:  # noqa: BLE001 - a number never stops a landing
+        return f"for the hand-back: the KPI numbers are unread ({type(exc).__name__})"
+
+
 def receipt_problems(bodies, root, files=(), base=None, head=None):
     """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1237,6 +1263,8 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
     problems = []
     if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
         problems.append("no `KPI:` line")
+    elif base and head:
+        problems += kpi_line_problems(root, base, head)
     missing = evidence_missing(bodies)
     if missing:
         problems.append("no " + missing)
@@ -1357,7 +1385,11 @@ def validate(root, remote, reviewed, base):
     kpi_lines = [line for line in bodies.splitlines() if line.strip().startswith("KPI:")]
     if not kpi_lines:
         fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
-             "`KPI: speed +, quality = (one fewer Stop block per request)` (KPIS.md)")
+             "`KPI: coverage =, quality =, speed +, observation =, giants =, accuracy =, business =, words =, "
+             "language =, together + (one fewer Stop block per request)` (KPIS.md)")
+    short = kpi_line_problems(root, base, head)
+    if short:
+        fail("; ".join(short))
     missing = evidence_missing(bodies)
     if missing:
         fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
@@ -1819,7 +1851,8 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
                    f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
                    f"The landing passed its affected criteria but not the full suite on main; this restores\n"
                    f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n\n"
-                   f"KPI: quality + (main stays green)\n"
+                   f"KPI: coverage =, quality + (main stays green), speed =, observation =, giants =, accuracy =, business =, "
+                   f"words =, language =, together =\n"
                    f"Outcome: main is usable after reverting the failed config.\n"
                    f"Observe: next real config invocation, within 24 hours, three consecutive clean uses.\n")
             subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
@@ -1918,6 +1951,7 @@ def main():
                                     git(root, "merge-base", base, "HEAD"), "HEAD")
         for decision in reuse_decisions(bodies):
             print(f"Simon decision for the hand-back: {decision}")
+        print(day_kpi_line())
         # The land check refuses these after a queue wait; say so now, before the branch is queued.
         print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems))
         return 0

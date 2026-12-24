@@ -749,7 +749,7 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
    once; take each finding or write why not.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
-   commit, a `KPI:` line, an `Evidence:` block and a `Practice:` line in each, and a `Reuse:` table for any
+   commit, a `KPI:` line naming all ten, an `Evidence:` block and a `Practice:` line in each, and a `Reuse:` table for any
    bin/ or hooks/ code), then record each landed lesson:
    `python3 ~/.agents/bin/nightly_learning.py lesson-add "<learning>" --sha <sha>`. Nothing durable = no
    change; that is a good night.
@@ -932,6 +932,18 @@ def noticed_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def day_kpi() -> str:
+    """Yesterday's ten numbers per long chat, once a night at low priority (KPIS.md 10; bin/kpi.py day --record)."""
+    try:
+        p = subprocess.run(["nice", "-n", "10", sys.executable, str(CODE / "bin" / "kpi.py"), "day", "--record"],
+                           capture_output=True, text=True, timeout=900, env={**os.environ, "PATH": PATH})
+        if p.returncode:
+            return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
+        return p.stdout.strip().splitlines()[-1]
+    except (OSError, IndexError, subprocess.TimeoutExpired) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def models_kpi() -> str:
     """Record how each worker role's model and effort did once a night (KPIS.md; bin/kpi.py models --record)."""
     try:
@@ -991,6 +1003,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"reuse kpi: {reuse_kpi()}")
         print(f"models kpi: {models_kpi()}")
         print(f"what Simon would notice: {noticed_kpi()}")
+        print(f"ten numbers per long chat: {day_kpi()}")
     return code
 
 

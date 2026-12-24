@@ -33,6 +33,7 @@ from unittest import mock  # noqa: E402
 with mock.patch.object(nl.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ok    links: 0 of 3\nMISS  long: 1 of 3\n", "")):
     noticed_said = nl.noticed_kpi()
 nl.noticed_kpi = lambda: "stub"  # the real one reads this host's chats
+nl.day_kpi = lambda: "stub"
 FAILS = []
 
 
@@ -212,6 +213,7 @@ spec = importlib.util.spec_from_file_location("nl2", HERE / "nightly_learning.py
 nl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nl)
 nl.noticed_kpi = lambda: "stub"
+nl.day_kpi = lambda: "stub"
 sl = nl._session_learning()
 sl.STORE = R / ".agents/state/session-learning"
 sl.PROJECTS = R / ".claude/projects"
