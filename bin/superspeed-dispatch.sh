@@ -387,7 +387,7 @@ echo "$(loadnow)" > "$OUT/load.start"
 # your usage limit)" even at low quota use. It did not fire at N=6 here; it may at higher N.
 CONCURRENCY_LOG="$OUT/concurrency.log"
 (
-  while :; do
+  while kill -0 $$ 2>/dev/null; do  # $$ is this script: killed by a time limit, it cannot stop the loop itself (five ran for up to 16 days)
     ACTIVE=0
     for PID_FILE in "$OUT"/slices/*/worker.pid; do
       [ -f "$PID_FILE" ] || continue

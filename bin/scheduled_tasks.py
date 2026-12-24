@@ -330,6 +330,8 @@ def fleet_tick(root, sid, state, due, event=None):
 def dispatch_subscribed_work(root,sid,state,due,directory,readings):
     """Join the current eligible identities to the existing queue, without re-probing the machines."""
     import machine_allocator as alloc
+    import work_queue
+    work_queue.tell_late()   # a named launch with no room is told from the clock: no reconcile runs for it
     eligible={key for r in readings.values() for key in (r.get('values') or {}).get('eligible_ids',[]) }
     order = alloc.read_quiet(alloc.quiet_order_path())
     import subscription_switch

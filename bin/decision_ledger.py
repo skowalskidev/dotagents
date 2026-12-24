@@ -2557,11 +2557,16 @@ def third_party_merge(text: str) -> bool:
     return bool(THIRD_PARTY_MERGE_RE.search(flat)) and not re.search(r"\b(?:you|claude)\s+(?:can\s+|should\s+)?merge\b", flat, re.I)
 
 
+# "ensure you deploy all what was asked" (24 Dec 2026) asks for finished work; it was logged as a merge order without a PR.
+ALL_HE_ASKED = re.compile(r"\b(?:merge|land|ship|deploy)\s+(?:all|everything)\b[^.!?;\n]*\b(?:asked|requested|wanted|told)\b", re.I)
+
+
 def orders_nothing(quote: str) -> bool:
     """A merge quote that orders no PR of its own: a bare merge word (binds_nothing), a re-confirmation of earlier
     orders (reaffirms: those orders carry it), or someone else merging their own PRs (third_party_merge)."""
     named = bool(_typed().PR_NUMBERS_RE.search(str(quote or "")) or "/pull/" in str(quote or ""))
-    return class_merge_quote(quote) or binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)))
+    return class_merge_quote(quote) or binds_nothing(quote) or (not named and (reaffirms(quote) or third_party_merge(quote)
+                                                                             or bool(ALL_HE_ASKED.search(str(quote or "")))))
 
 
 def _entered_since(node: dict, since: str):

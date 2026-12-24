@@ -66,12 +66,53 @@ def task_brief(brief):
 BRIEF_FILE = re.compile(r"""(?<![\w/.-])(~?/[^\s'"`<>()]+\.(?:md|txt))""")
 BRIEF_FILE_MAX = 48 * 1024  # one argv string stays well under Linux's 128 KiB MAX_ARG_STRLEN
 INLINE_MARK = '\n\n--- inlined brief file '
+HC_READ_S = 10   # one native read on a busy machine: the 1 s default read as "no such terminal" (load 104, 24 Dec 2026)
+BIRTH_WAIT_S, BIRTH_LOOK_S = 60, 2   # how long a started worker's identity is looked for again
+# 24 Dec 2026: a named log's "Dark launch" about old work and a large plan named in passing each refused a launch.
+# Every named file is judged, except one that is plainly evidence and that nothing hands over. In doubt it is judged.
+EVIDENCE = r'(?:log|transcript|output|report|history|ledger|evidence|proof)s?'
+EVIDENCE_NAME = re.compile(r'(?<![a-z])' + EVIDENCE + r'(?![a-z])', re.I)
+# The words beside the path: "the old log is in X", "Log: X", "X is the transcript", "X as evidence".
+EVIDENCE_BEFORE = re.compile(r'(?:(?:^\W*|\b(?:the|a|an|its|this|that|old|earlier|previous|last)\s+(?:[\w-]+\s+){0,2}?)' + EVIDENCE +
+                             r'(?:\s+file)?(?:\s+(?:is|are))?(?:\s+(?:in|at|from))?|\bas (?:proof|evidence)\b[^/]*?)\s*[:(]?\s*$', re.I)
+EVIDENCE_AFTER = re.compile(r'\s*(?:\)?\s*(?:for|as) (?:proof|evidence)\b|(?:is|,)?\s*(?:the|a|an)\s+(?:[\w-]+\s+){0,2}?' + EVIDENCE + r'\b)', re.I)
+HANDS_OVER = re.compile(r'\bbrief\b|\b(?:do|follow|execute|carry out) (?:it|them|that file|this file)\b|'
+                        r'\b(?:read|open) and (?:do|follow|execute|carry out)\b|\byour (?:task|instructions)\b|'
+                        r'\b(?:task|instructions) (?:in|at)\b|\bwork (?:only )?(?:from|off)\b|\bper\b', re.I)
+ONLY_A_POINTER = re.compile(r'\W*(?:provider:\s*\w+)?\W*(?:(?:please|read|do|run|follow|start|the|file|in|at|now|then|and|it)\b\W*)*', re.I)
 
 
-def brief_files(brief):
-    """[(path as written, text)] for each local text file under $HOME the brief names."""
+def handed_over(head, written):
+    """True when the file at this written path is the brief itself: it lies with the briefs, the brief says nothing but
+    where to read, or its sentence hands it over."""
+    path = Path(written)
+    if path.parent.name == 'briefs' or 'brief' in path.name.lower() or ONLY_A_POINTER.fullmatch(BRIEF_FILE.sub(' ', head)):
+        return True
+    return any(written in part and HANDS_OVER.search(BRIEF_FILE.sub(' ', part))
+               for part in re.split(r'(?<=[.!?])\s+|\n', head))
+
+
+def only_evidence(head, written):
+    """True when the named file is plainly evidence: its name, or the words beside its path, call it a log, a
+    transcript, output, a report, history, a ledger, evidence or proof, and nothing hands it over."""
+    if handed_over(head, written):
+        return False
+    if EVIDENCE_NAME.search(Path(written).stem):
+        return True
+    sides = [part.split(written, 1) for part in re.split(r'(?<=[.!?])\s+|\n', head) if written in part]
+    return bool(sides) and all(EVIDENCE_BEFORE.search(re.split(r'[,;]|\b(?:and|then)\b', before)[-1]) or EVIDENCE_AFTER.match(after)
+                               for before, after in sides)
+
+
+def brief_files(brief, judged=False, too_large=None):
+    """[(path as written, text)] for each local text file under $HOME the brief names; judged leaves out the evidence.
+    A file over the limit refuses the launch when it is handed over as the brief. Another one is listed in too_large
+    and kept only for judging, where its size does not matter."""
     found, home = [], Path.home().resolve()
-    for written in dict.fromkeys(BRIEF_FILE.findall(task_brief(brief or '').split(INLINE_MARK)[0])):
+    head = task_brief(brief or '').split(INLINE_MARK)[0]
+    for written in dict.fromkeys(BRIEF_FILE.findall(head)):
+        if judged and only_evidence(head, written):
+            continue
         path = Path(written).expanduser()
         try:
             real = path.resolve()
@@ -79,8 +120,13 @@ def brief_files(brief):
             if not real.is_file():
                 continue
             if real.stat().st_size > BRIEF_FILE_MAX:
-                raise ValueError(f'brief file {written} is over {BRIEF_FILE_MAX // 1024} KiB; shorten it '
-                                 'or place the worker on this machine')
+                if handed_over(head, written):
+                    raise ValueError(f'brief file {written} is over {BRIEF_FILE_MAX // 1024} KiB; shorten it '
+                                     'or place the worker on this machine')
+                if too_large is not None:
+                    too_large.append(written)
+                if not judged:
+                    continue
             found.append((written, real.read_text(errors='replace')))
         except (OSError, RuntimeError):
             continue
@@ -95,9 +141,17 @@ def inline_brief_files(brief):
     if INLINE_MARK in brief:
         return brief
     head, marker, catalog = brief.partition(CATALOG_MARKER)
-    for written, text in brief_files(head):
+    too_large = []
+    for written, text in brief_files(head, too_large=too_large):
         head += (f'{INLINE_MARK}{written} (that path exists only on the dispatching machine; this is its full '
                  f'text, so do not look for the file) ---\n{text.rstrip()}\n--- end {written} ---')
+    for written in too_large:
+        if not only_evidence(head, written):   # in doubt the worker may need it, and it cannot travel
+            raise ValueError(f'brief file {written} is over {BRIEF_FILE_MAX // 1024} KiB; shorten it '
+                             'or place the worker on this machine')
+        note = (f'\n\n({written} exists only on the dispatching machine and is over {BRIEF_FILE_MAX // 1024} KiB, '
+                'so its text is not here.)')
+        head += '' if note in head else note
     return head + marker + catalog
 
 
@@ -599,17 +653,46 @@ def find_terminal(name, run):
 def bound_terminal(name, machine, launch_id, run):
     """Return the exact birth on the selected native machine, using its core-qualified inventory address."""
     import worker_liveness as wl
-    entries = wl.hc_json(['ls'], run).get('terminals', [])
+    entries = wl.hc_json(['ls'], run, timeout=HC_READ_S).get('terminals', [])
     for entry in entries:
         address = entry.get('address', '')
         host, _, local = address.rpartition('/')
         if entry.get('name') != name or host != (machine or '') or not re.fullmatch(r't[0-9a-z]+',local):
             continue
-        native = wl.hc_json(['get', address], run)
+        native = wl.hc_json(['get', address], run, timeout=HC_READ_S)
         if (native.get('address') in (local,address) and native.get('name') == name and native.get('created_ms')
                 and (native.get('labels') or {}).get('launch_id') == launch_id):
             return dict(native, address=address, agent=entry.get('agent'))
     return {}
+
+
+def same_parent(recorded, expected):
+    """hc lists a parent on this core bare (`t19q`) and remote_parent names it `<core>/t19q`: one terminal, two
+    spellings (24 Dec 2026: every remote start with --parent read as unverified). Another core's `x/t19q` never matches."""
+    return recorded == expected or bool(expected) and recorded == expected.rpartition('/')[2]
+
+
+def unverified_part(native, provider, expected_parent, parent_birth, parent_id, run):
+    """The part of the started worker's identity that does not hold, or ''."""
+    import worker_liveness as wl
+    if not native:
+        return 'no terminal with this launch id is listed'
+    if not str(native.get('agent') or '').startswith(AGENT_KIND[provider]):
+        return f'its agent is {native.get("agent") or "not named yet"}'
+    if native.get('state') != 'live':
+        return f'its state is {native.get("state")}'
+    if expected_parent:
+        if not same_parent(native.get('parent'), expected_parent):
+            return f'its parent is {native.get("parent")}, not {expected_parent}'
+        if wl.hc_json(['get', parent_id], run, timeout=HC_READ_S).get('created_ms') != parent_birth:
+            return 'the birth of its parent did not read'
+    return ''
+
+
+def maybe_started(name, machine, why):
+    """A start that may exist: a queue row it claimed is held, so nothing starts a second one."""
+    return {'name': name, 'maybe_started': True,
+            'error': f'maybe started, do not launch again: look at {machine} first ({why}; reconcile existing claim)'}
 
 
 def started(name, provider, wait, run, sleep=time.sleep, lookup=None):
@@ -706,7 +789,7 @@ def restore_launch(context,native,run):
     from types import SimpleNamespace
     labels = native.get('labels') or {}
     if (not native.get('created_ms') or native.get('name') != context['name']
-            or native.get('cwd') != context['cwd'] or native.get('parent') != context['native_parent']
+            or native.get('cwd') != context['cwd'] or not same_parent(native.get('parent'), context['native_parent'])
             or native.get('agent') != AGENT_KIND[context['provider']] or native.get('state') != 'live'
             or labels.get('launch_id') != context['launch_id'] or labels.get('profile') != context['profile']
             or native['address'].rpartition('/')[0] != context['native_target'][1]):
@@ -1035,9 +1118,10 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
 
 
 def ship_off_problem(brief):
-    """A brief, or a brief file it names, that ships a new feature switched off without Simon asking for it."""
+    """A brief, or a brief file it names, that ships a new feature switched off without Simon asking for it. A file
+    that is plainly evidence is not judged."""
     head = task_brief(brief or '').split(INLINE_MARK)[0]
-    for where, text in [('the brief', head)] + [(f'brief file {w}', t) for w, t in brief_files(head)]:
+    for where, text in [('the brief', head)] + [(f'brief file {w}', t) for w, t in brief_files(head, judged=True)]:
         found = ship_on.problems(text)
         if found:
             return ship_on.message(found, where)
@@ -1128,6 +1212,8 @@ def launch_worker(args, run, sleep, placement, before_start):
     cwd = str(Path(args.cwd or '.').expanduser())
     args.cwd = cwd
     args.project_cwd = cwd
+    if args.on in ('local', 'mac') and not machine_allocator.machine_alias(machine_allocator.read_registry(), args.on):
+        args.on = 'here'   # this computer, unless a registered machine has that name
     explicit = args.on is not None
     args.placement_on = args.on
     if args.on == 'here':
@@ -1229,6 +1315,14 @@ def launch_worker(args, run, sleep, placement, before_start):
     if REPORT_STEP not in args.brief:
         args.brief += report_step(args.parent, run)
     args.brief = connector_brief(args, boundary, profile)
+    if not os.environ.get('WORKER_SUCCEEDS'):
+        # hc keeps a name unique per machine only, so a second launch could start a twin on another one.
+        import worker_liveness as wl
+        twin = next((t for t in wl.hc_json(['ls'], run, timeout=HC_READ_S).get('terminals', [])
+                     if t.get('name') == args.name and t.get('state') == 'live'), None)
+        if twin:
+            return 2, {'name': args.name, 'error': f'a live terminal already has this name ({twin.get("address")}); '
+                                                   'do not launch again, message it with hc send'}
     tried = []
     for provider in ([args.required_provider] if getattr(args,'required_provider',None) else order(args.brief)):
         launcher = launcher_path(provider, ssh_on, run)
@@ -1286,7 +1380,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             try:
                 r = run(cmd, capture_output=True, text=True, timeout=60, **client_env)
             except (OSError, subprocess.TimeoutExpired):
-                return 1, {'name':args.name,'error':'native start outcome unavailable; reconcile existing claim'}
+                return 1, maybe_started(args.name, pick['name'], 'native start outcome unavailable')
             if r.returncode != 0:
                 ok, reason = False, ('hc run failed: ' + ((r.stderr or r.stdout or '').strip().splitlines() or ['?'])[-1])[:200]
             else:
@@ -1305,14 +1399,19 @@ def launch_worker(args, run, sleep, placement, before_start):
             if error.get('kind') == 'spawn_failed' and not native and getattr(args, 'required_provider', None):
                 return 1, {'name':args.name,'error':reason,'spawn_refused':True}
             if error.get('kind') != 'spawn_failed' or native:
-                return 1, {'name':args.name,'error':reason or 'native start unverified; reconcile existing claim'}
+                return 1, maybe_started(args.name, pick['name'], reason or 'native start unverified')
         if ok:
-            import worker_liveness as wl
-            if (not native or not str(native.get('agent') or '').startswith(AGENT_KIND[provider])
-                    or native.get('state') != 'live'
-                    or expected_parent and (native.get('parent') != expected_parent
-                    or wl.hc_json(['get', parent_id], run).get('created_ms') != parent_birth)):
-                return 1, {'name': args.name, 'error': 'native worker birth, machine, launch or parent unverified; reconcile existing claim'}
+            deadline = time.monotonic() + BIRTH_WAIT_S
+            for look in range(BIRTH_WAIT_S // BIRTH_LOOK_S + 1):
+                if look:   # the same worker again, never a second start
+                    sleep(BIRTH_LOOK_S)
+                    native = bound_terminal(args.name, herdr_on if ssh_on else None, args.launch_id, run)
+                wrong = unverified_part(native, provider, expected_parent, parent_birth if expected_parent else None,
+                                        parent_id if expected_parent else None, run)
+                if not wrong or time.monotonic() >= deadline:
+                    break
+            if wrong:
+                return 1, maybe_started(args.name, pick['name'], 'native worker birth unverified: ' + wrong)
             args.verified_terminal = native
             receipt_needs = None
             try:
@@ -1356,22 +1455,32 @@ def queue_when_full(args, result, brief, claimed=None):
     """Accept BUSY as queued only after the launch verified its source identity. Refusals are never queued."""
     if getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
         return None
+    import work_queue
+    asked = dict(asked_by=os.environ.get('HC_TERMINAL_ID'), not_started=str(result.get('error') or 'capacity busy')[:300])
     if claimed:
-        return dict(label=claimed, state='queued', created=False)
+        return dict(label=claimed, state=work_queue.mark_asked(claimed, asked), created=False)
     context = result.get('queue_context')
     if not isinstance(context, dict) or not context.get('cwd') or not context.get('boundary'):
         return None
-    import work_queue
     provider = getattr(args, 'required_provider', None) or named_provider(brief) or agent_setup.current_provider()
+    pin = getattr(args, 'placement_on', None)
+    pin = None if pin == 'here' else pin
+    try:
+        text = inline_brief_files(brief)
+    except ValueError:   # a named file too large to travel: the row waits for this machine, where it can be read
+        here = machine_allocator.machine_alias(machine_allocator.read_registry(), 'here')
+        if pin or not here:
+            raise
+        text, pin = brief, here['name']
     return work_queue.enqueue_busy_launch(dict(
-        label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
+        asked, label=args.label or args.name, cwd=context['cwd'], project_root=context['cwd'],
         boundary=context['boundary'], project_origin=context.get('project_origin'),
-        brief=inline_brief_files(brief), size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
+        brief=text, size=getattr(args, 'job', None) or machine_allocator.job_size(agent_setup.worker_task_text(task_brief(brief))),
         platform=platform_need(args), where='mac' if platform_need(args) == 'macos' else 'any',
         priority=args.priority or machine_allocator.classify_priority(args.label or args.name)[0],
         agent=AGENT_KIND.get(provider, 'codex'), kind='general', role=getattr(args, 'role', None),
         task_tier=getattr(args, 'task_tier', None),
-        **({'machine': args.placement_on} if getattr(args, 'placement_on', None) not in (None, 'here') else {})))
+        **({'machine': pin} if pin else {})))
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
@@ -1445,20 +1554,34 @@ def main(argv=None):
         rc, result = launch(args)
     finally:
         if token:
-            work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None)
+            work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None,
+                                          result['error'] if result.get('maybe_started') else None)
+    said = None
     if rc == machine_allocator.BUSY:
+        said = 'nothing will start it by itself; run this launch again'
         try:
             queued = queue_when_full(args, result, original_brief, row if token else None)
         except (OSError, ValueError, RuntimeError) as exc:
             result['queue_error'] = str(exc)[:200]
         else:
             if queued:
-                result.update(queued=queued['label'], queue_state=queued['state'],
-                              next='accepted in the work queue; the existing fleet dispatcher starts it when capacity returns')
+                result.update(queued=queued['label'], queue_state=queued['state'])
                 result.pop('queue_context', None)
                 result['capacity_reason'] = result.pop('error', 'capacity busy')
-                rc = 0
-    print(json.dumps(result))
+                rc, said = 0, None
+                if queued['state'] == 'queued':
+                    minutes = work_queue.late_minutes(args.priority or machine_allocator.classify_priority(args.label or args.name)[0])
+                    said = ('it is in the work queue, which starts it by itself once a machine has room, also while the queue '
+                            'is paused' + (f'; you get one message if it has not started in {minutes} min'
+                                           if os.environ.get('HC_TERMINAL_ID') else ''))
+                else:
+                    result['next'] = 'accepted in the work queue; its row is already ' + queued['state']
+    if said:
+        why = result.get('capacity_reason') or result.get('error') or 'capacity busy'
+        result.update(started=False, next=f'NOT STARTED: {why}; {said}')
+    print(json.dumps(result), flush=True)
+    if said:   # on stderr, after the JSON: callers read the last stdout line as the result
+        print(f'NOT STARTED: {args.name}: {why}; {said}', file=sys.stderr, flush=True)
     return rc
 
 

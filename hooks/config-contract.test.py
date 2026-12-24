@@ -643,8 +643,6 @@ CRITERIA: list[tuple[str, str]] = [
 # SKIP with the probe's reason instead of failing; every other criterion runs everywhere.
 REQUIRES: dict[str, str] = {
     "design-type-match-names-weight-from-strokes": "macos",            # /System/Library/Fonts candidates
-    "native-slot-serializes-native-work-across-sessions": "lockf",     # BSD lockf holder + simctl probe
-    "session-performance-and-capacity": "macos",                       # xcrun simctl, lsof lock holders
     "node24-shell-runtime": "zsh-login",                               # the zsh runtime snippet
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
@@ -5301,7 +5299,7 @@ def check_replies_put_simons_part_first():
     result = run([sys.executable, str(ROOT / 'bin/reply_shape.test.py')])
     check(result.returncode == 0, 'reply shape regression: ' + result.stdout[-1500:] + result.stderr[-500:])
     check('reply_shape.verdict(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
-    check('from reply_shape import CONTEXT' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
+    check('from reply_shape import context_for' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
     check('"$A/output-styles" "$C/output-styles"' in read('bin/agents-link.sh'), 'agents-link.sh no longer links the output style')
     check('## Reply shape' in read('references/tldr-report-formats.md') and '§ Reply shape' in read('rules/communication.md'),
           'the reply-shape rule lost its reference section')

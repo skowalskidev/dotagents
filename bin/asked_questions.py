@@ -136,6 +136,18 @@ def newest_list():
     return files[-1].read_text(encoding="utf-8", errors="replace") if files else ""
 
 
+def rows(root):
+    """(his questions in the store by id, when each closed one was closed)."""
+    import obligations
+    stored = {i: r for i, r in obligations.store_state(root)[0].items() if r.get("source") == SOURCE}
+    return stored, {r["id"]: r["ts"] for r in obligations.store_rows(root) if r.get("t") == "close" and r.get("id") in stored}
+
+
+def closed_since(question, stored, shut):
+    """Whether its row was closed, answered or withdrawn, after he was last asked."""
+    return any(r["state"] == "closed" and same(of_row(r), question) and question["last"] <= shut.get(i, question["last"]) for i, r in stored.items())
+
+
 def of_row(row):
     return dict(words=row["reply_words"], prs=row["prs"], text=row["item"].partition(": ")[2], first=row["ts"])
 
@@ -147,8 +159,7 @@ def keep(root, days=3, now=None, since=0):
     now = time.time() if now is None else now
     said, replies = read(root, days, now)
     alone, bundled = questions(replies)
-    stored = {i: r for i, r in obligations.store_state(root)[0].items() if r.get("source") == SOURCE}
-    shut = {r["id"]: r["ts"] for r in obligations.store_rows(root) if r.get("t") == "close" and r.get("id") in stored}
+    stored, shut = rows(root)
     asked = alone + [of_row(r) for r in stored.values() if r["state"] != "closed"]
     states = obligations.pr_states(root, sorted({n for q in asked + bundled for n in q["prs"]}))
     over = lambda q: answer(q, said, asked) or ended(q, states)  # noqa: E731
@@ -173,7 +184,7 @@ def keep(root, days=3, now=None, since=0):
                                                             + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(done["t"])))
                 obligations.store_add(root, dict(t="close", ts=now, id=r["id"], evidence=proof))
                 closed += 1
-    return opened, closed, [" / ".join(q["words"]) for q in bundled if q["last"] >= since and not over(q)]
+    return opened, closed, [" / ".join(q["words"]) for q in bundled if q["last"] >= since and not over(q) and not closed_since(q, stored, shut)]
 
 
 def daily(root, now=None):
@@ -216,8 +227,9 @@ def main(argv=None):
     said, replies = read(root, a.days, time.time())
     alone, bundled = questions(replies)
     states, text = obligations.pr_states(root, sorted({n for q in alone + bundled for n in q["prs"]})), newest_list()
+    stored, shut = rows(root)
     for name, some in (("put alone", alone), ("bundled", bundled)):
-        left = [q for q in some if not answer(q, said, alone) and not ended(q, states)]
+        left = [q for q in some if not answer(q, said, alone) and not ended(q, states) and not closed_since(q, stored, shut)]
         print(f"{name}: {len(left)} of {len(some)} have no answer")
         for q in sorted(left, key=lambda q: -q["last"]):
             print(f"  {time.strftime('%d %b %H:%M', time.localtime(q['last']))} | {q['times']}x | {'listed' if listed(q, text) else 'NOT LISTED'} | "

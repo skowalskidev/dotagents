@@ -68,6 +68,7 @@ TEST: `list_pages` shows one page per persona, each in its own named isolated co
 **DO run `python3 ~/.agents/bin/test-browser-tabs.py sweep --task "<task>"` before step 1 and before every later step message, then `list_pages`.** It closes every `stale` tab, whichever session opened it:
 - `stale`: a blank tab (`about:blank`, new-tab page), an unlabelled tab, a tab whose `@owner` has no live session, a tab whose owner's last heartbeat is over 30 min old (`IDLE_MIN`), or your own tab of another task.
 - kept: `own` (your task), `live` (another owner's session is live and drove its walk in the last 30 min), `unknown` (the session probe failed).
+The cleanup tick does the unattended half, ended owners only (`references/dev-server-hygiene.md` § Track what you started).
 **DON'T hand Simon a step while `sweep` reports a close failure or a `stale` page remains.** Close it, or re-label your own tab, first.
 **DO run `python3 ~/.agents/bin/test-browser-tabs.py step --task "<task>"` before the step message, name the current walk label and any leftover window it reports.** Close only windows you can prove you own; unknown and foreign windows stay. The notice never blocks a reply.
 WHY: four test-browser windows open at once, three from earlier walks and the current one titled only with the app's name, left Simon unable to tell which to use.

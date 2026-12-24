@@ -2949,12 +2949,12 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         push(d, "overdue" if kind == "overdue" else "waiting")
     # Include unanswered inputs in the same durable work view as their eventual reply receipts.
     late = late_asks(ledger_text)
-    for ask in ask_verdicts(ledger_asks(ledger_text,session),ledger_text,now,overrides):
+    for ask in ask_verdicts(ledger_asks(ledger_text,session,follow_up=True),ledger_text,now,overrides):
         if ask["verdict"] != "none":
             continue
         ident = ask["id"]
         pr = PR_RE.search(ask["ask"])
-        push({"id": ident, "source": "ask", "session": ask["session"], "late": (ask["ts"], ask["session"]) in late,
+        push({"id": ident, "source": "ask", "session": ask["session"], "late": (ask["ts"], ask["session"]) in late, "dictated": ask["ask"].startswith(DICTATED),
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
               "next": LEDGER_NEXT, "pr": pr[1] if pr else "",
               "since": ask["ts"]}, "waiting")
@@ -3649,7 +3649,7 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     out["open"] = [f"{r['item'][:90]} (owner {r.get('owner') or 'none'}; next: {(r.get('next') or '?')[:80]})"
                    for r in rows if r["status"] in ("overdue", "worker", "waiting")]
     day = now - 86400
-    for r in ask_verdicts([a for a in ledger_asks(text, sid) if a[0] >= day], text, now, store_state(root)[1]):
+    for r in ask_verdicts([a for a in ledger_asks(text, sid, follow_up=True) if a[0] >= day], text, now, store_state(root)[1]):
         if not r["closed"] and r["verdict"] != "blocked":
             out["open"].append(f"ask \"{r['ask'][:90]}\" has no DONE or BLOCKED verdict"
                                + (f" (owner {r['owner']})" if r["owner"] else " and no owner: name one"))
@@ -5160,6 +5160,22 @@ def own_words(text):
     return "" if agent_sends.noted(s) else s
 
 
+DICTATED = "[dictated or pasted] "  # opens the row of an ask that arrived whole inside a paste block
+ONE_PASTE = re.compile(r"\s*<pasted_content\b[^>]*>((?:(?!</?pasted_content\b)[\s\S])*)</pasted_content\b[^>]*>\s*(?:\[Image #\d+\]\s*)*", re.I)
+
+
+def dictated(text):
+    """The words of a message that is one paste and nothing else, marked; '' for an agent's report, a copied chat or a mix.
+    WHY (24 Dec 2026): his dictation tool pastes, so every dictated order was in no list of open asks. The mark says what it is:
+    an ask to follow up, never his typed word. It starts no worker, and no merge, hold or approval reads it."""
+    if text.startswith(DICTATED):
+        return text
+    whole = ONE_PASTE.fullmatch(re.sub(r"\A(?:\s*\[Image #\d+\])+", "", text or ""))
+    if not whole or CHAT_TURN.search(whole[1]) or not own_words(whole[1]) or _sibling("intent_intake", "intent_intake.py").peer_transport_only(text):
+        return ""
+    return DICTATED + " ".join(whole[1].split())[:1200]
+
+
 LATE_S = 600  # a prompt is written down within seconds; one this much later comes from a recovered line
 
 
@@ -5189,13 +5205,15 @@ def split_asks(text):
     return items if len(items) >= 2 else [text]
 
 
-def ledger_asks(ledger_text, session=""):
-    """[(epoch, session, ask)] from the intent ledger's recorded `ask` sections."""
+def ledger_asks(ledger_text, session="", follow_up=False):
+    """[(epoch, session, ask)] from the intent ledger's recorded `ask` sections. follow_up: for the lists of what is still open,
+    dictated messages too, each marked (dictated())."""
     out, cur, buf, fence = [], None, [], False
     for line in ledger_text.splitlines() + ["## end"]:
         if line.startswith("## "):
             if cur and buf:
-                for a in split_asks(own_words("\n".join(buf))):
+                said = "\n".join(buf)
+                for a in split_asks(own_words(said)) if own_words(said) or not follow_up else [dictated(said)]:
                     out.append((cur[0], cur[1], a)) if a else None
             m = ASK_HEAD.match(line)
             cur = (_stamp(m.group(1)), m.group(2)) if m and (not session or m.group(2) == session) else None
@@ -5436,8 +5454,9 @@ def ask_verdicts(asks, ledger_text, now=None, overrides=None):
     idx = [(stamp, line, _tokens(line.split("->")[0]), line.split("->")[0].lower()) for stamp, line in lines]
     rows = []
     for t, sid, ask, ident in numbered_asks(asks):
-        words = [w for w in WORD.findall(ask.lower()) if w not in STOP][:12]
-        want, head = set(words), " ".join(ask.lower().split())[:40]
+        said = ask.removeprefix(DICTATED).lower()
+        words = [w for w in WORD.findall(said) if w not in STOP][:12]
+        want, head = set(words), " ".join(said.split())[:40]
         best = None
         first_closed_at = None
         for stamp, line, toks, pre in idx:
@@ -5469,7 +5488,7 @@ def ask_stats(texts, now=None, overrides=None):
     now = _now(now)
     typed = closed = breach = 0
     for text in texts:
-        asks = [a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400]
+        asks = [a for a in ledger_asks(text, follow_up=True) if now - a[0] <= ASK_WINDOW_D * 86400]
         rows = ask_verdicts(asks, text, now, overrides)
         typed += len(rows)
         closed += sum(r["closed"] for r in rows)
@@ -5509,7 +5528,7 @@ def index(remote=(), now=None):
         text = Path(ledger).read_text(encoding="utf-8")
         rows, _ = collect(root, text, now=now)
         out += [{**r, "root": str(root)} for r in rows]
-        out += ask_rows([a for a in ask_verdicts([a for a in ledger_asks(text) if now - a[0] <= ASK_WINDOW_D * 86400], text, now, store_state(root)[1])
+        out += ask_rows([a for a in ask_verdicts([a for a in ledger_asks(text, follow_up=True) if now - a[0] <= ASK_WINDOW_D * 86400], text, now, store_state(root)[1])
                          if a['verdict'] != 'none'],
                         live_terminals(), now, str(root))
     import subprocess
@@ -6504,7 +6523,7 @@ def main(argv):
     if a.cmd == "asks":
         root = _root(a.root, explicit=True)
         text = _ledger_text(root)
-        asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text)
+        asks = transcript_asks(a.transcript) if a.transcript else ledger_asks(text, follow_up=True)
         since = _local(a.since) if a.since else 0
         rows = [r for r in ask_verdicts([x for x in asks if x[0] >= since], text, overrides=store_state(root)[1]) if not a.open or not r["closed"]]
         if a.json:

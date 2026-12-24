@@ -80,8 +80,12 @@ CACHE_MAX_S=21600
 if [ "${1:-}" = "--refresh" ]; then
   mkdir -p "$(dirname "$CACHE")" 2>/dev/null
   tmp="$CACHE.$$"
-  ( run_sweep ) > "$tmp" 2>/dev/null && mv -f "$tmp" "$CACHE" 2>/dev/null
-  rm -f "$tmp" 2>/dev/null
+  # A refresh stopped mid-run (its session ended) left its temp file behind, 71 empty ones on 24 Dec 2026. The
+  # traps remove it, and `wait` lets them run at once instead of after the detector.
+  trap 'rm -f "$tmp" 2>/dev/null' EXIT
+  trap 'exit 0' HUP INT TERM
+  ( run_sweep ) > "$tmp" 2>/dev/null &
+  wait "$!" && mv -f "$tmp" "$CACHE" 2>/dev/null
   exit 0
 fi
 if [ -f "$CACHE" ]; then

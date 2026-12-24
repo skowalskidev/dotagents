@@ -446,6 +446,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   not started. Retain its declared size, source project, boundary, role and native requirement across
   process restarts. Repeated submissions preserve an existing owner or human hold; the ordinary fleet
   event starts one worker when capacity returns. A journal failure retains BUSY rather than claiming acceptance.
+  DO read `NOT STARTED:` as not started. The launch prints it last and in its JSON, with why and what starts it, and the
+  queue sends the caller one message if it has no worker after 10 minutes (high) or 30 (others).
   NUMBER: zero launches bypass placement, including `--on here`. TEST (`bin/worker_launch.test.py`):
   an 11-agent Mac paging at 13.3 MiB/s refuses local portable work while idle Linux takes it; an
   unexplained pin to a different machine is refused, and setup verification remains possible.
@@ -881,8 +883,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
 - **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` (at most 24) and lift it with `resume`;** DON'T hold rows
-  by hand: a new row starts behind such a hold. While it is paused no path starts work, `check --apply` only looks, and no
-  hook asks for it; workers that already run go on. TEST: 0 starts between a pause and its end.
+  by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
+  and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
+  found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
+  TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
 - **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
   (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,
   on a production check with a named owner (`obligations.py block <row id> "<event it waits for>" --owner <terminal>`) or on a
@@ -2262,7 +2266,12 @@ workers;** it reads each child terminal's screen beside its native status. `BLOC
 open, even under a `done` status record): reroute the task or surface the prompt to Simon, never approve
 it for the worker. `NO_WORK` (first turn ended with no tool call, e.g. a brief path missing on that
 machine): read why, fix the cause, resend or take it over. Heartbeat raises both at the first wake.
-`worker_launch.py` inlines a brief file the brief names when the worker runs on another machine.
+`worker_launch.py` inlines a brief file the brief names when the worker runs on another machine. Every named file is
+judged for size and ship-off words, except plain evidence: its name or the words beside its path call it a log,
+transcript, output, report, history, ledger, evidence or proof, and nothing hands it over. In doubt it is judged. A file
+over 48 KiB refuses when it is handed over, and on another machine when it is in doubt.
+DO read `maybe started, do not launch again` as a worker that may be running: look at the named machine first. The
+launcher has looked for it for 60 s, and it refuses a second launch under a live name.
 DO inspect a Herdr worker with `hc get <machine/tN>` and `hc read <machine/tN>`, plus its checkout
 and report file. `hc read` takes the address directly, never `--on`. Use the launch result's `address`
 as the obligation owner; `on` and the placement line name allocator machines, not terminal addresses.

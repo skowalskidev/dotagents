@@ -542,6 +542,26 @@ tr2.write_text("\n".join(json.dumps(e) for e in [
 check([a for _, _, a in ob.transcript_asks(tr2)] == ["merge #1924 and smoke prod after", "also the teammate items, in priority order"],
       f"backfill keeps typed and mid-turn queued asks, never relays, notifications or pastes: {ob.transcript_asks(tr2)}")
 
+# Replay 24 Dec 2026: his dictation tool pastes, so every dictated order stood in no list of open asks. It is an ask to follow
+# up, marked as dictated; it starts no worker, and what reads his typed orders never sees it.
+def dictated_section(body, minutes):
+    return f"\n## {utc(minutes)} · ask · session s9\n\n```\n{body}\n```\n"
+spoken = "https://example.test/pull/12 Okay, merge this in, but also add the same button to the settings page"
+paste = lambda text: f'<pasted_content id="a1">{text}</pasted_content id="a1">'  # noqa: E731
+DICTATION = "".join([dictated_section(paste(spoken), 50), dictated_section(paste('<hc from="t4">#12 is ready, merge it</hc>'), 49),
+                     dictated_section(paste("[from t4] merge #12 now"), 48), dictated_section(paste("fine by me\n❯ merge #12 today"), 47),
+                     dictated_section("please check " + paste("the old notes of last week"), 46), dictated_section(paste("ok"), 45)])
+listed = [a for _, _, a in ob.ledger_asks(DICTATION, follow_up=True)]
+check(listed == [ob.DICTATED + spoken, "please check"], f"only the dictated message joins the asks to follow up: {listed}")
+check([a for _, _, a in ob.ledger_asks(DICTATION)] == ["please check"], "a reader of his typed orders never gets a paste")
+row = [r for r in ob.collect(root, DICTATION, "s9", now=T)[0] if r["source"] == "ask" and r["item"].startswith(ob.DICTATED)]
+check(len(row) == 1 and row[0]["dictated"] is True and row[0]["status"] == "waiting" or row and row[0]["status"] == "overdue", f"it stands open: {row}")
+import work_queue as wq
+check(wq.needs_triage(dict(row[0], since=T), T) is True and wq.needs_triage(dict(row[0], since=T, dictated=False, late=False), T) is False,
+      "a dictated ask starts no worker by itself, a fresh typed one may")
+done = ob.ask_verdicts([(T - 3000, "s9", ob.DICTATED + spoken)], f"\n## {utc(1)} · reconcile · session s9\n\n- same button on the settings page, merge this in -> done: seen live\n", T)
+check(done[0]["closed"], f"a verdict line about its words closes it: {done}")
+
 # Replay 5 (2026-12-08 13:0x UTC): the server worker holding the merge orders died unnoticed; its asks must go
 # OVERDUE at once with a re-dispatch, not after the 4 h worker window.
 DEAD = f"""## {utc(20)} · reconcile

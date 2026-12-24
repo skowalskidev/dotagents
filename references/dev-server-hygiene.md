@@ -868,6 +868,17 @@ newest tag per Supabase stack repository, and per-worktree stack volumes whose f
 removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
 (`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
+**Each `tick` also handles what has no live owner.** It closes the test-browser tabs of a session proven ended, 48 h
+after its last walk, and then stops the browser it launched; an unlabelled tab, a label with no walk record or a
+browser with no launch record is listed, never touched (`bin/test-browser-tabs.py ended --dry-run` previews it). It retires a temporary ref
+(`references/git-pr-deploy.md` § Task-owned temporary refs) whose recorded session ended while a branch or tag holds
+its commit.
+**What code can't decide is on ONE list per machine** (`session-reaper.py unclear`: item, owner, why), rewritten by
+every `tick`; being listed removes nothing. An ordinary Worker asked to clear leftovers reads it, asks the live owner
+and removes only what the gates here allow. The `tick` logs its `numbers`: leftovers older than 24 h (target 0),
+`wrongly_removed`, folders put back from holding in 7 days (target 0), and CPU seconds. A `--dry-run` sweep
+classifies no session, which took up to 60 s and wrote records.
+
 **What an ended session leaves in a temp folder goes the same way** (`bin/ended_sessions.py`, Simon, 23 Dec 2026:
 "auto close those because sometimes i forget"): its programs after 12 h idle, a preview after 48 h, then its
 scratch folder and repo clones; unsaved work moves to `~/.cache/agents-kept`, an unknown owner is only listed. A

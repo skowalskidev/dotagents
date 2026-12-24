@@ -45,6 +45,16 @@ class TaskRefsTests(unittest.TestCase):
         self.assertEqual(len(self.git("for-each-ref", "--format=%(refname)", "refs/tmp").splitlines()), 16)
         self.assertEqual(self.clean("mine"), [])
 
+    def test_a_receipt_names_the_session_and_a_hold_keeps_the_ref(self):
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "session-one"}):
+            self.create("mine", "refs/tmp/mine")
+        with refs.receipts(self.repo, self.state) as (data, _save):
+            self.assertEqual(data["refs"]["refs/tmp/mine"]["session"], "session-one")
+        kept = refs.cleanup(self.repo, "mine", self.state, hold=lambda oid: "still needed")
+        self.assertEqual(kept[0]["result"], "retained: still needed")
+        self.assertEqual(self.git("rev-parse", "refs/tmp/mine"), self.one)
+        self.assertEqual(refs.cleanup(self.repo, "mine", self.state, hold=lambda oid: "")[0]["result"], "deleted")
+
     def test_existing_ref_never_becomes_owned(self):
         self.git("update-ref", "refs/tmp/already", self.one)
         with self.assertRaises(ValueError):

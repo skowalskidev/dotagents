@@ -1159,6 +1159,8 @@ OID outside the project. Linked worktrees share the same repository receipt; an 
 never adopted by matching its prefix, name or current OID. Git's private `refs/worktree`,
 `refs/bisect` and `refs/rewritten` namespaces are excluded from this shared-receipt path.
 
+The receipt also records the creating Claude Code session: the cleanup tick retires the refs of a session proven ended
+(`references/dev-server-hygiene.md` § Track what you started).
 DO retire those refs with the same repo/owner and `cleanup`; review `list` first. Keep every
 `retained:` result open with its reason. The helper deletes only successfully created receipts at
 their recorded OIDs with Git's expected-old check. A moved, locked or incomplete-creation ref stays,
