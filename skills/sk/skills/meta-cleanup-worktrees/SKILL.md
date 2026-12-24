@@ -342,6 +342,8 @@ ref counts never satisfy a disk-space request. TEST: every candidate has a verif
 the report accounts for the whole requested root, not just workspace listings. After archive deletion,
 re-evaluate remaining large categories within the original cleanup scope and report the next safe
 reclamation candidates or their blocking reasons.
+DO report the space won as `df -k` free space before and after, never as a sum of `du`: on a Mac `du` counts blocks that cloned files
+share once per file. TEST: the report holds both `df` figures. Source: 2026-12-22, 21 GB estimated, 11 GB won.
 
 ## Session artifact sweep (learn first)
 
