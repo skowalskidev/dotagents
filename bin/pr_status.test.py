@@ -812,6 +812,70 @@ class QuestionsGlance(unittest.TestCase):
         self.assertEqual((pairs[0], pairs[1]), ('Q: Is choice 1 retained? → A: Yes.', 'Q: Is choice 2 retained? → **not answered yet**'))
         self.assertNotIn(' more', row)
 
+    def row_of(self, table, n):
+        return next(l for l in table.splitlines() if l.startswith(f'| [PR #{n} '))
+
+    def test_closes_stand_last_and_never_read_ready_to_merge(self):
+        """24 Dec 2026: two PRs to close stood on top, one of them "Ready to merge: Yes" beside "Close now"."""
+        data, facts = self.data()
+        data['prs'][0]['effect'], data['prs'][6]['effect'], data['prs'][8]['effect'] = 40, 5, 9
+        facts['ready'] = {str(n): {('gate', data['prs'][n-1]['headRefOid'][:40].ljust(7, '0'))} for n in (1, 7)}
+        for n in (1, 7, 9):
+            data['prs'][n-1].update(headRefOid=data['prs'][n-1]['headRefOid'].ljust(7, '0'), isDraft=False, reviewDecision='APPROVED',
+                                    commits=pr(n)['commits'])
+        facts['replies'] = {'1': dict(words=['close 1', 'keep 1'], pick='close 1', left='', at=1, since=1, question='Close it?')}
+        table = self.table(data, facts)
+        order = [int(n) for n in re.findall(r'^\| \[PR #(\d+) ', table, re.M)]
+        self.assertEqual((order[0], order[1], order[-1]), (9, 7, 1), 'by effect, the close last although its number is the largest')
+        self.assertEqual(columns(self.row_of(table, 1))[1], 'No: to be closed')
+        self.assertTrue(columns(self.row_of(table, 1))[2].startswith('Close now'))
+        self.assertEqual(columns(self.row_of(table, 7))[1], 'Yes')
+        facts['replies']['1'].update(words=['keep 1', 'close 1'], pick='keep 1')
+        self.assertEqual(columns(self.row_of(self.table(data, facts), 1))[1], 'Yes', 'only his pick to close says so')
+
+    def test_a_pr_folded_into_another_says_so(self):
+        data, facts = self.data()
+        facts['folded'] = {'7': '9'}
+        table = self.table(data, facts)
+        row = columns(self.row_of(table, 7))
+        self.assertIn('its changes are in #9', row[1])
+        self.assertIn('Closes with #9', row[2])
+        self.assertEqual(re.findall(r'^\| \[PR #(\d+) ', table, re.M)[-1], '7')
+
+    def test_folded_is_read_from_git_and_stacked_is_not_folded(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            git = lambda *a: ps.subprocess.run(['git', '-C', tmp, '-c', 'user.name=t', '-c', 'user.email=t@t', *a], check=True,
+                                               capture_output=True, text=True).stdout.strip()
+            commit = lambda text: git('commit', '-q', '--allow-empty', '-m', text)
+            git('init', '-q', '-b', 'main'); commit('base'); git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+            git('checkout', '-q', '-b', 'link'); commit('link')
+            git('checkout', '-q', '-b', 'host', 'main'); commit('host'); git('merge', '-q', '--no-ff', '-m', 'join', 'link')
+            git('checkout', '-q', '-b', 'stacked', 'host'); commit('on top')
+            git('checkout', '-q', '-b', 'apart', 'main'); commit('apart')
+            row = lambda n, name, base='main': dict(pr(n), headRefOid=git('rev-parse', name), headRefName=name, baseRefName=base)
+            prs = [row(1, 'link'), row(2, 'host'), row(4, 'apart')]
+            self.assertEqual(ps.folded_into(tmp, prs), {'1': '2'})
+            self.assertEqual(ps.folded_into(tmp, [row(2, 'host'), row(3, 'stacked', 'host'), row(4, 'apart')]), {}, 'its base is a PR of its own')
+            git('checkout', '-q', 'host'); commit('more'); git('checkout', '-q', 'stacked'); git('merge', '-q', '-m', 'refresh', 'host')
+            self.assertEqual(ps.folded_into(tmp, [row(2, 'host'), row(3, 'stacked', 'host')]), {}, 'a refreshed base is no fold')
+            git('update-ref', 'refs/remotes/origin/main', 'link')
+            self.assertEqual(ps.folded_into(tmp, prs), {}, 'a merged branch is in every newer one')
+            self.assertEqual(ps.folded_into(tmp, prs + [dict(pr(5), headRefOid='1'*40)]), {}, 'a head this checkout lacks')
+        self.assertEqual(ps.folded_into(tmp, prs), {}, 'no repository')
+
+    def test_a_gate_run_by_anyone_on_this_machine_is_proof_at_its_head(self):
+        """24 Dec 2026: the Sub-orchestrator's gate passed at two heads and the table said "no proof at this head"."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_ORCHESTRATOR_LOG': tmp + '/log.jsonl'}):
+            self.assertEqual(ps.gate_passes('org/repo'), {})
+            run = lambda n, head, result, repo='org/repo': json.dumps(dict(repo=repo, pr=n, head=head, result=result))
+            Path(tmp, 'landing-gates.jsonl').write_text('\n'.join([
+                run(1, 'a'*40, 'FAIL'), run(1, 'a'*40, 'PASS'), run(2, 'b'*40, 'PASS'), run(2, 'b'*40, 'FAIL'),
+                run(3, 'c'*40, 'PASS', 'other/repo'), 'broken', '[]', run(4, 'd'*40, 'PASS', 'Org/Repo')]) + '\n')
+            self.assertEqual(ps.gate_passes('org/repo'), {'1': {('gate', 'a'*40)}, '4': {('gate', 'd'*40)}}, 'the newest run at a head decides')
+            self.assertFalse(ps.ready_at_head(ps.gate_passes('org/repo'), 1, 'e'*40), 'another head needs its own run')
+
     def test_none_unread_and_other_authors_are_distinct(self):
         data, facts = self.data()
         facts['history']['1']['questions'] = [dict(q='Should this label stay?', a='Yes.', at=1,

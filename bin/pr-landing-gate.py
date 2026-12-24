@@ -1898,6 +1898,20 @@ def feedback_count(repo, pr):
     return len(reviews) + len(inline) + len(people)
 
 
+def record_result(repo, pr, head, missing):
+    """One row per run beside the event log: bin/pr_status.py shows the newest result at a head. Whoever runs the gate leaves it,
+    so a Sub-orchestrator's pass counts like the Orchestrator's (24 Dec 2026: two passed PRs read "no proof at this head")."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import json
+        import orchestrator_log
+        row = {"at": orchestrator_log._now(), "repo": repo, "pr": pr, "head": head, "result": "FAIL" if missing else "PASS", "missing": len(missing)}
+        with open(Path(orchestrator_log.log_path()).with_name("landing-gates.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except Exception as exc:  # the verdict stands without its row
+        print(f"pr-landing-gate: result not recorded ({type(exc).__name__})", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/name")
@@ -2033,6 +2047,7 @@ def main():
         why = ("standing standard-change policy " + ordered['id'] if isinstance(ordered, dict) else
                "Simon's logged merge order")
         print(f"pr-landing-gate: WAIVED {args.repo}#{args.pr} {row} (evidence only: {why})")
+    record_result(args.repo, args.pr, head, missing)
     for row in missing:
         print(f"pr-landing-gate: FAIL {args.repo}#{args.pr} {row}")
     if missing:

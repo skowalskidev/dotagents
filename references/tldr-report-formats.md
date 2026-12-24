@@ -947,7 +947,7 @@ else "not answered yet"), the open question to him last, in bold, with its reply
 for being behind main or in conflict with it; then one pick (Merge now, Close now, Your answer, Your test, Fixing, Walk running,
 Merging, On hold). Rows stand by the effect number in each PR body (skill `ship-pr` § The Effect line), buyers lost now first, then
 the largest gain; without a number, below those, by step: payment and paywall, sign-up, first result, upgrade, keeping members, the
-rest. Other people's open PRs follow, one row per person. DON'T shorten it to "+N more". TEST: `bin/pr_status.test.py` TableContent.
+rest. A PR to close, or folded into another open PR (`Closes with #N`), stands after them and never reads `Yes`. Other people's open PRs follow, one row per person. DON'T shorten it to "+N more". TEST: `bin/pr_status.test.py` TableContent.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
