@@ -2805,6 +2805,9 @@ def cut_message_contract():
             ("a worker's name and terminal", "simcheck-2661 (t18z): prep done on dc3747b28, nothing booted.", ""),
             ("a worker's name", "simcheck-2661: stopped. Repeat and older build cancelled.", ""),
             ("a worker's name and state", "dropped-tests-learnings done: no dropped test has a winner missing.", ""),
+            ("a report from a machine that keeps no note here", "REPORT: status #12 page is built, NOT pushed. Red first, then green.", ""),
+            ("a report's other heads", "BLOCKED: the build waits for a key.", ""),
+            ("his order that starts like one", "report the numbers again please", "report the numbers again please"),
             ("his shorthand for a PR", "pr-2706: merge", "pr-2706: merge"),
             ("his remark on a part", "sign-in: make the button bigger", "sign-in: make the button bigger"),
             ("his words with no tag at all", "make the arrow bigger please", "make the arrow bigger please")):
