@@ -352,6 +352,8 @@ def test_reuse_table_coverage_and_findings_per_pr():
             check(True, "a finding with no PR URL is refused")
         got = kpi.reuse(7, state, now, ["o/a", "o/b"], lambda repo, since: prs[repo])
         check(got["prs"] == 3, f"light, hotfix and draft PRs are outside the denominator: {got['prs']}")
+        check(got["withoutTierUrls"] == ["https://github.com/o/a/pull/2"] and got["missingTable"] == 1,
+              f"a PR that names no tier is counted as missing and named apart: {got}")
         check((got["validTable"], got["missingTable"], got["invalidTable"]) == (1, 1, 1),
               f"valid, missing and unjustified-custom tables counted: {got}")
         check(got["findings"] == 1 and got["findingsPerPr"] == round(1 / 3, 3), "only findings in the window count")
