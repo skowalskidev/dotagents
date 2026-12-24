@@ -2156,6 +2156,162 @@ def test_instruction_sentences_preserve_whole_obligations():
     check(ct.sentences('Run ``one.` two.`` now. Stop.') == ['Run ``one.` two.`` now.', 'Stop.'], 'matching code-mark width protects inner punctuation')
 
 
+def rule_map_repo(tmp):
+    """A small invented config with a map that fits it."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    root = Path(tmp)
+    roles = {'orchestrator': 'lead', 'worker': 'hand'}
+    pages = {
+        'CLAUDE.md': '# Index\n\nRead the rules.\n',
+        'rules/a.md': '# A\n\n## Boats\n\n**DO** tie the boat to the north pier. TEST: the rope\nholds.\n\n- DON\'T sail in fog.\n'
+                      '\nPack these:\n- a lamp\n- a map\n',
+        'rules/b.md': '# B\n\nDO ask before paying for a ticket.\n',
+        'KPIS.md': '# K\n\nA plain sentence about speed.\n\n- DO measure the wait.\n',
+        'references/boats.md': '# Boats\n\n## Tie a boat\n\nWith a rope.\n',
+        'hooks/fog.py': '',
+        'contracts/agent_roles.json': json.dumps({'roles': [{'role': r, 'skill': s} for r, s in roles.items()]}),
+        **{f'skills/sk/skills/{s}/SKILL.md': f'---\nname: {s}\n---\n# {s}\n\nDO the work of the {s}.\n' for s in roles.values()},
+    }
+    for name, text in pages.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    classes = {'**DO** tie': dict(topic='boats', owner=['references/boats.md § Tie a boat'], needed_by=['worker'], step='build'),
+               '- DON\'T sail': dict(topic='boats', owner=['rules/a.md'], enforced_by='hooks/fog.py', needed_by=['worker'], step='build', part=True)}
+    rows = []
+    for line in ct.rule_lines(root):
+        given = next((c for start, c in classes.items() if line['text'].startswith(start)), {})
+        rows.append({**{k: line[k] for k in ('file', 'text', 'hash')}, 'topic': 'money' if line['file'] == 'rules/b.md' else 'rest',
+                     'owner': [line['file']], 'enforced_by': 'nothing', 'needed_by': ['all'], 'step': 'start', **given})
+    ct.write_rule_map(root, {'rest': 'r', 'boats': 'b', 'money': 'm'}, ['money'], rows)
+    return ct, root
+
+
+def test_the_rule_cutter_covers_every_byte_of_a_page():
+    sys.path.insert(0, str(SCRIPT.parent))
+    import config_text as ct
+    page = ('---\nname: x\n---\n# Title\n\n## Part\n\n**DO** one thing. DON\'T do\nthe other. TEST: both hold.\n\n'
+            'Say `DO nothing` and "stop. DO it" here. DO-led too.\n\nTake:\n- a\n- b\n\nLong list:\n- DO c\n- d\n\n```\n- DO not cut\n\ncode\n```\n')
+    rows = ct.rule_units(page)
+    check(sum(r[3] for r in rows) + len('---\nname: x\n---\n') == len(page.encode()), f'bytes got lost: {rows}')
+    check([(r[1], r[2]) for r in rows] == [
+        ('do', '**DO** one thing.'), ('dont', "DON'T do the other."), ('test', 'TEST: both hold.'),
+        ('text', 'Say `DO nothing` and "stop. DO it" here. DO-led too.'), ('text', 'Take: - a - b'), ('text', 'Long list:'),
+        ('do', '- DO c'), ('text', '- d ``` - DO not cut code ```')], f'rules cut wrongly: {rows}')
+    check([r[0] for r in rows] == [8, 8, 9, 11, 13, 17, 18, 19], f'line numbers: {rows}')
+
+
+def test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map():
+    row = lambda ct, root, start: next((r for r in ct.read_rule_map(root)[2] if r['text'].startswith(start)), None)
+    kind = lambda r: {k: v for k, v in r.items() if k not in ('file', 'text', 'hash')}
+
+    def case(change, name='rules/a.md'):
+        """(problems before, what the refresh says, problems after, the reader) of one edit to a page."""
+        path = root / name
+        path.write_text(change(path.read_text()))
+        before = ct.rule_map_problems(root)
+        return before, ct.refresh_rule_map(root), ct.rule_map_problems(root)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        check(ct.rule_map_problems(root) == [] and ct.refresh_rule_map(root) == [], 'a map that fits its pages has nothing to say')
+        check(not any('plain sentence' in r['text'] for r in ct.read_rule_map(root)[2]), 'an unmarked line of KPIS.md is no rule')
+        tie, fog = kind(row(ct, root, '**DO** tie')), kind(row(ct, root, "- DON'T sail"))
+
+        before, said, after = case(lambda t: t.replace('pier. TEST: the rope\nholds.', 'pier. TEST:\nthe rope holds.'))
+        check(before == [] and said == [], f'new wrapping is no change: {before} {said}')
+
+        before, said, after = case(lambda t: t.replace('the north pier', 'the south pier, twice'))
+        check(any('rules/a.md:5: no row for' in e for e in before) and any('gone' in e for e in before), f'a changed line went unseen: {before}')
+        check(after == [] and kind(row(ct, root, '**DO** tie the boat to the south')) == tie and len(said) == 1 and 'new words' in said[0],
+              f'changed words keep their class: {said} {after}')
+
+        before, said, after = case(lambda t: t.replace('sail in fog', 'sail in thick fog'))
+        check(kind(row(ct, root, "- DON'T sail in thick")) == fog and 'check that hooks/fog.py still acts on it' in said[0], f'{said}')
+
+        before, said, after = case(lambda t: t + '\nDO count the passengers.\n')
+        new = row(ct, root, 'DO count')
+        check(len(before) == 1 and after == [] and new['read'] is False and new['needed_by'] == ['all'] and new['enforced_by'] == 'nothing'
+              and new['owner'] == ['rules/a.md'], f'a new rule goes to everybody and claims no check: {new} {before}')
+        check(ct.show_rule_map(root, 'unread')[0].startswith('1 '), 'a row nobody read is counted')
+
+        words = "- DON'T sail in thick fog.\n"
+        (root / 'rules/b.md').write_text((root / 'rules/b.md').read_text() + '\n' + words)
+        before, said, after = case(lambda t: t.replace(words, ''))
+        moved = row(ct, root, "- DON'T sail")
+        check(before and after == [] and moved['file'] == 'rules/b.md' and kind(moved) == {**fog, 'owner': ['rules/b.md']} and 'moved' in said[0],
+              f'a moved line keeps its class: {moved} {said}')
+
+        before, said, after = case(lambda t: t.replace('DO count the passengers.\n', ''))
+        check(len(before) == 1 and after == [] and row(ct, root, 'DO count') is None, f'a removed line leaves no row: {before}')
+
+        path = root / ct.RULE_MAP
+        mine = path.read_text()
+        line = next(x for x in mine.splitlines() if '**DO** tie' in x)
+        other = line.replace('south pier', 'west pier').replace(row(ct, root, '**DO** tie')['hash'], '0' * 12)
+        path.write_text(mine.replace(line, '<<<<<<< HEAD\n' + line + '\n=======\n' + other + '\n' + line + '\n>>>>>>> theirs'))
+        said = ct.refresh_rule_map(root)
+        check(ct.rule_map_problems(root) == [] and path.read_text() == mine and len(said) == 1, f'a merge conflict is one command: {said}')
+
+        before, said, after = case(lambda t: t.replace('## Tie a boat', '## Tie up a boat'), 'references/boats.md')
+        tied = row(ct, root, '**DO** tie')
+        check('no section "Tie a boat"' in before[0] and after == [] and tied['owner'] == ['references/boats.md § Tie up a boat'] and tied['read'] is False,
+              f'a renamed section: {before} {tied}')
+        (root / 'references/boats.md').write_text('# Boats\n')
+        (root / 'references/ropes.md').write_text('# Ropes\n\n## Tie up a boat\n')
+        ct.refresh_rule_map(root)
+        check(row(ct, root, '**DO** tie')['owner'] == ['references/ropes.md § Tie up a boat'], 'a section moved to another page')
+        (root / 'hooks/fog.py').unlink()
+        check('no file hooks/fog.py' in ct.rule_map_problems(root)[0], 'a check that is gone enforces nothing')
+        ct.refresh_rule_map(root)
+        gone = row(ct, root, "- DON'T sail")
+        check(ct.rule_map_problems(root) == [] and gone['enforced_by'] == 'nothing' and 'part' not in gone and gone['read'] is False, f'{gone}')
+
+
+def test_the_rule_map_shows_owners_and_what_a_role_never_needs():
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        topics, always, rows = ct.read_rule_map(root)
+        lead, hand = (ct.never_needed(root, ct.mapped_rules(root), r) for r in ('orchestrator', 'worker'))
+        check([r['text'][:10] for r in lead] == ['**DO** tie', "- DON'T sa"] and hand == [], f'{lead} {hand}')
+        check(ct.show_rule_map(root, role='orchestrator')[0].startswith('2 rules, '), 'the bytes a role never needs')
+        rows[0]['owner'], rows[1]['owner'] = [], ['rules/a.md', 'rules/b.md']
+        ct.write_rule_map(root, topics, always, rows)
+        check([ct.show_rule_map(root, k)[0].split()[0] for k in ('without-owner', 'two-owners', 'unenforced', 'part')]
+              == ['1', '1', str(len(rows) - 1), '1'], 'the counts of the reader')
+        for key, value, why in (('topic', 'cats', 'unknown topic'), ('step', 'lunch', 'unknown step'), ('needed_by', ['cook'], 'unknown role'),
+                                ('needed_by', [], 'unknown role'), ('owner', ['references/none.md'], 'no page'), ('enforced_by', 'hooks/none.py', 'no file')):
+            broken = [dict(r) for r in rows]
+            broken[1][key] = value
+            ct.write_rule_map(root, topics, always, broken)
+            problems = ct.rule_map_problems(root)
+            check(len(problems) == 1 and why in problems[0], f'{key}={value}: {problems}')
+        broken = [dict(r, needed_by=['worker']) if r['topic'] == 'money' else r for r in rows]
+        ct.write_rule_map(root, topics, always, broken)
+        check(any("belongs in every role's start text" in e for e in ct.rule_map_problems(root)), 'a money rule left a start text')
+        ct.write_rule_map(root, topics, always, rows[1:])
+        result = subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--check', '--root', str(root)], capture_output=True, text=True)
+        check(result.returncode == 1 and 'config_text.py map --refresh' in result.stderr, f'the refusal names the one command: {result}')
+        log = Path(tmp) / 'log.jsonl'
+        refresh = lambda to: subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--refresh', '--root', str(root)],
+                                            capture_output=True, text=True, env={**os.environ, 'AGENT_ORCHESTRATOR_LOG': str(to)})
+        result = refresh(log)
+        check(result.returncode == 0 and ct.rule_map_problems(root) == [], f'the command repairs it: {result}')
+        row = json.loads(log.read_text())
+        check((row['t'], row['problems'], row['new'], row['unread'], row['rules']) == ('rule-map', 0, 1, 1, len(rows)), f'the counts of a refresh: {row}')
+        size = log.stat().st_size
+        check(refresh(log).returncode == 0 and log.stat().st_size == size, 'a refresh that changed nothing logs nothing')
+
+
+def test_a_log_that_cannot_be_written_never_stops_the_refresh():
+    with tempfile.TemporaryDirectory() as tmp:
+        ct, root = rule_map_repo(tmp)
+        (root / 'rules/a.md').write_text((root / 'rules/a.md').read_text() + '\nDO count the passengers.\n')
+        result = subprocess.run([sys.executable, str(SCRIPT.parent / 'config_text.py'), 'map', '--refresh', '--root', str(root)],
+                                capture_output=True, text=True, env={**os.environ, 'AGENT_ORCHESTRATOR_LOG': str(root)})
+        check(result.returncode == 0 and ct.rule_map_problems(root) == [], f'a log that is a folder stopped the command: {result}')
+
+
 def test_reworded_records_ignore_unprotected_files():
     import config_text as ct
     old = {'rules/a.md': 'Keep the cap at most 4.5 GiB.'}
@@ -2262,6 +2418,8 @@ def main():
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
              test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
+             test_the_rule_cutter_covers_every_byte_of_a_page, test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map,
+             test_the_rule_map_shows_owners_and_what_a_role_never_needs, test_a_log_that_cannot_be_written_never_stops_the_refresh,
              test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes,
              test_post_merge_checks_pass_with_a_marshal_parent,
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,

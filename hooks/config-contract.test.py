@@ -329,6 +329,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("structure-every-rule-is-indexed",
      "Every rules/*.md and references/*.md file on disk is named in CLAUDE.md, and every file "
      "CLAUDE.md names exists. A rule nobody is pointed at is a rule nobody follows."),
+    ("structure-every-rule-has-a-row",
+     "Every rule of CLAUDE.md, rules/ and the role skills, and every marked line of KPIS.md, has one row in "
+     "contracts/rule_map.json: its topic, owner page, enforcer, readers and step, each of them real. One "
+     "command brings the rows back after an edit."),
     ("structure-rules-stay-within-budget",
      "The always-on rules/ directory stays within a total byte budget. Instruction-following decays "
      "geometrically with instruction count, so unbounded rules make every rule weaker."),
@@ -833,6 +837,12 @@ def check_structure_every_rule_is_indexed() -> None:
         for m in re.finditer(rf"`{sub}/([a-z0-9-]+)\.md`", index):
             check(m.group(1) in on_disk,
                   f"CLAUDE.md points at {sub}/{m.group(1)}.md, which does not exist.")
+
+
+def check_structure_every_rule_has_a_row() -> None:
+    result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_text.py"), "map", "--check", "--root", str(ROOT)])
+    check(result.returncode == 0, "contracts/rule_map.json does not fit the pages. Run "
+          f"`python3 bin/config_text.py map --refresh` in this checkout and commit the file.\n{result.stderr[-3000:]}")
 
 
 def check_structure_rules_stay_within_budget() -> None:
@@ -2451,7 +2461,7 @@ def _declared_config_parts() -> set[str]:
     example) is not tracked config and carries no contract — only the tracked template does.
     """
     parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
-                       "contracts/bash_after.json"}
+                       "contracts/bash_after.json", "contracts/rule_map.json"}
     for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
                     "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*",
                     "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
