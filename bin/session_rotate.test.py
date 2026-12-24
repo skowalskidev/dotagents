@@ -64,8 +64,13 @@ elif cmd == 'send':
     text = re.sub(r'^\[from session-rotate\] (?=SESSION )', '', text)
     if text.startswith('SESSION RESTART'):
         nonce = re.search(r'ATTEMPT (\w+)', text).group(1)
-        if t.get('ack') != 'none':
+        if t.get('ack') == 'turn':
+            touch(t, 'idle')
+        elif t.get('ack') != 'none':
             os.makedirs(acks, exist_ok=True)
+            if t.get('ack') == 'noted':
+                os.makedirs(t['cwd'] + '/.context', exist_ok=True)
+                open('%s/.context/resume-rotate-%s.md' % (t['cwd'], t['address'].replace('/', '-')), 'w').write('checkpoint')
             open(os.path.join(acks, t['address'].split('/')[-1]), 'w').write(
                 'ROTATE-READY %s/.context/resume-rotate-%s.md SESSION %s ATTEMPT %s\n' % (t['cwd'], t['address'].replace('/', '-'), t['session'], nonce))
             touch(t, 'idle')
@@ -223,7 +228,7 @@ def setup(**t1):
 
 def env_for(tmp):
     return dict(os.environ, AGENT_HOME=str(tmp / 'agents'), FAKE_STATE=str(tmp / 'state.json'),
-                SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
+                SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_ACK_END_S='0.1', SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
                 SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
                 SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
                 SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'))
@@ -566,6 +571,38 @@ def test_restart_all_checkpoints_idle_background_work_and_reports_every_end():
           'a run that could not start tells its caller: ' + r.stdout)
 
 
+def test_restart_all_finds_a_claude_herdr_does_not_label():
+    """2026-12-25: a worker started through `env` was listed as app "env" with no state, and the restart passed it by."""
+    launched = dict(agent='env', status=None, session='5e55-build-it', argv=['env', 'AGENT_DELEGATED_WORKER=1', '/r/claude-launch.py', '--model', 'opus', 'brief'],
+                    fg=['/usr/bin/python3', '/r/claude-launch.py', '--model', 'opus', 'brief'], answer={'version': '2.1.355', 'model': 'claude-opus-5-6', 'effort': 'high'})
+    tmp, _ = setup()
+    fleet_state(tmp, **launched, ack='noted')
+    r, state, _ = restart(tmp, '--dry-run')
+    check('6 Claude' not in r.stdout and 't17n build-it: worker, state not shown by Herdr, Claude' in r.stdout
+          and not any(c[0] in ('send', 'keep') for c in state['calls']), 'the preview names it and its unknown state: ' + r.stdout)
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 'build-it')
+    check(r.returncode == 0 and '| t17n | build-it | worker |' in r.stdout and 'SESSION RESTART' in sent(state, 't17n')[0]
+          and by['t17n']['stopped'], 'it is asked first, then restarted once it answered: ' + r.stdout)
+    tmp, _ = setup()
+    fleet_state(tmp, **launched, ack='turn')
+    r, state, by = restart(tmp, '--foreground', '--grace', '30', '--only', 't17n')
+    check(r.returncode == 0 and by['t17n']['stopped'], 'a turn seen to end after the ask is an answer too: ' + r.stdout)
+    tmp, _ = setup()
+    fleet_state(tmp, **launched, ack='none')
+    r, state, by = restart(tmp, '--foreground', '--grace', '2', '--only', 't17n')
+    check(r.returncode == 1 and 'left running' in r.stdout and not any(q['mode'] == 'stop' for _, q in state['probes'])
+          and not any(c[0] == 'interrupt' for c in state['calls']) and 'The restart did not happen' in sent(state, 't17n')[-1],
+          'without an answer it may be busy: never stopped, never interrupted, told to carry on: ' + r.stdout)
+    tmp, _ = setup()
+    fleet_state(tmp, **dict(launched, fg=['/bin/zsh']))
+    r, _, _ = restart(tmp, '--dry-run')
+    check('t17n' not in r.stdout, 'a terminal whose Claude ended is no Claude terminal: ' + r.stdout)
+    tmp, _ = setup()
+    fleet_state(tmp, **dict(launched, argv=['env', 'A=1', 'python3', 'watch.py'], fg=['python3', 'watch.py']))
+    r, _, _ = restart(tmp, '--dry-run')
+    check('t17n' not in r.stdout, 'another program without a label stays out: ' + r.stdout)
+
+
 def test_a_restart_that_does_not_happen_sends_the_agent_back_to_work():
     for case in ({'gone': True}, {'no_keep': True}, {'unreached': True}):
         tmp, _ = setup()
@@ -762,6 +799,22 @@ def test_machine_probe_reads_only_lines_written_after_the_restart():
             r = subprocess.run([sys.executable, '-I', '-', json.dumps(q)], input=session_rotate.PROBE, text=True,
                                capture_output=True, env=dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp)), timeout=60)
             return json.loads(r.stdout) if r.returncode == 0 else {'crash': r.stderr[-300:]}
+        def shipped(home, chain):  # the links the installer leaves, the last one a real file
+            (home / '.local/bin').mkdir(parents=True)
+            for link, to in zip(chain, chain[1:]):
+                (home / to).parent.mkdir(parents=True, exist_ok=True)
+                (home / link).symlink_to(home / to)
+            (home / chain[-1]).write_text('')
+            r = subprocess.run([sys.executable, '-I', '-', json.dumps(dict(mode='facts', pids=[]))], input=session_rotate.PROBE,
+                               text=True, capture_output=True, env=dict(os.environ, CLAUDE_CONFIG_DIR=str(tmp), HOME=str(home)), timeout=60)
+            return json.loads(r.stdout).get('installed') if r.returncode == 0 else r.stderr[-300:]
+        versions = '.local/share/claude/versions/'
+        for name, chain, want in (
+                ('one file per version', ['.local/bin/claude', versions + '2.1.355'], '2.1.355'),
+                ('a Mac app bundle, 25 Dec 2026', ['.local/bin/claude', versions + '2.1.358', versions + 'bundles/2.1.358@ab/claude.app/Contents/MacOS/claude'], '2.1.358'),
+                ('a package with no version in its path', ['.local/bin/claude', 'pkg/claude'], '')):
+            got = shipped(tmp / name.replace(' ', '-'), chain)
+            check(got == want, 'installed version, %s: %r' % (name, got))
         stale = tmp / 'sessions' / ('%d.json' % child.pid)
         os.utime(stale, (time.time() - 900, time.time() - 900))
         check(ask(mode='facts', pids=[os.getpid()]).get('sessions') == {} and 'refused' in
@@ -814,6 +867,7 @@ def main() -> int:
              test_simon_typing_or_a_migration_holds_the_exit, test_worker_and_self_are_refused,
              test_due_by_age_or_agent_memory_skipping_workers_and_cooldown,
              test_isolated_home_never_starts_a_real_rotation, test_restart_all_covers_every_machine_in_place,
+             test_restart_all_finds_a_claude_herdr_does_not_label,
              test_restart_all_reports_only_what_the_new_process_wrote,
              test_restart_all_interrupts_after_the_grace_and_finishes_a_stranded_terminal,
              test_restart_all_recovers_a_lost_stop_answer_and_a_relaunch_that_dies,

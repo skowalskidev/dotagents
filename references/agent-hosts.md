@@ -346,6 +346,12 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
 - **Same conversation.** `--resume <id>` with the session id from `~/.claude/sessions/<pid>.json`. A working agent
   gets 180 s to finish its step and write `.context/resume-rotate-<terminal>.md`, then is interrupted; there is no
   deferral. An idle agent that owns a background shell or subagent is asked too; an open dialog is never typed into.
+- **Every Claude, whatever Herdr calls it.** A terminal in which the Claude launcher runs is included even without a
+  Claude label. One whose state Herdr does not show is stopped only after its own answer; without an answer it is
+  left running and named.
+- **Timers come back by themselves:** Claude Code restores a session's `CronCreate` tasks on `--resume`, except expired
+  ones and one-shots whose time passed (https://code.claude.com/docs/en/scheduled-tasks); background shells and
+  monitors do not come back. `bin/scheduled_tasks.py` lists what is overdue.
 - **Model and effort are explicit.** A worker keeps its dispatched tier's alias; every other agent takes `--model`,
   else `settings.json` `model`; the level is `agent_setup.effort_for`.
 - **One writer per session.** The relaunch is typed only after the old Claude process is gone, into the same terminal
