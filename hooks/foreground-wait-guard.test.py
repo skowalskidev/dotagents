@@ -91,6 +91,16 @@ with tempfile.TemporaryDirectory() as state:
     for cmd in allowed:
         check(run(bash(cmd, timeout=30000), state) == "allow", f"short orchestrator call must pass: {cmd}")
 
+    # A wait named in a text that is only written is no wait; the same text on its way into a shell is one.
+    for cmd in ("cat >> notes.md <<'E'\n- then\nhc wait t9\nE", "cat > /x/build.sh <<'E'\nnpm run build\nE\nwc -l /x/build.sh",
+                "python3 - <<'E'\ntext = \"\"\"\nsleep 300\n\"\"\"\nE", "tee notes.md <<'E'\ngh run watch 1\nE"):
+        check(run(bash(cmd, timeout=30000), state) == "allow", f"a wait only named in a written text must pass: {cmd!r}")
+    for cmd in ("cat > /x/build.sh <<'E'\nnpm run build\nE\nbash /x/build.sh", "bash <<'E'\nsleep 300\nE", "ssh box <<'E'\nsleep 300\nE",
+                "cat <<'E' | sh\nsleep 300\nE", "cat > notes.md <<E\n$(sleep 300)\nE", "cat > n.md <<'E'\nx\nE\nsleep 300",
+                "hc exec -i --on box -- sh -s <<'E'\nsleep 300\nE", "cat > r.sh <<'E'\nsleep 300\nE\nchmod +x r.sh; ./r.sh",
+                "cat > r.sh <<'E'\nsleep 300\nE\ncat r.sh | sh"):
+        check(run(bash(cmd, timeout=30000), state) == "deny", f"a wait that runs must still be refused: {cmd!r}")
+
     # Workers and subagents are unaffected, even on the orchestrator's session id.
     check(run(bash("gh run watch 1"), state, AGENT_DELEGATED_WORKER="1") == "allow", "delegated worker must pass")
     check(run(bash("gh run watch 1", agent_id="a1", agent_type="general-purpose"), state) == "allow",

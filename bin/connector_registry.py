@@ -1164,6 +1164,7 @@ def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
 
 OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd'}
 OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files', 'add', 'commit'}
+REGISTRY_READS = {'show', 'resolve', 'record'}  # they read or write the local registry files and reach nothing
 SUBSTITUTED = 'SUBSTITUTED_TEXT'  # stands for the output of a substitution that reaches nothing
 CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
 
@@ -1367,6 +1368,9 @@ def quiet_commands(command):
                 continue
             if executable in {'python', 'python3'} and offline_python(words):
                 continue
+            call = words[1:] if executable in {'python', 'python3'} else words
+            if len(call) > 1 and Path(call[0]).name == 'connector_registry.py' and call[1] in REGISTRY_READS:
+                continue
             # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
             # marker merely because its producer is offline; entirely offline pipelines still pass.
             result.append((' '.join(assignments + [pipeline_text]), executable))
@@ -1419,6 +1423,31 @@ def cli_stays_local(cli, rest):
     return not path or '--local' in words or any(tuple(path[:len(sub)]) == sub for sub in local['subcommands'])
 
 
+# `docker exec [options] CONTAINER` with nothing between it and the program.
+IN_CONTAINER = re.compile(r'(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*(?:\S*/)?docker\s+exec'
+                          r'(?:\s+(?:-[it]+|(?:-u|--user|-w|--workdir)[ =]\S+))*\s+(?!-)[^\s;&|<>]+$')
+
+
+def without_local_psql(command):
+    """COMMAND with each psql that runs in a container of this machine against that container's own database renamed.
+
+    Judged on the command as typed, its quotes included. A host, a URL, a service or a value that cannot be read here
+    makes it a possible production read, and it stays."""
+    if re.search(r'DOCKER_(?:HOST|CONTEXT)|docker\s+context', command):
+        return command
+    elsewhere = re.compile(r'(?:^|\s)(?:-\w*h|--host)|host\w*\s*=|service\s*=|://')
+
+    def local(match):
+        args = re.sub(r"""'[^']*'|"[^"$`]*\"""", lambda q: q[0] if elsewhere.search(q[0]) else "''", command[match.end():])
+        args = re.split(r'[;&|\n]', args, maxsplit=1)[0]
+        args = re.sub(r'\d?[<>]+\s*(?:"[^"]*"|\S+)', ' ', args)
+        if '"$@"' in args and '://' not in command:
+            args = args.replace('"$@"', '')
+        return bool(IN_CONTAINER.search(command[:match.start()])) and not elsewhere.search(args) and not re.search(r'[$`]', args)
+
+    return re.sub(CLI_WORD % 'psql', lambda m: m[0].replace('psql', 'container-sql') if local(m) else m[0], command)
+
+
 def names_host(host, text):
     """True when TEXT names HOST or a host below it; a longer name that only starts the same (.co, .com) is another host."""
     return bool(re.search(re.escape(host) + r'(?!\.?[A-Za-z0-9-])', text))
@@ -1462,7 +1491,7 @@ def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None)
     """
     if not command:
         return ''
-    commands = quiet_commands(command)
+    commands = quiet_commands(without_local_psql(command))
     if not commands:
         return ''
     roots = load_all(identity) if roots is None else roots

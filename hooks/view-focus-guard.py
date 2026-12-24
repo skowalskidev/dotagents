@@ -22,6 +22,7 @@ The visible test browser keeps its own rule (references/browser-debugging.md § 
 Text that only names a command passes. Fails OPEN on anything malformed: a guard that breaks the session gets
 switched off.
 """
+import ast
 import importlib.util
 import json
 import os
@@ -140,6 +141,8 @@ def view_changes(command, cwd="", depth=0, parser=None):
                     out.append((f"`herdr-app do {name}`", [str(opts.get("name") or "")], False))
             elif base == "gh" and any(a in ("--web", "-w") for a in args):
                 out.append(("`gh --web`", [], False))
+            elif base == "open" and words[0] == "open" and re.search(r"(?m)(?:^|[;&{]\s*)(?:function\s+)?open\s*\(\)\s*\{", command):
+                pass  # a shell function of that name, defined in this text: what it runs is judged by itself
             elif base == "open" and (args or "xargs" in raw):
                 own_args = args[:args.index("--args")] if "--args" in args else args
                 if not any(BEHIND.fullmatch(a) for a in own_args):
@@ -148,6 +151,27 @@ def view_changes(command, cwd="", depth=0, parser=None):
                 out.append(("an osascript that brings an app or a dialog forward", args, False))
             out += _code(base, args, raw, command, cwd, depth, P)
     return out
+
+
+def _python_calls(text, heredoc=False):
+    """The calls Python TEXT makes that start a program, as code: a call quoted in a text it edits is no call.
+    Text that is not Python comes back whole."""
+    if heredoc:
+        body = re.search(r"python3?(?:\.\d+)?\s+-?\s*<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)^\s*\2\s*$", text, re.S | re.M)
+        if not body or text.count("<<") != 1:
+            return text
+        text = body.group(3)
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return text
+    calls = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            if re.fullmatch(r"run|call|Popen|check_\w+|system|popen|exec\w*|spawn\w*", name):
+                calls.append(ast.unparse(node))
+    return "\n".join(calls)
 
 
 def _code(base, args, raw, command, cwd, depth, P):
@@ -178,6 +202,8 @@ def _code(base, args, raw, command, cwd, depth, P):
             pass
     out = []
     for text in texts:
+        if base.startswith("python") or path.endswith(".py"):
+            text = _python_calls(text, text is command)
         if text is not command and (base in ("bash", "sh", "zsh", "source", ".") or path.endswith(".sh")
                                     or re.match(r"#!.*\b(?:ba|z)?sh\b", text)):
             out += view_changes(text, cwd, depth + 1, P)

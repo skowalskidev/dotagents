@@ -1031,7 +1031,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A Standard or Deep PR opened after result-format publication requires canonical reader lines naming a current or carried head and completed SHIP; an already-open PR gets a migration note. Money, access, stored-data and monitoring changes require Claude and OpenAI; missing, stale, empty, skipped, timed-out or open FIX results fail. An explicit provider outage requires two distinct independent readers on the other subscription (bin/pr-landing-gate.test.py).",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
-            "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
+            "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). It prints N/A with the reason when no plan was ever made for the PR or its branch; an existing plan, accepted criteria on the branch, or an unreadable store or branch keeps it failing (product_unplanned_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
             "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is hooks/mainstream-first-guard.py reuse_errors (bin/pr-landing-gate.test.py).",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
@@ -3810,6 +3810,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Agents continue through available connector routes after failures and keep blocked claims honest without disrupting previews.",
         "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
         "criteria": [
+            "A message that names a provider and a browser is a relay only when it names a dashboard, its address, or getting in or looking there; a local test walk is none (bin/connector_fallback.test.py).",
             "Record connector outcomes by session and capability, including hosted 404, auth and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
             "A quiet-window refusal that sent nothing remains a wait on the same route with --wait guidance, no failed health outcome and no route fallback; a later actual success or failure retires that wait (bin/connector_fallback.test.py).",
             "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
@@ -3980,6 +3981,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's view stays where he put it, so nothing jumps while he types; Herdr's own sound and toast tell him who needs him.",
         "purpose": "PreToolUse Bash: denies a command that selects a Herdr space, tab, pane or agent, opens a new one in front, or brings an app or file forward, unless the newest message he typed asks for that one.",
         "criteria": [
+            "In Python only a call that starts a program counts, not one quoted in a text it edits; a shell function named `open` is not the macOS command (hooks/view-focus-guard.test.py).",
             "Denies space.select, tab.select, agent.focus and the other view commands, space.new and tab.new without focus false, claude_login.py open --show, macOS open without -g or -j, and an osascript that activates an app; inside sh -c, substitutions, ssh, hc exec, inline code, a heredoc program and a script the command runs too.",
             "Passes the same command when his newest typed message, at most 10 minutes old, names the thing after a show word or says show it; a negated ask, a relay, a supervisor's brief and any typed prefix pass nothing.",
             "Text that only names a command (a grep, an echo, a commit message), a window with its own HERDR_APP_HOME and a malformed payload pass.",
@@ -3990,6 +3992,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The orchestrator never holds the turn on a wait, so Simon's next message is answered at once instead of sitting queued.",
         "purpose": "PreToolUse Bash: in an orchestrator session, denies a foreground long wait unless run_in_background is true; UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role.",
         "criteria": [
+            "A wait named in a note, a brief or a script being written passes; the same text on its way into a shell is refused (hooks/foreground-wait-guard.test.py).",
             "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
             "Denies gh run watch, gh pr checks --watch, hc wait, wait_beacon.py run, pr-ci-wait.py without --once, a capacity-queued run, config-land-check.py, a full config suite, a test suite, a build, a --watch flag, a sleep over 10 s, a loop that sleeps and a timeout over 60000 ms, matched only at a command start so a command named in data passes.",
             "The deny reason names the wait and tells the agent to rerun it with run_in_background: true and end the turn, or hand it to a worker; there is no override.",
@@ -4107,6 +4110,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every session's speed and quality are measured the same way, so the config improves in the KPIs' direction.",
         "purpose": "Computes the KPIS.md SLIs per request from session transcripts, judges them against their SLOs, records a session and compares 14-day windows.",
         "criteria": [
+            "A heredoc counts as text only when nothing can run it: a shell, ssh or another reader, a pipe, a substitution in an unquoted body, or a written file the same command starts keep it as code (bin/kpi.test.py).",
             "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
             "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
@@ -4198,6 +4202,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "No turn is spent polling a background task or rerunning a check whose answer cannot have changed.",
         "purpose": "Bash PreToolUse and PostToolUse: denies a loop polling a background task's output file and a check rerun on identical inputs after a completed run in the same session.",
         "criteria": [
+            "A run the machine refused for load is no finished check, and a test file named by `hc file` or in a written text is no check (hooks/check-cache-guard.test.py).",
             "Keys a check by command segment, cd target, repo HEAD and the hash of the working-tree diff plus untracked file contents; any edit makes a new key.",
             "Records a key as done only in PostToolUse for an uninterrupted foreground run, so an interrupted, killed, refused or background run never blocks its rerun; stateful checks (browser, simulator, e2e) are never cached.",
             "Uses bin/kpi.py's check_segments, is_poll and STATEFUL, so reading or naming a test file is no check and the guard and the KPI metric agree.",
@@ -4496,6 +4501,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every connector reader sees the same registry, and an agent reaches a capability through the first working route without asking Simon while one remains.",
         "purpose": "The one connector loader, route resolver, health recorder and legacy migration.",
         "criteria": [
+            "In quiet minutes `docker exec <container> psql` against the container's own database and a read of the local registry pass; any host, address, service or unread value beside psql is refused (bin/connector_registry.test.py).",
             'Recording an exact same-boundary catalog route updates only existing private health metadata; it stays catalog-only and route_env still refuses local execution, while unknown and foreign routes fail (connector_registry.test.py).',
             "Generate a complete mode-600 boundary capability catalog; refresh from registry metadata, omit secret/auth values and recipes, export only work metadata, and expose imported home-only routes without granting local execution.",
             "Read only the roots named by connectorRoots (or AGENT_CONNECTOR_ROOTS), keyed work, personal, common or a profile name the overlay declares; any other key is ignored; a route's boundary always equals its root's.",
@@ -4724,6 +4730,7 @@ CONTRACTS: dict[str, dict] = {
                    "an agent launch with no Herdr parent; and a pipe or redirect into hc exec without -i/--stdin, "
                    "which hc exec would drop.",
         "criteria": [
+            "A script that a one-line command only reads or removes does not run, a role skill counts in the `hc run` itself or in a brief it reads, and a launch named in a written text is text (hooks/headless-agent-guard.test.py).",
             "Denies `hc exec`, `hc put` and `hc file` to a machine Simon ruled out (registry runs none), by either of its names and through a shell loop that names it; passes other machines, hc send and hc ls (hooks/headless-agent-guard.test.py).",
             "Denies text piped or redirected into `hc exec` without `-i`/`--stdin` (the program would read an empty stdin and a staged file lands empty) and passes `hc exec -i`, `--stdin`, an hc exec piped onward and a program's own -i flag (hooks/headless-agent-guard.test.py).",
             "Fires on wrapper or path forms (timeout, env, command, xargs, an absolute path) and on a script whose "

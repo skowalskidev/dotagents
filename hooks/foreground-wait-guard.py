@@ -24,6 +24,7 @@ WHAT (PreToolUse Bash, orchestrator only, run_in_background not true): DENY a ca
 
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
+import importlib.util
 import json
 import os
 import re
@@ -121,6 +122,11 @@ def long_wait(tool_input):
     if isinstance(timeout, (int, float)) and timeout > MAX_TIMEOUT_MS:
         return f"a timeout of {int(timeout)} ms (over {MAX_TIMEOUT_MS})"
     cmd = str(tool_input.get("command") or "")
+    if "<<" in cmd:  # a wait named in a note or a brief being written is text (39 of 91 refusals held a heredoc)
+        spec = importlib.util.spec_from_file_location("_kpi", ROOT / "bin" / "kpi.py")
+        kpi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kpi)
+        cmd = kpi.executed(cmd)
     for name, pattern in WAITS:
         if pattern.search(cmd):
             return name

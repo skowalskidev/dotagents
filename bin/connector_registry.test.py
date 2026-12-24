@@ -888,6 +888,43 @@ class RegistryTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn('quiet window', self.quiet_command(command))
 
+    def test_quiet_command_lets_a_local_container_and_a_registry_read_through(self):
+        db = 'docker exec -i supabase_db_fixture psql -U postgres -d postgres '
+        clis = ['supabase', 'psql', 'dbq']
+        for command in (
+            db + '-At -c "select 1"',
+            'node walk.mjs; ' + db + "-At <<'E'\nselect 1;\nE",
+            'q() { ' + db + '-v ON_ERROR_STOP=1 -At "$@"; }\nq < board.sql',
+            'if true; then docker exec "$DB" psql -U postgres -qAt < "$S/delta.sql" || exit 4; fi; node x.mjs',
+            'date; python3 ~/.agents/bin/connector_registry.py show dbq 2>&1 | grep -i supabase',
+            'python3 ~/.agents/bin/connector_registry.py record dbq dbq fail --reason "supabase waits"; node x.mjs',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.quiet_command(command, clis=clis), '')
+        for command in (
+            'psql "$URL" -c "select 1"; node x.mjs',
+            'docker exec -i db psql "$URL" -c "select 1"',
+            'docker exec -i db psql postgresql://u@db.dbq.example/postgres -c "select 1"',
+            'docker exec -i db psql -h db.dbq.example -U postgres',
+            'docker exec -i db psql "postgresql://u@db.dbq.example/postgres" -c "select 1"',
+            "docker exec -i db psql 'postgresql://u@db.dbq.example/postgres'",
+            'docker exec -i db psql -c "select 1; select 2" -h db.dbq.example',
+            'docker exec -i db psql -c "select 1" "$URL"',
+            'docker exec -i db psql "host=db.dbq.example user=postgres"',
+            'docker exec -e PGHOST=db.dbq.example db psql -U postgres',
+            'DOCKER_HOST=ssh://box docker exec db psql -U postgres',
+            'export DOCKER_HOST=ssh://box; docker exec db psql -U postgres',
+            'docker context use far; docker exec db psql -U postgres',
+            'psql -U postgres -c "select 1"; node x.mjs',
+            "docker exec db sh -c 'psql $URL'; node x.mjs",
+            'q() { ' + db + '"$@"; }\nq postgresql://u@db.dbq.example/postgres',
+            db + '-c "select 1"; psql "$URL"',
+            'python3 ~/.agents/bin/connector_registry.py show dbq; supabase functions logs --project-ref fixture',
+            "python3 ~/.agents/bin/connector_registry.py run dbq dbq -- sh -c 'supabase functions logs'",
+        ):
+            with self.subTest(command=command):
+                self.assertIn('quiet window', self.quiet_command(command, clis=clis))
+
     def test_quiet_command_still_blocks_every_production_request(self):
         for command in (
             'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '

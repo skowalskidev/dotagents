@@ -174,6 +174,22 @@ def test_a_broken_guard_never_stops_a_command():
         check(p.returncode == 0 and not p.stdout, "passes: malformed payload " + raw[:40])
 
 
+def test_code_that_only_quotes_the_call():
+    quoted = "python3 - <<'E'\nfrom pathlib import Path\np = Path('x.py')\np.write_text(p.read_text().replace('a', \"\"\"subprocess.run(['open', url])\"\"\"))\nE"
+    reads = "python3 - <<'E'\nrows = [l for l in open('notes.md')]\nprint(rows)\nE"
+    function = "open() { xcrun simctl openurl \"$U\" \"$1\"; }\nopen http://localhost:3000"
+    for name, text in (("a call quoted in a text it edits", quoted), ("Python's own open", reads), ("a shell function named open", function)):
+        check(not g.view_changes(text), "passes: " + name)
+    for name, text in (("the call in a heredoc", "python3 - <<'E'\nimport subprocess\nsubprocess.run(['open', 'x.png'])\nE"),
+                       ("the call in -c", "python3 -c \"import os; os.system('open x.png')\""),
+                       ("a call beside a quoted one", quoted.replace("p = Path", "import os; os.system('open x.png'); p = Path")),
+                       ("code that does not parse", "python3 - <<'E'\nsubprocess.run(['open', 'x.png']\nE"),
+                       ("the real one by its path beside such a function", function + "; /usr/bin/open x.png"),
+                       ("open with no function of that name", "reopen() { true; }\nopen x.png")):
+        check(g.view_changes(text), "still found: " + name)
+
+
+test_code_that_only_quotes_the_call()
 test_no_program_moves_his_view()
 test_a_broken_guard_never_stops_a_command()
 

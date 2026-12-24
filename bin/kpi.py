@@ -73,7 +73,7 @@ def check_segments(cmd):
     """The segments of a shell command that run a check (not read or name one), with the cd in effect.
     The one parser both bin/kpi.py and hooks/check-cache-guard.py use."""
     out, cwd = [], ""
-    for raw in SEGMENT.split(SUBSTITUTION.sub("\n", cmd)):
+    for raw in SEGMENT.split(SUBSTITUTION.sub("\n", executed(cmd))):
         seg = ENV_PREFIX.sub("", raw.strip().rstrip(")").strip())
         words = seg.split()
         if not words:
@@ -81,7 +81,7 @@ def check_segments(cmd):
         if words[0] == "cd" and len(words) > 1:
             cwd = words[1]
             continue
-        if words[0] in READERS or not CHECK.search(QUOTED.sub("", seg.split("|")[0])):
+        if words[0] in READERS or words[:2] == ["hc", "file"] or not CHECK.search(QUOTED.sub("", seg.split("|")[0])):
             continue
         out.append((cwd, re.sub(r"\s+", " ", seg.split("|")[0].strip())))
     return out
@@ -104,6 +104,36 @@ def shell_code(cmd):
     """The command with each heredoc body dropped unless a shell runs it: a body a program reads (python -,
     cat > file) is data, so a loop written in it is no loop the shell runs."""
     return HEREDOC.sub(lambda m: m.group(0) if SHELL_READER.search(m.group("head")) else m.group("head"), cmd)
+
+
+# What takes a heredoc as plain text or as a program of its own language, never as shell lines.
+TEXT_TAKER = re.compile(r"(?:\S*/)?(?:cat|tee|python3?(?:\.\d+)?|node)")
+RUNS_TEXT = re.compile(r"\|\s*(?:\S*/)?(?:(?:ba|z|da|k)?sh|xargs|parallel|ssh)\b|\beval\b")
+LOOKS_AT = READERS - {"git", "find", "awk", "open", "code", "vim", "nano"}
+
+
+def executed(cmd):
+    """The command without the heredoc bodies that are proven text: a note, a brief, a script only written.
+
+    Stricter than shell_code: a body stays when anything may run it. That is another reader (a shell, ssh, hc exec),
+    an unquoted body with a substitution in it, a pipe after it, or a written file that the rest of the command names
+    in anything but a plain read."""
+    def drop(m):
+        head, body = m.group("head"), m.group("body")
+        before, after = head.split("<<", 1)
+        words = re.split(r"[;&|({\n]", before)[-1].split()
+        while words and re.match(r"\w+=", words[0]):
+            words.pop(0)
+        if not words or not TEXT_TAKER.fullmatch(words[0]) or "|" in after or not m.group("q") and re.search(r"\$\(|`", body):
+            return m.group(0)
+        rest = cmd[:m.start()] + "\n" + cmd[m.end():]
+        for target in re.findall(r">>?\s*([^\s;&|<>]+)", head) + (words[1:] if words[0].endswith("tee") else []):
+            name = target.strip("\"'").rsplit("/", 1)[-1]
+            for part in re.split(r"[;&|\n]+", rest) if name else []:
+                if name in part and (part.split() or [""])[0] not in LOOKS_AT:
+                    return m.group(0)
+        return m.group(0) if RUNS_TEXT.search(rest) else head
+    return HEREDOC.sub(drop, cmd)
 
 
 def is_poll(cmd):

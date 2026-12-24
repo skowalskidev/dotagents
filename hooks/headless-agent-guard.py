@@ -26,7 +26,7 @@ HERDR_TOP_LEVEL=simon-asked in the command lets through a space Simon asked to w
 It also denies piping or redirecting into `hc exec` without `-i`/`--stdin`: hc exec feeds the program an empty
 stdin unless told, so `base64 f | hc exec --on box -- sh -c 'base64 -d > f'` writes an empty file and exits 0
 (2026-12-11, a file staged on a remote box came out empty). Use `-i`, or `hc file write --on <machine> <abs path>`.
-Scripts under this config's own bin/ pass: each sets the marker or runs with hooks off.
+Scripts under this config's own bin/ and hooks/ pass: each sets the marker, runs with hooks off, or only names the words.
 Fails OPEN on anything malformed: a guard that breaks the session gets switched off.
 """
 
@@ -39,6 +39,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OWN_BIN = (HERE.parent / "bin").resolve()
+OWN = {OWN_BIN, HERE}
 MARKER = "AGENT_DELEGATED_WORKER"
 MAX_SCRIPT = 1_000_000
 
@@ -56,6 +57,9 @@ SCRIPT_SPAWN = re.compile(
     r"""|\(\s*f?['"](?:\S*/)?""" + _CMD +
     r"""|(?:^[ \t]*|[;&|]\s*|\$\(\s*|`\s*|\b(?:do|then|else)\s+)(?:\w+=\S*\s+)*(?:""" + WRAPPERS + r"""\s+)*(?:\S*/)?""" + _CMD,
     re.M)
+# They only look at a file or remove it, so a script among their arguments does not run, unless something runs the output.
+LOOKS_AT = {"cat", "grep", "egrep", "rg", "sed", "head", "tail", "wc", "ls", "diff", "cmp", "stat", "rm", "shasum"}
+RUNS_OUTPUT = re.compile(r"\|\s*(?:\S*/)?(?:(?:ba|z|da|k)?sh|xargs|parallel|ssh|python3?|node)\b|\beval\b|<\(|`|\$\(")
 RUNNERS = {"python", "python3", "bash", "sh", "zsh", "node", "deno", "bun", "ruby", "perl"}
 
 
@@ -74,8 +78,18 @@ def scripts(command):
         tokens = shlex.split(command, posix=True)
     except ValueError:
         tokens = command.split()
+    # Line breaks vanish in the split, so only a command of one line can prove that a word is a reader's argument.
+    may_look = "\n" not in command.strip() and not RUNS_OUTPUT.search(command)
+    looking, start = False, True
     for i, tok in enumerate(tokens):
         base = os.path.basename(tok)
+        if start and not re.match(r"\w+=", tok):
+            looking, start = may_look and tok in LOOKS_AT, False
+        skip = looking
+        if re.search(r"[;&|]", tok):
+            looking, start = False, True
+        if skip:
+            continue
         if re.fullmatch(r"python3(\.\d+)?|" + "|".join(RUNNERS), base):
             for nxt in tokens[i + 1:i + 4]:
                 if nxt.startswith("-"):
@@ -94,7 +108,7 @@ def spawning_script(command, cwd):
             p = Path(cwd) / p
         try:
             p = p.resolve()
-            if OWN_BIN in p.parents or not p.is_file() or p.stat().st_size > MAX_SCRIPT:
+            if OWN & set(p.parents) or not p.is_file() or p.stat().st_size > MAX_SCRIPT:
                 continue
             text = p.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -128,6 +142,7 @@ def role_launch(command):
         while j < len(args):
             a = args[j]
             if a in (";", "&&", "||", "|"):
+                args = args[:j]
                 break
             if a in ("--name", "--label", "--cwd", "--on", "--parent", "--timeout") and j + 1 < len(args):
                 (names if a == "--name" else labels if a == "--label" else set()).add(args[j + 1].lower())
@@ -140,10 +155,12 @@ def role_launch(command):
             elif not a.startswith("-") and not program:
                 program = a.lower()
             j += 1
+        own = " ".join(args)
+        said = command if re.search(r"\$|`|<", own) else own  # a brief it reads from a file or a variable stands elsewhere
         for r in roles:
             role = r["role"].lower()
             if role in names or f"role={role}" in labels or program == role or \
-                    (r.get("skill") and r["skill"] in command):
+                    (r.get("skill") and r["skill"] in said):
                 return r["role"]
     return ""
 
@@ -290,7 +307,12 @@ def main() -> int:
                 f"Blocked: Simon ruled out {machine} (\"runs\": [\"none\"] in ~/.config/agents/machines.json), so nothing "
                 "runs there, a dry run included. Leave that machine out and use another, or report the step as not done "
                 "there. Only Simon's word changes the registry row; that lifts every block at once.")
-        role = role_launch(command)
+        runs = command
+        if "<<" in command:  # a launch named in a note, a brief or a test being written is text
+            sys.path.insert(0, str(HERE.parent / "bin"))
+            import kpi
+            runs = kpi.executed(command)
+        role = role_launch(runs)
         if role:
             return deny(
                 f"Blocked: `hc run` starts the {role} role agent as the caller's child, so Herdr shows it as a row "
@@ -298,7 +320,7 @@ def main() -> int:
                 f"`python3 ~/.agents/bin/agent_roles.py send {role} --cwd <repo> \"<message>\"` instead: it sends "
                 "to the live one, or starts it top-level in its own tab of its role's space "
                 "(references/parallelization.md § Agent roles).")
-        how = parentless_launch(command)
+        how = parentless_launch(runs)
         if how:
             return deny(
                 f"Blocked: {how}, so its terminal has `parent: null` and Herdr's Agents sidebar shows it as a "
