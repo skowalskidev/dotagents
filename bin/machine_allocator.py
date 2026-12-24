@@ -3566,7 +3566,8 @@ def old_rules(data, loads):
             continue
         lagging = bool(mine) and state['version'] != mine
         stale = [agent for agent in state['agents'] if agent['behind'] or lagging]
-        if stale and not seen_census:
+        due = [agent for agent in state['agents'] if agent.get('needs')]
+        if (stale or due) and not seen_census:
             seen_census = True
             local = next((m['name'] for m in data['machines'] if m.get('local')), None)
             for terminal in list_terminals() or []:
@@ -3586,19 +3587,36 @@ def old_rules(data, loads):
             else:
                 idle += 1
         result[machine['name']] = {'running': len(running), 'idle': idle, 'oldest': min(running)[1] if running else '',
-                                   'checkout_differs': lagging}
+                                   'checkout_differs': lagging, 'restart': needs_restart(machine, due, census)}
     return result
+
+
+def needs_restart(machine, due, census):
+    """The live agents that only a restart brings up to date, each with why it still waits (session_rotate.py)."""
+    if not due:
+        return []
+    import session_rotate
+    waits, named = session_rotate.waiting(), []
+    for agent in due:
+        terminal = census.get((machine['name'], agent['terminal'])) or {}
+        if terminal and terminal.get('state') != 'live':
+            continue
+        name = terminal.get('name') or agent['terminal'] or 'no terminal'
+        named.append('%s: %s' % (name, waits.get(terminal.get('address')) or ', '.join(agent['needs'])))
+    return named
 
 
 def old_rules_text(row):
     if row is None:
-        return 'old-rules=unknown'
+        return 'old-rules=unknown needs-restart=unknown'
     text = 'old-rules=%d' % row['running']
     if row['oldest']:
         text += ' (oldest %s)' % row['oldest']
     if row['idle']:
         text += ' +%d idle' % row['idle']
-    return text + (' [its config checkout differs]' if row['checkout_differs'] else '')
+    if row['checkout_differs']:
+        text += ' [its config checkout differs]'
+    return text + ' needs-restart=%d' % len(row['restart']) + (' (%s)' % '; '.join(row['restart'][:3]) if row['restart'] else '')
 
 
 def cmd_status(args):

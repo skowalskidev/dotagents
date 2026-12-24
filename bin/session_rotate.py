@@ -22,6 +22,22 @@ the fresh process reads first. The terminal address stays, so workers keep repor
                                                  every Claude terminal on every machine onto the installed Claude, the
                                                  configured model and effort (/sk:meta-restart-all-sessions)
 
+  session_rotate.py by-itself [--dry-run] [--off [WHY] | --on]
+                                                 one pass of the automatic start; --off pauses it with one file
+  session_rotate.py after-landing --before SHA --head SHA
+                                                 bin/config-land-check.py starts it, detached, once a landing is green
+  session_rotate.py here <json>                  one machine's own readings for the pass, run there over `hc exec`
+
+by-itself (Simon, 2026-12-25: a restart happens by itself wherever a config change needs it): restarts exactly the
+sessions whose process holds an older version of a part only a start renews (bin/rules_reread.py PARTS and needs()),
+one at a time, workers first, then leads and the Reviewer, the Orchestrator and the caller last. It waits 10 minutes
+after the last landing, 60 at most, and `run-due` tries again what waited and the machines that came back. Before each
+stop it checks that session (unsafe()): an open dialog, typed text in its prompt box, a message typed in the last
+minutes, a lease, running work, a helper at work. Not safe, or not readable, means that one waits with its reason and
+the next one goes. It never interrupts: after an hour it asks the session once to save its work, and the session may
+decline. One restart per config version, two a day; a failed one is repeated once, and while a session is down no other
+is started. state/quota/restart-by-itself.json holds what waits and what was tried.
+
 restart-all (Simon, 2026-12-22: "make a skill, so that next time it happens immediately without any mistakes"):
 one detached driver updates Claude on each machine, then restarts all terminals in parallel, the caller and the
 Orchestrators last, each in its OWN terminal on its OWN session id, so address, name, parent and conversation stay.
@@ -67,6 +83,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import inspect
 import json
 import os
 import pwd
@@ -83,6 +100,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import agent_setup  # noqa: E402
 import quota_resume  # noqa: E402
+import rules_reread  # noqa: E402
 
 # Thresholds. Claude Code warns at a 2.5 GB heap (troubleshooting page above); rotate well before it. Three days
 # is where the measured orchestrator was already past 1 GB resident.
@@ -422,21 +440,23 @@ def on_home(env: list, home) -> list:
     return ['-u', 'CLAUDE_CONFIG_DIR', *kept] if login_homes() else kept
 
 
-def simon_typed_recently(session: str, now=None) -> bool:
-    """True when Simon typed into this session within QUIET_S; an unreadable transcript counts as quiet."""
+def last_typed(session: str):
+    """When Simon last typed into this session: 0 never, None when its transcript cannot be read."""
     path = transcript(session)
     if not path:
-        return False
+        return None
     try:
         import typed_messages
         from datetime import datetime
         times = [t for t in typed_messages.typed_messages(str(path))[0].times if t]
-        if not times:
-            return False
-        last = datetime.fromisoformat(times[-1].replace('Z', '+00:00')).timestamp()
-    except Exception:  # noqa: BLE001 - a reader failure never blocks or forces a rotation
-        return False
-    return (now or time.time()) - last < QUIET_S
+        return datetime.fromisoformat(times[-1].replace('Z', '+00:00')).timestamp() if times else 0
+    except Exception:  # noqa: BLE001 - a reader failure never forces a rotation
+        return None
+
+
+def simon_typed_recently(session: str, now=None) -> bool:
+    """True when Simon typed into this session within QUIET_S; an unreadable transcript counts as quiet."""
+    return (now or time.time()) - (last_typed(session) or 0) < QUIET_S
 
 
 def migration_running() -> bool:
@@ -505,14 +525,14 @@ def stop(address: str, why: str, **facts) -> int:
     return 1
 
 
-def rotate(address: str, dry=False, compact=True, ack_wait=1800, step_wait=900, pickup_wait=600) -> int:
+def rotate(address: str, dry=False, compact=True, ack_wait=1800, step_wait=900, pickup_wait=600, guard=None) -> int:
     try:
-        return _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait)
+        return _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard)
     except (subprocess.SubprocessError, OSError) as exc:
         return stop(address, 'error: %s' % exc)
 
 
-def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
+def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait, guard=None) -> int:
     info = detail(address)
     agent = next((t.get('agent') for t in terminals() if t.get('address') == address), '')
     if agent not in LAUNCHER or not info:
@@ -581,8 +601,11 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
             return stop(address, 'new input reached the agent after compaction; retry after its turn', **facts)
         if simon_typed_recently(session):
             return stop(address, 'Simon typed to it in the last %d minutes; retry later' % (QUIET_S // 60), **facts)
-        if migration_running():
+        if not guard and migration_running():  # the automatic start holds that lock itself
             return stop(address, 'a subscription migration holds switch.lock; it goes first', **facts)
+        unready = guard(current) if guard else ''
+        if unready:
+            return stop(address, unready + '; agent left running', **facts)
         watched = observer_root(session, current.get('cwd') or '')
         hc('send', address, EXIT[agent], raw=True)
         if not wait_until(lambda: foreground_is_shell(detail(address)), step_wait, address):
@@ -660,9 +683,9 @@ def run_due() -> int:
         rows = due()
         if not rows:
             print('rotation: nothing due')
-            return 0
+            return by_itself()
         print('rotation: %s due (%s)' % (rows[0]['address'], rows[0]['reason']))
-        return rotate(rows[0]['address'])
+        return max(rotate(rows[0]['address']), by_itself())
     finally:
         lock.close()
 
@@ -691,21 +714,14 @@ bases = [default, os.environ.get('CLAUDE_CONFIG_DIR') or ''] + [os.path.expandus
 bases = list(dict.fromkeys(os.path.normpath(b) for b in bases if b))
 def records(*parts):
     return [p for b in bases for p in glob.glob(os.path.join(b, *parts))]
-def installed():
-    # The version names a link on the way: on a Mac versions/2.1.358 itself links into an app bundle since 2.1.356.
-    path = os.path.expanduser('~/.local/bin/claude')
-    for _ in range(8):
-        name = os.path.basename(path)
-        if re.fullmatch(r'[0-9]+([.][0-9]+)+', name) or not os.path.islink(path):
-            break
-        path = os.path.join(os.path.dirname(path), os.readlink(path))
-    return name if os.path.exists(path) and re.fullmatch(r'[0-9]+([.][0-9]+)+', name) else ''
-def table():
+__INSTALLED__def table():
     kids = {}
-    for line in subprocess.run(['ps', '-Ao', 'pid=,ppid=,comm='], capture_output=True, text=True).stdout.splitlines():
-        pid, ppid, name = (line.split(None, 2) + [''])[:3]
+    for line in subprocess.run(['ps', '-Ao', 'pid=,ppid=,uid=,comm='], capture_output=True, text=True).stdout.splitlines():
+        pid, ppid, uid, name = (line.split(None, 3) + [''])[:4]
         kids.setdefault(int(ppid), []).append(int(pid))
         names[int(pid)] = os.path.basename(name.strip()).lstrip('-')
+        if int(uid) == os.getuid():
+            mine.add(int(pid))
     return kids
 def busy(kids, pid, sid):
     # A shell below Claude is a background command; a subagent writes its own transcript beside the session's.
@@ -756,7 +772,7 @@ def transcript(sid):
     return max(hits, key=os.path.getmtime) if hits else ''
 def under(kids, root):
     return next(((p, row) for p, row in ((p, session(p)) for p in tree(kids, root)) if row), (None, None))
-out, names = {}, {}
+out, names, mine = {}, {}, set()
 if q['mode'] == 'facts':
     if q.get('update'):
         try:
@@ -766,7 +782,7 @@ if q['mode'] == 'facts':
         except Exception as exc:
             out['update'] = str(exc)[:200]
     kids, seen = table(), set()
-    out.update(installed=installed(), home=os.path.expanduser('~'), sessions={})
+    out.update(installed=installed_claude(), home=os.path.expanduser('~'), sessions={})
     for root in q['pids']:
         pid, row = under(kids, root)
         if row:
@@ -777,9 +793,21 @@ if q['mode'] == 'facts':
     for path in records('sessions', '*.json'):
         name = os.path.basename(path)[:-5]
         row = session(int(name)) if name.isdigit() and int(name) not in seen else None
-        if row and row.get('kind') == 'interactive':
-            others.append({'pid': int(name), 'cwd': row.get('cwd'), 'version': row.get('version')})
+        if not row:
+            continue
+        seen.add(int(name))
+        if row.get('kind') == 'interactive':
+            others.append({'pid': int(name), 'cwd': row.get('cwd'), 'version': row.get('version'), 'home': row['home'],
+                           'session': row.get('sessionId'), 'headless': str(row.get('entrypoint') or '').startswith('sdk')})
     out['outside'] = others
+    # Codex and a Claude without a session file, by process name: only the top process of each, and never one that runs
+    # inside a session listed above (that run ends by itself).
+    inside = {p for root in [*q['pids'], *seen] for p in tree(kids, root)}
+    agent = {p: 'codex' if names[p] == 'codex' else 'claude' for p in mine
+             if names.get(p) in ('codex', 'claude') or re.fullmatch(r'[0-9]+([.][0-9]+){2}', names.get(p, ''))}
+    below = {k for p in agent for k in tree(kids, p)[1:]}
+    out['codex'] = {str(root): next((p for p in tree(kids, root) if agent.get(p) == 'codex'), None) for root in q['pids']}
+    out['unlisted'] = [{'pid': p, 'host': agent[p]} for p in sorted(agent) if p not in inside and p not in below]
 elif q['mode'] == 'stop':
     # again: the first answer was lost or an earlier run stopped here, so the terminal is already a shell; make sure
     # the recorded old process is gone and nobody else resumed the session.
@@ -840,7 +868,7 @@ elif q['mode'] == 'verify':
         if not out:
             time.sleep(2)
 print(json.dumps(out))
-"""
+""".replace('__INSTALLED__', inspect.getsource(rules_reread.installed_claude))
 
 
 def probe(machine, timeout=90, **query) -> dict:
@@ -961,18 +989,29 @@ def role_skill(info: dict) -> str:
     return next((r.get('skill') or '' for r in roles if r['role'] == role), '')
 
 
-def restart_brief(info: dict, note='', report='') -> str:
-    """The resumed session's first prompt: one line, because it is typed into a shell."""
+def restart_brief(info: dict, note='', report='', parts=(), before=None) -> str:
+    """The resumed session's first prompt: one line, because it is typed into a shell. parts names what changed when the
+    restart started by itself; before is moment()'s reading, whose helpers and wake-ups died with the old process."""
     skill = role_skill(info)
-    return (('/sk:%s ' % skill if skill else '') + '[from session-rotate] Simon ordered every session restarted onto '
-            'the current Claude and model. This is the same conversation in a fresh process, same terminal address, '
+    why = ('This session restarted by itself, because these parts of the config only reach a new process: %s. ' % ', '.join(parts)
+           if parts else 'Simon ordered every session restarted onto the current Claude and model. ')
+    return (('/sk:%s ' % skill if skill else '') + '[from session-rotate] ' + why + 'This is the same conversation in a fresh process, same terminal address, '
             'files untouched. First: your last tool call may have been cut off, so check its effect before repeating '
             'it; re-arm what died with the old process, checking first that it is not still running (background shells, Monitors, '
             'subagents, and session crons '
             'per `python3 ~/.agents/bin/scheduled_tasks.py list`); show again any question or permission dialog that '
             'was open.' + (' Your checkpoint: %s.' % note if note else '')
+            + lost(before or {})
             + (' Results of the other terminals: %s; the final line arrives by hc send.' % report if report else '')
             + ' Then continue where you were; with nothing left to do, reply only: restarted.')
+
+
+def lost(before: dict) -> str:
+    """The helpers and the one wake-up that ended with the old process, for the brief."""
+    named = ['%s (%s) in %s' % (h['id'], h['task'], h['folder']) for h in before.get('helpers', [])]
+    wakes = [t.split(':')[0] + ':' + t.split(':')[1] for t in before.get('timers', []) if t.startswith('wakes ')]
+    return ((' Subagents that had not finished: %s. Each keeps its history and its files: continue it with SendMessage to its id.'
+             % '; '.join(named)) if named else '') + ((' Set your next wake-up again (it %s).' % wakes[0]) if wakes else '')
 
 
 def restart_argv(plan: dict, session: str) -> list:
@@ -1074,8 +1113,10 @@ def back_to_work(address: str, why: str, unkeep: bool, disturbed: bool) -> bool:
         return False
 
 
-def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wait=RELAUNCH_WAIT_S) -> dict:
-    """Restart one terminal in place and return its row, verified from the transcript it wrote afterwards."""
+def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wait=RELAUNCH_WAIT_S, auto=None) -> dict:
+    """Restart one terminal in place and return its row, verified from the transcript it wrote afterwards. auto, from the
+    automatic start: {'note', 'parts', 'guard'}; the session is already at rest, nothing is interrupted, and guard() is
+    asked once more right before the stop: a reason means it waits."""
     address, machine, last = target['address'], target['machine'], target['last']
     row, command, down = dict(address=address, name=target['name'], method=target['method'],
                               last=target['role'] == 'orchestrator'), '', False
@@ -1091,8 +1132,10 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
         else:
             session = target['session']
             info = readable(address)
-            disturbed = bool(info) and state_of(info) in ('working', '') or bool(target['busy'] and ask and state_of(info) in ('idle', 'done'))
-            note = quiesce(address, info, grace, ask, target['busy']) if info else ''
+            disturbed = bool(auto['note']) if auto else bool(info) and state_of(info) in ('working', '') or bool(target['busy'] and ask and state_of(info) in ('idle', 'done'))
+            if not auto and typed_text(address) == 'text':  # his words are in no transcript: a stop would lose them
+                return dict(row, verdict='WAITS', why='text in its prompt box that was not sent; left running')
+            note = auto['note'] if auto else quiesce(address, info, grace, ask, target['busy']) if info else ''
             info = readable(address)
             if not info:
                 back_to_work(address, 'hc could not read this terminal', False, disturbed)
@@ -1102,12 +1145,17 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
                 return dict(row, verdict='FAILED', why='Herdr shows no working or idle state for it and it did not answer, so it '
                             'may be busy; left running. Once its work is done: restart-all --only %s from another terminal' % address)
             plan = restart_plan(info, last, wanted, target.get('home'))
-            command = restart_command(plan, session, restart_brief(info, note, report))
+            before = here_on(machine, mode='moment', **known(target))
+            why = auto['guard'](info, before) if auto else ''
+            if why:
+                back_to_work(address, why, False, disturbed)
+                return dict(row, verdict='WAITS', why=why)
+            command = restart_command(plan, session, restart_brief(info, note, report, auto['parts'] if auto else (), before))
             worker = target['method'] == 'worker'
             facts = dict(agent='claude-code', birth=info.get('created_ms'), session=session, note=note, command=command,
                          env=plan['env'], model=plan['model'], effort=plan['effort'], pid=target['pid'],
                          unkeep=worker and (not target['keep'] or bool(last.get('unkeep')) and last.get('step') in ('stopping', 'stopped')),
-                         since=time.time(), size=0)
+                         since=time.time(), size=0, helpers=before.get('helpers', []))
             root = info.get('pid') if worker else (info.get('foreground') or {}).get('pid')
             if worker and hc('keep', address).returncode:
                 back_to_work(address, 'hc keep refused', False, disturbed)
@@ -1161,6 +1209,8 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
             time.sleep(1)
         row.update({k: seen.get(k) for k in ('version', 'model', 'effort')})
         why = verdict(seen, target['installed'], facts['model'], facts['effort'])
+        if target['method'] != 'finish' and not before.get('error'):
+            why = '; '.join(x for x in (why, prove(target, info, before, facts['since'])) if x)
         record(address=address, step='checked' if why else 'confirmed', reason=why, **facts)
         return dict(row, verdict='CHECK' if why else 'OK', why=why)
     except (subprocess.SubprocessError, OSError, KeyError, ValueError) as exc:
@@ -1199,8 +1249,9 @@ def older_models(rows: list) -> None:
             row.update(verdict='CHECK', why='model %s is older than the same alias elsewhere' % row['model'])
 
 
-def fleet(only=None, update=False) -> tuple:
-    """(targets, notes): every Claude terminal with its restart method, and every line that is not restarted."""
+def fleet(only=None, update=False, everyone=None) -> tuple:
+    """(targets, notes): every Claude terminal with its restart method, and every line that is not restarted. With
+    everyone (a dict, for the automatic start) Codex terminals are targets too and each machine's facts are put in it."""
     notes, targets, infos = [], [], {}
     machines = {None}
     try:
@@ -1231,15 +1282,17 @@ def fleet(only=None, update=False) -> tuple:
             infos[t['address']].get('pid') for t, _ in terms
             if machine_of(t['address']) == m and infos[t['address']].get('pid')]) for m in machines}
         facts = {m: f.result() for m, f in asks.items()}
+    if everyone is not None:
+        everyone.update(facts)
     for machine, got in facts.items():
         where = machine or 'this machine'
         if got.get('error'):
             notes.append('%s: unreadable (%s), its terminals were NOT restarted' % (where, got['error']))
         if got.get('update', 'ok') != 'ok':
             notes.append('%s: claude update failed (%s); restarting on %s' % (where, got['update'], got.get('installed')))
-        if not only:
+        if not only and everyone is None:
             notes += ['%s: Claude pid %s (%s) in %s runs outside Herdr: type /restart in it' % (
-                where, o['pid'], o['version'], o['cwd']) for o in got.get('outside', [])]
+                where, o['pid'], o['version'], o['cwd']) for o in got.get('outside', []) if not o.get('headless')]
     for term, last in terms:
         address, info = term['address'], infos[term['address']]
         got = facts[machine_of(address)]
@@ -1249,8 +1302,12 @@ def fleet(only=None, update=False) -> tuple:
                       keep=bool(info.get('keep')), role=(info.get('labels') or {}).get('role'), info=info,
                       session=found.get('session'), busy=bool(found.get('busy')), pid=found.get('pid'), running=found.get('version'), state=state_of(info),
                       home=found.get('home'))
+        target['agent'] = 'codex' if term.get('agent') == 'codex' else 'claude-code'
+        target['worker'] = 'AGENT_DELEGATED_WORKER=1' in launch_parts(info, last)[0]
         if stranded(last, info):
             target['method'] = 'finish'
+        elif term.get('agent') == 'codex' and everyone is not None:
+            target.update(method='codex' if shell_hosted(info) else 'codex-run', pid=(got.get('codex') or {}).get(str(info.get('pid'))))
         elif term.get('agent') == 'codex':
             notes.append('%s (%s): Codex, not a Claude terminal: left running' % (address, target['name']))
             continue
@@ -1436,14 +1493,18 @@ def restart_all(only=None, wanted='', grace=GRACE_S, caller='', report=None, wai
     print(text)
     ends = {r['address'] for r in rows if r.get('last')} | ({caller} if caller else set())
     for address in sorted(ends):
-        try:
-            now = detail(address)
-            if now and not foreground_is_shell(now):  # a shell would run the line as a command
-                hc('send', address, '[from session-rotate] restart-all finished: %s. Full table: %s'
-                   % (text.splitlines()[0], report), raw=True, timeout=120)
-        except (subprocess.SubprocessError, OSError) as exc:
-            print('%s: result not delivered: %s' % (address, exc))
+        tell(address, 'restart-all finished: %s. Full table: %s' % (text.splitlines()[0], report))
     return 0 if rows and all(r['verdict'] == 'OK' for r in rows) and 'NOT restarted' not in ' '.join(notes) else 1
+
+
+def tell(address: str, text: str) -> bool:
+    try:
+        now = detail(address)
+        if now and not foreground_is_shell(now):  # a shell would run the line as a command
+            return hc('send', address, '[from session-rotate] ' + text, raw=True, timeout=120).returncode == 0
+    except (subprocess.SubprocessError, OSError) as exc:
+        print('%s: result not delivered: %s' % (address, exc))
+    return False
 
 
 def report_path() -> Path:
@@ -1493,6 +1554,675 @@ def cmd_restart_all(args) -> int:
     return 0
 
 
+# ---------- by itself: after a landing, exactly the sessions that need it ----------
+LANDING_QUIET_S = 600      # several landings are one restart
+BUNDLE_MAX_S = 3600        # and none waits longer than this for the next landing
+ASK_AFTER_S = 3600         # a session that never rests is asked once to save its work
+TELL_AFTER_S = 86400       # then its lead hears it, once
+PER_DAY = 2                # restarts of one session in 24 hours
+HELPER_QUIET_S = 3600      # an unfinished helper that wrote nothing for an hour is not at work
+OBSERVE_S = float(os.environ.get('SESSION_ROTATE_OBSERVE_S') or 3)  # `attach --observe` repaints at once and stays open
+LEADS = ('reviewer', 'sub-orchestrator')
+DOWN = '%s did not come back from its restart; no other is started until it runs'
+RULE = re.compile(r'^\s*[─━]{20,}')
+# Below a shell that a session runs in the background, these only wait or pass text on: its brief tells it to start them
+# again. Any other program is work.
+WAITERS = SHELLS | {'sleep', 'tail', 'cat', 'tee', 'grep', 'ugrep', 'rg', 'sed', 'awk', 'jq', 'gh', 'hc', 'caffeinate', 'timeout'}
+
+
+def by_itself_file(name='restart-by-itself.json') -> Path:
+    return quota_resume.state() / name
+
+
+def notebook() -> dict:
+    """{landing: {first, last}, tries: {session: [{at, want, ok}]}, waiting: {session: {...}}, unknown: [name]}."""
+    try:
+        held = json.loads(by_itself_file().read_text())
+    except (OSError, ValueError):
+        held = {}
+    return {'landing': {}, 'tries': {}, 'waiting': {}, 'unknown': [], **held}
+
+
+def keep_notebook(note: dict, landing=False) -> None:
+    """A pass takes long, and a landing writes meanwhile: only a landing's own write (landing=True) changes those two."""
+    now = time.time()
+    if not landing:
+        note.update({k: v for k, v in notebook().items() if k in ('landing', 'unknown')})
+    note['tries'] = {k: v for k, v in note['tries'].items() if v and now - v[-1]['at'] < 30 * 86400}
+    path = by_itself_file()
+    path.with_suffix('.tmp').write_text(json.dumps(note))
+    os.replace(path.with_suffix('.tmp'), path)
+
+
+def waiting() -> dict:
+    """{terminal address: why its restart waits}, for `machine_allocator.py status`."""
+    return {row['address']: row['reason'] for row in notebook()['waiting'].values()}
+
+
+def typed_text(address: str, agent='claude-code'):
+    """What stands in the prompt box: '' nothing, 'text' something typed, None when no box can be read. The words are
+    never returned. Claude Code draws its own suggestion dim, so only a box that is dim from end to end is a hint."""
+    try:
+        seen = hc('read', address, timeout=30)
+    except subprocess.SubprocessError:
+        return None
+    lines = seen.stdout.splitlines() if seen.returncode == 0 else []
+    if agent == 'codex':
+        from worker_liveness import prompt_is_empty
+        tail = '\n'.join([line for line in lines if line.strip()][-6:])
+        return '' if prompt_is_empty(tail) else 'text' if re.search(r'(?:^|\n)\s*[›❯]', tail) else None
+    rules = [i for i, line in enumerate(lines) if RULE.match(line)][-2:]
+    box = lines[rules[0] + 1:rules[1]] if len(rules) == 2 else []
+    if not box or not box[0].lstrip().startswith('❯'):
+        return None
+    words = flat(''.join(box))[1:]
+    return '' if not words or hint_only(painted(address), words) else 'text'
+
+
+def flat(text: str) -> str:
+    return re.sub(r'[\s\u00a0█▯▮]', '', text)
+
+
+def painted(address: str) -> str:
+    """The terminal's screen with its styles. `--observe` never types or resizes; it stays open, so it is ended here."""
+    try:
+        seen = hc('attach', '--observe', address, timeout=OBSERVE_S, raw=True).stdout
+    except subprocess.TimeoutExpired as exc:
+        seen = exc.stdout or ''
+    except subprocess.SubprocessError:
+        return ''
+    return seen.decode('utf-8', 'replace') if isinstance(seen, bytes) else seen
+
+
+def hint_only(paint: str, words: str) -> bool:
+    """These words stand after the prompt sign and every one of them is dim (the cursor's own character apart)."""
+    paint = re.sub(r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]', '', paint)  # titles, links and character sets
+    for part in reversed(paint.split('❯')[1:]):
+        part = re.split('[─━]{20}', part)[0]
+        dim = inverse = False
+        styles, text = set(), ''
+        for code, char in re.findall(r'\x1b\[([0-9;:?]*[A-Za-z])|(.)', part, re.S):
+            if code.endswith('m'):
+                nums = [int(n or 0) for n in re.split('[;:]', code[:-1])] if code != 'm' else [0]
+                while nums:
+                    n = nums.pop(0)
+                    if n in (38, 48, 58):  # a colour: its own numbers are no styles
+                        del nums[:4 if nums[:1] == [2] else 2]
+                    elif n == 0:
+                        dim = inverse = False
+                    elif n in (2, 22):
+                        dim = n == 2
+                    elif n in (7, 27):
+                        inverse = n == 7
+            elif flat(char):
+                text += char
+                styles.add('dim' if dim else 'cursor' if inverse else 'typed')
+        if text == words:
+            return 'dim' in styles and 'typed' not in styles
+    return False
+
+
+# ---- read on the session's own machine
+def processes() -> dict:
+    """{pid: (parent, name, seconds it has run)}: names only, never arguments."""
+    out = subprocess.run(['ps', '-Ao', 'pid=,ppid=,etime=,comm='], capture_output=True, text=True, timeout=30).stdout
+    rows = [line.split(None, 3) for line in out.splitlines()]
+    return {int(r[0]): (int(r[1]), Path(r[3].strip()).name.lstrip('-'), etime_seconds(r[2])) for r in rows if len(r) == 4}
+
+
+def below(table: dict, root: int) -> list:
+    out = [root]
+    for pid in out:
+        out += [p for p, row in table.items() if row[0] == pid and p not in out]
+    return out[1:]
+
+
+def running_work(table: dict, pid: int) -> list:
+    """Names of the programs a session's own shells still run, waits left out. A shell as old as the session itself is one
+    of its MCP servers, which every start brings back."""
+    import wait_beacon
+    found, age = set(), table[pid][2] if pid in table else 0
+    for shell in [p for p, row in table.items() if row[0] == pid and row[1] in SHELLS and age - row[2] > 60]:
+        for p in below(table, shell):
+            name = table[p][1]
+            beacon = wait_beacon.waits_dir() / ('%d.json' % p)
+            if name not in WAITERS and not (beacon.exists() and time.time() - beacon.stat().st_mtime < 600):
+                found.add(name)
+    return sorted(found)
+
+
+def capacity_of(session: str, tree: set) -> tuple:
+    """(what this session holds that a restart would break, its dev stacks, which outlive it) from local-capacity."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('local_capacity', HERE / 'local-capacity.py')
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
+    if not root.exists():
+        return [], []
+
+    def own(owner):
+        return bool(session) and gate.session_prefix(str(owner)) == session[:8]
+    leases = [lease for lease in (gate.read_state(root, slot=s) for s in gate.SLOTS) if lease]
+    held = ['a heavy lease (build, walk or test run)'] * any(own(x['owner']) or x['pid'] in tree for x in leases)
+    held += ['a simulator'] * any(own(owner) for owner in gate.read_claims(root).values())
+    return held, ['a dev stack'] * any(own(x['owner']) for x in gate.read_stack_leases(root).values())
+
+
+def git_out(folder: str, *args) -> str:
+    done = subprocess.run(['git', '-C', folder, *args], capture_output=True, text=True, timeout=30)
+    return done.stdout.strip() if done.returncode == 0 else '?'
+
+
+def open_helpers(path, began: float, cwd: str) -> list:
+    """[{id, task, folder, state}] of the subagents this process started that have not finished. state: 'saved' (own
+    folder, clean, committed since it began), 'uncommitted', 'running', or 'quiet' when it wrote nothing for an hour."""
+    out = []
+    for meta in sorted(path.with_suffix('').glob('subagents/agent-*.meta.json')) if path else []:
+        try:
+            log = meta.with_name(meta.name.replace('.meta.json', '.jsonl'))
+            facts, wrote = json.loads(meta.read_text()), log.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if facts.get('finished') or wrote < began:
+            continue
+        own = facts.get('worktreePath') or ''
+        dirty = bool(git_out(own, 'status', '--porcelain')) if own else False
+        committed = git_out(own, 'log', '-1', '--format=%ct') if own else ''
+        state = ('quiet' if time.time() - wrote > HELPER_QUIET_S else 'uncommitted' if dirty else
+                 'saved' if committed.isdigit() and int(committed) > meta.stat().st_mtime else 'running')
+        out.append(dict(id=meta.name[len('agent-'):-len('.meta.json')], folder=own or cwd, state=state,
+                        task=' '.join(re.sub(r'[^\w .,:/#-]', ' ', str(facts.get('description') or 'no title')).split())[:60]))
+    return out
+
+
+def carried(path, since: float) -> list:
+    """The timers Claude Code brought over, from the entry it writes when it resumes, in session_park's own wording."""
+    from datetime import datetime
+    out = None
+    with open(path, 'rb') as fh:
+        fh.seek(max(0, path.stat().st_size - 32 * 1024 * 1024))
+        for line in fh:
+            if b'session_cron_carry' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                at = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
+                if at > since and row['attachment']['type'] == 'session_cron_carry':
+                    out = ['%s "%s": %s' % ('once' if t.get('recurring') is False else 'repeats', t.get('cron'),
+                                            ' '.join(str(t.get('prompt')).split())[:120]) for t in row['attachment']['tasks']]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return out
+
+
+def here(q: dict) -> dict:
+    """What only a session's own machine can read. needs: for each session its open parts (rules_reread.needs) and the
+    config it holds. moment: whether one session can be stopped now, and what a stop would end."""
+    if q['mode'] == 'needs':
+        found, memo = rules_reread.behind(), {}
+        if found is None:
+            return {'error': 'its session records cannot be read'}
+        out = dict(commit=git_out(str(HERE.parent), 'rev-parse', 'HEAD'), version=found['version'], sessions={})
+        for one in q['sessions']:
+            row = next((a for a in found['agents'] if one.get('session') and a['session'] == one['session']
+                        or one['agent'] == a.get('host') == 'codex' and a['terminal'] == one['terminal']), None)
+            if row is None and one.get('pid'):  # it ran before it had a record: its start time and git history say
+                record = dict(host='codex' if one['agent'] == 'codex' else 'claude', pid=one['pid'], home=one.get('home') or '',
+                              cwd=one.get('cwd') or '', worker=one.get('worker'))
+                record['start'] = rules_reread.started_with(record)
+                row = dict(zip(('needs', 'unknown', 'want'), rules_reread.needs(record, memo)), behind=None, holds='', session=one.get('session'))
+            out['sessions'][one['address']] = row or dict(needs=[], unknown=['its process was not found'], want='', behind=None, holds='')
+        return out
+    session, pid, path = q.get('session') or '', q.get('pid') or 0, transcript(q.get('session') or '-')
+    table = processes()
+    held, stacks = capacity_of(session, set(below(table, pid)))
+    began = time.time() - table[pid][2] if pid in table else 0
+    status = {}
+    for base in [Path.home() / '.claude', *map(Path, login_homes())]:
+        try:
+            status = json.loads((base.expanduser() / 'sessions' / ('%d.json' % pid)).read_text())
+        except (OSError, ValueError):
+            continue
+    typed = last_typed(session)
+    import session_park
+    return dict(status=status.get('status') or '', typed_s=None if typed is None else time.time() - typed, held=held, stacks=stacks,
+                work=running_work(table, pid), helpers=open_helpers(path, began, status.get('cwd') or ''),
+                timers=session_park.pending_timers([path]) if path else [],
+                carried=carried(path, q['since']) if path and q.get('since') else None)
+
+
+def one_line(text: str) -> str:
+    return (text.strip().splitlines() or ['no answer'])[-1].replace('|', '/')[:120]
+
+
+def here_on(machine, **query) -> dict:
+    """here() on that machine, from its own config checkout; {'error': why} when it does not answer."""
+    if os.environ.get('SESSION_ROTATE_PROBE'):
+        return probe(machine, **query)
+    try:
+        if not machine:
+            return here(query)
+        out = hc('exec', '--timeout', '120', '--on', machine, '--', 'python3', '.agents/bin/session_rotate.py', 'here',
+                 json.dumps(query), timeout=150)
+        return json.loads(out.stdout) if out.returncode == 0 else {'error': one_line(out.stderr)}
+    except Exception as exc:  # noqa: BLE001 - an unreadable session waits, it is never guessed at
+        return {'error': one_line('%s: %s' % (type(exc).__name__, exc))}
+
+
+def known(target: dict) -> dict:
+    info = target.get('info') or {}
+    return dict(address=target['address'], terminal=target['address'].split('/')[-1], agent=target.get('agent', 'claude-code'),
+                session=target.get('session'), pid=target.get('pid'), home=target.get('home') or '',
+                cwd=(info.get('foreground') or {}).get('cwd') or info.get('cwd') or '',
+                worker=bool(target.get('worker')))
+
+
+def unsafe(target: dict, info: dict, now: dict, ready=False) -> tuple:
+    """(why this session cannot be stopped now, True when its own word is enough to clear that) or ('', False). ready: it
+    said so. Anything unread is a reason: a wait costs minutes, a wrong stop costs work."""
+    if now.get('error'):
+        return 'its machine could not say what it is doing (%s)' % now['error'], False
+    state = state_of(info) or {'idle': 'idle', 'shell': 'idle', 'busy': 'working'}.get(now.get('status'), '')
+    if state == 'blocked':
+        return 'a question or dialog is open', False
+    typed = typed_text(target['address'], target['agent'])
+    if typed is None:
+        return 'its prompt box cannot be read (a dialog may be open)', False
+    if typed:
+        return 'text in its prompt box that was not sent', False
+    if target['agent'] != 'codex' and (now.get('typed_s') is None or now['typed_s'] < QUIET_S):
+        return ('it cannot be told when he last typed in it' if now.get('typed_s') is None else
+                'typed in it in the last %d minutes' % (QUIET_S // 60)), False
+    if now['held']:
+        return 'it holds ' + ' and '.join(now['held']), False
+    if state not in ('idle', 'done'):
+        return 'it is working' if state == 'working' else 'Herdr shows no state for it', True
+    if now['work']:
+        return 'its background shell still runs %s' % ', '.join(now['work'][:4]), False
+    open_now = [h for h in now['helpers'] if h['state'] in ('uncommitted', 'running')]
+    dirty = [h for h in open_now if h['state'] == 'uncommitted']
+    if dirty:
+        return 'its helper %s has uncommitted work' % dirty[0]['id'], not ready
+    if open_now and not ready:
+        return 'its helper %s is still at work' % open_now[0]['id'], True
+    if now['stacks'] and not ready:
+        return 'it holds a dev stack', True
+    return '', False
+
+
+def ask_to_save(address: str, parts: list) -> tuple:
+    """(note path, '') once the session wrote its checkpoint and rests, else ('', why). It may decline: this restart is
+    the config's, not an order."""
+    nonce, ack, got = secrets.token_hex(4), ack_path(address), []
+    clear_ack(address)
+    hc('send', address, ('[from session-rotate] SESSION RESTART (bin/session_rotate.py by-itself): %s changed in the config and only a '
+       'new process gets it. This terminal restarts in place and resumes this same conversation; files are untouched. It has waited '
+       'an hour for a quiet moment. In a live walk, a payment test, a build or a talk with Simon: run `mkdir -p ~/.agents/state/quota/acks && '
+       'echo "ROTATION DEFERRED ATTEMPT %s" "<why>" > %s` and carry on. Otherwise finish only your current atomic step, have each '
+       'running subagent commit its work, write <your cwd>/.context/resume-rotate-%s.md (live workers, PRs, subagents with id, task and '
+       'folder, background jobs and timers, uncommitted paths, exact next action), then run `mkdir -p ~/.agents/state/quota/acks && '
+       'echo "ROTATE-READY <absolute note path> SESSION $CLAUDE_CODE_SESSION_ID ATTEMPT %s" > %s` and end your turn.'
+       % (', '.join(parts), nonce, ack, address.replace('/', '-'), nonce, ack)), timeout=90)
+
+    def answered():
+        got[:] = [parse_ack(ack_text(address), nonce)]
+        return bool(got[0])
+    if not wait_until(answered, GRACE_S, address):
+        return '', 'asked to save its work, no answer in %d s' % GRACE_S
+    if got[0][0] == 'deferred':
+        return '', 'it asked to wait: ' + got[0][1]
+    wait_until(lambda: state_of(detail(address)) != 'working', 60, address)
+    return got[0][1], ''
+
+
+def prove(target: dict, info: dict, before: dict, since: float) -> str:
+    """'' when the new process holds the current config, its timers and its parent, else what is missing and the repair."""
+    machine, wrong = target['machine'], []
+    query = known(target)
+    query.pop('pid')  # the new process has its own
+    got = here_on(machine, mode='needs', sessions=[query])
+    row = (got.get('sessions') or {}).get(target['address']) or {}
+    again = 'repair: restart-all --only %s' % target['address']
+    if not row or 'its process was not found' in row['unknown'] or not row['holds'] and target['agent'] != 'codex':
+        wrong.append('its config version was not read (%s)' % (got.get('error') or 'no record since its start'))
+    elif row['needs'] or row.get('behind') or target['agent'] != 'codex' and row['holds'] != got['version']:
+        wrong.append('it still holds an older config (%s); %s' % (', '.join(row['needs']) or 'rules', again))
+    timers = [t for t in before.get('timers', []) if not t.startswith('wakes ')]
+    if timers:
+        after = here_on(machine, mode='moment', since=since, **known(target))
+        due = [t for t in timers if t in after.get('timers', timers)]  # one that ran or ended meanwhile is not missing
+        missing = [t for t in due if t not in (after.get('carried') or [])]
+        if missing:
+            wrong.append('%d of %d timers not seen after the restart (%s); repair: in it, CronList, then CronCreate what is missing from '
+                         '`python3 ~/.agents/bin/scheduled_tasks.py list`' % (len(missing), len(timers), ', '.join(t.split(':')[0] for t in missing[:3])))
+    now = detail(target['address'])
+    if now and now.get('parent') != info.get('parent'):
+        wrong.append('its parent was %s and is %s' % (info.get('parent'), now.get('parent')))
+    return '; '.join(wrong)
+
+
+# ---- the pass
+def off_file() -> Path:
+    return by_itself_file('restart-by-itself.off')
+
+
+def landings_unchecked() -> bool:
+    """A landing whose full check has not ended: its own green step starts the pass, a red one is taken back first."""
+    try:
+        return bool(json.loads((HERE.parent / '.git' / 'agent-config-postmerge-pending.json').read_text()))
+    except (OSError, ValueError):
+        return False
+
+
+def bundle_left(note: dict, now=None) -> float:
+    """Seconds until the last landing is old enough, at most BUNDLE_MAX_S after the first."""
+    landing, now = note['landing'], now or time.time()
+    return max(0, min(landing['last'] + LANDING_QUIET_S, landing['first'] + BUNDLE_MAX_S) - now) if landing else 0
+
+
+def paused(note: dict) -> str:
+    if off_file().exists():
+        return 'the automatic start is off (%s)' % off_file()
+    if restart_running():
+        return 'a restart of every session is running'
+    if bundle_left(note):
+        return 'the last landing is under %d minutes old' % (LANDING_QUIET_S // 60)
+    if landings_unchecked():
+        return 'a landing is still being checked'
+    if migration_running():
+        return 'a subscription migration is running'
+    return 'the subscription is at its soft stop' if quota_resume.soft_stop('claude') else ''
+
+
+def survey(caller: str, note: dict, dry=False) -> tuple:
+    """(rows, notes): every live Claude and Codex process on every machine, each with needs, a verdict and a reason."""
+    facts, rows = {}, []
+    targets, notes = fleet(everyone=facts)
+    notes = [n.replace('its terminals were NOT restarted', 'its sessions wait: tried again when it answers') for n in notes]
+    outside = [dict(address='%spid %s' % (m + '/' if m else '', o['pid']), name=Path(o.get('cwd') or '-').name, machine=m, agent='claude-code',
+                    method='headless' if o.get('headless') else 'outside', info={'cwd': o.get('cwd')}, last={}, role='', keep=False,
+                    session=o.get('session'), pid=o['pid'], home=o.get('home')) for m, got in facts.items() for o in got.get('outside', [])]
+    outside += [dict(address='%spid %s' % (m + '/' if m else '', o['pid']), name=o['host'], machine=m, agent='codex' if o['host'] == 'codex' else
+                     'claude-code', method='outside', info={}, last={}, role='', keep=False, session=None, pid=o['pid'], home='')
+                for m, got in facts.items() for o in got.get('unlisted', [])]
+    everyone = targets + outside
+    machines = {t['machine'] for t in everyone}
+    with ThreadPoolExecutor(8) as pool:
+        asks = {m: pool.submit(here_on, m, mode='needs', sessions=[known(t) for t in everyone if t['machine'] == m]) for m in machines}
+        read = {m: f.result() for m, f in asks.items()}
+    head = (read.get(None) or {}).get('commit') or git_out(str(HERE.parent), 'rev-parse', 'HEAD')
+    lagging = {m for m, got in read.items() if m and (got.get('error') or got.get('commit') != head)}
+    if lagging and not dry and note.get('sent') != head and not os.environ.get('SESSION_ROTATE_HC'):
+        note['sent'] = head  # once per version: a checkout that stays behind is a repair, not a loop
+        import settings_split
+        settings_split.remotes()
+        for m in lagging:
+            read[m] = here_on(m, mode='needs', sessions=[known(t) for t in everyone if t['machine'] == m])
+    for target in everyone:
+        got = read[target['machine']]
+        found = (got.get('sessions') or {}).get(target['address']) or {}
+        target['session'] = target['session'] or found.get('session') or target['address']
+        verdict_, why = 'due', ''
+        if target['method'] == 'finish':
+            mine = [t for t in note['tries'].get(target['last'].get('session'), []) if not t['ok']]
+            target['session'] = target['last'].get('session')
+            verdict_, why = ('due', '') if mine else ('waiting', 'left at its shell by another restart: restart-all --only ' + target['address'])
+            found = {'needs': ['its restart did not finish'], 'want': mine[-1]['want'] if mine else ''}
+        elif got.get('error'):
+            verdict_, why = 'waiting', 'its machine did not answer: %s' % got['error']
+        elif target['machine'] in lagging and got.get('commit') != head:
+            verdict_, why = 'waiting', 'its machine does not have this config yet'
+        elif target['method'] == 'headless':
+            verdict_, why = 'not needed', 'a headless run: it ends by itself and the next one starts on the new config'
+        elif not found.get('needs'):
+            verdict_ = 'not needed'
+            why = 'cannot tell: ' + ', '.join(found['unknown']) if found.get('unknown') else ''
+        elif target['method'] == 'outside':
+            verdict_, why = 'waiting', 'it runs outside Herdr, where nothing can start it again: type /restart in it'
+        elif target['method'] == 'codex-run':
+            verdict_, why = 'not possible', 'its terminal ends with Codex: the next worker starts on the new config'
+        rows.append(dict(target, needs=found.get('needs') or [], want=found.get('want') or '', verdict=verdict_, why=why,
+                         order=3 if target['address'] == caller else 2 if target['role'] == 'orchestrator' else 1 if target['role'] in LEADS else 0))
+    return sorted(rows, key=lambda r: (r['method'] != 'finish', r['order'])), notes  # one that is down comes first
+
+
+def spent(note: dict, row: dict) -> str:
+    """Why this session is not restarted by itself again, '' when it may be."""
+    tries, now = note['tries'].get(row['session'], []), time.time()
+    same = [t for t in tries if t['want'] == row['want']]
+    if any(t['ok'] for t in same):
+        return 'restarted for this config already and still differs: %s' % ', '.join(row['needs'])
+    if len(same) >= 2:
+        return 'its restart failed twice: restart-all --only %s' % row['address']
+    if row['method'] != 'finish' and sum(now - t['at'] < 86400 for t in tries) >= PER_DAY:
+        return 'restarted %d times in the last day' % PER_DAY
+    return ''
+
+
+def lead_of(row: dict, rows: list) -> str:
+    """Its parent, else this machine's Orchestrator."""
+    boss = next((r['address'] for r in rows if r['role'] == 'orchestrator' and not r['machine'] and r['address'] != row['address']), '')
+    return row['info'].get('parent') or boss
+
+
+def restart_codex(row: dict, guard) -> dict:
+    """A Codex terminal goes through the rotation: it writes its note, may decline, and resumes its thread."""
+    begun = int(quota_resume.now())
+    rotate(row['address'], compact=False, ack_wait=GRACE_S, step_wait=GRACE_S, guard=guard)
+    last = latest().get(row['address']) or {}
+    step, why = (last.get('step'), last.get('reason') or '') if last.get('at', 0) >= begun else ('', 'it did not start')
+    if step == 'confirmed':
+        why = prove(row, row['info'], {}, begun)
+        return dict(verdict='CHECK' if why else 'OK', why=why)
+    if step == 'deferred' or 'left running' in why or 'retry' in why or 'goes first' in why:
+        return dict(verdict='WAITS', why=why)
+    return dict(verdict='FAILED', why=why, command=last.get('command'))
+
+
+def attempt(row: dict, note: dict, rows: list, wait: float) -> None:
+    """One session: ask what it is doing, restart it when that is safe, and write the outcome into its row."""
+    held = note['waiting'].get(row['session']) or {}
+    ready, saved = False, ''
+
+    def guard(info, now=None):
+        return unsafe(row, info, here_on(row['machine'], mode='moment', **known(row)) if now is None else now, ready)[0]
+    if row['method'] != 'finish':
+        row['info'] = detail(row['address']) or row['info']
+        why, asks = unsafe(row, row['info'], here_on(row['machine'], mode='moment', **known(row)))
+        if why and asks and row['agent'] != 'codex' and time.time() - held.get('since', time.time()) >= ASK_AFTER_S and held.get('asked') != row['want']:
+            note['waiting'][row['session']] = dict(held, asked=row['want'])
+            saved, why = ask_to_save(row['address'], row['needs'])
+            ready = bool(saved)
+            if not ready:
+                back_to_work(row['address'], why, False, not why.startswith('it asked'))
+        if not why and row['agent'] == 'codex':  # the rotation asks it, and it may decline: not again at every pass
+            if held.get('asked') == row['want'] and time.time() - held.get('asked_at', 0) < COOLDOWN_H * 3600:
+                why = held['reason']
+            else:
+                note['waiting'][row['session']] = dict(held, asked=row['want'], asked_at=time.time())
+        if why:
+            row.update(verdict='waiting', why=why)
+            return
+    lock = rotation_lock('switch.lock')
+    if lock is None:
+        row.update(verdict='waiting', why='a subscription migration is running')
+        return
+    tries = note['tries'].setdefault(row['session'], [])
+    tries.append({'at': time.time(), 'want': row['want'], 'ok': False})
+    keep_notebook(note)  # before the stop: a pass that dies still counts
+    try:
+        restart_hold().write_text(json.dumps({'until': time.time() + RESTART_HOLD_S, 'pid': os.getpid()}))
+        boss = row['role'] == 'orchestrator' and not row['machine'] and not isolated()
+        root = observer_root(row['session'], row['info'].get('cwd') or '') if boss else ''
+        if row['agent'] == 'codex':
+            done = restart_codex(row, guard)
+        else:
+            done = restart_one(row, wait=wait, auto=dict(note=saved, parts=row['needs'], guard=guard))
+        if boss and done['verdict'] in ('OK', 'CHECK'):
+            missing = rearm_observer(row['address'], row['session'], root)
+            done.update(verdict='CHECK' if missing else done['verdict'], why='; '.join(x for x in (done.get('why'), missing) if x))
+    finally:
+        restart_hold().unlink(missing_ok=True)
+        lock.close()
+    if done['verdict'] == 'WAITS':
+        tries.pop()
+        row.update(verdict='waiting', why=done['why'])
+        return
+    tries[-1]['ok'] = done['verdict'] != 'FAILED'
+    row.update({k: done.get(k) for k in ('version', 'model', 'effort', 'command')}, verdict='restarted', why='')
+    if done['verdict'] != 'OK':
+        row.update(verdict='CHECK' if tries[-1]['ok'] else 'FAILED', why=done['why'])
+        tell(lead_of(row, rows), '%s (%s) restarted by itself for %s: %s: %s' % (
+            row['name'], row['address'], ', '.join(row['needs']), row['verdict'], row['why']))
+
+
+def by_itself(caller='', dry=False, landing=False, wait=RELAUNCH_WAIT_S) -> int:
+    """One pass; the caller holds rotate.lock. Never raises for one session: that one waits and the next one goes."""
+    if not dry and not at_home():
+        print('by itself: only the home machine starts restarts')
+        return 0
+    note, off = notebook(), off_file().exists()
+    why = paused(note)
+    if why and not dry and not (off and landing):
+        print('by itself: nothing started, %s' % why)
+        return 0
+    if not dry:
+        note['landing'] = {}
+        keep_notebook(note, landing=True)
+    rows, notes = survey(caller, note, dry)
+    held = why if off else ''
+    for row in rows:
+        if row['verdict'] != 'due':
+            continue
+        stop_now = held or spent(note, row) or ('' if dry else paused(notebook()))  # a landing or --off since the last one
+        if stop_now:
+            row.update(verdict='waiting', why=stop_now)
+            if row['method'] == 'finish' and not held:
+                held = DOWN % row['name']
+        elif dry:
+            reason = '' if row['method'] == 'finish' else unsafe(row, row['info'], here_on(row['machine'], mode='moment', **known(row)))[0]
+            row.update(verdict='waiting' if reason else 'would restart', why=reason)
+        else:
+            try:
+                attempt(row, note, rows, wait)
+            except Exception as exc:  # noqa: BLE001 - one unreadable session never stops the others
+                row.update(verdict='waiting', why='an error in the pass: %r' % exc)
+            now = detail(row['address'])
+            if row['verdict'] == 'FAILED' and (not now or foreground_is_shell(now)):
+                held = DOWN % row['name']
+    if not dry:
+        remember(note, rows)
+    text = by_itself_report(rows, notes)
+    if not dry:
+        (report_path().parent / 'by-itself.md').write_text(text)
+        if any(r['verdict'] in ('restarted', 'CHECK', 'FAILED') for r in rows):
+            report_path().write_text(text)
+    print(text)
+    return 1 if any(r['verdict'] in ('CHECK', 'FAILED') for r in rows) else 0
+
+
+def remember(note: dict, rows: list) -> None:
+    """Keep who waits, since when and why, and tell its lead once after a day."""
+    now, waits = time.time(), {}
+    for row in [r for r in rows if r['verdict'] in ('waiting', 'FAILED') and r['needs']]:
+        key = row['session']
+        held = note['waiting'].get(key) or {}
+        waits[key] = dict(address=row['address'], reason=row['why'], since=held.get('since', now), asked=held.get('asked'),
+                          asked_at=held.get('asked_at', 0), told=held.get('told'))
+        lead = lead_of(row, rows)
+        if now - waits[key]['since'] >= TELL_AFTER_S and not held.get('told') and lead:
+            waits[key]['told'] = tell(lead, '%s (%s) has waited a day for its restart onto the new config (%s): %s. It restarts by itself once '
+                                            'that is gone.' % (row['name'], row['address'], ', '.join(row['needs']), row['why']))
+    note['waiting'] = waits
+    keep_notebook(note)
+
+
+def by_itself_report(rows: list, notes: list) -> str:
+    count = {}
+    for row in rows:
+        count[row['verdict']] = count.get(row['verdict'], 0) + 1
+    lines = ['%d sessions: %s' % (len(rows), ', '.join('%d %s' % (n, v) for v, n in sorted(count.items())) or 'none'), '',
+             '| Terminal | Name | Needs | Verdict |', '|---|---|---|---|']
+    lines += ['| %s | %s | %s | %s |' % (r['address'], r['name'], ', '.join(r['needs']) or '-', r['verdict'] + (': ' + r['why'] if r['why'] else ''))
+              for r in rows]
+    lines += ['', *('- ' + n for n in notes)] if notes else []
+    lines += ['- %s: type in its shell: `%s`' % (r['address'], r['command']) for r in rows if r['verdict'] == 'FAILED' and r.get('command')]
+    return '\n'.join(lines) + '\n'
+
+
+def after_landing(before: str, head: str, caller: str) -> int:
+    """Started detached once a landing's full check is green: say what the change needs, wait for a quiet spell, run a pass."""
+    repo = str(HERE.parent)
+
+    def settings(sha):
+        try:
+            return json.loads(git_out(repo, 'show', sha + ':settings.json'))
+        except ValueError:
+            return {}
+    changed = [f for f in git_out(repo, 'diff', '--name-only', before, head).splitlines() if f != '?']
+    means = rules_reread.effect(changed, settings(before), settings(head))
+    print('landing %s: Claude %s, Codex %s%s' % (head[:12], means['claude'], means['codex'],
+                                                ' (%s)' % json.dumps(means['restart']) if means['restart'] else ''))
+    note, now = notebook(), time.time()
+    new = [name for name in means['unknown'] if name not in note['unknown']]
+    note['unknown'] += new
+    note['landing'] = {'first': note['landing'].get('first', now), 'last': now}
+    keep_notebook(note, landing=True)
+    if new:
+        print('unknown to the restart table: ' + ', '.join(new))
+        if caller:
+            tell(caller, 'the landing changed files the restart table does not know, so nothing restarts for them: %s. Add each to PARTS or '
+                         'SETTINGS in bin/rules_reread.py.' % ', '.join(new[:8]))
+    waiter = rotation_lock('restart-wait.lock')
+    if waiter is None:
+        print('an earlier landing already waits; it goes once, for both')
+        return 0
+    with waiter:
+        while bundle_left(notebook()):
+            time.sleep(min(60, bundle_left(notebook()) + 0.1))
+    deadline = time.time() + LOCK_WAIT_S
+    lock = rotation_lock()
+    while lock is None and time.time() < deadline:
+        time.sleep(min(5, LOCK_WAIT_S))
+        lock = rotation_lock()
+    if lock is None:
+        print('a rotation is running; run-due starts the pass after it')
+        return 0
+    with lock:
+        return by_itself(caller, landing=True)
+
+
+def cmd_by_itself(args) -> int:
+    if args.on or args.off is not None:
+        if args.on:
+            off_file().unlink(missing_ok=True)
+        else:
+            off_file().write_text((args.off or 'switched off') + '\n')
+        print('by itself: %s' % ('on' if args.on else 'off; restart-all by hand keeps working. Back on: session_rotate.py by-itself --on'))
+        return 0
+    if isolated():
+        print('by itself: not started from a test or fixture environment')
+        return 1
+    if args.dry_run:
+        return by_itself(os.environ.get('HC_TERMINAL_ID', ''), dry=True)
+    if args.cmd == 'after-landing':
+        return after_landing(args.before, args.head, os.environ.get('HC_TERMINAL_ID', ''))
+    lock = rotation_lock()
+    if lock is None:
+        print('by itself: another rotation is running')
+        return 0
+    with lock:
+        return by_itself(os.environ.get('HC_TERMINAL_ID', ''), wait=args.relaunch_wait)
+
+
+def at_home() -> bool:
+    if os.environ.get('SESSION_ROTATE_HC'):  # a test's fake hc
+        return True
+    import config_home
+    return config_home.is_home()[0]
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
@@ -1512,6 +2242,16 @@ def main(argv=None) -> int:
     a.add_argument('--foreground', action='store_true', help='run the driver here; never from a listed terminal')
     a.add_argument('--only', default='', help='comma-separated addresses or names')
     a.add_argument('--relaunch-wait', type=float, default=RELAUNCH_WAIT_S)
+    b = sub.add_parser('by-itself')
+    b.add_argument('--dry-run', action='store_true')
+    b.add_argument('--off', nargs='?', const='', default=None, metavar='WHY')
+    b.add_argument('--on', action='store_true')
+    b.add_argument('--relaunch-wait', type=float, default=RELAUNCH_WAIT_S)
+    n = sub.add_parser('after-landing')
+    n.add_argument('--before', required=True)
+    n.add_argument('--head', required=True)
+    n.set_defaults(on=False, off=None, dry_run=False)
+    sub.add_parser('here').add_argument('query')
     w = sub.add_parser('restart-driver')
     w.add_argument('--report', type=Path, required=True)
     w.add_argument('--caller', default='')
@@ -1522,6 +2262,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == 'restart-all':
         return cmd_restart_all(args)
+    if args.cmd in ('by-itself', 'after-landing'):
+        return cmd_by_itself(args)
+    if args.cmd == 'here':
+        print(json.dumps(here(json.loads(args.query))))
+        return 0
     if args.cmd == 'restart-driver':
         return restart_all([n for n in args.only.split(',') if n], args.model, args.grace, args.caller, args.report)
     if args.cmd == 'due':

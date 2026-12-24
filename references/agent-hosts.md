@@ -344,7 +344,7 @@ Simon's words, 2026-12-24: "so do we need a restart or just reading the confgi o
 | Changed part | Running Claude Code session | Running Codex session |
 |---|---|---|
 | Hook scripts, `bin/` | Fresh at the next event: each hook is a new process | Same |
-| Hook wiring and permissions in `settings.json` | [Reloaded on edit](https://code.claude.com/docs/en/settings#when-edits-take-effect), most keys | **Restart**: the launcher passes hooks and config at start |
+| Hook wiring and permissions in `settings.json` | [Reloaded on edit](https://code.claude.com/docs/en/settings#when-edits-take-effect), most keys | **Restart** for a new or removed hook event: the launcher passes the events at start; a matcher or command inside one is read at each event |
 | `CLAUDE.md`, `rules/*.md` | [Read at start and after a compaction](https://code.claude.com/docs/en/memory), not between: delivered below | [`AGENTS.md` once per run](https://learn.chatgpt.com/docs/agent-configuration/agents-md); our start hook adds the rules at start and compaction: delivered below |
 | The output style | [Read when Claude Code starts](https://code.claude.com/docs/en/output-styles): delivered below | Not used |
 | A skill page | [Read at its next invocation](https://code.claude.com/docs/en/skills); a loaded one [stays as loaded](https://code.claude.com/docs/en/context-window#what-survives-compaction): role pages delivered below | [Detected](https://learn.chatgpt.com/docs/build-skills); a loaded role page delivered below |
@@ -355,12 +355,29 @@ Simon's words, 2026-12-24: "so do we need a restart or just reading the confgi o
 Measured 24 Dec 2026, headless Claude Code 2.1.358: after an edit the next turn still quoted the old `CLAUDE.md` and rules
 words; after `/compact` and after `--resume` it quoted the new ones.
 
+The decision is data, in one place: `PARTS` and `SETTINGS` in `bin/rules_reread.py` say per file kind and `settings.json` key
+`nothing`, `lines` or `restart`, for each host. This table keeps the sources and the reasons. A kind neither knows restarts
+nothing and is named once: add it there. What counts is content: what a session's process started with against what is there
+now, so several landings are one restart and a machine that was away catches up.
+
+Measured 25 Dec 2026, headless Claude Code 2.1.358, a parent with subagents on the Linux server:
+
+| Question | Answer |
+|---|---|
+| A running subagent, `CLAUDE.md` or a rule changed | Keeps the old text |
+| A running subagent, hook wiring, `env` or a deny rule changed | Has it at its next tool call |
+| A subagent started after the change by the same parent process | Gets the parent process's OLD `CLAUDE.md` and rules, and the new settings |
+| Text a PostToolUse hook adds inside a subagent | Reaches it: `rules_reread.py` hands it the changed lines, once |
+| The parent process stops | The subagent stops with it; a shell command it ran lives on |
+| The parent resumes with `--resume` | The subagent [continues by its id](https://code.claude.com/docs/en/sub-agents) through SendMessage, history kept, with the new text |
+
 DO let a landing reach running sessions by itself: `bin/rules_reread.py` hands each one, once, the added and removed lines of
 `CLAUDE.md`, `rules/*.md`, the output style and its role page, at its next prompt or after its next tool call (6 KB; past that the file list and
 one command that prints them). DON'T restart or message a session for a change of those files.
 DO read `old-rules=` per machine in `machine_allocator.py status` after a landing. NUMBER: 0 running agents 10 minutes after it;
 an idle agent is counted apart and reads the change at its next prompt.
 DO restart (§ Restart the whole fleet) only for a row marked Restart.
+DO read `needs-restart=` beside it: who holds an older version of a Restart row, and why each still waits. NUMBER: goal 0.
 TEST: `bin/rules_reread.test.py`; every row links its owner's page or names the measurement.
 
 ## Restart the whole fleet
@@ -370,6 +387,20 @@ Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessi
 DO run `/sk:meta-restart-all-sessions` (`bin/session_rotate.py restart-all`) when a Claude update or a model change must
 reach running sessions: an installed update applies at the next start (https://code.claude.com/docs/en/setup), and a
 resumed session keeps the model it was saved on unless `--model` is passed (https://code.claude.com/docs/en/model-config).
+- **By itself** (Simon, 2026-12-25): a green landing starts `session_rotate.py after-landing`, detached; it waits 10 minutes
+  after the last landing, 60 at most, then restarts one at a time only the sessions that need it. `machine_allocator.py fill`
+  tries again at most every 10 minutes: what waited, and the machines that came back. The pattern is the checksum annotation
+  (https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments) and Ansible's handlers, which run once
+  after all changes (https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_handlers.html).
+- **A safe moment, or it waits.** Right before each stop: an open dialog, typed text in the prompt box (Claude Code draws its own
+  suggestion dim, so a box that is not dim from end to end is typed text), a message typed in the last 10 minutes, a heavy
+  lease, a simulator, a dev stack, a program still running in its background shell, a subagent at work or with uncommitted
+  files. Unreadable counts as not safe. It never interrupts; after an hour it asks the session once to save its work, and the
+  session may decline. After a day its lead gets one line.
+- **No restart loop.** Once per config version and session, twice a day, a failed one repeated once; while a session is down no
+  other is started. `state/quota/restart-by-itself.json` holds what waits and what was tried.
+- **Subagents are written down first:** id, task and folder go into `rotations.jsonl` and into the resumed session's first
+  message.
 - **In place, both kinds.** A shell-hosted agent is signalled and its shell takes the relaunch. An `hc run` worker is
   marked `hc keep` and killed; Herdr revives the same terminal as a shell, which takes the relaunch. Address, name,
   parent and children stay, so no report goes to a dead address and nothing needs a repoint.
@@ -398,10 +429,15 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
   Reports stay in `state/quota/restart-reports/`.
 - **The five-minute observer** ends with the Orchestrator's old session, so the driver stops the leftover, re-arms it as
   that terminal and waits up to 150 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
-- Codex terminals are listed and left running. Text typed in a prompt box but not sent is lost.
+- Codex terminals are listed and left running by `restart-all`; the automatic start takes a shell-hosted one through `rotate`,
+  and names an `hc run` Codex worker as not possible (its terminal ends with it). A terminal with typed text in its prompt box
+  is left running and named, by hand too.
+- **Also proven:** the config version the new process holds, its `CronCreate` timers against the entry Claude Code writes when it
+  carries them over (`session_cron_carry`), its parent. What is missing makes the row `CHECK`, with the repair.
 - **A resumed Codex can swallow its first input** (2026-12-24: 2 sessions side by side, empty prompt, no turn). `rotate`
   looks once and sends the same brief again only into an empty prompt; a hand-resumed session gets the same look.
 TEST: `bin/session_rotate.test.py`; `restart-all --dry-run` lists every live Claude terminal on every machine.
+TEST: `by-itself --dry-run` lists every live Claude and Codex process with what it needs and why it would wait.
 
 ## Verification
 
